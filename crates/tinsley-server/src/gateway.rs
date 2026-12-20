@@ -22,8 +22,45 @@ use tracing::{info, warn};
 use crate::config::Config;
 use crate::handshake::{self, ServerKey, SessionKeys};
 use crate::proto;
+use crate::progress;
+use crate::tasks::{self, TaskEngine, TaskState};
 
 static SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Quest task tables (data/tasks.json) and the per connection task state.
+static TASK_ENGINE: std::sync::OnceLock<Option<TaskEngine>> = std::sync::OnceLock::new();
+
+/// Story temp teams (data/tmp_teams.json): persistent id -> tmp team.
+static TMP_TEAMS: std::sync::OnceLock<Option<crate::tmp_teams::TmpTeams>> = std::sync::OnceLock::new();
+
+/// Write the current role state to data/progress.json.
+fn save_progress(
+    data_dir: &std::path::Path,
+    account: &str,
+    role_gender: u64,
+    role_name: &[u8],
+    second_role_name: &[u8],
+    role_named: bool,
+    current_map: u64,
+    task_state: &Option<TaskState>,
+) {
+    let p = progress::Progress {
+        role_id: ROLE_ID,
+        gender: role_gender,
+        role_name: String::from_utf8_lossy(role_name).to_string(),
+        second_role_name: String::from_utf8_lossy(second_role_name).to_string(),
+        named: role_named,
+        map_id: current_map,
+        task: task_state.as_ref().map(|t| progress::SavedTask {
+            task_id: t.task_id,
+            task_type: t.task_type,
+            step_idx: t.step_idx,
+            progress: t.progress.iter().map(|(k, v)| (*k, *v)).collect(),
+            finished: t.finished.clone(),
+        }),
+    };
+    p.save_for(data_dir, account);
+}
 
 /// (manifest id, 32-byte key) for every encrypted pak in the manifest.
 static PAK_KEYS: std::sync::OnceLock<Vec<(i64, Vec<u8>)>> = std::sync::OnceLock::new();
@@ -194,6 +231,26 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let log_dir = cfg.data_dir.join("logs");
     fs::create_dir_all(&log_dir)?;
     let _ = PAK_KEYS.set(load_pak_keys(&cfg.data_dir));
+    match TaskEngine::load(&cfg.data_dir) {
+        Some(e) => {
+            info!("task tables loaded: {} tasks, {} steps, {} actions", e.tables.tasks.len(), e.tables.steps.len(), e.tables.actions.len());
+            let _ = TASK_ENGINE.set(Some(e));
+        }
+        None => {
+            warn!("task tables not loaded (data/tasks.json missing)");
+            let _ = TASK_ENGINE.set(None);
+        }
+    }
+    match crate::tmp_teams::TmpTeams::load(&cfg.data_dir) {
+        Some(t) => {
+            info!("tmp team tables loaded: {} story teams", t.len());
+            let _ = TMP_TEAMS.set(Some(t));
+        }
+        None => {
+            warn!("tmp team tables not loaded (data/tmp_teams.json missing)");
+            let _ = TMP_TEAMS.set(None);
+        }
+    }
     let listener = TcpListener::bind((cfg.gate_host.as_str(), cfg.gate_port)).await?;
     info!("gateway listening on {}:{}", cfg.gate_host, cfg.gate_port);
     let log_dir = Arc::new(log_dir);
@@ -256,6 +313,22 @@ async fn session(
     let mut keys: Option<SessionKeys> = None;
     let mut tx_seq: u64 = 0;
     let mut last_rx_seq: Option<u64> = None;
+    // Account id from CS_Account_Login; progress is saved per account and
+    // loaded when the account logs in. A connection starts with a fresh role
+    // until then, so an account without a save file gets the prologue.
+    let mut account: String = String::new();
+    let mut task_state: Option<TaskState> = None;
+    let mut task_list_sent = false;
+    let mut role_gender: u64 = 1;
+    let mut role_name: Vec<u8> = Vec::new();
+    let mut second_role_name: Vec<u8> = Vec::new();
+    let mut role_named = false;
+    let mut current_map: u64 = 0;
+    // Temp characters currently sent to the client (inst ids), so a team
+    // change can replace or delete them.
+    let mut tmp_chars: Vec<(u64, u32)> = Vec::new();
+    // Story source (task persistent id) that granted the active temp team.
+    let mut active_tmp_src: u64 = 0;
     loop {
         match socket.read(&mut buf).await {
             Ok(0) => break,
@@ -465,6 +538,97 @@ async fn session(
                                                         }
                                                     }
                                                 }
+                                                // Server tracked "arrive map" task actions.
+                                                if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                    if task_state.is_none() {
+                                                        task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
+                                                    }
+                                                    if let Some(st) = task_state.as_mut() {
+                                                        let frames = engine.on_enter_map(st, map_id);
+                                                        current_map = map_id;
+                                                        save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()));
+                                                        if task_list_sent {
+                                                            for (rcmd, rbody) in frames {
+                                                                let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                                if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                                    tx_seq += 1;
+                                                                    match socket.write_all(&fr).await {
+                                                                        Ok(()) => info!("#{n} task map-enter cmd={rcmd} ({} bytes)", fr.len()),
+                                                                        Err(e) => warn!("#{n} task map-enter write failed: {e}"),
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                continue;
+                                            }
+                                            if env.cmd == tasks::CMD_CS_TASK_ACTION_UPDATE {
+                                                let f = proto::parse_fields(env.body);
+                                                let action_id = proto::field_varint(&f, 1).unwrap_or(0);
+                                                let task_type = proto::field_varint(&f, 2).unwrap_or(0) as u32;
+                                                let progress = proto::field_varint(&f, 3).unwrap_or(0) as u32;
+                                                let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                    if task_state.is_none() {
+                                                        task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
+                                                    }
+                                                    if let Some(st) = task_state.as_mut() {
+                                                        frames = engine.on_action_update(st, action_id, task_type, progress);
+                                                        save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()));
+                                                    }
+                                                }
+                                                if frames.is_empty() {
+                                                    frames.push((env.cmd + 1, Vec::new()));
+                                                }
+                                                for (rcmd, rbody) in frames {
+                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        match socket.write_all(&fr).await {
+                                                            Ok(()) => info!("#{n} task action update cmd={rcmd} ({} bytes)", fr.len()),
+                                                            Err(e) => warn!("#{n} task action update write failed: {e}"),
+                                                        }
+                                                    }
+                                                }
+                                                // Removing the persistent object that granted the active
+                                                // story temp team ends that team: restore the main team,
+                                                // the same transition the client's AreaControl disable path
+                                                // performs, so the next story team starts from the main
+                                                // detective.
+                                                if active_tmp_src != 0 {
+                                                    let is_remove_of_active = TASK_ENGINE
+                                                        .get()
+                                                        .and_then(|o| o.as_ref())
+                                                        .and_then(|e| e.tables.actions.get(&action_id.to_string()))
+                                                        .map(|d| d.target_type == 6 && d.client_param1.trim() == active_tmp_src.to_string())
+                                                        .unwrap_or(false);
+                                                    if is_remove_of_active {
+                                                        let cid = proto::main_character_id(role_gender);
+                                                        let mut pushes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                        if !tmp_chars.is_empty() {
+                                                            let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
+                                                            pushes.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
+                                                            tmp_chars.clear();
+                                                        }
+                                                        pushes.push((
+                                                            proto::CMD_SC_SET_TMP_TEAM_RSP,
+                                                            proto::sc_set_tmp_team_rsp(0, 0, 0, &[(cid as u64, cid)], 1),
+                                                        ));
+                                                        active_tmp_src = 0;
+                                                        info!("#{n} temp team source removed (action {action_id}), restored main team {cid}");
+                                                        for (xcmd, xbody) in pushes {
+                                                            let envbytes = proto::build_envelope(xcmd, &xbody);
+                                                            if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                                tx_seq += 1;
+                                                                match socket.write_all(&fr).await {
+                                                                    Ok(()) => info!("#{n} sent app cmd={xcmd} ({} bytes)", fr.len()),
+                                                                    Err(e) => warn!("#{n} app push write failed: {e}"),
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 continue;
                                             }
                                             if env.cmd == proto::CMD_CS_FIN_ENTER_MAP {
@@ -472,7 +636,7 @@ async fn session(
                                                 let role_id = proto::field_varint(&f, 1).unwrap_or(ROLE_ID);
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let replies = [
-                                                    (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(role_id, map_id, b"a")),
+                                                    (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(role_id, map_id, &role_name, &second_role_name, role_gender, role_named)),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
                                                 ];
                                                 for (rcmd, rbody) in replies {
@@ -485,12 +649,65 @@ async fn session(
                                                         }
                                                     }
                                                 }
+                                                if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                    if task_state.is_none() {
+                                                        task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
+                                                    }
+                                                    if let Some(st) = task_state.as_mut() {
+                                                        let frames = engine.on_enter_map(st, map_id);
+                                                        current_map = map_id;
+                                                        save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()));
+                                                        if task_list_sent {
+                                                            for (rcmd, rbody) in frames {
+                                                                let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                                if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                                    tx_seq += 1;
+                                                                    match socket.write_all(&fr).await {
+                                                                        Ok(()) => info!("#{n} task map-enter cmd={rcmd} ({} bytes)", fr.len()),
+                                                                        Err(e) => warn!("#{n} task map-enter write failed: {e}"),
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 continue;
                                             }
+                                            let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let reply = match env.cmd {
                                                 proto::CMD_CS_ACCOUNT_LOGIN => {
                                                     let f = proto::parse_fields(env.body);
                                                     let userid = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
+                                                    account = String::from_utf8_lossy(&userid).to_string();
+                                                    // Load this account's progress; an account with no
+                                                    // save file starts fresh (prologue, detective select,
+                                                    // naming).
+                                                    match progress::Progress::load_for(&cfg.data_dir, &account) {
+                                                        Some(p) => {
+                                                            role_gender = if p.gender != 0 { p.gender } else { 1 };
+                                                            role_name = p.role_name.as_bytes().to_vec();
+                                                            second_role_name = p.second_role_name.as_bytes().to_vec();
+                                                            role_named = p.named;
+                                                            current_map = p.map_id;
+                                                            task_state = p.task.as_ref().map(|t| TaskState {
+                                                                task_id: t.task_id,
+                                                                task_type: t.task_type,
+                                                                step_idx: t.step_idx,
+                                                                progress: t.progress.iter().cloned().collect(),
+                                                                finished: t.finished.clone(),
+                                                            });
+                                                            info!("#{n} account '{account}' progress loaded: named={} gender={} map={} task={:?}", p.named, p.gender, p.map_id, p.task.as_ref().map(|t| (t.task_id, t.step_idx)));
+                                                        }
+                                                        None => {
+                                                            role_gender = 1;
+                                                            role_name.clear();
+                                                            second_role_name.clear();
+                                                            role_named = false;
+                                                            current_map = 0;
+                                                            task_state = None;
+                                                            info!("#{n} account '{account}' has no progress: fresh role");
+                                                        }
+                                                    }
                                                     let body = proto::sc_account_login(&userid, 976, now_secs());
                                                     Some((proto::CMD_SC_ACCOUNT_LOGIN, body))
                                                 }
@@ -500,7 +717,8 @@ async fn session(
                                                 proto::CMD_CS_ROLE_LOGIN => {
                                                     let host = std::env::var("TINSLEY_WORLD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
                                                     let port = std::env::var("TINSLEY_WORLD_PORT").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(cfg.gate_port as i32);
-                                                    let body = proto::sc_role_login(host.as_bytes(), port, proto::CREATE_ROLE_MAP_ID, 28800, 1);
+                                                    let login_map = if role_named && current_map != 0 { current_map } else { proto::CREATE_ROLE_MAP_ID };
+                                                    let body = proto::sc_role_login(host.as_bytes(), port, login_map, 28800, 1);
                                                     Some((proto::CMD_SC_ROLE_LOGIN, body))
                                                 }
                                                 proto::CMD_CS_ENTER_MAP => {
@@ -520,8 +738,189 @@ async fn session(
                                                 proto::CMD_CS_SCHEMA_INFO_SYNC => {
                                                     Some((proto::CMD_SC_SCHEMA_INFO_SYNC, proto::sc_schema_info_sync(1)))
                                                 }
+                                                proto::CMD_CS_REQ_CHARACTER_LIST => {
+                                                    let cid = proto::main_character_id(role_gender);
+                                                    Some((proto::CMD_SC_RES_CHARACTER_LIST, proto::sc_character_list(&[cid])))
+                                                }
+                                                proto::CMD_CS_CHARACTER_TEAMS => {
+                                                    let cid = proto::main_character_id(role_gender);
+                                                    Some((proto::CMD_SC_CHARACTER_TEAMS, proto::sc_character_teams(&[cid])))
+                                                }
+                                                proto::CMD_CS_CHARACTER_CUR_TEAM_REQ => {
+                                                    let cid = proto::main_character_id(role_gender);
+                                                    Some((proto::CMD_SC_CHARACTER_CUR_TEAM_RSP, proto::sc_character_cur_team(&[cid])))
+                                                }
+                                                proto::CMD_CS_SET_TMP_TEAM_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let team_type = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut src = 0u64;
+                                                    let mut src_ext = 0u64;
+                                                    if let Some(b) = proto::field_bytes(&f, 2) {
+                                                        let sf = proto::parse_fields(b);
+                                                        src = proto::field_varint(&sf, 1).unwrap_or(0);
+                                                        src_ext = proto::field_varint(&sf, 2).unwrap_or(0);
+                                                    }
+                                                    // Story temp teams (team_type != 0) come from
+                                                    // the official tables: persistent src ->
+                                                    // P_TmpTeamTable -> P_TmpCharacterTable. Temp
+                                                    // characters are pushed first (the client builds
+                                                    // CharacterData from tmp_character_id and resolves
+                                                    // gender adaptive ids itself). team_type 0 restores
+                                                    // the main team and deletes the temp characters.
+                                                    //
+                                                    // A story team whose persistent object has already
+                                                    // ended (step_end <= current task step) is stale: for
+                                                    // example when resuming exactly at the switch step the
+                                                    // client still creates the previous area team. Treat
+                                                    // it as the main team so the partner does not become
+                                                    // the current character.
+                                                    let stale = team_type != 0
+                                                        && TMP_TEAMS
+                                                            .get()
+                                                            .and_then(|o| o.as_ref())
+                                                            .and_then(|t| t.step_end(src))
+                                                            .map(|end| {
+                                                                // Compare by position in the task's step
+                                                                // list: step ids are not monotonic.
+                                                                let cur = TASK_ENGINE.get().and_then(|o| o.as_ref()).and_then(|e| {
+                                                                    let st = task_state.as_ref()?;
+                                                                    let cur_sid = st.step_id(&e.tables)?;
+                                                                    let steps = &e.tables.task(st.task_id)?.steps;
+                                                                    let ci = steps.iter().position(|s| s == &cur_sid.to_string())?;
+                                                                    let ei = steps.iter().position(|s| s == &end.to_string())?;
+                                                                    Some(ci >= ei)
+                                                                });
+                                                                end != 0 && cur.unwrap_or(false)
+                                                            })
+                                                            .unwrap_or(false);
+                                                    if stale {
+                                                        info!("#{n} tmp team src={src} is stale for the current step, restoring main team");
+                                                    }
+                                                    let team_type = if stale { 0 } else { team_type };
+                                                    let (members, slot): (Vec<(u64, u32)>, u32) = if team_type == 0 {
+                                                        let cid = proto::main_character_id(role_gender);
+                                                        (vec![(cid as u64, cid)], 1u32)
+                                                    } else {
+                                                        let resolved = TMP_TEAMS
+                                                            .get()
+                                                            .and_then(|o| o.as_ref())
+                                                            .and_then(|t| t.resolve(src, role_gender));
+                                                        match resolved {
+                                                            Some((m, slot)) => (m, slot),
+                                                            None => {
+                                                                warn!("#{n} tmp team src={src} not in tmp_teams.json, falling back to main");
+                                                                let cid = proto::main_character_id(role_gender);
+                                                                (vec![(cid as u64, cid)], 1)
+                                                            }
+                                                        }
+                                                    };
+                                                    if team_type != 0 {
+                                                        // Replace any previously pushed temp characters.
+                                                        if !tmp_chars.is_empty() {
+                                                            let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
+                                                            extra.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
+                                                        }
+                                                        tmp_chars = members.iter().map(|&(inst, _)| (inst, inst as u32)).collect();
+                                                        active_tmp_src = src;
+                                                        extra.push((proto::CMD_SC_TMP_CHARACTER_ADD_NTF, proto::sc_tmp_character_add_ntf(&tmp_chars)));
+                                                    } else if !tmp_chars.is_empty() {
+                                                        let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
+                                                        extra.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
+                                                        tmp_chars.clear();
+                                                        active_tmp_src = 0;
+                                                    }
+                                                    info!("#{n} tmp team req type={team_type} src={src} ext={src_ext} -> members={members:?} slot={slot}");
+                                                    Some((proto::CMD_SC_SET_TMP_TEAM_RSP, proto::sc_set_tmp_team_rsp(team_type, src, src_ext, &members, slot)))
+                                                }
+                                                proto::CMD_CS_TMP_CHARACTER_LIST_REQ => {
+                                                    info!("#{n} tmp character list req -> {} chars", tmp_chars.len());
+                                                    Some((proto::CMD_SC_TMP_CHARACTER_LIST_RSP, proto::sc_tmp_character_list_rsp(&tmp_chars)))
+                                                }
+                                                proto::CMD_CS_ENTER_BATTLE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let battle_type = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let battle_field_id = proto::field_varint(&f, 2).unwrap_or(0);
+                                                    let battle_inst_id = proto::field_varint(&f, 3).unwrap_or(0);
+                                                    let play_id = proto::field_varint(&f, 6).unwrap_or(0);
+                                                    let uid = proto::next_battle_uid();
+                                                    info!("#{n} enter battle type={battle_type} field={battle_field_id} inst={battle_inst_id} play={play_id} -> uid={uid}");
+                                                    Some((proto::CMD_SC_ENTER_BATTLE, proto::sc_enter_battle(uid, battle_type, battle_field_id)))
+                                                }
+                                                proto::CMD_CS_START_BATTLE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let uid = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let battle_type = proto::field_varint(&f, 2).unwrap_or(0);
+                                                    let battle_field_id = proto::field_varint(&f, 3).unwrap_or(0);
+                                                    info!("#{n} start battle uid={uid} type={battle_type} field={battle_field_id}");
+                                                    Some((proto::CMD_SC_START_BATTLE, proto::sc_start_battle(uid, battle_type, battle_field_id)))
+                                                }
+                                                proto::CMD_CS_LEAVE_BATTLE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let uid = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let battle_type = proto::field_varint(&f, 2).unwrap_or(0);
+                                                    let battle_field_id = proto::field_varint(&f, 3).unwrap_or(0);
+                                                    let result = proto::field_varint(&f, 4).unwrap_or(0);
+                                                    info!("#{n} leave battle uid={uid} type={battle_type} field={battle_field_id} result={result}");
+                                                    Some((proto::CMD_SC_LEAVE_BATTLE, proto::sc_leave_battle(uid, battle_type, battle_field_id, result)))
+                                                }
+                                                proto::CMD_CS_GET_BATTLE_DATA_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let key = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let play_data = proto::field_bytes(&f, 2).unwrap_or(b"").to_vec();
+                                                    let attr_ids = proto::play_data_attr_ids(&play_data);
+                                                    info!("#{n} get battle data key={key} playDataLen={} attr_ids={attr_ids:?}", play_data.len());
+                                                    // P_SyncBattleDataSystem is a server-only table we do not
+                                                    // have yet. A non-zero result makes the client reset its
+                                                    // expected battle data count to 0, which lets the battle
+                                                    // field start (and spawn the monsters) without the rows.
+                                                    Some((proto::CMD_SC_GET_BATTLE_DATA_RSP, proto::sc_get_battle_data_rsp_err(key, 1)))
+                                                }
+                                                proto::CMD_CS_TASK_TRACK_REQ | proto::CMD_CS_TASK_CANCEL_TRACK_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut task_id = 0u32;
+                                                    let mut task_type = 0u32;
+                                                    if let Some(b) = proto::field_bytes(&f, 1) {
+                                                        let tf = proto::parse_fields(b);
+                                                        task_id = proto::field_varint(&tf, 1).unwrap_or(0) as u32;
+                                                        task_type = proto::field_varint(&tf, 2).unwrap_or(0) as u32;
+                                                    }
+                                                    let world_map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
+                                                    info!("#{n} task track cmd={} task={task_id}/{task_type} map={world_map_id}", env.cmd);
+                                                    Some((env.cmd + 1, proto::sc_task_track_rsp(task_id, task_type, world_map_id)))
+                                                }
+                                                proto::CMD_CS_OUTSIDE_ATTRIB_QUERY => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut ids: Vec<u64> = Vec::new();
+                                                    for fl in &f {
+                                                        match fl {
+                                                            proto::Field::Bytes(1, bytes) => {
+                                                                let mut i = 0;
+                                                                while let Some(v) = proto::get_varint(bytes, &mut i) {
+                                                                    ids.push(v);
+                                                                }
+                                                            }
+                                                            proto::Field::Varint(1, v) => ids.push(*v),
+                                                            _ => {}
+                                                        }
+                                                    }
+                                                    if ids.is_empty() {
+                                                        ids.push(proto::main_character_id(role_gender) as u64);
+                                                    }
+                                                    Some((proto::CMD_SC_OUTSIDE_ATTRIB_QUERY, proto::sc_outside_attrib_query(&ids)))
+                                                }
                                                 proto::CMD_CS_TASK_LIST => {
-                                                    Some((proto::CMD_SC_TASK_LIST, proto::sc_task_list()))
+                                                    let mut body = proto::sc_task_list();
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        if task_state.is_none() {
+                                                            task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
+                                                        }
+                                                        if let Some(st) = task_state.as_ref() {
+                                                            body = st.encode_task_list(&engine.tables);
+                                                            info!("#{n} task list: task={} step={:?} finished={}", st.task_id, st.step_id(&engine.tables), st.finished.len());
+                                                        }
+                                                    }
+                                                    task_list_sent = true;
+                                                    Some((proto::CMD_SC_TASK_LIST, body))
                                                 }
                                                 proto::CMD_CS_DAILY_MISSION_QUERY => {
                                                     Some((proto::CMD_SC_DAILY_MISSION_QUERY, proto::sc_daily_mission_query()))
@@ -529,11 +928,16 @@ async fn session(
                                                 proto::CMD_CS_INIT_ROLE_GENDER_AND_NAME => {
                                                     let f = proto::parse_fields(env.body);
                                                     let gender = proto::field_varint(&f, 1).unwrap_or(0);
-                                                    let role_name = proto::field_bytes(&f, 2).unwrap_or(b"").to_vec();
+                                                    role_gender = gender;
+                                                    let name = proto::field_bytes(&f, 2).unwrap_or(b"").to_vec();
                                                     let second_name = proto::field_bytes(&f, 3).unwrap_or(b"").to_vec();
+                                                    role_name = name.clone();
+                                                    second_role_name = second_name.clone();
+                                                    role_named = true;
+                                                    save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, current_map, &task_state);
                                                     Some((
                                                         proto::CMD_SC_INIT_ROLE_GENDER_AND_NAME,
-                                                        proto::sc_init_role_gender_and_name(gender, &role_name, &second_name),
+                                                        proto::sc_init_role_gender_and_name(gender, &name, &second_name),
                                                     ))
                                                 }
                                                 _ => {
@@ -543,6 +947,18 @@ async fn session(
                                                     Some((env.cmd + 1, Vec::new()))
                                                 }
                                             };
+                                            // Pushes first: temp characters must exist on the client
+                                            // before the team response references their inst ids.
+                                            for (xcmd, xbody) in extra {
+                                                let envbytes = proto::build_envelope(xcmd, &xbody);
+                                                if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                    tx_seq += 1;
+                                                    match socket.write_all(&f).await {
+                                                        Ok(()) => info!("#{n} sent app cmd={xcmd} ({} bytes)", f.len()),
+                                                        Err(e) => warn!("#{n} app push write failed: {e}"),
+                                                    }
+                                                }
+                                            }
                                             if let Some((rcmd, rbody)) = reply {
                                                 let envbytes = proto::build_envelope(rcmd, &rbody);
                                                 if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {

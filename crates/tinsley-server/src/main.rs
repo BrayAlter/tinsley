@@ -4,7 +4,10 @@ mod config;
 mod gateway;
 mod handshake;
 mod http_dir;
+mod progress;
 mod proto;
+mod tasks;
+mod tmp_teams;
 
 use config::Config;
 use tracing_subscriber::EnvFilter;
@@ -18,6 +21,34 @@ async fn main() {
         .init();
 
     let cfg = Config::from_env();
+    // Dev utility: replay a list of "<action_id> <task_type> <progress>" lines
+    // through the task engine and print the resulting state, then exit.
+    if let Ok(path) = std::env::var("TINSLEY_REPLAY_ACTIONS") {
+        if let Some(engine) = tasks::TaskEngine::load(&cfg.data_dir) {
+            if let Some(mut st) = tasks::TaskState::start(&engine.tables, tasks::FIRST_TASK_ID) {
+                if let Ok(map) = std::env::var("TINSLEY_REPLAY_MAP") {
+                    if let Ok(mid) = map.parse::<u64>() {
+                        engine.on_enter_map(&mut st, mid);
+                    }
+                }
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    for line in text.lines() {
+                        let mut it = line.split_whitespace();
+                        let aid: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        let ttype: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        let prog: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        if aid != 0 {
+                            engine.on_action_update(&mut st, aid, ttype, prog);
+                        }
+                    }
+                }
+                println!("task={} type={} step_idx={} step={:?}", st.task_id, st.task_type, st.step_idx, st.step_id(&engine.tables));
+                println!("progress={:?}", st.progress);
+                println!("finished={:?}", st.finished);
+            }
+        }
+        return;
+    }
     let http_cfg = cfg.clone();
     let gate_cfg = cfg;
 

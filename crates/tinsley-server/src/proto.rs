@@ -34,6 +34,34 @@ pub const CMD_CS_INIT_ROLE_GENDER_AND_NAME: u32 = 10020;
 pub const CMD_SC_INIT_ROLE_GENDER_AND_NAME: u32 = 10021;
 pub const CMD_CS_IDLE_STATE_REPORT_REQ: u32 = 20017;
 pub const CMD_SC_IDLE_STATE_REPORT_RSP: u32 = 20018;
+pub const CMD_CS_REQ_CHARACTER_LIST: u32 = 10101;
+pub const CMD_SC_RES_CHARACTER_LIST: u32 = 10102;
+pub const CMD_CS_CHARACTER_TEAMS: u32 = 10120;
+pub const CMD_SC_CHARACTER_TEAMS: u32 = 10121;
+pub const CMD_CS_CHARACTER_CUR_TEAM_REQ: u32 = 10149;
+pub const CMD_SC_CHARACTER_CUR_TEAM_RSP: u32 = 10150;
+pub const CMD_CS_OUTSIDE_ATTRIB_QUERY: u32 = 20800;
+pub const CMD_SC_OUTSIDE_ATTRIB_QUERY: u32 = 20801;
+pub const CMD_CS_TASK_TRACK_DATA_REQ: u32 = 10320;
+pub const CMD_SC_TASK_TRACK_DATA_RSP: u32 = 10321;
+pub const CMD_CS_TASK_TRACK_REQ: u32 = 10322;
+pub const CMD_SC_TASK_TRACK_RSP: u32 = 10323;
+pub const CMD_CS_TASK_CANCEL_TRACK_REQ: u32 = 10324;
+pub const CMD_SC_TASK_CANCEL_TRACK_RSP: u32 = 10325;
+pub const CMD_CS_SET_TMP_TEAM_REQ: u32 = 10132;
+pub const CMD_SC_SET_TMP_TEAM_RSP: u32 = 10133;
+pub const CMD_CS_TMP_CHARACTER_LIST_REQ: u32 = 23300;
+pub const CMD_SC_TMP_CHARACTER_LIST_RSP: u32 = 23301;
+pub const CMD_SC_TMP_CHARACTER_ADD_NTF: u32 = 23302;
+pub const CMD_SC_TMP_CHARACTER_DEL_NTF: u32 = 23303;
+pub const CMD_CS_ENTER_BATTLE: u32 = 20900;
+pub const CMD_SC_ENTER_BATTLE: u32 = 20901;
+pub const CMD_CS_LEAVE_BATTLE: u32 = 20902;
+pub const CMD_SC_LEAVE_BATTLE: u32 = 20903;
+pub const CMD_CS_START_BATTLE: u32 = 20906;
+pub const CMD_SC_START_BATTLE: u32 = 20907;
+pub const CMD_CS_GET_BATTLE_DATA_REQ: u32 = 20908;
+pub const CMD_SC_GET_BATTLE_DATA_RSP: u32 = 20909;
 
 /// Default world map id (the Lua falls back to this when SC_Role_Login.map_id is 0).
 pub const WORLD_MAP_ID: u64 = 101_001_001_001;
@@ -282,12 +310,31 @@ pub fn sc_enter_map(role_id: u64, map_id: u64) -> Vec<u8> {
 }
 
 /// SC_Fin_Enter_Map (10016): result 0, role_id, map_id, role_info, world_map_id.
-pub fn sc_fin_enter_map(role_id: u64, map_id: u64, role_name: &[u8]) -> Vec<u8> {
+pub fn sc_fin_enter_map(
+    role_id: u64,
+    map_id: u64,
+    role_name: &[u8],
+    second_role_name: &[u8],
+    gender: u64,
+    named: bool,
+) -> Vec<u8> {
     let mut base = Vec::new();
     put_varint_field(&mut base, 1, role_id);
     put_bytes_field(&mut base, 2, role_name);
-    // 6 role_name_inited: omitted (= false) so the client starts the
-    // create-role flow (prologue, detective select, naming) after entering.
+    // 4 gender: the client picks the main detective and the partner NPC from
+    // this (GetCurrentMainCharacterID / GetCurrentFamilyCharacterID).
+    if gender != 0 {
+        put_varint_field(&mut base, 4, gender);
+    }
+    // 6 role_name_inited: false until the player finishes naming, so the
+    // client starts the create-role flow (prologue, detective select, naming).
+    if named {
+        put_varint_field(&mut base, 6, 1);
+    }
+    if !second_role_name.is_empty() {
+        put_bytes_field(&mut base, 12, second_role_name);
+    }
+    put_varint_field(&mut base, 13, 1001); // name_code
     let mut ri = Vec::new();
     put_bytes_field(&mut ri, 1, &base);
     let mut b = Vec::new();
@@ -335,4 +382,364 @@ pub fn sc_daily_mission_query() -> Vec<u8> {
     let mut b = Vec::new();
     put_bytes_field(&mut b, 2, &data);
     b
+}
+
+// ---------------------------------------------------------------------------
+// Characters and teams (SC_RES_CHARACTER_LIST 10102, SC_CHARACTER_TEAMS 10121)
+// ---------------------------------------------------------------------------
+
+/// Characters a fresh role owns: only the gender-matched main detective
+/// (male = Hugin 1002, female = Munin 1001; the client's create-role naming
+/// screens default to those names). More characters come from story/gacha.
+pub const MAIN_CHARACTER_ID_MALE: u32 = 1002;
+pub const MAIN_CHARACTER_ID_FEMALE: u32 = 1001;
+
+pub fn main_character_id(gender: u64) -> u32 {
+    // EnmGender: 1 = male, 2 = female
+    if gender == 2 {
+        MAIN_CHARACTER_ID_FEMALE
+    } else {
+        MAIN_CHARACTER_ID_MALE
+    }
+}
+
+/// The other detective (the blood relative / story partner).
+pub fn sibling_character_id(gender: u64) -> u32 {
+    if gender == 2 {
+        MAIN_CHARACTER_ID_MALE
+    } else {
+        MAIN_CHARACTER_ID_FEMALE
+    }
+}
+
+/// Base attribute values sent for the main character (Attr_Enum: 101 MAXHP,
+/// 102 ATK, 103 DEF, 104 crit chance, 105 crit damage, 1001 HP, 1150/1151
+/// permanent liquid, 1153 level).
+const BASE_ATTRIBUTES: &[(u32, u64)] = &[
+    (101, 5000),
+    (102, 500),
+    (103, 300),
+    (104, 500),
+    (105, 5000),
+    (106, 0),
+    (107, 0),
+    (108, 0),
+    (109, 0),
+    (110, 0),
+    (1001, 5000),
+    (1150, 200),
+    (1151, 200),
+    (1153, 1),
+];
+
+/// SC_Outside_Attrib_Query (20801): result 0, repeated PBCharacterAttribData.
+pub fn sc_outside_attrib_query(inst_ids: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &id in inst_ids {
+        let mut d = Vec::new();
+        put_varint_field(&mut d, 1, id);
+        for &(ty, base) in BASE_ATTRIBUTES {
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, ty as u64);
+            put_varint_field(&mut e, 2, base);
+            put_bytes_field(&mut d, 2, &e);
+        }
+        put_bytes_field(&mut b, 2, &d);
+    }
+    b
+}
+
+/// CharacterData: inst_id, character_id, level, exp, break_level, motive, skin.
+pub fn character_data(inst_id: u64, character_id: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, inst_id);
+    put_varint_field(&mut b, 2, character_id as u64);
+    put_varint_field(&mut b, 3, 1); // level
+    b
+}
+
+/// SC_Character_List_Rsp (10102): result 0, repeated CharacterData list.
+pub fn sc_character_list(ids: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &id in ids {
+        put_bytes_field(&mut b, 2, &character_data(id as u64, id));
+    }
+    b
+}
+
+fn team_member(slot: u32, inst_id: u64, character_id: u32) -> Vec<u8> {
+    let mut m = Vec::new();
+    put_varint_field(&mut m, 1, slot as u64);
+    put_varint_field(&mut m, 2, inst_id);
+    put_varint_field(&mut m, 3, character_id as u64);
+    m
+}
+
+/// TeamData: team_id, name, repeated TeamMemberData (member_slot_id starts at 1).
+fn team_data(team_id: u32, ids: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, team_id as u64);
+    for (i, &cid) in ids.iter().enumerate() {
+        put_bytes_field(&mut b, 3, &team_member((i + 1) as u32, cid as u64, cid));
+    }
+    b
+}
+
+/// TeamData with explicit (inst_id, character_id) members; temp teams use the
+/// P_TmpCharacterTable id as inst_id.
+fn team_data_pairs(team_id: u32, members: &[(u64, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, team_id as u64);
+    for (i, &(inst, cid)) in members.iter().enumerate() {
+        put_bytes_field(&mut b, 3, &team_member((i + 1) as u32, inst, cid));
+    }
+    b
+}
+
+/// CurTeamData: team_type 0 (normal), team_src, using_member_slot 1, team_data.
+fn cur_team_data(ids: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    let mut src = Vec::new();
+    put_varint_field(&mut src, 1, 1);
+    put_bytes_field(&mut b, 2, &src);
+    put_varint_field(&mut b, 3, 1);
+    put_bytes_field(&mut b, 4, &team_data(1, ids));
+    b
+}
+
+/// SC_Character_Teams (10121): result 0, repeated TeamData teams, CurTeamData.
+pub fn sc_character_teams(ids: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &team_data(1, ids));
+    put_bytes_field(&mut b, 3, &cur_team_data(ids));
+    b
+}
+
+/// SC_Character_Cur_Team_Rsp (10150): result 0, CurTeamData cur_team.
+pub fn sc_character_cur_team(ids: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &cur_team_data(ids));
+    b
+}
+
+fn team_src(src: u64, src_ext: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    if src != 0 {
+        put_varint_field(&mut b, 1, src);
+    }
+    if src_ext != 0 {
+        put_varint_field(&mut b, 2, src_ext);
+    }
+    b
+}
+
+fn attrib_data_for(id: u64) -> Vec<u8> {
+    let mut d = Vec::new();
+    put_varint_field(&mut d, 1, id);
+    for &(ty, base) in BASE_ATTRIBUTES {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, ty as u64);
+        put_varint_field(&mut e, 2, base);
+        put_bytes_field(&mut d, 2, &e);
+    }
+    d
+}
+
+/// CurTeamData with an explicit team_type / team_src and attributes.
+fn cur_team_data_full(team_type: u64, src: u64, src_ext: u64, members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    if team_type != 0 {
+        put_varint_field(&mut b, 1, team_type);
+    }
+    put_bytes_field(&mut b, 2, &team_src(src, src_ext));
+    put_varint_field(&mut b, 3, slot as u64); // using_member_slot
+    // Temp team containers are indexed by TEMP_TEAM_INDEX (0) on the client;
+    // the slot -> index mapping is keyed by the current team id.
+    put_bytes_field(&mut b, 4, &team_data_pairs(0, members));
+    for &(inst, _) in members {
+        put_bytes_field(&mut b, 6, &attrib_data_for(inst));
+    }
+    // CharacterTemporaryLiquid: per character switch-skill energy, value is
+    // in 1e-4 units (10000 = full).
+    for &(inst, _) in members {
+        let mut l = Vec::new();
+        put_varint_field(&mut l, 1, inst);
+        put_varint_field(&mut l, 2, 10000);
+        put_bytes_field(&mut b, 7, &l);
+    }
+    b
+}
+
+/// SC_Set_Tmp_Team_Rsp (10133): result 0, team_type, team_src, cur_team.
+/// `team_type == 0` clears the temp team back to the normal team.
+pub fn sc_set_tmp_team_rsp(team_type: u64, src: u64, src_ext: u64, members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    if team_type != 0 {
+        put_varint_field(&mut b, 2, team_type);
+    }
+    put_bytes_field(&mut b, 3, &team_src(src, src_ext));
+    let cur = if team_type == 0 {
+        let ids: Vec<u32> = members.iter().map(|&(_, cid)| cid).collect();
+        cur_team_data(&ids)
+    } else {
+        cur_team_data_full(team_type, src, src_ext, members, slot)
+    };
+    put_bytes_field(&mut b, 4, &cur);
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Temp characters (23300..23303)
+// ---------------------------------------------------------------------------
+
+/// TmpCharacterData: inst_id, tmp_character_id, source, attrib_data.
+fn tmp_character_data(inst_id: u64, tmp_character_id: u32) -> Vec<u8> {
+    let mut d = Vec::new();
+    put_varint_field(&mut d, 1, inst_id);
+    put_varint_field(&mut d, 2, tmp_character_id as u64);
+    for &(ty, base) in BASE_ATTRIBUTES {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, ty as u64);
+        put_varint_field(&mut e, 2, base);
+        put_bytes_field(&mut d, 4, &e);
+    }
+    d
+}
+
+/// SC_TmpCharacter_List_Rsp (23301): result 0, repeated TmpCharacterData list.
+pub fn sc_tmp_character_list_rsp(chars: &[(u64, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(inst, tid) in chars {
+        put_bytes_field(&mut b, 2, &tmp_character_data(inst, tid));
+    }
+    b
+}
+
+/// SC_TmpCharacter_Add_Ntf (23302): repeated TmpCharacterData list.
+pub fn sc_tmp_character_add_ntf(chars: &[(u64, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(inst, tid) in chars {
+        put_bytes_field(&mut b, 1, &tmp_character_data(inst, tid));
+    }
+    b
+}
+
+/// SC_TmpCharacter_Del_Ntf (23303): repeated uint64 inst ids.
+pub fn sc_tmp_character_del_ntf(insts: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &i in insts {
+        put_varint_field(&mut b, 1, i);
+    }
+    b
+}
+
+/// SC_Task_Track_Rsp (10323) / SC_Task_Cancel_Track_Rsp (10325):
+/// result 0, task {task_id, task_type}, world_map_id.
+pub fn sc_task_track_rsp(task_id: u32, task_type: u32, world_map_id: u64) -> Vec<u8> {
+    let mut t = Vec::new();
+    put_varint_field(&mut t, 1, task_id as u64);
+    put_varint_field(&mut t, 2, task_type as u64);
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &t);
+    put_varint_field(&mut b, 3, world_map_id);
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Battles (20900 / 20906 / 20902 / 20908)
+// ---------------------------------------------------------------------------
+
+/// SC_Enter_Battle (20901): ret 0, battle_uid, battle_type, battle_field_id,
+/// random_seed.
+pub fn sc_enter_battle(battle_uid: u64, battle_type: u64, battle_field_id: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, battle_uid);
+    if battle_type != 0 {
+        put_varint_field(&mut b, 3, battle_type);
+    }
+    if battle_field_id != 0 {
+        put_varint_field(&mut b, 4, battle_field_id);
+    }
+    put_varint_field(&mut b, 5, 20261221); // random_seed
+    b
+}
+
+/// SC_Start_Battle (20907): ret 0, battle_uid, battle_type, battle_field_id.
+pub fn sc_start_battle(battle_uid: u64, battle_type: u64, battle_field_id: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, battle_uid);
+    if battle_type != 0 {
+        put_varint_field(&mut b, 3, battle_type);
+    }
+    if battle_field_id != 0 {
+        put_varint_field(&mut b, 4, battle_field_id);
+    }
+    b
+}
+
+/// SC_Leave_Battle (20903): ret 0, battle_uid, battle_type, battle_field_id,
+/// battle_result.
+pub fn sc_leave_battle(battle_uid: u64, battle_type: u64, battle_field_id: u64, battle_result: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, battle_uid);
+    if battle_type != 0 {
+        put_varint_field(&mut b, 3, battle_type);
+    }
+    if battle_field_id != 0 {
+        put_varint_field(&mut b, 4, battle_field_id);
+    }
+    if battle_result != 0 {
+        put_varint_field(&mut b, 5, battle_result);
+    }
+    b
+}
+
+/// SC_Get_Battle_Data_Rsp (20909) with a non-zero result: the client resets
+/// its expected battle data count to 0 and still starts the battle field.
+pub fn sc_get_battle_data_rsp_err(battle_key: u64, result: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, result);
+    put_varint_field(&mut b, 2, battle_key);
+    b
+}
+
+/// SC_Get_Battle_Data_Rsp (20909): result 0, battle_key echo, play_data echo,
+/// and one PBBattleData entry (result 0) per requested attr_id.
+pub fn sc_get_battle_data_rsp(battle_key: u64, play_data: &[u8], attr_ids: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, battle_key);
+    if !play_data.is_empty() {
+        put_bytes_field(&mut b, 3, play_data);
+    }
+    for &id in attr_ids {
+        let mut d = Vec::new();
+        put_varint_field(&mut d, 2, id);
+        put_bytes_field(&mut b, 4, &d);
+    }
+    b
+}
+
+/// attr_ids requested inside a PBBattlePlayData (field 4, packed or single).
+pub fn play_data_attr_ids(play_data: &[u8]) -> Vec<u64> {
+    let mut out = Vec::new();
+    for f in parse_fields(play_data) {
+        match f {
+            Field::Varint(4, v) => out.push(v),
+            Field::Bytes(4, b) => {
+                let mut i = 0usize;
+                while let Some(v) = get_varint(b, &mut i) {
+                    out.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Monotonic battle uid handed out in SC_Enter_Battle.
+pub fn next_battle_uid() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
 }

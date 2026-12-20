@@ -1,0 +1,331 @@
+//! Minimal server-side task engine for the QuestMain chain.
+//!
+//! The client's task system is server driven: `SC_Task_List` seeds the active
+//! task and its current step, client side actions report completion through
+//! `CS_Task_ActionUpdate`, and the server advances steps by pushing
+//! `SC_Task_ProgressUpdate_Ntf` (NORMAL = next step, FINISH = task done,
+//! NEW = a new task started). Server tracked actions (`server_target_type`
+//! other than 0) are completed by the server, for example "arrive in map X".
+//!
+//! Tables come from `data/tasks.json`, extracted from the client's
+//! `P_TasksList_QuestMain`, `P_TaskSteps_QuestMain` and `P_TaskActions_QuestMain`
+//! sheets by `recon/extract_tasks.py`. They are game data and stay local.
+
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::proto;
+
+pub const CMD_CS_TASK_LIST: u32 = 10300;
+pub const CMD_SC_TASK_LIST: u32 = 10301;
+pub const CMD_SC_TASK_PROGRESS_NTF: u32 = 10302;
+pub const CMD_CS_TASK_ACTION_UPDATE: u32 = 10303;
+pub const CMD_SC_TASK_ACTION_UPDATE: u32 = 10304;
+
+pub const UPDATE_NORMAL: u32 = 0;
+pub const UPDATE_NEW: u32 = 1;
+pub const UPDATE_FINISH: u32 = 2;
+
+/// First quest task of a fresh role.
+pub const FIRST_TASK_ID: u32 = 10001;
+pub const QUEST_MAIN: u32 = 1;
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct TaskDef {
+    pub task_type: u32,
+    pub steps: Vec<String>,
+    pub next: Vec<u32>,
+    #[serde(default)]
+    pub active: u32,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct StepDef {
+    pub task_id: u32,
+    pub task_type: u32,
+    pub actions: Vec<String>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ActionDef {
+    pub task_type: u32,
+    pub step_id: String,
+    pub necessary: bool,
+    pub target_type: u32,
+    pub server_target_type: u32,
+    pub client_param1: String,
+    pub client_param2: String,
+    pub client_param3: String,
+    pub client_param4: String,
+    pub server_param1: String,
+    pub server_param2: String,
+    pub server_param3: String,
+    pub map_id: u64,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Tables {
+    pub tasks: HashMap<String, TaskDef>,
+    pub steps: HashMap<String, StepDef>,
+    pub actions: HashMap<String, ActionDef>,
+}
+
+impl Tables {
+    pub fn load(path: &Path) -> Option<Tables> {
+        let data = std::fs::read(path).ok()?;
+        serde_json::from_slice(&data).ok()
+    }
+
+    pub fn task(&self, id: u32) -> Option<&TaskDef> {
+        self.tasks.get(&id.to_string())
+    }
+
+    pub fn step(&self, id: u64) -> Option<&StepDef> {
+        self.steps.get(&id.to_string())
+    }
+
+    pub fn action(&self, id: u64) -> Option<&ActionDef> {
+        self.actions.get(&id.to_string())
+    }
+}
+
+/// Per connection task progress.
+#[derive(Clone, Debug)]
+pub struct TaskState {
+    pub task_id: u32,
+    pub task_type: u32,
+    pub step_idx: usize,
+    pub progress: HashMap<u64, u32>,
+    pub finished: Vec<(u32, u32)>,
+}
+
+impl TaskState {
+    pub fn start(tables: &Tables, task_id: u32) -> Option<TaskState> {
+        let t = tables.task(task_id)?;
+        Some(TaskState {
+            task_id,
+            task_type: t.task_type,
+            step_idx: 0,
+            progress: HashMap::new(),
+            finished: Vec::new(),
+        })
+    }
+
+    pub fn step_id(&self, tables: &Tables) -> Option<u64> {
+        let t = tables.task(self.task_id)?;
+        let sid = t.steps.get(self.step_idx)?;
+        sid.parse::<u64>().ok()
+    }
+
+    pub fn actions(&self, tables: &Tables) -> Vec<u64> {
+        let sid = match self.step_id(tables) {
+            Some(s) => s,
+            None => return Vec::new(),
+        };
+        tables
+            .step(sid)
+            .map(|s| s.actions.iter().filter_map(|a| a.parse::<u64>().ok()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Encode `TaskData` for the current task / step.
+    pub fn encode_task_data(&self, tables: &Tables) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_varint_field(&mut b, 1, self.task_id as u64);
+        proto::put_varint_field(&mut b, 2, self.task_type as u64);
+        if let Some(sid) = self.step_id(tables) {
+            let mut st = Vec::new();
+            proto::put_varint_field(&mut st, 1, sid);
+            for aid in self.actions(tables) {
+                let mut act = Vec::new();
+                proto::put_varint_field(&mut act, 1, aid);
+                let p = *self.progress.get(&aid).unwrap_or(&0);
+                if p > 0 {
+                    proto::put_varint_field(&mut act, 2, p as u64);
+                }
+                proto::put_varint_field(&mut act, 3, 1);
+                proto::put_bytes_field(&mut st, 2, &act);
+            }
+            proto::put_bytes_field(&mut b, 3, &st);
+        }
+        proto::put_varint_field(&mut b, 4, 1); // is_activated
+        b
+    }
+
+    /// SC_Task_List (10301) body: result 0, task_data with processing and finished tasks.
+    pub fn encode_task_list(&self, tables: &Tables) -> Vec<u8> {
+        let mut pd = Vec::new();
+        proto::put_bytes_field(&mut pd, 2, &self.encode_task_data(tables));
+        for (tid, ttype) in &self.finished {
+            let mut f = Vec::new();
+            proto::put_varint_field(&mut f, 1, *tid as u64);
+            proto::put_varint_field(&mut f, 2, *ttype as u64);
+            proto::put_bytes_field(&mut pd, 3, &f);
+        }
+        let mut b = Vec::new();
+        proto::put_bytes_field(&mut b, 4, &pd);
+        b
+    }
+}
+
+/// SC_Task_ActionUpdate (10304): result 0, echo the action progress.
+pub fn sc_task_action_update(action_id: u64, task_type: u32, progress: u32, max_progress: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    proto::put_varint_field(&mut b, 2, action_id);
+    proto::put_varint_field(&mut b, 3, task_type as u64);
+    proto::put_varint_field(&mut b, 4, progress as u64);
+    proto::put_varint_field(&mut b, 5, max_progress as u64);
+    b
+}
+
+/// SC_Task_ProgressUpdate_Ntf (10302).
+pub fn sc_task_progress_ntf(task_data: &[u8], update_type: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    proto::put_bytes_field(&mut b, 1, task_data);
+    if update_type != 0 {
+        proto::put_varint_field(&mut b, 2, update_type as u64);
+    }
+    b
+}
+
+pub struct TaskEngine {
+    pub tables: Tables,
+}
+
+impl TaskEngine {
+    pub fn load(data_dir: &Path) -> Option<TaskEngine> {
+        let tables = Tables::load(&data_dir.join("tasks.json"))?;
+        Some(TaskEngine { tables })
+    }
+
+    /// Step completion rule:
+    /// - a step that has necessary actions is done once every necessary action
+    ///   is complete (optional actions are ignored);
+    /// - a step with no necessary actions at all (e.g. the scenario node
+    ///   listeners of step 1000116) waits until every one of its actions
+    ///   reports completion, otherwise the gameplay scenario would be skipped.
+    fn step_done(&self, st: &TaskState) -> bool {
+        let acts = st.actions(&self.tables);
+        if acts.is_empty() {
+            return true;
+        }
+        let has_necessary = acts
+            .iter()
+            .any(|&aid| self.tables.action(aid).map(|a| a.necessary).unwrap_or(true));
+        for aid in acts {
+            let needed = self.tables.action(aid).map(|a| a.necessary).unwrap_or(true);
+            if *st.progress.get(&aid).unwrap_or(&0) >= 1 {
+                continue;
+            }
+            if !has_necessary || needed {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Move to the next step or task. Returns the notification bodies to push
+    /// (each is an SC_Task_ProgressUpdate_Ntf payload).
+    ///
+    /// Steps whose actions are all optional (`necessary == false`, e.g. the
+    /// scenario-node listeners) are done the moment they start, so they are
+    /// walked through in the same pass. One notification per step is pushed
+    /// because the client only accepts the immediate next step in its list.
+    fn advance(&self, st: &mut TaskState) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for _ in 0..64 {
+            let steps = match self.tables.task(st.task_id) {
+                Some(t) => t.steps.clone(),
+                None => return out,
+            };
+            if st.step_idx + 1 < steps.len() {
+                st.step_idx += 1;
+                st.progress.clear();
+                out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL));
+                if self.step_done(st) {
+                    continue;
+                }
+                return out;
+            }
+            // Task finished.
+            st.finished.push((st.task_id, st.task_type));
+            let done_data = st.encode_task_data(&self.tables);
+            out.push(sc_task_progress_ntf(&done_data, UPDATE_FINISH));
+            let next = self
+                .tables
+                .task(st.task_id)
+                .map(|t| t.next.clone())
+                .unwrap_or_default();
+            for nid in next {
+                if let Some(def) = self.tables.task(nid) {
+                    if def.task_type != QUEST_MAIN || def.steps.is_empty() {
+                        continue;
+                    }
+                    st.task_id = nid;
+                    st.task_type = def.task_type;
+                    st.step_idx = 0;
+                    st.progress.clear();
+                    out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NEW));
+                    break;
+                }
+            }
+            if self.step_done(st) {
+                continue;
+            }
+            return out;
+        }
+        out
+    }
+
+    /// Handle CS_Task_ActionUpdate (10303). Returns the frames to send back:
+    /// the SC_Task_ActionUpdate echo and any step/task notifications.
+    pub fn on_action_update(&self, st: &mut TaskState, action_id: u64, task_type: u32, progress: u32) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        if task_type != st.task_type {
+            return out;
+        }
+        let max = 1u32;
+        let p = progress.min(max);
+        if p > *st.progress.get(&action_id).unwrap_or(&0) {
+            st.progress.insert(action_id, p);
+        }
+        out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(action_id, task_type, p, max)));
+        if self.step_done(st) {
+            for ntf in self.advance(st) {
+                out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+            }
+        }
+        out
+    }
+
+    /// Called when the client reports entering a map (CS_Enter_Map / CS_Fin_Enter_Map).
+    /// Completes server tracked "arrive map" actions whose server_param1 matches.
+    pub fn on_enter_map(&self, st: &mut TaskState, map_id: u64) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mid = map_id.to_string();
+        for aid in st.actions(&self.tables) {
+            let def = match self.tables.action(aid) {
+                Some(d) => d,
+                None => continue,
+            };
+            if def.server_target_type == 0 {
+                continue;
+            }
+            if def.server_param1 != mid {
+                continue;
+            }
+            if *st.progress.get(&aid).unwrap_or(&0) >= 1 {
+                continue;
+            }
+            st.progress.insert(aid, 1);
+            out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(aid, st.task_type, 1, 1)));
+        }
+        if !out.is_empty() && self.step_done(st) {
+            for ntf in self.advance(st) {
+                out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+            }
+        }
+        out
+    }
+}
