@@ -18,6 +18,11 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Client's `Saved` folder. When set, the manifest safety guards are active.
     pub saved_dir: Option<PathBuf>,
+    /// Optional file with bytes the gateway sends after the first client data.
+    pub probe_file: Option<PathBuf>,
+    /// When set ("host:port"), the gateway forwards every connection there and
+    /// records both directions (used to observe the live handshake).
+    pub gate_forward: Option<String>,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -45,6 +50,14 @@ impl Config {
             tag: var("TINSLEY_TAG", "Release"),
             data_dir: PathBuf::from(var("TINSLEY_DATA_DIR", "data")),
             saved_dir,
+            probe_file: match var("TINSLEY_PROBE_FILE", "") {
+                s if s.is_empty() => None,
+                s => Some(PathBuf::from(s)),
+            },
+            gate_forward: match var("TINSLEY_GATE_FORWARD", "") {
+                s if s.is_empty() => None,
+                s => Some(s),
+            },
         }
     }
 

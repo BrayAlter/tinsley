@@ -2,6 +2,7 @@
 
 mod config;
 mod gateway;
+mod handshake;
 mod http_dir;
 
 use config::Config;

@@ -33,20 +33,34 @@ Game build: package 1.0.1.0, script hotfix 1.0.1.16. Engine: UE 5.4, UnLua (Lua 
 - `CS_Schema_Info_Sync` (10024), `CS_Pak_Key_Query` (10031), `CS_Report_Time` (10051),
   `CS_Query_Time` (10053), `CS_Set_Language_Req` (10035) are sent around login.
 
-### Observed first gateway packet
+### Gate frame layout (verified against a relayed live session)
 
-Connecting to the gateway with `IsAuth=False` (no token), the client logs
-`tcp handshake v2 start, hasToken:0, timeoutSec:20` and sends 39 bytes
-(`data/logs/gate-*.bin`):
+Every TCP frame on the gate socket is:
 
 ```
-01000000 2200 01 45 dc1485bab22cbd84c3d9d5a95e675c1e1f59cfa89e2cd3d9cb9f8b52c6ea4e
+[u32 LE msgType][u16 LE len][u8 code][payload of len-2 bytes]      (total = 5 + len)
 ```
 
-Without a reply it closes the socket after about 10 seconds. The plugin code is
-compiled into the main executable (`Plugins/SilverNetPlugin`, classes
-`SilverConnectionTcp`, `FSocketWorker`, `SilverConnection`; log text strings are
-obfuscated in the binary, function name strings are not).
+| msgType | direction | code | payload |
+| --- | --- | --- | --- |
+| 1 | C->S | 1 | 32-byte client X25519 public key |
+| 2 | S->C | 1 | `u32 0` + `u64 BE connid` + `u16 BE udpPort` + 32-byte server X25519 public key |
+| 3 | C->S | 0 | `u64 BE seq` + `u16 0` + 33 bytes (ClientFinished, AEAD) |
+| 4 | S->C | 0 | `u64 BE seq` + `u16 0` + 36 bytes (ServerFinished, AEAD) |
+| 5 | C->S | 0 | `u64 BE seq` + `u16 0` + AEAD (larger proto/data message) |
+| 6 | both | 0 | `u64 BE seq` + `u16 0` + 16 bytes + inner structure (data frames) |
+
+Live exchange: hello -> server hello (`tcp server hello ok, connid, udpPort, connType:1`) ->
+`gate tcp keys installed` -> ClientFinished -> ServerFinished (`tcp handshake v2 done, connid,
+reconnect:0`) -> client opens UDP to the same host:udpPort (`udp first heartbeat requested for
+implicit registration`) -> `gate udp channel installed`. The first encrypted frame from the
+client is 50 bytes total (msgType 3). KDF labels found in the binary: `silver-gate-v1/tcp` and
+`silver-gate-v1/udp` (AES-256-GCM via libsodium, X25519 keys, 12-byte nonce space).
+
+Our server (`crates/tinsley-server/src/handshake.rs` + `gateway.rs`) answers the client hello
+with its own keypair and the client accepts it ("tcp server hello ok, connid:..., udpPort:40000,
+connType:1", "gate tcp keys installed"); the key derivation for the AEAD frames is still being
+matched offline against the captured ClientFinished frame.
 
 ## 3. Transport
 
