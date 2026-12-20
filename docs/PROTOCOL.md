@@ -20,13 +20,33 @@ Game build: package 1.0.1.0, script hotfix 1.0.1.16. Engine: UE 5.4, UnLua (Lua 
   `CS_Account_Login{userid, passwd, standalone, version, ...}` (cmd 10001).
 - Dir request: HTTP GET to region `ServerUrl` (from the global URL service `query_client_url`),
   query params `app_id, channel_name, hei_token, channel_token, sTag, sBranch, version, auth_ver`.
-  Response JSON: `{ "server_info": [ { world_id, name, region, addr: { ip, port }, ... } ] }`.
+  Response JSON (verified against the live directory service): top level is NOT the
+  `ReqResult` envelope; it is
+  `{ "Code": 0, "ErrorMsg": "", "server_info": [ { world_id, name, region, branch, tag, status, private, addr: { ip, port }, addrs: [...] } ], "auth_info": { "phone": "", "mail": "" } }`.
+  A missing/non-zero `Code` makes the C++ NetCommon layer report a failed directory
+  lookup ("Failed to retrieve the server list"). `status == 1` means selectable;
+  `branch`/`tag` must match the client package (`1.0` / `Release`).
 - After `SC_Account_Login{result=0, brief_role}`:
   - no role -> `CS_Create_Role{role_name, second_role_name}` (10005)
   - has role -> `CS_Role_Login{role_id}` (10007) -> `SC_Role_Login{result, game_svr_url, port, map_id, ...}`
   - then `CS_Enter_Map` (10013) / `CS_Fin_Enter_Map` (10015) / `SC_Map_Ready_Ntf` (10017).
 - `CS_Schema_Info_Sync` (10024), `CS_Pak_Key_Query` (10031), `CS_Report_Time` (10051),
   `CS_Query_Time` (10053), `CS_Set_Language_Req` (10035) are sent around login.
+
+### Observed first gateway packet
+
+Connecting to the gateway with `IsAuth=False` (no token), the client logs
+`tcp handshake v2 start, hasToken:0, timeoutSec:20` and sends 39 bytes
+(`data/logs/gate-*.bin`):
+
+```
+01000000 2200 01 45 dc1485bab22cbd84c3d9d5a95e675c1e1f59cfa89e2cd3d9cb9f8b52c6ea4e
+```
+
+Without a reply it closes the socket after about 10 seconds. The plugin code is
+compiled into the main executable (`Plugins/SilverNetPlugin`, classes
+`SilverConnectionTcp`, `FSocketWorker`, `SilverConnection`; log text strings are
+obfuscated in the binary, function name strings are not).
 
 ## 3. Transport
 
@@ -66,6 +86,7 @@ World IDs: ASIA 976, HMT 977, EU 978, NA 979, CN 975.
 
 - Exact gateway handshake v2 wire format, KDF and frame layout (Ghidra analysis of the
   gateway plugin code in progress).
-- Exact `server_info` record fields required by `ServerListBuilder`/`ServerSelectionData`.
+- `server_info` record fields: `world_id`, `name`, `region`, `branch`, `tag`, `status`, `private`,
+  `addr {ip, port}` are read by `ServerDirScheduler`/`ServerSelectionData`; live shape confirmed.
 - How the client resolves `Config/BaseVersion.ini` (pak vs loose override) -> patch-pak test.
 - Minimal server message set for role login -> enter map -> open world.

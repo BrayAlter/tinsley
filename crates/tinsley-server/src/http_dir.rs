@@ -96,8 +96,11 @@ async fn server_info(
     info!("server_info {:?}", q);
     let cfg = &st.cfg;
     let addr = json!({ "ip": cfg.public_host, "port": cfg.gate_port });
+    // Shape taken from the live directory service: a top-level `Code`
+    // (0 = ok) plus `server_info` records; the C++ NetCommon layer treats any
+    // other shape as a failed directory lookup.
     let record = json!({
-        "world_id": cfg.world_id.to_string(),
+        "world_id": cfg.world_id,
         "name": cfg.world_name,
         "branch": cfg.branch,
         "tag": cfg.tag,
@@ -105,10 +108,14 @@ async fn server_info(
         "private": 0,
         "addr": addr,
         "addrs": [addr],
-        "udp_port": cfg.gate_port,
         "region": cfg.region,
     });
-    Json(json!({ "server_info": [record] }))
+    Json(json!({
+        "Code": 0,
+        "ErrorMsg": "",
+        "server_info": [record],
+        "auth_info": { "phone": "", "mail": "" },
+    }))
 }
 
 /// Refuse to serve a manifest that does not exactly cover the local files.
