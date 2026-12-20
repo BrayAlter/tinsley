@@ -62,7 +62,7 @@ The milestone list, architecture sketch and risks live in [docs/ROADMAP.md](docs
 **What you need**
 
 - A Windows install of the game client, launched at least once through the official launcher
-- Python 3.11+ with `aiohttp`, `cryptography`, `pynacl` and `xxhash`
+- The Rust toolchain (stable, edition 2021)
 - `repak`, `retoc` and `unluac` placed in `tools/bin` (grab them from their upstream releases; they
   are not committed here)
 
@@ -74,17 +74,32 @@ export TINSLEY_PAK_PREFIX="<project folder name>"                 # prefix of th
 export TINSLEY_PAK_KEY="<pak AES key>"
 ```
 
+**Build**
+
+```sh
+cargo build --release
+```
+
 **Start the local directory server and gateway skeleton**
 
 ```sh
-cd server
-python run_local.py
+./target/release/tinsley-server
 ```
 
 **Build the client patch pak** (sends the client to `127.0.0.1:8080` and turns off SDK auth)
 
 ```sh
-python tools/build_patch.py
+./target/release/tinsley-tools patch
+```
+
+**Other helper commands**
+
+```sh
+./target/release/tinsley-tools manifest   # rebuild data/manifest.json from the local packages
+./target/release/tinsley-tools guard      # clear the fast-check cache and verify the manifest
+./target/release/tinsley-tools backup     # hardlink mirror of the packages (see Field Safety)
+./target/release/tinsley-tools restore    # put missing packages back from the mirror
+./target/release/tinsley-tools status     # live / backup file counts
 ```
 
 ## Field Safety
@@ -92,7 +107,7 @@ python tools/build_patch.py
 > [!CAUTION]
 > The client checks its local packages against the hot-update manifest and **deletes** anything that
 > does not match before re-downloading it. Before any client-side experiment, run
-> `python tools/backup_paks.py backup`. It makes a hardlink mirror (zero extra disk space), so a
+> `./target/release/tinsley-tools backup`. It makes a hardlink mirror (zero extra disk space), so a
 > mistake costs seconds to undo instead of a 42 GB download.
 
 The server refuses to hand out a manifest that does not exactly match the files on disk, and the

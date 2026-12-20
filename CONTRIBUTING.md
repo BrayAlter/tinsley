@@ -11,14 +11,14 @@ notes, tooling, documentation, or a well-written bug report with logs attached.
    protobuf dumps, pak keys, account tokens or logs that contain personal data. In code, docs, commit
    messages and issues, call it *a certain anime detective game*, not by name.
 3. **Never run a client experiment without a backup.** The client deletes local packages that
-   disagree with its hot-update manifest. Run `python tools/backup_paks.py backup` first; see
+   disagree with its hot-update manifest. Run `cargo run --release -p tinsley-tools -- backup` first; see
    `tools/launch_guard.py` and the manifest checks in `server/tinsley/http_dir.py`.
 4. **Small, focused pull requests.** One topic per PR makes review (and reverting) painless.
 
 ## Workflow
 
 1. Fork the repository and create a branch from `main`.
-2. Make your change, run the server locally (`cd server && python run_local.py`), and check the logs.
+2. Make your change, run the server locally (`cargo run --release -p tinsley-server`), and check the logs.
 3. Open a pull request describing the problem, the approach, and the evidence (log lines, captures,
    or test output).
 
@@ -32,8 +32,8 @@ Open an issue with:
 
 ## Code style
 
-- Python: standard library first; keep modules small and typed where practical.
-- No machine-specific paths in tracked files; read them from `TINSLEY_*` environment variables.
+- Rust: keep `cargo fmt` and `cargo clippy` clean; keep modules small and documented where practical.
+- No machine-specific paths or game names in tracked files; read them from `TINSLEY_*` environment variables.
 - Comments explain *why*, not *what*.
 
 ## License

@@ -5,6 +5,9 @@ data/
 clientpatch/src/
 clientpatch/out/
 
+# rust build output
+target/
+
 # tool binaries and downloads
 tools/bin/
 tools/ghidra_12.2_PUBLIC/
