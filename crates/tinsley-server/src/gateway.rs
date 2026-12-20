@@ -1,12 +1,13 @@
-//! Game gateway: handshake v2 server side + observation dumps.
+//! Game gateway: handshake v2 + encrypted channel (server side).
 //!
 //! Modes (selected by config):
 //!   * TINSLEY_GATE_FORWARD=host:port -> relay to that server, recording both
 //!     directions (used to observe the live handshake).
 //!   * data/probe.bin (or TINSLEY_PROBE_FILE) -> send those bytes after the
 //!     first client data (frame-parsing probes).
-//!   * default -> handshake v2: answer the client hello with our own server
-//!     hello and dump whatever follows.
+//!   * default -> handshake v2: answer the client hello, derive the session
+//!     keys, verify the client finished message, send our finished message and
+//!     decrypt the data channel.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -19,9 +20,123 @@ use tokio::net::TcpListener;
 use tracing::{info, warn};
 
 use crate::config::Config;
-use crate::handshake::{self, ServerKey};
+use crate::handshake::{self, ServerKey, SessionKeys};
+use crate::proto;
 
 static SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// (manifest id, 32-byte key) for every encrypted pak in the manifest.
+static PAK_KEYS: std::sync::OnceLock<Vec<(i64, Vec<u8>)>> = std::sync::OnceLock::new();
+
+fn load_pak_keys(data_dir: &std::path::Path) -> Vec<(i64, Vec<u8>)> {
+    use std::collections::HashMap;
+    let mut out = Vec::new();
+    let manifest = match fs::read_to_string(data_dir.join("manifest.json")) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("pak keys: cannot read manifest.json: {e}");
+            return out;
+        }
+    };
+    let mv: serde_json::Value = match serde_json::from_str(&manifest) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("pak keys: manifest parse error: {e}");
+            return out;
+        }
+    };
+    let mut keymap: HashMap<String, Vec<u8>> = HashMap::new();
+    if let Ok(s) = fs::read_to_string(data_dir.join("pak_keys.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+            if let Some(items) = v.as_array() {
+                for it in items {
+                    let fname = it.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+                    let key = it.get("key").and_then(|x| x.as_str()).unwrap_or("");
+                    let hexkey = key.trim_start_matches("0x").trim_start_matches("0X");
+                    if hexkey.len() == 64 {
+                        if let Some(raw) = decode_hex(hexkey) {
+                            keymap.insert(fname.to_string(), b64_encode(&raw).into_bytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // fallback key for paks whose key is not in pak_keys.json
+    let dummy = b64_encode(&[0u8; 32]).into_bytes();
+    if let Some(fi) = mv
+        .get("Data")
+        .and_then(|d| d.get(0))
+        .and_then(|d| d.get("fileinfo"))
+        .and_then(|f| f.as_array())
+    {
+        for e in fi {
+            let fname = e.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+            if !fname.ends_with(".pak") {
+                continue;
+            }
+            let id = match e.get("id").and_then(|x| x.as_i64()) {
+                Some(i) => i,
+                None => continue,
+            };
+            // only encrypted paks appear in pak_keys.json
+            let is_enc = fs::read_to_string(data_dir.join("pak_keys.json"))
+                .map(|s| s.contains(fname))
+                .unwrap_or(false);
+            if !is_enc {
+                continue;
+            }
+            let key = keymap.get(fname).cloned().unwrap_or_else(|| dummy.clone());
+            out.push((id, key));
+        }
+    }
+    info!("pak keys: {} encrypted paks in manifest", out.len());
+    out
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+struct UdpSess {
+    k_c2s: [u8; 32],
+    k_s2c: [u8; 32],
+    tx_counter: u64,
+    rx_counter: Option<u64>,
+    addr: Option<std::net::SocketAddr>,
+}
+
+static UDP_SESS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, UdpSess>>> =
+    std::sync::OnceLock::new();
+
+fn udp_sessions() -> &'static std::sync::Mutex<std::collections::HashMap<u64, UdpSess>> {
+    UDP_SESS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Gate msgType for app messages (protobuf envelope, encrypted like data frames).
+const MT_APP: u8 = 5;
+
+/// Role id handed to the client in SC_Create_Role.
+const ROLE_ID: u64 = 1_000_001;
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 fn stamp() -> String {
     let secs = SystemTime::now()
@@ -43,12 +158,63 @@ fn probe_bytes(cfg: &Config) -> Option<Vec<u8>> {
     fs::read(&p).ok().filter(|v| !v.is_empty())
 }
 
+/// ServerFinished plaintext. The live server sends 20 bytes; override with
+/// TINSLEY_FINISHED_PT (hex) when probing what the client accepts.
+fn finished_plaintext() -> Vec<u8> {
+    if let Ok(v) = std::env::var("TINSLEY_FINISHED_PT") {
+        let cleaned: String = v.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        if cleaned.len() % 2 == 0 && !cleaned.is_empty() {
+            if let Some(bytes) = decode_hex(&cleaned) {
+                return bytes;
+            }
+        }
+    }
+    let mut pt = vec![0u8; 20];
+    pt[0] = 0;
+    pt
+}
+
+fn decode_hex(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 2);
+    let mut i = 0;
+    while i < b.len() {
+        let hi = (b[i] as char).to_digit(16)?;
+        let lo = (b[i + 1] as char).to_digit(16)?;
+        out.push((hi * 16 + lo) as u8);
+        i += 2;
+    }
+    Some(out)
+}
+
 pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let log_dir = cfg.data_dir.join("logs");
     fs::create_dir_all(&log_dir)?;
+    let _ = PAK_KEYS.set(load_pak_keys(&cfg.data_dir));
     let listener = TcpListener::bind((cfg.gate_host.as_str(), cfg.gate_port)).await?;
     info!("gateway listening on {}:{}", cfg.gate_host, cfg.gate_port);
     let log_dir = Arc::new(log_dir);
+    if cfg.gate_forward.is_some() {
+        let ucfg = cfg.clone();
+        let ulog = log_dir.clone();
+        tokio::spawn(async move {
+            if let Err(e) = udp_relay(ucfg, ulog).await {
+                warn!("udp relay failed: {e}");
+            }
+        });
+    } else {
+        // UDP channel: log datagrams (format still being reversed).
+        let ucfg = cfg.clone();
+        let ulog = log_dir.clone();
+        tokio::spawn(async move {
+            if let Err(e) = udp_log(ucfg, ulog).await {
+                warn!("udp listener failed: {e}");
+            }
+        });
+    }
     let cfg = Arc::new(cfg);
     loop {
         let (socket, peer) = listener.accept().await?;
@@ -86,9 +252,10 @@ async fn session(
     let mut buf = vec![0u8; 65536];
     let mut total = 0usize;
     let mut pending: Vec<u8> = Vec::new();
-    let mut conn_id: u64;
     let mut probed = false;
-    let mut reply_done = false;
+    let mut keys: Option<SessionKeys> = None;
+    let mut tx_seq: u64 = 0;
+    let mut last_rx_seq: Option<u64> = None;
     loop {
         match socket.read(&mut buf).await {
             Ok(0) => break,
@@ -112,37 +279,289 @@ async fn session(
                 }
                 pending.extend_from_slice(&buf[..nread]);
                 while let Some((frame, used)) = handshake::parse_frame(&pending) {
+                    let header: Vec<u8> = pending[..handshake::HEADER_LEN].to_vec();
                     pending.drain(..used);
                     info!(
-                        "#{n} frame msgType={} code={} payloadLen={} payload={}",
+                        "#{n} frame msgType={} payloadLen={} payload={}",
                         frame.msg_type,
-                        frame.code,
                         frame.payload.len(),
-                        hex(&frame.payload[..frame.payload.len().min(160)])
+                        hex(&frame.payload[..frame.payload.len().min(200)])
                     );
-                    if frame.msg_type == handshake::MT_CLIENT_HELLO && !reply_done {
-                        reply_done = true;
-                        if let Some(client_pk) = handshake::parse_client_hello(&frame.payload) {
+                    match frame.msg_type {
+                        handshake::MT_CLIENT_HELLO if keys.is_none() => {
+                            let client_pk = match handshake::parse_client_hello(&frame.payload) {
+                                Some(pk) => pk,
+                                None => {
+                                    warn!("#{n} client hello payload too short");
+                                    continue;
+                                }
+                            };
                             let k = ServerKey::generate();
-                            conn_id = rand_conn_id();
-                            let _ = handshake::save_handshake(&log_dir, n, &client_pk, &k, conn_id);
-                            let hello = handshake::build_server_hello(&k, conn_id, cfg.gate_port);
+                            let conn_id = rand_conn_id();
+                            let sh_payload = handshake::server_hello_payload(&k, conn_id, cfg.gate_port);
+                            let sk = handshake::derive_keys(&client_pk, &k, &frame.payload, &sh_payload);
+                            let _ = handshake::save_handshake(&log_dir, n, &client_pk, &k, conn_id, &sk);
                             info!(
-                                "#{n} client_pk={} server_pk={} connid={}",
+                                "#{n} client_pk={} server_pk={} connid={} transcript={} c2s_tcp={} s2c_tcp={}",
                                 hex(&client_pk),
                                 hex(k.public.as_bytes()),
-                                conn_id
+                                conn_id,
+                                hex(&sk.transcript),
+                                hex(&sk.c2s_tcp),
+                                hex(&sk.s2c_tcp),
                             );
+                            let hello = handshake::build_plain_frame(handshake::MT_SERVER_HELLO, &sh_payload);
                             match socket.write_all(&hello).await {
-                                Ok(()) => info!(
-                                    "#{n} sent server hello ({} bytes): {}",
-                                    hello.len(),
-                                    hex(&hello)
-                                ),
+                                Ok(()) => info!("#{n} sent server hello ({} bytes): {}", hello.len(), hex(&hello)),
                                 Err(e) => warn!("#{n} server hello write failed: {e}"),
                             }
-                        } else {
-                            warn!("#{n} client hello payload too short");
+                            keys = Some(sk);
+                            {
+                                let mut m = udp_sessions().lock().unwrap();
+                                let sk2 = keys.as_ref().unwrap();
+                                m.insert(conn_id, UdpSess { k_c2s: sk2.c2s_udp, k_s2c: sk2.s2c_udp, tx_counter: 0, rx_counter: None, addr: None });
+                            }
+                        }
+                        handshake::MT_CLIENT_FINISHED => {
+                            let sk = match keys.as_ref() {
+                                Some(k) => k,
+                                None => {
+                                    warn!("#{n} finished before hello");
+                                    continue;
+                                }
+                            };
+                            match handshake::open_frame(&sk.c2s_tcp, &header, &frame.payload) {
+                                Some((seq, pt)) => {
+                                    info!("#{n} client finished ok seq={seq} pt={}", hex(&pt));
+                                    last_rx_seq = Some(seq);
+                                }
+                                None => {
+                                    warn!("#{n} client finished DECRYPT FAILED");
+                                    continue;
+                                }
+                            }
+                            let pt = finished_plaintext();
+                            let sk = keys.as_ref().unwrap();
+                            match handshake::seal_frame(&sk.s2c_tcp, handshake::MT_SERVER_FINISHED, tx_seq, &pt) {
+                                Some(f) => {
+                                    tx_seq += 1;
+                                    match socket.write_all(&f).await {
+                                        Ok(()) => info!("#{n} sent server finished ({} bytes): {}", f.len(), hex(&f)),
+                                        Err(e) => warn!("#{n} server finished write failed: {e}"),
+                                    }
+                                }
+                                None => warn!("#{n} could not seal server finished"),
+                            }
+                        }
+                        handshake::MT_DATA => {
+                            let sk = match keys.as_ref() {
+                                Some(k) => k,
+                                None => {
+                                    warn!("#{n} data before handshake");
+                                    continue;
+                                }
+                            };
+                            match handshake::open_frame(&sk.c2s_tcp, &header, &frame.payload) {
+                                Some((seq, pt)) => {
+                                    if let Some(prev) = last_rx_seq {
+                                        if seq <= prev {
+                                            warn!("#{n} seq gate rejected got={seq} prev={prev}");
+                                        }
+                                    }
+                                    last_rx_seq = Some(seq);
+                                    info!("#{n} data seq={seq} ptLen={} pt={}", pt.len(), hex(&pt));
+                                    let log = log_dir.join("data.log");
+                                    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
+                                        let _ = writeln!(f, "seq={seq} len={} {}", pt.len(), hex(&pt));
+                                    }
+                                    // TCP keepalive: answer with an HB ack frame (12 bytes: u32 rttSvrMs, u64 ackMs)
+                                    if pt.is_empty() {
+                                        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                                        let mut b1 = Vec::with_capacity(12);
+                                        b1.extend_from_slice(&0u32.to_be_bytes());
+                                        b1.extend_from_slice(&now_ms.to_be_bytes());
+                                        let mut b2 = Vec::with_capacity(12);
+                                        b2.extend_from_slice(&now_ms.to_be_bytes());
+                                        b2.extend_from_slice(&0u32.to_be_bytes());
+                                        for body in [b1, b2] {
+                                            if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, handshake::MT_DATA, tx_seq, &body) {
+                                                tx_seq += 1;
+                                                match socket.write_all(&f).await {
+                                                    Ok(()) => info!("#{n} sent tcp hb ack seq={} body={}", tx_seq - 1, hex(&body)),
+                                                    Err(e) => warn!("#{n} tcp hb ack write failed: {e}"),
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => warn!("#{n} data DECRYPT FAILED (len={})", frame.payload.len()),
+                            }
+                        }
+                        MT_APP => {
+                            let sk = match keys.as_ref() {
+                                Some(k) => k,
+                                None => {
+                                    warn!("#{n} app before handshake");
+                                    continue;
+                                }
+                            };
+                            match handshake::open_frame(&sk.c2s_tcp, &header, &frame.payload) {
+                                Some((seq, pt)) => {
+                                    if let Some(prev) = last_rx_seq {
+                                        if seq <= prev {
+                                            warn!("#{n} seq gate rejected got={seq} prev={prev}");
+                                        }
+                                    }
+                                    last_rx_seq = Some(seq);
+                                    info!(
+                                        "#{n} app seq={seq} ptLen={} pt={}",
+                                        pt.len(),
+                                        hex(&pt[..pt.len().min(240)])
+                                    );
+                                    let log = log_dir.join("app.log");
+                                    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
+                                        let _ = writeln!(f, "c2s seq={seq} len={} {}", pt.len(), hex(&pt));
+                                    }
+                                    match proto::parse_envelope(&pt) {
+                                        Some(env) => {
+                                            info!("#{n} app cmd={} bodyLen={} body={}", env.cmd, env.body.len(), hex(&env.body[..env.body.len().min(240)]));
+                                            if env.cmd == proto::CMD_CS_PAK_KEY_QUERY {
+                                                let table = PAK_KEYS.get().map(|v| v.as_slice()).unwrap_or(&[]);
+                                                let chunk = 64usize;
+                                                let mut sent = 0usize;
+                                                let total = table.len();
+                                                while sent < total {
+                                                    let end = (sent + chunk).min(total);
+                                                    let entries: Vec<(i64, &[u8])> = table[sent..end].iter().map(|(id, k)| (*id, k.as_slice())).collect();
+                                                    let body = proto::sc_pak_key_ntf(&entries, end == total);
+                                                    let envbytes = proto::build_envelope(proto::CMD_SC_PAK_KEY_NTF, &body);
+                                                    if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        if let Err(e) = socket.write_all(&f).await {
+                                                            warn!("#{n} pak key packet write failed: {e}");
+                                                            break;
+                                                        }
+                                                    }
+                                                    sent = end;
+                                                }
+                                                info!("#{n} sent {} pak keys in packets", total);
+                                                continue;
+                                            }
+                                            if env.cmd == proto::CMD_CS_ENTER_MAP {
+                                                let f = proto::parse_fields(env.body);
+                                                let role_id = proto::field_varint(&f, 1).unwrap_or(ROLE_ID);
+                                                let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
+                                                let replies = [
+                                                    (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id)),
+                                                    (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
+                                                ];
+                                                for (rcmd, rbody) in replies {
+                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        match socket.write_all(&fr).await {
+                                                            Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
+                                                            Err(e) => warn!("#{n} app reply write failed: {e}"),
+                                                        }
+                                                    }
+                                                }
+                                                continue;
+                                            }
+                                            if env.cmd == proto::CMD_CS_FIN_ENTER_MAP {
+                                                let f = proto::parse_fields(env.body);
+                                                let role_id = proto::field_varint(&f, 1).unwrap_or(ROLE_ID);
+                                                let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
+                                                let replies = [
+                                                    (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(role_id, map_id, b"a")),
+                                                    (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
+                                                ];
+                                                for (rcmd, rbody) in replies {
+                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        match socket.write_all(&fr).await {
+                                                            Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
+                                                            Err(e) => warn!("#{n} app reply write failed: {e}"),
+                                                        }
+                                                    }
+                                                }
+                                                continue;
+                                            }
+                                            let reply = match env.cmd {
+                                                proto::CMD_CS_ACCOUNT_LOGIN => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let userid = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
+                                                    let body = proto::sc_account_login(&userid, 976, now_secs());
+                                                    Some((proto::CMD_SC_ACCOUNT_LOGIN, body))
+                                                }
+                                                proto::CMD_CS_CREATE_ROLE => {
+                                                    Some((proto::CMD_SC_CREATE_ROLE, proto::sc_create_role(ROLE_ID)))
+                                                }
+                                                proto::CMD_CS_ROLE_LOGIN => {
+                                                    let host = std::env::var("TINSLEY_WORLD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+                                                    let port = std::env::var("TINSLEY_WORLD_PORT").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(cfg.gate_port as i32);
+                                                    let body = proto::sc_role_login(host.as_bytes(), port, proto::CREATE_ROLE_MAP_ID, 28800, 1);
+                                                    Some((proto::CMD_SC_ROLE_LOGIN, body))
+                                                }
+                                                proto::CMD_CS_ENTER_MAP => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let role_id = proto::field_varint(&f, 1).unwrap_or(ROLE_ID);
+                                                    let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
+                                                    Some((proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id)))
+                                                }
+                                                proto::CMD_CS_IDLE_STATE_REPORT_REQ => {
+                                                    Some((proto::CMD_SC_IDLE_STATE_REPORT_RSP, Vec::new()))
+                                                }
+                                                proto::CMD_CS_SET_LANGUAGE_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let lang = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
+                                                    Some((proto::CMD_SC_SET_LANGUAGE_RSP, proto::sc_set_language_rsp(&lang)))
+                                                }
+                                                proto::CMD_CS_SCHEMA_INFO_SYNC => {
+                                                    Some((proto::CMD_SC_SCHEMA_INFO_SYNC, proto::sc_schema_info_sync(1)))
+                                                }
+                                                proto::CMD_CS_TASK_LIST => {
+                                                    Some((proto::CMD_SC_TASK_LIST, proto::sc_task_list()))
+                                                }
+                                                proto::CMD_CS_DAILY_MISSION_QUERY => {
+                                                    Some((proto::CMD_SC_DAILY_MISSION_QUERY, proto::sc_daily_mission_query()))
+                                                }
+                                                proto::CMD_CS_INIT_ROLE_GENDER_AND_NAME => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let gender = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let role_name = proto::field_bytes(&f, 2).unwrap_or(b"").to_vec();
+                                                    let second_name = proto::field_bytes(&f, 3).unwrap_or(b"").to_vec();
+                                                    Some((
+                                                        proto::CMD_SC_INIT_ROLE_GENDER_AND_NAME,
+                                                        proto::sc_init_role_gender_and_name(gender, &role_name, &second_name),
+                                                    ))
+                                                }
+                                                _ => {
+                                                    // Generic fallback: the response to a CS request is
+                                                    // always cmd + 1 (see ProtoMsgId). Reply with an empty
+                                                    // body so the client's init waiting list can complete.
+                                                    Some((env.cmd + 1, Vec::new()))
+                                                }
+                                            };
+                                            if let Some((rcmd, rbody)) = reply {
+                                                let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                    tx_seq += 1;
+                                                    match socket.write_all(&f).await {
+                                                        Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", f.len()),
+                                                        Err(e) => warn!("#{n} app reply write failed: {e}"),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        None => warn!("#{n} app envelope parse failed"),
+                                    }
+                                }
+                                None => warn!("#{n} app DECRYPT FAILED (len={})", frame.payload.len()),
+                            }
+                        }
+                        other => {
+                            info!("#{n} unhandled msgType={other}");
                         }
                     }
                 }
@@ -228,4 +647,150 @@ async fn relay(
     });
     let _ = tokio::join!(up, down);
     info!("#{n} relay closed");
+}
+
+/// Log UDP datagrams arriving on the gate UDP port (format TBD).
+async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Result<()> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use tokio::net::UdpSocket;
+    let sock = UdpSocket::bind((cfg.gate_host.as_str(), cfg.gate_port)).await?;
+    info!("udp listening on {}:{}", cfg.gate_host, cfg.gate_port);
+    let path = log_dir.join(format!("udp-{}.log", stamp()));
+    let mut log = File::create(&path).ok();
+    let mut buf = vec![0u8; 65536];
+    loop {
+        let (n, from) = sock.recv_from(&mut buf).await?;
+        info!("udp from {from} {n}: {}", hex(&buf[..n.min(256)]));
+        if let Some(f) = log.as_mut() {
+            let _ = writeln!(f, "from {from} {n} {}", hex(&buf[..n]));
+        }
+        if n < 20 + 16 + 1 {
+            continue;
+        }
+        let dg = &buf[..n];
+        let mut conn_bytes = [0u8; 8];
+        conn_bytes.copy_from_slice(&dg[0..8]);
+        let conn_id = u64::from_be_bytes(conn_bytes);
+        let counter = u64::from_le_bytes(dg[8..16].try_into().unwrap());
+        let blob = &dg[20..];
+        let mut nonce = [0u8; 12];
+        nonce[0..8].copy_from_slice(&counter.to_le_bytes());
+        let key = {
+            let mut m = udp_sessions().lock().unwrap();
+            match m.get_mut(&conn_id) {
+                Some(s) => {
+                    s.addr = Some(from);
+                    s.rx_counter = Some(counter);
+                    Some((s.k_c2s, s.k_s2c, s.tx_counter))
+                }
+                None => None,
+            }
+        };
+        let (k_c2s, k_s2c, tx_counter) = match key {
+            Some(v) => v,
+            None => {
+                info!("udp unknown connid {conn_id}");
+                continue;
+            }
+        };
+        let cipher = match aes_gcm::Aes256Gcm::new_from_slice(&k_c2s) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let pt = match cipher.decrypt(
+            aes_gcm::Nonce::from_slice(&nonce),
+            Payload { msg: blob, aad: &dg[0..8] },
+        ) {
+            Ok(p) => p,
+            Err(_) => {
+                info!("udp decrypt failed connid={conn_id} counter={counter}");
+                continue;
+            }
+        };
+        info!("udp pt connid={conn_id} counter={counter} pt={}", hex(&pt));
+        if pt.len() >= 9 && pt[0] == 2 {
+            // heartbeat: [u8 2][u64 BE sentMs][8 bytes]
+            let sent = u64::from_be_bytes(pt[1..9].try_into().unwrap());
+            let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            let mut variants: Vec<([u8; 32], Vec<u8>)> = Vec::new();
+            // ack: [3][sentMs][nowMs] s2c key
+            let mut v1 = vec![0u8; 17];
+            v1[0] = 3;
+            v1[1..9].copy_from_slice(&sent.to_be_bytes());
+            v1[9..17].copy_from_slice(&now_ms.to_be_bytes());
+            variants.push((k_s2c, v1));
+            let mut idx = tx_counter;
+            for (k, ack) in variants {
+                let cipher = match aes_gcm::Aes256Gcm::new_from_slice(&k) {
+                    Ok(c) => c,
+                    Err(_) => continue,
+                };
+                let mut txnonce = [0u8; 12];
+                txnonce[0..8].copy_from_slice(&idx.to_le_bytes());
+                let ct = match cipher.encrypt(
+                    aes_gcm::Nonce::from_slice(&txnonce),
+                    Payload { msg: &ack, aad: &dg[0..8] },
+                ) {
+                    Ok(c) => c,
+                    Err(_) => continue,
+                };
+                let mut out = Vec::with_capacity(20 + ct.len());
+                out.extend_from_slice(&dg[0..8]);
+                out.extend_from_slice(&idx.to_le_bytes());
+                out.extend_from_slice(&[0u8; 4]);
+                out.extend_from_slice(&ct);
+                let _ = sock.send_to(&out, from).await;
+                idx += 1;
+            }
+            if let Some(s) = udp_sessions().lock().unwrap().get_mut(&conn_id) {
+                s.tx_counter = idx;
+            }
+            info!("udp sent ack variants connid={conn_id} counters={tx_counter}..{idx}");
+        }
+    }
+}
+
+/// Relay UDP datagrams between the client and the upstream gate's UDP port.
+async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Result<()> {
+    use tokio::net::UdpSocket;
+    let target = match cfg.udp_forward.clone() {
+        Some(t) => t,
+        None => {
+            let gf = cfg.gate_forward.clone().unwrap_or_default();
+            let host = gf.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or(gf);
+            format!("{host}:{}", cfg.udp_relay_port)
+        }
+    };
+    let local = UdpSocket::bind((cfg.gate_host.as_str(), cfg.udp_relay_port)).await?;
+    let upstream = UdpSocket::bind("0.0.0.0:0").await?;
+    upstream.connect(&target).await?;
+    info!("udp relay listening on {}:{} -> {}", cfg.gate_host, cfg.udp_relay_port, target);
+    let mut client: Option<std::net::SocketAddr> = None;
+    let mut buf_c2u = vec![0u8; 65536];
+    let mut buf_u2c = vec![0u8; 65536];
+    let path = log_dir.join(format!("udp-{}.log", stamp()));
+    let mut log = File::create(&path).ok();
+    loop {
+        tokio::select! {
+            r = local.recv_from(&mut buf_c2u) => {
+                let (n, from) = r?;
+                client = Some(from);
+                info!("udp c->u {n}: {}", hex(&buf_c2u[..n.min(256)]));
+                if let Some(f) = log.as_mut() {
+                    let _ = writeln!(f, "c->u {n} {}", hex(&buf_c2u[..n]));
+                }
+                let _ = upstream.send(&buf_c2u[..n]).await;
+            }
+            r = upstream.recv(&mut buf_u2c) => {
+                let n = r?;
+                info!("udp u->c {n}: {}", hex(&buf_u2c[..n.min(256)]));
+                if let Some(f) = log.as_mut() {
+                    let _ = writeln!(f, "u->c {n} {}", hex(&buf_u2c[..n]));
+                }
+                if let Some(c) = client {
+                    let _ = local.send_to(&buf_u2c[..n], c).await;
+                }
+            }
+        }
+    }
 }

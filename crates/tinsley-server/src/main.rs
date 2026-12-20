@@ -4,6 +4,7 @@ mod config;
 mod gateway;
 mod handshake;
 mod http_dir;
+mod proto;
 
 use config::Config;
 use tracing_subscriber::EnvFilter;

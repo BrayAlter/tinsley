@@ -33,34 +33,87 @@ Game build: package 1.0.1.0, script hotfix 1.0.1.16. Engine: UE 5.4, UnLua (Lua 
 - `CS_Schema_Info_Sync` (10024), `CS_Pak_Key_Query` (10031), `CS_Report_Time` (10051),
   `CS_Query_Time` (10053), `CS_Set_Language_Req` (10035) are sent around login.
 
-### Gate frame layout (verified against a relayed live session)
+### Gate frame layout (verified against a relayed live session and the live binary)
 
-Every TCP frame on the gate socket is:
+Every frame on the gate socket is:
 
 ```
-[u32 LE msgType][u16 LE len][u8 code][payload of len-2 bytes]      (total = 5 + len)
+[u8 msgType][u32 BE payloadLen][payload]
 ```
 
-| msgType | direction | code | payload |
-| --- | --- | --- | --- |
-| 1 | C->S | 1 | 32-byte client X25519 public key |
-| 2 | S->C | 1 | `u32 0` + `u64 BE connid` + `u16 BE udpPort` + 32-byte server X25519 public key |
-| 3 | C->S | 0 | `u64 BE seq` + `u16 0` + 33 bytes (ClientFinished, AEAD) |
-| 4 | S->C | 0 | `u64 BE seq` + `u16 0` + 36 bytes (ServerFinished, AEAD) |
-| 5 | C->S | 0 | `u64 BE seq` + `u16 0` + AEAD (larger proto/data message) |
-| 6 | both | 0 | `u64 BE seq` + `u16 0` + 16 bytes + inner structure (data frames) |
+| msgType | direction | payload |
+| --- | --- | --- |
+| 1 | C->S | `u16 BE 1` + 32-byte client X25519 public key (34 bytes) |
+| 2 | S->C | `u32 BE 0` + `u64 BE connid` + `u16 BE udpPort` + 32-byte server X25519 public key |
+| 3 | C->S | ClientFinished: `u64 LE seq` + 4 zero bytes + AES-256-GCM ct + 16-byte tag |
+| 4 | S->C | ServerFinished: `u32 BE EnmGateHandshakeCode` (0 = ok) + 16 zero bytes, sealed like msgType 3 |
+| 5 | both | application data: sealed protobuf envelope (see below) |
+| 6 | both | keepalive / heartbeat ack (sealed, can carry an empty or short body) |
 
-Live exchange: hello -> server hello (`tcp server hello ok, connid, udpPort, connType:1`) ->
-`gate tcp keys installed` -> ClientFinished -> ServerFinished (`tcp handshake v2 done, connid,
-reconnect:0`) -> client opens UDP to the same host:udpPort (`udp first heartbeat requested for
-implicit registration`) -> `gate udp channel installed`. The first encrypted frame from the
-client is 50 bytes total (msgType 3). KDF labels found in the binary: `silver-gate-v1/tcp` and
-`silver-gate-v1/udp` (AES-256-GCM via libsodium, X25519 keys, 12-byte nonce space).
+Handshake v2, reversed from the live client memory (the shipping binary's code section is
+unpacked at runtime):
 
-Our server (`crates/tinsley-server/src/handshake.rs` + `gateway.rs`) answers the client hello
-with its own keypair and the client accepts it ("tcp server hello ok, connid:..., udpPort:40000,
-connType:1", "gate tcp keys installed"); the key derivation for the AEAD frames is still being
-matched offline against the captured ClientFinished frame.
+- `shared = X25519(client_sk, server_pk)`
+- `h = BLAKE2b-512(shared || client_pk || server_pk)`, `rx = h[0..32]`, `tx = h[32..64]`
+- `transcript = BLAKE2b-256(clientHelloPayload || serverHelloPayload)`
+- channel keys: `BLAKE2b-256(key = rx or tx, "silver-gate-v1/tcp" || transcript)` and
+  `BLAKE2b-256(key = rx or tx, "silver-gate-v1/udp" || transcript)`
+- AEAD: AES-256-GCM, nonce = `seq` as u64 LE followed by 4 zero bytes, AAD = the 5-byte frame
+  header, plaintext starts with `u64 LE seq` + 4 zero bytes (the first 12 bytes are the nonce
+  material, then the message).
+- ClientFinished plaintext: `u32 BE 0` + 12 zero bytes. ServerFinished must start with
+  `u32 BE 0` (`EnmGateHandshakeCode`), otherwise the client logs
+  "tcp server finished carries a code outside EnmGateHandshakeCode".
+
+TCP keepalive: the client sends an empty msgType 6 frame every 5 s. The server must answer with
+msgType 6 frames carrying a 12-byte HB ack body (`u32 BE rttSvrMs` + `u64 BE ackMs`); an empty
+answer makes the client log "tcp malformed HB ack reached game thread, len:0", and no answer at
+all gives "hb ack missing" and drops the connection after about 20 s.
+
+UDP channel:
+
+- datagram: `[u64 BE connid][u64 LE counter][4 zero][AES-256-GCM ct + 16-byte tag]`,
+  AAD = the 8-byte connid, nonce = counter LE + 4 zero bytes, `/udp` keys.
+- client heartbeat: plaintext `[u8 2][u64 BE unixMs][8 zero]`, sent every 5 s.
+- server ack: plaintext `[u8 3][u64 BE echoed unixMs][u64 BE server unixMs]` with the `s2c` UDP
+  key and an incrementing counter.
+
+Our server (`crates/tinsley-server/src/handshake.rs` + `gateway.rs`) implements the full
+handshake, the sealed data channel, the UDP heartbeat ack and the application envelope.
+
+### Application envelope (gate msgType 5)
+
+```
+field 1 (message) Header { 1: varint 1, 2: varint cmd, 3: varint 1 }
+field 2 (bytes)   body = serialized protobuf message for cmd
+```
+
+Every client request has its response at `cmd + 1` (see `ProtoMsgId`). The server answers the
+unhandled init requests with an empty body; sub-messages that the Lua indexes into must be
+present (an absent sub-message decodes to nil, an empty one decodes to an empty table), while
+repeated fields default to empty tables.
+
+### Login and enter-world sequence (implemented)
+
+1. `CS_Account_Login` 10001 -> `SC_Account_Login` 10002
+2. `CS_Pak_Key_Query` 10031 -> `SC_Pak_Key_Ntf` 10032 (key payload is base64, not hex)
+3. `CS_Create_Role` 10005 -> `SC_Create_Role` 10006 (role id 1000001)
+4. `CS_Role_Login` 10007 -> `SC_Role_Login` 10008 (world host/port, map id, timezone, login id)
+5. `CS_Set_Language_Req` 10035 -> `SC_Set_Language_Rsp` 10036
+6. `CS_Enter_Map` 10013 -> `SC_Enter_Map` 10014, then `SC_Map_Ready_Ntf` 10017
+7. `CS_Fin_Enter_Map` 10015 -> `SC_Fin_Enter_Map` 10016 (role info), then `SC_Map_Ready_Ntf` 10017
+8. about 65 init data requests (settings, task list, characters, bag, battle pass, ...) each
+   answered at `cmd + 1`
+9. `CS_Init_Role_Gender_And_Name` 10020 -> `SC_Init_Role_Gender_And_Name` 10021
+
+A role whose name is not initialised must be sent to the create-role map in `SC_Role_Login`:
+`map_id = 900001001001` (P_MapDataTable row with ModuleType 38 = CreateRole, level
+`/Game/Maps/WC/CreateRole/SP_CreateRole_P`). That map runs the prologue cutscene, the detective
+select and the naming UI, then the client requests the next map. Sending the world map id
+(101001001001) instead skips the whole flow and leaves the client in the world with no
+character (HUD over a black scene). The client data tables are readable from
+`Content/Paks/pakchunk0-BaseTableData-WindowsClient.pak` with the main pak key
+(`p_mapdatatable.data` is a length-delimited protobuf: field 1 = schema, field 2 = rows).
 
 ## 3. Transport
 
@@ -98,9 +151,9 @@ World IDs: ASIA 976, HMT 977, EU 978, NA 979, CN 975.
 
 ## 6. Open questions
 
-- Exact gateway handshake v2 wire format, KDF and frame layout (Ghidra analysis of the
-  gateway plugin code in progress).
+- Minimal server message set for the first story after naming: the client enters the world
+  (HUD visible, character spawned) but the opening story cutscene / gameplay does not start.
 - `server_info` record fields: `world_id`, `name`, `region`, `branch`, `tag`, `status`, `private`,
   `addr {ip, port}` are read by `ServerDirScheduler`/`ServerSelectionData`; live shape confirmed.
 - How the client resolves `Config/BaseVersion.ini` (pak vs loose override) -> patch-pak test.
-- Minimal server message set for role login -> enter map -> open world.
+- Persistence: roles, progress and inventory are still in-memory only.

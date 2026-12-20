@@ -23,6 +23,11 @@ pub struct Config {
     /// When set ("host:port"), the gateway forwards every connection there and
     /// records both directions (used to observe the live handshake).
     pub gate_forward: Option<String>,
+    /// Local UDP port used by the UDP relay in forward mode (the client sends
+    /// UDP to the udpPort announced in the relayed server hello).
+    pub udp_relay_port: u16,
+    /// Target ("host:port") for relayed UDP datagrams.
+    pub udp_forward: Option<String>,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -55,6 +60,11 @@ impl Config {
                 s => Some(PathBuf::from(s)),
             },
             gate_forward: match var("TINSLEY_GATE_FORWARD", "") {
+                s if s.is_empty() => None,
+                s => Some(s),
+            },
+            udp_relay_port: var("TINSLEY_UDP_RELAY_PORT", "30048").parse().unwrap_or(30048),
+            udp_forward: match var("TINSLEY_UDP_FORWARD", "") {
                 s if s.is_empty() => None,
                 s => Some(s),
             },
