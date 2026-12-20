@@ -1,0 +1,19 @@
+# local research / extracted game data (never commit)
+recon/
+script_names.txt
+data/
+clientpatch/src/
+clientpatch/out/
+
+# tool binaries and downloads
+tools/bin/
+tools/ghidra_12.2_PUBLIC/
+tools/jdk-25.0.5.1+2/
+tools/*.zip
+tools/__pycache__/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.env
