@@ -21,6 +21,8 @@ use md5::{Digest, Md5};
 use serde_json::{json, Map, Value};
 use xxhash_rust::xxh3::Xxh3;
 
+mod probe;
+
 const TARGET_VERSION: &str = "1.0.1.16";
 
 #[derive(Clone)]
@@ -111,6 +113,90 @@ enum Cmd {
         /// Output pak path (default: <repo>/clientpatch/out/tinsley-patch_P.pak)
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Probe a gate for battle data rows (logs in with an account, no SDK token)
+    ProbeBattle {
+        /// Gate host (required; no default is kept in the repository)
+        #[arg(long)]
+        host: String,
+        /// Gate port
+        #[arg(long, default_value_t = 30033)]
+        port: u16,
+        /// Account user id
+        #[arg(long)]
+        user: String,
+        /// Account password (default: $TINSLEY_PROBE_PASS or prompt)
+        #[arg(long)]
+        pass: Option<String>,
+        /// Client version string sent in the login request
+        #[arg(long, default_value = "1.0.1.16")]
+        version: String,
+        /// Output JSON path
+        #[arg(long, default_value = "recon/battle_probe.json")]
+        out: PathBuf,
+        /// battle_key in CS_Get_Battle_Data_Req
+        #[arg(long, default_value_t = 1)]
+        battle_key: i64,
+        /// enter this map id instead of the role's current map
+        #[arg(long, default_value_t = 0)]
+        map_id: u64,
+        /// battle_field_id (CS_Enter_Battle field 2)
+        #[arg(long, default_value_t = 1000001)]
+        battle_field: u64,
+        /// play_data.type (EBattleType)
+        #[arg(long, default_value_t = 4)]
+        battle_type: u64,
+        /// play_data.id (battle play id)
+        #[arg(long, default_value_t = 100017601)]
+        play_id: u64,
+        /// Comma separated attr ids
+        #[arg(long, default_value = "42011,42012,17,15")]
+        attr_ids: String,
+        /// Comma separated monster ids
+        #[arg(long, default_value = "4201104,4201202,4201103,4201201,4201101,4201203,7010101")]
+        monsters: String,
+        /// SDK appid (CS_Account_Login field 6)
+        #[arg(long, default_value = "")]
+        appid: String,
+        /// SDK channel name (field 7)
+        #[arg(long, default_value = "")]
+        channel_name: String,
+        /// SDK channel token (field 8)
+        #[arg(long, default_value = "")]
+        channel_token: String,
+        /// SDK hei token (field 9); env TINSLEY_PROBE_HEI_TOKEN also works
+        #[arg(long, default_value = "")]
+        hei_token: String,
+        /// SDK channel uid (field 10)
+        #[arg(long, default_value = "")]
+        channel_uid: String,
+        /// Device udid (field 11)
+        #[arg(long, default_value = "")]
+        udid: String,
+        /// dcsession id (field 21)
+        #[arg(long, default_value = "")]
+        dcsession_id: String,
+        /// Language key (field 25)
+        #[arg(long, default_value = "en_US")]
+        language: String,
+        /// user_platform (field 16)
+        #[arg(long, default_value = "windows_oversea_release")]
+        user_platform: String,
+        /// auth_ver (field 13)
+        #[arg(long, default_value = "V3")]
+        auth_ver: String,
+        /// plat_id (field 18, 3 = PC)
+        #[arg(long, default_value_t = 3)]
+        plat_id: u64,
+        /// Path to a device_info JSON blob (field 24)
+        #[arg(long)]
+        device_info_file: Option<PathBuf>,
+        /// game_version_code (field 15)
+        #[arg(long, default_value = "")]
+        game_version_code: String,
+        /// local ipv4 string (field 22)
+        #[arg(long, default_value = "")]
+        ipv4: String,
     },
 }
 
@@ -600,6 +686,49 @@ fn main() {
         Cmd::Restore => cmd_restore(&env),
         Cmd::Status => cmd_status(&env),
         Cmd::Patch { base_url, out } => cmd_patch(&env, &base_url, out),
+        Cmd::ProbeBattle { host, port, user, pass, version, out, battle_key, map_id, battle_field, battle_type, play_id, attr_ids, monsters, appid, channel_name, channel_token, hei_token, channel_uid, udid, dcsession_id, language, user_platform, auth_ver, plat_id, device_info_file, game_version_code, ipv4 } => {
+            let parse_list = |s: &str| -> Vec<u64> {
+                s.split(',').filter_map(|x| x.trim().parse::<u64>().ok()).collect()
+            };
+            let hei_token = if hei_token.is_empty() {
+                std::env::var("TINSLEY_PROBE_HEI_TOKEN").unwrap_or_default()
+            } else {
+                hei_token
+            };
+            let device_info = device_info_file
+                .and_then(|p| fs::read_to_string(p).ok())
+                .unwrap_or_default();
+            let a = probe::Args {
+                host,
+                port,
+                user,
+                pass,
+                version,
+                out,
+                battle_key,
+                map_id_override: map_id,
+                battle_field,
+                battle_type,
+                play_id,
+                attr_ids: parse_list(&attr_ids).into_iter().map(|x| x as u32).collect(),
+                monsters: parse_list(&monsters).into_iter().map(|x| x as i32).collect(),
+                appid,
+                channel_name,
+                channel_token,
+                hei_token,
+                channel_uid,
+                udid,
+                dcsession_id,
+                language,
+                user_platform,
+                auth_ver,
+                plat_id,
+                device_info,
+                game_version_code,
+                ipv4,
+            };
+            probe::run(a)
+        }
     };
     if let Err(e) = res {
         eprintln!("error: {e}");

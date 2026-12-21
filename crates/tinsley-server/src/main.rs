@@ -1,13 +1,17 @@
 //! tinsley-server: HTTP directory server + gateway skeleton.
 
+mod attributes;
+mod battle_codec;
 mod config;
 mod gateway;
 mod handshake;
 mod http_dir;
+mod mitm;
 mod progress;
 mod proto;
 mod tasks;
 mod tmp_teams;
+mod unlock;
 
 use config::Config;
 use tracing_subscriber::EnvFilter;

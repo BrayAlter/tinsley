@@ -37,6 +37,8 @@ pub struct TaskDef {
     pub steps: Vec<String>,
     pub next: Vec<u32>,
     #[serde(default)]
+    pub reward: u32,
+    #[serde(default)]
     pub active: u32,
 }
 
@@ -278,6 +280,87 @@ impl TaskEngine {
         out
     }
 
+    /// Step index of the step an action belongs to inside the current task.
+    fn action_step_index(&self, st: &TaskState, action_id: u64) -> Option<usize> {
+        let def = self.tables.action(action_id)?;
+        let task = self.tables.task(st.task_id)?;
+        task.steps.iter().position(|s| *s == def.step_id)
+    }
+
+    /// If the client reports an action that belongs to a later step of the
+    /// current task, the client has already moved on: jump to that step and
+    /// return the progress notification for it.
+    fn jump_to_action_step(&self, st: &mut TaskState, action_id: u64) -> Option<Vec<u8>> {
+        let idx = self.action_step_index(st, action_id)?;
+        if idx > st.step_idx {
+            st.step_idx = idx;
+            st.progress.clear();
+            return Some(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL));
+        }
+        None
+    }
+
+    /// Battle-report steps (target_type 1001, "defeat the enemy") can only be
+    /// completed by a battle that an earlier StartBattle step (target_type
+    /// 1014) starts. After a relogin the battle is not running, so rewind to
+    /// that StartBattle step so the client replays the fight instead of
+    /// waiting forever on the report step.
+    pub fn rewind_to_battle_step(&self, st: &mut TaskState) -> bool {
+        let Some(task) = self.tables.task(st.task_id) else {
+            return false;
+        };
+        let acts = st.actions(&self.tables);
+        let is_type = |aid: u64, t: u32| {
+            self.tables.action(aid).map(|a| a.target_type == t).unwrap_or(false)
+        };
+        let needs_report = acts.iter().any(|&aid| is_type(aid, 1001));
+        if !needs_report {
+            return false;
+        }
+        if acts
+            .iter()
+            .any(|&aid| is_type(aid, 1001) && *st.progress.get(&aid).unwrap_or(&0) >= 1)
+        {
+            return false;
+        }
+        for (i, sid) in task.steps.iter().enumerate().take(st.step_idx).rev() {
+            let Ok(step_id) = sid.parse::<u64>() else { continue };
+            let Some(step) = self.tables.step(step_id) else { continue };
+            let starts_battle = step
+                .actions
+                .iter()
+                .filter_map(|a| a.parse::<u64>().ok())
+                .any(|aid| is_type(aid, 1014));
+            if starts_battle {
+                st.step_idx = i;
+                st.progress.clear();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Re-sync a saved task state: when the saved progress contains actions of
+    /// steps later than the saved step (the client kept playing while the
+    /// server step lagged behind), move the step to the latest one reported.
+    pub fn normalize_loaded(&self, st: &mut TaskState) -> bool {
+        let mut best = st.step_idx;
+        for &aid in st.progress.keys() {
+            if let Some(idx) = self.action_step_index(st, aid) {
+                if idx > best {
+                    best = idx;
+                }
+            }
+        }
+        if best > st.step_idx {
+            st.step_idx = best;
+            st.progress.clear();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Handle CS_Task_ActionUpdate (10303). Returns the frames to send back:
     /// the SC_Task_ActionUpdate echo and any step/task notifications.
     pub fn on_action_update(&self, st: &mut TaskState, action_id: u64, task_type: u32, progress: u32) -> Vec<(u32, Vec<u8>)> {
@@ -289,6 +372,9 @@ impl TaskEngine {
         let p = progress.min(max);
         if p > *st.progress.get(&action_id).unwrap_or(&0) {
             st.progress.insert(action_id, p);
+        }
+        if let Some(ntf) = self.jump_to_action_step(st, action_id) {
+            out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
         }
         out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(action_id, task_type, p, max)));
         if self.step_done(st) {
@@ -327,5 +413,26 @@ impl TaskEngine {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewind_battle_report_step() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, FIRST_TASK_ID).expect("task 10001");
+        st.step_idx = 66; // 1000186 "defeat the enemy"
+        st.progress.clear();
+        let ok = engine.rewind_to_battle_step(&mut st);
+        assert!(ok, "should rewind");
+        assert_eq!(st.step_idx, 63);
     }
 }

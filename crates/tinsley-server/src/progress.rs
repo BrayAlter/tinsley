@@ -30,6 +30,8 @@ pub struct Progress {
     pub map_id: u64,
     #[serde(default)]
     pub task: Option<SavedTask>,
+    #[serde(default)]
+    pub items: Vec<(u32, u32)>,
 }
 
 impl Default for Progress {
@@ -42,6 +44,7 @@ impl Default for Progress {
             named: false,
             map_id: 0,
             task: None,
+            items: Vec::new(),
         }
     }
 }

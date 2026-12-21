@@ -1,0 +1,339 @@
+//! MITM relay for the gate protocol.
+//!
+//! Terminates the client's handshake as a server, opens its own handshake to
+//! the upstream gate as a client, and re-seals every frame in both directions
+//! so the plaintext of every app message can be logged.
+
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use blake2::digest::consts::U32;
+use blake2::digest::{Digest, Mac};
+use blake2::{Blake2b, Blake2b512, Blake2bMac};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tracing::info;
+use x25519_dalek::{PublicKey, StaticSecret};
+
+use crate::handshake::{self, SessionKeys};
+use crate::proto;
+
+const MT_CLIENT_HELLO: u8 = 1;
+const MT_SERVER_HELLO: u8 = 2;
+const MT_CLIENT_FINISHED: u8 = 3;
+const MT_SERVER_FINISHED: u8 = 4;
+const MT_APP: u8 = 5;
+const MT_DATA: u8 = 6;
+const LABEL_TCP: &[u8] = b"silver-gate-v1/tcp";
+const HEADER_LEN: usize = 5;
+const PREFIX_LEN: usize = 12;
+const TAG_LEN: usize = 16;
+
+fn hex(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        s.push_str(&format!("{x:02x}"));
+    }
+    s
+}
+
+fn blake2b_keyed(key: &[u8; 32], msg: &[u8]) -> [u8; 32] {
+    let mut mac = <Blake2bMac<U32> as Mac>::new_from_slice(key).expect("32-byte blake2b key");
+    mac.update(msg);
+    mac.finalize().into_bytes().into()
+}
+
+fn nonce_for(seq: u64) -> [u8; 12] {
+    let mut n = [0u8; 12];
+    n[0..8].copy_from_slice(&seq.to_le_bytes());
+    n
+}
+
+fn build_plain_frame(msg_type: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+    out.push(msg_type);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+fn seal_frame(key: &[u8; 32], msg_type: u8, seq: u64, plaintext: &[u8]) -> Option<Vec<u8>> {
+    let payload_len = PREFIX_LEN + plaintext.len() + TAG_LEN;
+    let mut header = Vec::with_capacity(HEADER_LEN);
+    header.push(msg_type);
+    header.extend_from_slice(&(payload_len as u32).to_be_bytes());
+    let mut payload = Vec::with_capacity(payload_len);
+    payload.extend_from_slice(&seq.to_le_bytes());
+    payload.extend_from_slice(&[0u8; 4]);
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    let ct = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce_for(seq)),
+            Payload { msg: plaintext, aad: &header },
+        )
+        .ok()?;
+    payload.extend_from_slice(&ct);
+    let mut out = header;
+    out.extend_from_slice(&payload);
+    Some(out)
+}
+
+fn open_frame(key: &[u8; 32], header: &[u8], payload: &[u8]) -> Option<(u64, Vec<u8>)> {
+    if payload.len() < PREFIX_LEN + TAG_LEN {
+        return None;
+    }
+    let seq = u64::from_le_bytes(payload[0..8].try_into().ok()?);
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    let pt = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_for(seq)),
+            Payload { msg: &payload[PREFIX_LEN..], aad: header },
+        )
+        .ok()?;
+    Some((seq, pt))
+}
+
+async fn read_frame_generic<R: AsyncReadExt + Unpin>(s: &mut R) -> Result<(u8, Vec<u8>, Vec<u8>), String> {
+    let mut hdr = [0u8; HEADER_LEN];
+    s.read_exact(&mut hdr).await.map_err(|e| format!("read header: {e}"))?;
+    let len = u32::from_be_bytes(hdr[1..5].try_into().unwrap()) as usize;
+    if len > 4 * 1024 * 1024 {
+        return Err(format!("frame too large: {len}"));
+    }
+    let mut payload = vec![0u8; len];
+    s.read_exact(&mut payload).await.map_err(|e| format!("read payload: {e}"))?;
+    Ok((hdr[0], hdr.to_vec(), payload))
+}
+
+/// Server-side handshake with the client (we are the gate).
+async fn handshake_with_client(sock: &mut TcpStream, udp_port: u16) -> Result<SessionKeys, String> {
+    loop {
+        let (mt, _hdr, payload) = read_frame_generic(sock).await?;
+        if mt != MT_CLIENT_HELLO {
+            continue;
+        }
+        let client_pk = handshake::parse_client_hello(&payload).ok_or("client hello too short")?;
+        let k = handshake::ServerKey::generate();
+        let conn_id: u64 = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+            | 1;
+        let sh_payload = handshake::server_hello_payload(&k, conn_id, udp_port);
+        let sk = handshake::derive_keys(&client_pk, &k, &payload, &sh_payload);
+        sock.write_all(&build_plain_frame(MT_SERVER_HELLO, &sh_payload))
+            .await
+            .map_err(|e| format!("write server hello: {e}"))?;
+        let (mt2, hdr2, payload2) = read_frame_generic(sock).await?;
+        if mt2 != MT_CLIENT_FINISHED {
+            return Err(format!("expected client finished, got {mt2}"));
+        }
+        if open_frame(&sk.c2s_tcp, &hdr2, &payload2).is_none() {
+            return Err("client finished decrypt failed".into());
+        }
+        let f = seal_frame(&sk.s2c_tcp, MT_SERVER_FINISHED, 0, &vec![0u8; 20]).ok_or("seal failed")?;
+        sock.write_all(&f).await.map_err(|e| format!("write server finished: {e}"))?;
+        return Ok(sk);
+    }
+}
+
+struct UpKeys {
+    c2s: [u8; 32],
+    s2c: [u8; 32],
+    conn_id: u64,
+    udp_port: u16,
+}
+
+/// Client-side handshake with the upstream gate.
+async fn handshake_with_upstream(sock: &mut TcpStream) -> Result<UpKeys, String> {
+    let sk = StaticSecret::random();
+    let pk = PublicKey::from(&sk);
+    let mut ch = Vec::with_capacity(34);
+    ch.extend_from_slice(&1u16.to_be_bytes());
+    ch.extend_from_slice(pk.as_bytes());
+    sock.write_all(&build_plain_frame(MT_CLIENT_HELLO, &ch))
+        .await
+        .map_err(|e| format!("up write hello: {e}"))?;
+    let (mt, _hdr, payload) = read_frame_generic(sock).await?;
+    if mt != MT_SERVER_HELLO || payload.len() < 48 {
+        return Err(format!("up expected server hello, got {mt} len {}", payload.len()));
+    }
+    let sh = payload.clone();
+    let conn_id = u64::from_be_bytes(sh[6..14].try_into().unwrap());
+    let udp_port = u16::from_be_bytes(sh[14..16].try_into().unwrap());
+    let spk: [u8; 32] = sh[16..48].try_into().unwrap();
+    let shared = sk.diffie_hellman(&PublicKey::from(spk)).to_bytes();
+    let mut h = Blake2b512::new();
+    h.update(shared);
+    h.update(pk.as_bytes());
+    h.update(&spk);
+    let h = h.finalize();
+    let mut rx = [0u8; 32];
+    let mut tx = [0u8; 32];
+    rx.copy_from_slice(&h[0..32]);
+    tx.copy_from_slice(&h[32..64]);
+    let mut t = Blake2b::<U32>::new();
+    t.update(&ch);
+    t.update(&sh);
+    let t = t.finalize();
+    let mut transcript = [0u8; 32];
+    transcript.copy_from_slice(&t[0..32]);
+    let mut msg = Vec::with_capacity(LABEL_TCP.len() + 32);
+    msg.extend_from_slice(LABEL_TCP);
+    msg.extend_from_slice(&transcript);
+    let c2s = blake2b_keyed(&tx, &msg);
+    let s2c = blake2b_keyed(&rx, &msg);
+    let mut fin = vec![0u8; 17];
+    fin[0] = 1;
+    let f = seal_frame(&c2s, MT_CLIENT_FINISHED, 0, &fin).ok_or("up seal finished failed")?;
+    sock.write_all(&f).await.map_err(|e| format!("up write finished: {e}"))?;
+    let (mt2, _h2, _p2) = read_frame_generic(sock).await?;
+    if mt2 != MT_SERVER_FINISHED {
+        return Err(format!("up expected server finished, got {mt2}"));
+    }
+    Ok(UpKeys { c2s, s2c, conn_id, udp_port })
+}
+
+fn log_msg(file: &Arc<std::sync::Mutex<File>>, line: String) {
+    if let Ok(mut f) = file.lock() {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+    }
+}
+
+pub async fn run(
+    mut client: TcpStream,
+    peer: std::net::SocketAddr,
+    target: String,
+    log_dir: Arc<PathBuf>,
+    n: u64,
+) {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let log_path = log_dir.join(format!("mitm-{stamp}-{n}.log"));
+    let file = match File::create(&log_path) {
+        Ok(f) => Arc::new(std::sync::Mutex::new(f)),
+        Err(e) => {
+            info!("#{n} mitm log create failed: {e}");
+            return;
+        }
+    };
+    log_msg(&file, format!("mitm #{n} from {peer} -> {target}"));
+
+    let ckeys = match handshake_with_client(&mut client, 0).await {
+        Ok(k) => k,
+        Err(e) => {
+            log_msg(&file, format!("client handshake failed: {e}"));
+            info!("#{n} mitm client handshake failed: {e}");
+            return;
+        }
+    };
+    log_msg(&file, "client handshake ok".into());
+    let mut upstream = match TcpStream::connect(&target).await {
+        Ok(s) => s,
+        Err(e) => {
+            log_msg(&file, format!("upstream connect failed: {e}"));
+            info!("#{n} mitm upstream connect failed: {e}");
+            return;
+        }
+    };
+    let ukeys = match handshake_with_upstream(&mut upstream).await {
+        Ok(k) => k,
+        Err(e) => {
+            log_msg(&file, format!("upstream handshake failed: {e}"));
+            info!("#{n} mitm upstream handshake failed: {e}");
+            return;
+        }
+    };
+    log_msg(&file, format!("upstream handshake ok connid={} udp={}", ukeys.conn_id, ukeys.udp_port));
+    info!("#{n} mitm established {peer} <-> {target}");
+
+    let (mut cr, mut cw) = client.into_split();
+    let (mut ur, mut uw) = upstream.into_split();
+    let f1 = file.clone();
+    let f2 = file.clone();
+    let c2s_key = ckeys.c2s_tcp;
+    let s2c_key = ckeys.s2c_tcp;
+    let up_c2s = ukeys.c2s;
+    let up_s2c = ukeys.s2c;
+
+    let a = tokio::spawn(async move {
+        let mut tx_up: u64 = 1;
+        loop {
+            let (mt, hdr, payload) = match read_frame_generic(&mut cr).await {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            match mt {
+                MT_APP | MT_DATA => {
+                    let Some((seq, pt)) = open_frame(&c2s_key, &hdr, &payload) else {
+                        log_msg(&f1, format!("c->u mt={mt} decrypt failed"));
+                        break;
+                    };
+                    if mt == MT_APP {
+                        if let Some(env) = proto::parse_envelope(&pt) {
+                            log_msg(&f1, format!("c->u app seq={seq} cmd={} bodyLen={} body={}", env.cmd, env.body.len(), hex(&env.body)));
+                        } else {
+                            log_msg(&f1, format!("c->u app seq={seq} (unparsed) {}", hex(&pt[..pt.len().min(120)])));
+                        }
+                    } else {
+                        log_msg(&f1, format!("c->u data seq={seq} len={} {}", pt.len(), hex(&pt[..pt.len().min(64)])));
+                    }
+                    let Some(f) = seal_frame(&up_c2s, mt, tx_up, &pt) else { break };
+                    tx_up += 1;
+                    if uw.write_all(&f).await.is_err() {
+                        break;
+                    }
+                }
+                other => {
+                    log_msg(&f1, format!("c->u unexpected mt={other}"));
+                    break;
+                }
+            }
+        }
+        let _ = uw.shutdown().await;
+    });
+
+    let b = tokio::spawn(async move {
+        let mut tx_cl: u64 = 1;
+        loop {
+            let (mt, hdr, payload) = match read_frame_generic(&mut ur).await {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            match mt {
+                MT_APP | MT_DATA => {
+                    let Some((seq, pt)) = open_frame(&up_s2c, &hdr, &payload) else {
+                        log_msg(&f2, format!("u->c mt={mt} decrypt failed"));
+                        break;
+                    };
+                    if mt == MT_APP {
+                        if let Some(env) = proto::parse_envelope(&pt) {
+                            log_msg(&f2, format!("u->c app seq={seq} cmd={} bodyLen={} body={}", env.cmd, env.body.len(), hex(&env.body)));
+                        } else {
+                            log_msg(&f2, format!("u->c app seq={seq} (unparsed) {}", hex(&pt[..pt.len().min(120)])));
+                        }
+                    } else {
+                        log_msg(&f2, format!("u->c data seq={seq} len={} {}", pt.len(), hex(&pt[..pt.len().min(64)])));
+                    }
+                    let Some(f) = seal_frame(&s2c_key, mt, tx_cl, &pt) else { break };
+                    tx_cl += 1;
+                    if cw.write_all(&f).await.is_err() {
+                        break;
+                    }
+                }
+                other => {
+                    log_msg(&f2, format!("u->c unexpected mt={other}"));
+                    break;
+                }
+            }
+        }
+        let _ = cw.shutdown().await;
+    });
+    let _ = tokio::join!(a, b);
+    info!("#{n} mitm closed");
+}

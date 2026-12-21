@@ -23,6 +23,7 @@ use crate::config::Config;
 use crate::handshake::{self, ServerKey, SessionKeys};
 use crate::proto;
 use crate::progress;
+use crate::unlock::{UnlockFacts, UnlockTables};
 use crate::tasks::{self, TaskEngine, TaskState};
 
 static SESSION: AtomicU64 = AtomicU64::new(0);
@@ -33,19 +34,83 @@ static TASK_ENGINE: std::sync::OnceLock<Option<TaskEngine>> = std::sync::OnceLoc
 /// Story temp teams (data/tmp_teams.json): persistent id -> tmp team.
 static TMP_TEAMS: std::sync::OnceLock<Option<crate::tmp_teams::TmpTeams>> = std::sync::OnceLock::new();
 
+/// Unlock tables (data/unlock.json) for the feature/system unlock state.
+static UNLOCK_TABLES: std::sync::OnceLock<Option<UnlockTables>> = std::sync::OnceLock::new();
+
+/// Functional NPC positions (data/npcs.json): (id, map_id, pos, rot).
+static NPCS: std::sync::OnceLock<Vec<(u64, u64, [i32; 3], [i32; 3])>> = std::sync::OnceLock::new();
+
+fn load_npcs(data_dir: &std::path::Path) -> Vec<(u64, u64, [i32; 3], [i32; 3])> {
+    let mut out = Vec::new();
+    let Ok(s) = fs::read_to_string(data_dir.join("npcs.json")) else {
+        return out;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else {
+        return out;
+    };
+    if let Some(arr) = v.get("npcs").and_then(|x| x.as_array()) {
+        for n in arr {
+            let id = n.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+            let map_id = n.get("map_id").and_then(|x| x.as_u64()).unwrap_or(0);
+            let v3 = |k: &str| -> [i32; 3] {
+                let a = n.get(k).and_then(|x| x.as_array());
+                let g = |i: usize| {
+                    a.and_then(|a| a.get(i)).and_then(|x| x.as_i64()).unwrap_or(0) as i32
+                };
+                [g(0), g(1), g(2)]
+            };
+            if id != 0 {
+                out.push((id, map_id, v3("pos"), v3("rot")));
+            }
+        }
+    }
+    info!("npcs: {} loaded", out.len());
+    out
+}
+
+
+fn unlock_read_path(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let name = if safe.is_empty() {
+        "unlock_read.json".to_string()
+    } else {
+        format!("unlock_read_{safe}.json")
+    };
+    data_dir.join(name)
+}
+
+fn load_unlock_read(data_dir: &std::path::Path, account: &str) -> Vec<u32> {
+    std::fs::read(unlock_read_path(data_dir, account))
+        .ok()
+        .and_then(|d| serde_json::from_slice::<Vec<u32>>(&d).ok())
+        .unwrap_or_default()
+}
+
+fn save_unlock_read(data_dir: &std::path::Path, account: &str, read: &[u32]) {
+    if let Ok(b) = serde_json::to_vec(read) {
+        let _ = std::fs::write(unlock_read_path(data_dir, account), b);
+    }
+}
+
+
 /// Write the current role state to data/progress.json.
 fn save_progress(
     data_dir: &std::path::Path,
     account: &str,
+    role_id: u64,
     role_gender: u64,
     role_name: &[u8],
     second_role_name: &[u8],
     role_named: bool,
     current_map: u64,
     task_state: &Option<TaskState>,
+    items: &[(u32, u32)],
 ) {
     let p = progress::Progress {
-        role_id: ROLE_ID,
+        role_id: if role_id != 0 { role_id } else { ROLE_ID },
         gender: role_gender,
         role_name: String::from_utf8_lossy(role_name).to_string(),
         second_role_name: String::from_utf8_lossy(second_role_name).to_string(),
@@ -58,12 +123,108 @@ fn save_progress(
             progress: t.progress.iter().map(|(k, v)| (*k, *v)).collect(),
             finished: t.finished.clone(),
         }),
+        items: items.to_vec(),
     };
     p.save_for(data_dir, account);
 }
 
 /// (manifest id, 32-byte key) for every encrypted pak in the manifest.
 static PAK_KEYS: std::sync::OnceLock<Vec<(i64, Vec<u8>)>> = std::sync::OnceLock::new();
+
+/// Recovered P_SyncBattleDataSystem fight rows: (attribute_id, encoded
+/// plaintext payload). Each request encrypts the rows with the context derived
+/// from (role_id, world_id, attribute_id) in `battle_codec`, so any account
+/// role id works.
+static BATTLE_ROWS: std::sync::OnceLock<Vec<(u32, Vec<u8>)>> = std::sync::OnceLock::new();
+/// Recovered rows as JSON objects, used to clone a sibling row when an exact
+/// attribute id has not been recovered yet.
+static BATTLE_TEMPLATES: std::sync::OnceLock<Vec<(u32, serde_json::Value)>> =
+    std::sync::OnceLock::new();
+
+fn load_battle_rows(data_dir: &std::path::Path) -> Vec<(u32, Vec<u8>)> {
+    let rows = crate::battle_codec::load_rows(&data_dir.join("battle_attributes.json"));
+    info!("battle rows: {} rows loaded", rows.len());
+    rows
+}
+
+/// Deterministic per-account role id (10-digit, like the official ids).
+fn role_id_for(account: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in account.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    1_000_000_000 + (h % 3_000_000_000)
+}
+
+/// Task/quest reward drops (data/drops.json): drop_id -> fixed items.
+static DROPS: std::sync::OnceLock<std::collections::HashMap<u32, Vec<(u32, u32)>>> =
+    std::sync::OnceLock::new();
+
+fn load_drops(data_dir: &std::path::Path) -> std::collections::HashMap<u32, Vec<(u32, u32)>> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(s) = fs::read_to_string(data_dir.join("drops.json")) else {
+        return out;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else {
+        return out;
+    };
+    if let Some(obj) = v.as_object() {
+        for (k, d) in obj {
+            let Ok(id) = k.parse::<u32>() else { continue };
+            let mut fixed = Vec::new();
+            if let Some(arr) = d.get("fixed").and_then(|x| x.as_array()) {
+                for it in arr {
+                    let item = it.get(0).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                    let cnt = it.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                    if item != 0 && cnt != 0 {
+                        fixed.push((item, cnt));
+                    }
+                }
+            }
+            if !fixed.is_empty() {
+                out.insert(id, fixed);
+            }
+        }
+    }
+    info!("drops: {} reward drops loaded", out.len());
+    out
+}
+
+/// Add a drop's fixed items to the bag and return the notification frames
+/// (item bag change + award show popup). Source reason 9 = ENM_ITEM_CHANGE_TASK.
+fn grant_drop(
+    drops: &std::collections::HashMap<u32, Vec<(u32, u32)>>,
+    items: &mut Vec<(u32, u32)>,
+    drop_id: u32,
+) -> Vec<(u32, Vec<u8>)> {
+    let mut frames = Vec::new();
+    let Some(list) = drops.get(&drop_id) else {
+        return frames;
+    };
+    if list.is_empty() {
+        return frames;
+    }
+    let mut changed: Vec<(u32, u32)> = Vec::new();
+    for &(item_id, cnt) in list {
+        if let Some(e) = items.iter_mut().find(|(i, _)| *i == item_id) {
+            e.1 = e.1.saturating_add(cnt);
+            changed.push((item_id, e.1));
+        } else {
+            items.push((item_id, cnt));
+            changed.push((item_id, cnt));
+        }
+    }
+    frames.push((
+        proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+        proto::sc_item_bag_change_ntf(9, &changed),
+    ));
+    frames.push((
+        proto::CMD_SC_AWARD_SHOW_NTF,
+        proto::sc_award_show_ntf(list, 2, 9),
+    ));
+    frames
+}
 
 fn load_pak_keys(data_dir: &std::path::Path) -> Vec<(i64, Vec<u8>)> {
     use std::collections::HashMap;
@@ -166,7 +327,9 @@ fn udp_sessions() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Ud
 const MT_APP: u8 = 5;
 
 /// Role id handed to the client in SC_Create_Role.
-const ROLE_ID: u64 = 1_000_001;
+// Role id of the account whose battle data rows were captured from the
+// official server; the row cipher is bound to (role_id, world_id).
+const ROLE_ID: u64 = 3_641_997_338;
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -231,6 +394,16 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let log_dir = cfg.data_dir.join("logs");
     fs::create_dir_all(&log_dir)?;
     let _ = PAK_KEYS.set(load_pak_keys(&cfg.data_dir));
+    let _ = BATTLE_ROWS.set(load_battle_rows(&cfg.data_dir));
+    let _ = BATTLE_TEMPLATES.set(crate::battle_codec::load_row_values(&cfg.data_dir.join("battle_attributes.json")));
+    let _ = UNLOCK_TABLES.set(UnlockTables::load(&cfg.data_dir));
+    let _ = NPCS.set(load_npcs(&cfg.data_dir));
+    let _ = DROPS.set(load_drops(&cfg.data_dir));
+    let n_temp = crate::attributes::init(&cfg.data_dir);
+    info!("temp character profiles: {n_temp} loaded");
+    if let Some(t) = UNLOCK_TABLES.get().and_then(|o| o.as_ref()) {
+        info!("unlock tables: {} events, {} conditions, {} features", t.events.len(), t.conditions.len(), t.features.len());
+    }
     match TaskEngine::load(&cfg.data_dir) {
         Some(e) => {
             info!("task tables loaded: {} tasks, {} steps, {} actions", e.tables.tasks.len(), e.tables.steps.len(), e.tables.actions.len());
@@ -280,7 +453,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
         let n = SESSION.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(target) = cfg.gate_forward.clone() {
             tokio::spawn(async move {
-                relay(socket, peer, target, log_dir, n).await;
+                crate::mitm::run(socket, peer, target, log_dir, n).await;
             });
             continue;
         }
@@ -317,6 +490,9 @@ async fn session(
     // loaded when the account logs in. A connection starts with a fresh role
     // until then, so an account without a save file gets the prologue.
     let mut account: String = String::new();
+    let mut role_id: u64 = 0;
+    let mut items: Vec<(u32, u32)> = Vec::new();
+    let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
@@ -522,10 +698,11 @@ async fn session(
                                             }
                                             if env.cmd == proto::CMD_CS_ENTER_MAP {
                                                 let f = proto::parse_fields(env.body);
-                                                let role_id = proto::field_varint(&f, 1).unwrap_or(ROLE_ID);
+                                                let req_role = proto::field_varint(&f, 1).unwrap_or(0);
+                                                let rid = if role_id != 0 { role_id } else if req_role != 0 { req_role } else { ROLE_ID };
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let replies = [
-                                                    (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id)),
+                                                    (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(rid, map_id)),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
                                                 ];
                                                 for (rcmd, rbody) in replies {
@@ -544,9 +721,22 @@ async fn session(
                                                         task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
                                                     }
                                                     if let Some(st) = task_state.as_mut() {
-                                                        let frames = engine.on_enter_map(st, map_id);
+                                                        let prev_finished = st.finished.len();
+                                                        let mut frames = engine.on_enter_map(st, map_id);
+                                                        if st.finished.len() > prev_finished {
+                                                            if let Some(drops) = DROPS.get() {
+                                                                for (tid, _) in st.finished[prev_finished..].to_vec() {
+                                                                    let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
+                                                                    if reward != 0 {
+                                                                        let granted = grant_drop(drops, &mut items, reward);
+                                                                        info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
+                                                                        frames.extend(granted);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         current_map = map_id;
-                                                        save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()));
+                                                        save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
                                                         if task_list_sent {
                                                             for (rcmd, rbody) in frames {
                                                                 let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -574,8 +764,21 @@ async fn session(
                                                         task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
                                                     }
                                                     if let Some(st) = task_state.as_mut() {
+                                                        let prev_finished = st.finished.len();
                                                         frames = engine.on_action_update(st, action_id, task_type, progress);
-                                                        save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()));
+                                                        if st.finished.len() > prev_finished {
+                                                            if let Some(drops) = DROPS.get() {
+                                                                for (tid, _) in st.finished[prev_finished..].to_vec() {
+                                                                    let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
+                                                                    if reward != 0 {
+                                                                        let granted = grant_drop(drops, &mut items, reward);
+                                                                        info!("#{n} task {tid} finished: reward drop {reward} -> {} frames", granted.len());
+                                                                        frames.extend(granted);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
                                                     }
                                                 }
                                                 if frames.is_empty() {
@@ -633,10 +836,11 @@ async fn session(
                                             }
                                             if env.cmd == proto::CMD_CS_FIN_ENTER_MAP {
                                                 let f = proto::parse_fields(env.body);
-                                                let role_id = proto::field_varint(&f, 1).unwrap_or(ROLE_ID);
+                                                let req_role = proto::field_varint(&f, 1).unwrap_or(0);
+                                                let rid = if role_id != 0 { role_id } else if req_role != 0 { req_role } else { ROLE_ID };
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let replies = [
-                                                    (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(role_id, map_id, &role_name, &second_role_name, role_gender, role_named)),
+                                                    (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(rid, map_id, &role_name, &second_role_name, role_gender, role_named)),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
                                                 ];
                                                 for (rcmd, rbody) in replies {
@@ -654,9 +858,22 @@ async fn session(
                                                         task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
                                                     }
                                                     if let Some(st) = task_state.as_mut() {
-                                                        let frames = engine.on_enter_map(st, map_id);
+                                                        let prev_finished = st.finished.len();
+                                                        let mut frames = engine.on_enter_map(st, map_id);
+                                                        if st.finished.len() > prev_finished {
+                                                            if let Some(drops) = DROPS.get() {
+                                                                for (tid, _) in st.finished[prev_finished..].to_vec() {
+                                                                    let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
+                                                                    if reward != 0 {
+                                                                        let granted = grant_drop(drops, &mut items, reward);
+                                                                        info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
+                                                                        frames.extend(granted);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         current_map = map_id;
-                                                        save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()));
+                                                        save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
                                                         if task_list_sent {
                                                             for (rcmd, rbody) in frames {
                                                                 let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -697,6 +914,7 @@ async fn session(
                                                                 finished: t.finished.clone(),
                                                             });
                                                             info!("#{n} account '{account}' progress loaded: named={} gender={} map={} task={:?}", p.named, p.gender, p.map_id, p.task.as_ref().map(|t| (t.task_id, t.step_idx)));
+                                                            items = p.items.clone();
                                                         }
                                                         None => {
                                                             role_gender = 1;
@@ -708,11 +926,24 @@ async fn session(
                                                             info!("#{n} account '{account}' has no progress: fresh role");
                                                         }
                                                     }
-                                                    let body = proto::sc_account_login(&userid, 976, now_secs());
+                                                    if let (Some(engine), Some(st)) = (
+                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                        task_state.as_mut(),
+                                                    ) {
+                                                        if engine.normalize_loaded(st) {
+                                                            info!("#{n} task state re-synced from progress: step_idx={} step={:?}", st.step_idx, st.step_id(&engine.tables));
+                                                        }
+                                                        if engine.rewind_to_battle_step(st) {
+                                                            info!("#{n} battle report step without a running battle: rewound to step_idx={} step={:?}", st.step_idx, st.step_id(&engine.tables));
+                                                        }
+                                                    }
+                                                    role_id = role_id_for(&account);
+                                                    info!("#{n} account '{account}' role_id={role_id}");
+                                                    let body = proto::sc_account_login(&userid, proto::WORLD_ID, now_secs());
                                                     Some((proto::CMD_SC_ACCOUNT_LOGIN, body))
                                                 }
                                                 proto::CMD_CS_CREATE_ROLE => {
-                                                    Some((proto::CMD_SC_CREATE_ROLE, proto::sc_create_role(ROLE_ID)))
+                                                    Some((proto::CMD_SC_CREATE_ROLE, proto::sc_create_role(if role_id != 0 { role_id } else { ROLE_ID })))
                                                 }
                                                 proto::CMD_CS_ROLE_LOGIN => {
                                                     let host = std::env::var("TINSLEY_WORLD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -723,7 +954,7 @@ async fn session(
                                                 }
                                                 proto::CMD_CS_ENTER_MAP => {
                                                     let f = proto::parse_fields(env.body);
-                                                    let role_id = proto::field_varint(&f, 1).unwrap_or(ROLE_ID);
+                                                    let role_id = proto::field_varint(&f, 1).unwrap_or(if role_id != 0 { role_id } else { ROLE_ID });
                                                     let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                     Some((proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id)))
                                                 }
@@ -822,6 +1053,11 @@ async fn session(
                                                         }
                                                         tmp_chars = members.iter().map(|&(inst, _)| (inst, inst as u32)).collect();
                                                         active_tmp_src = src;
+                                                        for &(inst, tid) in &tmp_chars {
+                                                            let maxhp = crate::attributes::temp_attributes(tid)
+                                                                .and_then(|a| a.iter().find(|x| x.attrib_type == 101).map(|x| x.total_base));
+                                                            info!("#{n} temp char push inst={inst} tid={tid} maxhp={maxhp:?}");
+                                                        }
                                                         extra.push((proto::CMD_SC_TMP_CHARACTER_ADD_NTF, proto::sc_tmp_character_add_ntf(&tmp_chars)));
                                                     } else if !tmp_chars.is_empty() {
                                                         let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
@@ -869,11 +1105,44 @@ async fn session(
                                                     let play_data = proto::field_bytes(&f, 2).unwrap_or(b"").to_vec();
                                                     let attr_ids = proto::play_data_attr_ids(&play_data);
                                                     info!("#{n} get battle data key={key} playDataLen={} attr_ids={attr_ids:?}", play_data.len());
-                                                    // P_SyncBattleDataSystem is a server-only table we do not
-                                                    // have yet. A non-zero result makes the client reset its
-                                                    // expected battle data count to 0, which lets the battle
-                                                    // field start (and spawn the monsters) without the rows.
-                                                    Some((proto::CMD_SC_GET_BATTLE_DATA_RSP, proto::sc_get_battle_data_rsp_err(key, 1)))
+                                                    // Encrypt the recovered fight rows for this account's
+                                                    // (role_id, world_id, attribute_id) context.
+                                                    let table = BATTLE_ROWS.get().map(|v| v.as_slice()).unwrap_or(&[]);
+                                                    let mut rows: Vec<(u64, Vec<u8>)> = Vec::new();
+                                                    for id in &attr_ids {
+                                                        let rid = if role_id != 0 { role_id } else { ROLE_ID };
+                                                        if let Some((a, enc)) = table.iter().find(|(a, _)| u64::from(*a) == *id) {
+                                                            if let Some(ct) = crate::battle_codec::encrypt(rid, proto::WORLD_ID, *a, enc) {
+                                                                rows.push((*id, ct));
+                                                            }
+                                                            continue;
+                                                        }
+                                                        // Not recovered exactly: clone the closest sibling
+                                                        // row from the same family (same hundreds, then same
+                                                        // thousands) so the monster still spawns.
+                                                        if let Some(tpl) = BATTLE_TEMPLATES.get() {
+                                                            let attr = *id as u32;
+                                                            let pick = tpl
+                                                                .iter()
+                                                                .find(|(a, _)| *a / 100 == attr / 100)
+                                                                .or_else(|| tpl.iter().find(|(a, _)| *a / 1000 == attr / 1000));
+                                                            if let Some((a, row)) = pick {
+                                                                if let Some(enc) = crate::battle_codec::clone_row_for(row, attr) {
+                                                                    if let Some(ct) = crate::battle_codec::encrypt(rid, proto::WORLD_ID, attr, &enc) {
+                                                                        info!("#{n} battle row {attr} cloned from sibling {a}");
+                                                                        rows.push((*id, ct));
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    let reply = if rows.is_empty() {
+                                                        proto::sc_get_battle_data_rsp_err(key, 1)
+                                                    } else {
+                                                        info!("#{n} serving {} battle data rows for key={key}", rows.len());
+                                                        proto::sc_get_battle_data_rsp_rows(key, &play_data, &rows)
+                                                    };
+                                                    Some((proto::CMD_SC_GET_BATTLE_DATA_RSP, reply))
                                                 }
                                                 proto::CMD_CS_TASK_TRACK_REQ | proto::CMD_CS_TASK_CANCEL_TRACK_REQ => {
                                                     let f = proto::parse_fields(env.body);
@@ -885,6 +1154,11 @@ async fn session(
                                                         task_type = proto::field_varint(&tf, 2).unwrap_or(0) as u32;
                                                     }
                                                     let world_map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
+                                                    if env.cmd == proto::CMD_CS_TASK_TRACK_REQ && task_id != 0 {
+                                                        tracked = Some((task_id, task_type, world_map_id));
+                                                    } else if env.cmd == proto::CMD_CS_TASK_CANCEL_TRACK_REQ {
+                                                        tracked = None;
+                                                    }
                                                     info!("#{n} task track cmd={} task={task_id}/{task_type} map={world_map_id}", env.cmd);
                                                     Some((env.cmd + 1, proto::sc_task_track_rsp(task_id, task_type, world_map_id)))
                                                 }
@@ -934,11 +1208,80 @@ async fn session(
                                                     role_name = name.clone();
                                                     second_role_name = second_name.clone();
                                                     role_named = true;
-                                                    save_progress(&cfg.data_dir, &account, role_gender, &role_name, &second_role_name, role_named, current_map, &task_state);
+                                                    save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &task_state, &items);
                                                     Some((
                                                         proto::CMD_SC_INIT_ROLE_GENDER_AND_NAME,
                                                         proto::sc_init_role_gender_and_name(gender, &name, &second_name),
                                                     ))
+                                                }
+                                                proto::CMD_CS_ITEM_BAG_GET_LIST => {
+                                                    Some((proto::CMD_SC_ITEM_BAG_GET_LIST, proto::sc_item_bag_get_list(&items)))
+                                                }
+                                                proto::CMD_CS_TASK_TRACK_DATA_REQ => {
+                                                    let mut list: Vec<(u32, u32, u64)> = Vec::new();
+                                                    if let Some(t) = tracked {
+                                                        list.push(t);
+                                                    } else if let Some(st) = task_state.as_ref() {
+                                                        list.push((st.task_id, st.task_type, proto::WORLD_MAP_ID));
+                                                    }
+                                                    info!("#{n} task track data: {} tracked", list.len());
+                                                    Some((proto::CMD_SC_TASK_TRACK_DATA_RSP, proto::sc_task_track_data_rsp(&list)))
+                                                }
+                                                proto::CMD_CS_HOUSE_INFO_REQ => {
+                                                    Some((proto::CMD_SC_HOUSE_INFO_RSP, proto::sc_house_info_rsp()))
+                                                }
+                                                proto::CMD_CS_NPC_POS_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let maps: Vec<u64> = f
+                                                        .iter()
+                                                        .filter_map(|x| match x {
+                                                            proto::Field::Varint(1, v) => Some(*v),
+                                                            _ => None,
+                                                        })
+                                                        .collect();
+                                                    let mut list: Vec<(u64, [i32; 3], [i32; 3])> = Vec::new();
+                                                    if let Some(all) = NPCS.get() {
+                                                        for (id, map_id, pos, rot) in all {
+                                                            if maps.is_empty() || maps.contains(map_id) {
+                                                                list.push((*id, *pos, *rot));
+                                                            }
+                                                        }
+                                                    }
+                                                    info!("#{n} npc pos: maps={:?} -> {} npcs", maps, list.len());
+                                                    Some((proto::CMD_SC_NPC_POS_RES, proto::sc_npc_pos_res(&list)))
+                                                }
+                                                proto::CMD_CS_UNLOCK_DATA_GET => {
+                                                    let mut conds: Vec<u32> = Vec::new();
+                                                    let mut feats: Vec<(u32, bool)> = Vec::new();
+                                                    if let (Some(tables), Some(engine)) = (
+                                                        UNLOCK_TABLES.get().and_then(|o| o.as_ref()),
+                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                    ) {
+                                                        let facts = UnlockFacts::from_task_state(
+                                                            &engine.tables,
+                                                            task_state.as_ref(),
+                                                            1,
+                                                            1,
+                                                        );
+                                                        let (c, f) = crate::unlock::evaluate(tables, &facts);
+                                                        let read = load_unlock_read(&cfg.data_dir, &account);
+                                                        feats = f.into_iter().map(|id| (id, read.contains(&id))).collect();
+                                                        conds = c;
+                                                        info!("#{n} unlock data: {} conditions, {} features ({} read)", conds.len(), feats.len(), read.len());
+                                                    }
+                                                    Some((proto::CMD_SC_UNLOCK_DATA_GET, proto::sc_unlock_data_get(&conds, &feats)))
+                                                }
+                                                proto::CMD_CS_UNLOCK_FEATURE_PLAY_ANIMATION_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let fid = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    if fid != 0 {
+                                                        let mut read = load_unlock_read(&cfg.data_dir, &account);
+                                                        if !read.contains(&fid) {
+                                                            read.push(fid);
+                                                            save_unlock_read(&cfg.data_dir, &account, &read);
+                                                        }
+                                                    }
+                                                    Some((proto::CMD_SC_UNLOCK_FEATURE_PLAY_ANIMATION_RSP, Vec::new()))
                                                 }
                                                 _ => {
                                                     // Generic fallback: the response to a CS request is

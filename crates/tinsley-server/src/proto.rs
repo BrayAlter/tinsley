@@ -28,6 +28,22 @@ pub const CMD_SC_FIN_ENTER_MAP: u32 = 10016;
 pub const CMD_SC_MAP_READY_NTF: u32 = 10017;
 pub const CMD_CS_TASK_LIST: u32 = 10300;
 pub const CMD_SC_TASK_LIST: u32 = 10301;
+pub const CMD_CS_ITEM_BAG_GET_LIST: u32 = 10210;
+pub const CMD_SC_ITEM_BAG_GET_LIST: u32 = 10211;
+pub const CMD_SC_ITEM_BAG_CHANGE_NTF: u32 = 10212;
+pub const CMD_SC_AWARD_SHOW_NTF: u32 = 10217;
+pub const CMD_CS_TASK_TRACK_DATA_REQ: u32 = 10320;
+pub const CMD_SC_TASK_TRACK_DATA_RSP: u32 = 10321;
+pub const CMD_CS_HOUSE_INFO_REQ: u32 = 20500;
+pub const CMD_SC_HOUSE_INFO_RSP: u32 = 20501;
+pub const CMD_CS_NPC_POS_REQ: u32 = 24460;
+pub const CMD_SC_NPC_POS_RES: u32 = 24461;
+pub const CMD_CS_UNLOCK_DATA_GET: u32 = 10910;
+pub const CMD_SC_UNLOCK_DATA_GET: u32 = 10911;
+pub const CMD_SC_UNLOCK_CONDITION_UPDATE_NTF: u32 = 10912;
+pub const CMD_SC_UNLOCK_FEATURE_UPDATE_NTF: u32 = 10913;
+pub const CMD_CS_UNLOCK_FEATURE_PLAY_ANIMATION_REQ: u32 = 10914;
+pub const CMD_SC_UNLOCK_FEATURE_PLAY_ANIMATION_RSP: u32 = 10915;
 pub const CMD_CS_DAILY_MISSION_QUERY: u32 = 21150;
 pub const CMD_SC_DAILY_MISSION_QUERY: u32 = 21151;
 pub const CMD_CS_INIT_ROLE_GENDER_AND_NAME: u32 = 10020;
@@ -42,8 +58,6 @@ pub const CMD_CS_CHARACTER_CUR_TEAM_REQ: u32 = 10149;
 pub const CMD_SC_CHARACTER_CUR_TEAM_RSP: u32 = 10150;
 pub const CMD_CS_OUTSIDE_ATTRIB_QUERY: u32 = 20800;
 pub const CMD_SC_OUTSIDE_ATTRIB_QUERY: u32 = 20801;
-pub const CMD_CS_TASK_TRACK_DATA_REQ: u32 = 10320;
-pub const CMD_SC_TASK_TRACK_DATA_RSP: u32 = 10321;
 pub const CMD_CS_TASK_TRACK_REQ: u32 = 10322;
 pub const CMD_SC_TASK_TRACK_RSP: u32 = 10323;
 pub const CMD_CS_TASK_CANCEL_TRACK_REQ: u32 = 10324;
@@ -64,6 +78,7 @@ pub const CMD_CS_GET_BATTLE_DATA_REQ: u32 = 20908;
 pub const CMD_SC_GET_BATTLE_DATA_RSP: u32 = 20909;
 
 /// Default world map id (the Lua falls back to this when SC_Role_Login.map_id is 0).
+pub const WORLD_ID: u32 = 976;
 pub const WORLD_MAP_ID: u64 = 101_001_001_001;
 
 /// Create-role map (P_MapDataTable row 900001001001, ModuleType 38 CreateRole,
@@ -102,6 +117,15 @@ pub fn put_bytes_field(out: &mut Vec<u8>, field: u32, data: &[u8]) {
     if data.is_empty() {
         return;
     }
+    put_tag(out, field, 2);
+    put_varint(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+/// Like `put_bytes_field` but keeps an empty submessage on the wire. Some
+/// client readers index fields of embedded messages directly and crash with
+/// "attempt to index a nil value" when the message was omitted.
+pub fn put_bytes_field_always(out: &mut Vec<u8>, field: u32, data: &[u8]) {
     put_tag(out, field, 2);
     put_varint(out, data.len() as u64);
     out.extend_from_slice(data);
@@ -335,6 +359,15 @@ pub fn sc_fin_enter_map(
         put_bytes_field(&mut base, 12, second_role_name);
     }
     put_varint_field(&mut base, 13, 1001); // name_code
+    // 10 level_data (PlayerLevelData): team_level/team_exp are the reputation
+    // (adventure) level shown on the main menu. The client looks the level up
+    // in P_TeamLevelTable and the menu init fails when level_data is missing.
+    let mut ld = Vec::new();
+    put_varint_field(&mut ld, 1, 1); // world_level_max
+    put_varint_field(&mut ld, 2, 1); // world_level_cur
+    put_varint_field(&mut ld, 3, 1); // team_level
+    put_varint_field(&mut ld, 4, 0); // team_exp
+    put_bytes_field(&mut base, 10, &ld);
     let mut ri = Vec::new();
     put_bytes_field(&mut ri, 1, &base);
     let mut b = Vec::new();
@@ -384,6 +417,112 @@ pub fn sc_daily_mission_query() -> Vec<u8> {
     b
 }
 
+/// SC_Unlock_Data_Get (10911): result 0, repeated unlock_condition_list
+/// (satisfied condition ids) and repeated unlock_feature_list
+/// (UnlockFeatureData { feature_id, is_read }).
+pub fn sc_unlock_data_get(conditions: &[u32], features: &[(u32, bool)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &c in conditions {
+        put_varint_field(&mut b, 2, c as u64);
+    }
+    for &(fid, is_read) in features {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, fid as u64);
+        if is_read {
+            put_varint_field(&mut e, 2, 1);
+        }
+        put_bytes_field(&mut b, 3, &e);
+    }
+    b
+}
+
+fn put_vec3_int(out: &mut Vec<u8>, field: u32, v: [i32; 3]) {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, v[0] as i64 as u64);
+    put_varint_field(&mut b, 2, v[1] as i64 as u64);
+    put_varint_field(&mut b, 3, v[2] as i64 as u64);
+    put_bytes_field_always(out, field, &b);
+}
+
+/// SC_Npc_Pos_Res (24461): result 0, repeated NpcPos { id, pos, rot }.
+/// Positions and rotations are fixed-point x100 integers (Vector3Int).
+pub fn sc_npc_pos_res(npcs: &[(u64, [i32; 3], [i32; 3])]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(id, pos, rot) in npcs {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id);
+        put_vec3_int(&mut e, 2, pos);
+        put_vec3_int(&mut e, 3, rot);
+        put_bytes_field(&mut b, 2, &e);
+    }
+    b
+}
+
+/// SC_House_Info_Rsp (20501): result 0, empty house_list, house_sys_info
+/// present (fresh property system at level 1, no houses owned yet).
+pub fn sc_house_info_rsp() -> Vec<u8> {
+    let mut sysinfo = Vec::new();
+    put_varint_field(&mut sysinfo, 1, 1); // level
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 3, &sysinfo);
+    b
+}
+
+/// SC_Task_Track_Data_Rsp (10321): repeated TaskTrackData
+/// { world_map_id, task { task_id, task_type } }.
+pub fn sc_task_track_data_rsp(tracked: &[(u32, u32, u64)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(task_id, task_type, world_map_id) in tracked {
+        let mut t = Vec::new();
+        put_varint_field(&mut t, 1, task_id as u64);
+        put_varint_field(&mut t, 2, task_type as u64);
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, world_map_id);
+        put_bytes_field(&mut e, 2, &t);
+        put_bytes_field(&mut b, 1, &e);
+    }
+    b
+}
+
+fn put_cmd_item(out: &mut Vec<u8>, field: u32, items: &[(u32, u32)]) {
+    for &(item_id, count) in items {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, item_id as u64);
+        put_varint_field(&mut e, 2, count as u64);
+        put_bytes_field(out, field, &e);
+    }
+}
+
+/// SC_Item_Bag_Get_List (10211): result 0, repeated CmdItem { item_id, item_num }.
+pub fn sc_item_bag_get_list(items: &[(u32, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_cmd_item(&mut b, 1, items);
+    b
+}
+
+/// SC_Item_Bag_Change_Ntf (10212): reason, repeated CmdItem (final counts).
+pub fn sc_item_bag_change_ntf(reason: u32, items: &[(u32, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, reason as u64);
+    put_cmd_item(&mut b, 2, items);
+    b
+}
+
+/// SC_Award_Show_Ntf (10217): repeated ShowAwardInfo { item_id, item_count },
+/// type (EnmAwardShowType), source (EnmItemReason).
+pub fn sc_award_show_ntf(items: &[(u32, u32)], show_type: u32, source: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(item_id, count) in items {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, item_id as u64);
+        put_varint_field(&mut e, 2, count as u64);
+        put_bytes_field(&mut b, 1, &e);
+    }
+    put_varint_field(&mut b, 2, show_type as u64);
+    put_varint_field(&mut b, 3, source as u64);
+    b
+}
+
 // ---------------------------------------------------------------------------
 // Characters and teams (SC_RES_CHARACTER_LIST 10102, SC_CHARACTER_TEAMS 10121)
 // ---------------------------------------------------------------------------
@@ -415,34 +554,54 @@ pub fn sibling_character_id(gender: u64) -> u32 {
 /// Base attribute values sent for the main character (Attr_Enum: 101 MAXHP,
 /// 102 ATK, 103 DEF, 104 crit chance, 105 crit damage, 1001 HP, 1150/1151
 /// permanent liquid, 1153 level).
+// Attribute ids and constants taken from the official server's
+// SC_Outside_Attrib_Query reply (captured with the MITM relay):
+// 101 MAXHP, 102 ATK, 103 DEF, 104 crit chance, 105 crit damage,
+// 113 body-part break rate, 1164 pursue break DEF, 1149 liquid absorb rate,
+// 1204/1205 abnormal crit, 1001 HP, 1150 permanent liquid, 1153 level.
 const BASE_ATTRIBUTES: &[(u32, u64)] = &[
-    (101, 5000),
-    (102, 500),
-    (103, 300),
+    (101, 7_056_000),
+    (102, 428_000),
+    (103, 347_000),
     (104, 500),
     (105, 5000),
-    (106, 0),
-    (107, 0),
-    (108, 0),
-    (109, 0),
-    (110, 0),
-    (1001, 5000),
-    (1150, 200),
-    (1151, 200),
-    (1153, 1),
+    (113, 10000),
+    (1149, 10000),
+    (1164, 1_000_000),
+    (1204, 500),
+    (1205, 5000),
+    (1001, 7_056_000),
+    (1150, 0),
 ];
 
 /// SC_Outside_Attrib_Query (20801): result 0, repeated PBCharacterAttribData.
 pub fn sc_outside_attrib_query(inst_ids: &[u64]) -> Vec<u8> {
     let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0); // result
     for &id in inst_ids {
         let mut d = Vec::new();
         put_varint_field(&mut d, 1, id);
-        for &(ty, base) in BASE_ATTRIBUTES {
-            let mut e = Vec::new();
-            put_varint_field(&mut e, 1, ty as u64);
-            put_varint_field(&mut e, 2, base);
-            put_bytes_field(&mut d, 2, &e);
+        // Temporary characters (e.g. 1011001) use their training-group profile
+        // instead of the develop base.
+        match crate::attributes::temp_attributes(id as u32) {
+            Some(rows) => {
+                for a in rows {
+                    let mut e = Vec::new();
+                    put_varint_field(&mut e, 1, a.attrib_type as u64);
+                    put_varint_field(&mut e, 2, a.total_base.max(0) as u64);
+                    put_varint_field(&mut e, 3, a.total_multi.max(0) as u64);
+                    put_varint_field(&mut e, 4, a.total_add.max(0) as u64);
+                    put_bytes_field(&mut d, 2, &e);
+                }
+            }
+            None => {
+                for &(ty, base) in BASE_ATTRIBUTES {
+                    let mut e = Vec::new();
+                    put_varint_field(&mut e, 1, ty as u64);
+                    put_varint_field(&mut e, 2, base);
+                    put_bytes_field(&mut d, 2, &e);
+                }
+            }
         }
         put_bytes_field(&mut b, 2, &d);
     }
@@ -536,11 +695,27 @@ fn team_src(src: u64, src_ext: u64) -> Vec<u8> {
 fn attrib_data_for(id: u64) -> Vec<u8> {
     let mut d = Vec::new();
     put_varint_field(&mut d, 1, id);
-    for &(ty, base) in BASE_ATTRIBUTES {
-        let mut e = Vec::new();
-        put_varint_field(&mut e, 1, ty as u64);
-        put_varint_field(&mut e, 2, base);
-        put_bytes_field(&mut d, 2, &e);
+    // Story temporary characters carry their training-group profile here too:
+    // this is the PBCharacterAttribData the client applies for the team.
+    match crate::attributes::temp_attributes(id as u32) {
+        Some(rows) => {
+            for a in rows {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, a.attrib_type as u64);
+                put_varint_field(&mut e, 2, a.total_base.max(0) as u64);
+                put_varint_field(&mut e, 3, a.total_multi.max(0) as u64);
+                put_varint_field(&mut e, 4, a.total_add.max(0) as u64);
+                put_bytes_field(&mut d, 2, &e);
+            }
+        }
+        None => {
+            for &(ty, base) in BASE_ATTRIBUTES {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, ty as u64);
+                put_varint_field(&mut e, 2, base);
+                put_bytes_field(&mut d, 2, &e);
+            }
+        }
     }
     d
 }
@@ -597,11 +772,29 @@ fn tmp_character_data(inst_id: u64, tmp_character_id: u32) -> Vec<u8> {
     let mut d = Vec::new();
     put_varint_field(&mut d, 1, inst_id);
     put_varint_field(&mut d, 2, tmp_character_id as u64);
-    for &(ty, base) in BASE_ATTRIBUTES {
-        let mut e = Vec::new();
-        put_varint_field(&mut e, 1, ty as u64);
-        put_varint_field(&mut e, 2, base);
-        put_bytes_field(&mut d, 4, &e);
+    // Temporary characters use their training-group profile (level, gear,
+    // motive, talent) when known; otherwise the develop base attributes.
+    // Every PBAttribDataElem carries total_base (2), total_multi (3) and
+    // total_add (4) exactly like the official reply.
+    match crate::attributes::temp_attributes(tmp_character_id) {
+        Some(rows) => {
+            for a in rows {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, a.attrib_type as u64);
+                put_varint_field(&mut e, 2, a.total_base.max(0) as u64);
+                put_varint_field(&mut e, 3, a.total_multi.max(0) as u64);
+                put_varint_field(&mut e, 4, a.total_add.max(0) as u64);
+                put_bytes_field(&mut d, 4, &e);
+            }
+        }
+        None => {
+            for &(ty, base) in BASE_ATTRIBUTES {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, ty as u64);
+                put_varint_field(&mut e, 2, base);
+                put_bytes_field(&mut d, 4, &e);
+            }
+        }
     }
     d
 }
@@ -714,6 +907,25 @@ pub fn sc_get_battle_data_rsp(battle_key: u64, play_data: &[u8], attr_ids: &[u64
     for &id in attr_ids {
         let mut d = Vec::new();
         put_varint_field(&mut d, 2, id);
+        put_bytes_field(&mut b, 4, &d);
+    }
+    b
+}
+
+/// SC_Get_Battle_Data_Rsp (20909) with real P_SyncBattleDataSystem rows:
+/// result 0, battle_key echo, play_data echo, and one PBBattleData entry per
+/// row (result 0, attr_id, encrypted row bytes).
+pub fn sc_get_battle_data_rsp_rows(battle_key: u64, play_data: &[u8], rows: &[(u64, Vec<u8>)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, battle_key);
+    if !play_data.is_empty() {
+        put_bytes_field(&mut b, 3, play_data);
+    }
+    for (attr_id, data) in rows {
+        let mut d = Vec::new();
+        put_varint_field(&mut d, 1, 0);
+        put_varint_field(&mut d, 2, *attr_id);
+        put_bytes_field(&mut d, 3, data);
         put_bytes_field(&mut b, 4, &d);
     }
     b

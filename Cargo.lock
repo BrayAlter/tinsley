@@ -834,6 +834,7 @@ dependencies = [
 name = "tinsley-server"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "aes-gcm",
  "axum",
  "blake2",
@@ -849,9 +850,12 @@ dependencies = [
 name = "tinsley-tools"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "blake2",
  "clap",
  "md-5",
  "serde_json",
+ "x25519-dalek",
  "xxhash-rust",
 ]
 
