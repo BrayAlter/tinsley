@@ -2126,7 +2126,7 @@ async fn session(
                                                     TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                     task_state.as_ref(),
                                                 ) {
-                                                    (Some(engine), Some(st)) => st.encode_task_data(&engine.tables),
+                                                    (Some(engine), Some(st)) => st.encode_player_task_data(&engine.tables),
                                                     _ => Vec::new(),
                                                 };
                                                 let mut replies: Vec<(u32, Vec<u8>)> = vec![

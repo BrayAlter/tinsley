@@ -158,8 +158,9 @@ impl TaskState {
         b
     }
 
-    /// SC_Task_List (10301) body: result 0, task_data with processing and finished tasks.
-    pub fn encode_task_list(&self, tables: &Tables) -> Vec<u8> {
+    /// `PlayerTaskData` wrapper used by `SC_Fin_Enter_Map` (10016) field 9:
+    /// repeated TaskData processing_tasks = 2 plus finished_tasks = 3.
+    pub fn encode_player_task_data(&self, tables: &Tables) -> Vec<u8> {
         let mut pd = Vec::new();
         proto::put_bytes_field(&mut pd, 2, &self.encode_task_data(tables));
         for (tid, ttype) in &self.finished {
@@ -168,6 +169,12 @@ impl TaskState {
             proto::put_varint_field(&mut f, 2, *ttype as u64);
             proto::put_bytes_field(&mut pd, 3, &f);
         }
+        pd
+    }
+
+    /// SC_Task_List (10301) body: result 0, task_data with processing and finished tasks.
+    pub fn encode_task_list(&self, tables: &Tables) -> Vec<u8> {
+        let pd = self.encode_player_task_data(tables);
         let mut b = Vec::new();
         proto::put_bytes_field(&mut b, 4, &pd);
         b
