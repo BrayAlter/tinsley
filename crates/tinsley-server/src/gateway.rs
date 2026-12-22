@@ -167,6 +167,68 @@ static ACH_ENGINE: std::sync::OnceLock<crate::achievements::Engine> = std::sync:
 /// Item show type per item id (data/items.json, from p_itemtable ShowType).
 static ITEM_SHOW: std::sync::OnceLock<std::collections::HashMap<u32, u32>> = std::sync::OnceLock::new();
 
+/// Item rarity per item id (data/items.json, from p_itemtable Rare).
+static ITEM_RARE: std::sync::OnceLock<std::collections::HashMap<u32, u32>> = std::sync::OnceLock::new();
+
+fn load_item_rare(data_dir: &std::path::Path) -> std::collections::HashMap<u32, u32> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("items.json")) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(obj) = v.as_object() {
+                for (k, e) in obj {
+                    if let Ok(id) = k.parse::<u32>() {
+                        if let Some(r) = e.get("rare").and_then(|x| x.as_u64()) {
+                            out.insert(id, r as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Motive item ids (data/motives.json, from c_motivetable).
+static MOTIVE_IDS: std::sync::OnceLock<std::collections::HashSet<u32>> = std::sync::OnceLock::new();
+
+fn load_motive_ids(data_dir: &std::path::Path) -> std::collections::HashSet<u32> {
+    let mut out = std::collections::HashSet::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("motives.json")) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(arr) = v.as_array() {
+                for x in arr {
+                    if let Some(n) = x.as_u64() {
+                        out.insert(n as u32);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// World object -> map block id (data/collection.json world[uniq].block).
+static COLLECT_BLOCK: std::sync::OnceLock<std::collections::HashMap<u64, u64>> = std::sync::OnceLock::new();
+
+fn load_collect_block(data_dir: &std::path::Path) -> std::collections::HashMap<u64, u64> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("collection.json")) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(w) = v.get("world").and_then(|x| x.as_object()) {
+                for (k, e) in w {
+                    if let (Ok(u), Some(b)) = (k.parse::<u64>(), e.get("block").and_then(|x| x.as_u64())) {
+                        if b != 0 {
+                            out.insert(u, b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+
 fn load_item_show(data_dir: &std::path::Path) -> std::collections::HashMap<u32, u32> {
     let mut out = std::collections::HashMap::new();
     if let Ok(raw) = std::fs::read(data_dir.join("items.json")) {
@@ -282,6 +344,12 @@ fn ach_item_frames(ach: &mut crate::achievements::State, item_id: u32, cnt: u32)
         if let Some(st) = ITEM_SHOW.get().and_then(|m| m.get(&item_id).copied()) {
             let skey = st.to_string();
             done.extend(ach.on_event(ae, 166, Some(&skey), cnt));
+        }
+        if MOTIVE_IDS.get().map(|m| m.contains(&item_id)).unwrap_or(false) {
+            if let Some(r) = ITEM_RARE.get().and_then(|m| m.get(&item_id).copied()) {
+                let rkey = r.to_string();
+                done.extend(ach.on_event(ae, 8, Some(&rkey), cnt));
+            }
         }
         for aid in done {
             if !ach.claimed.contains(&aid) {
@@ -562,6 +630,9 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = COLLECT.set(load_collection(&cfg.data_dir));
     let _ = ACH_ENGINE.set(crate::achievements::Engine::load(&cfg.data_dir));
     let _ = ITEM_SHOW.set(load_item_show(&cfg.data_dir));
+    let _ = ITEM_RARE.set(load_item_rare(&cfg.data_dir));
+    let _ = MOTIVE_IDS.set(load_motive_ids(&cfg.data_dir));
+    let _ = COLLECT_BLOCK.set(load_collect_block(&cfg.data_dir));
     let _ = MAZE_BOARDS.set(load_maze_boards(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
@@ -1836,6 +1907,27 @@ proto::CMD_CS_COLLECTION_OPERATE => {
             proto::CMD_SC_AWARD_SHOW_NTF,
             proto::sc_award_show_ntf(&award, 1, 12),
         ));
+    }
+    if any {
+        if let Some(ae) = ACH_ENGINE.get() {
+            if let Some(block) = COLLECT_BLOCK.get().and_then(|m| m.get(&uniq).copied()) {
+                let bkey = block.to_string();
+                let mut done: Vec<u32> = ach.on_event(ae, 43, Some(&bkey), 1);
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                for aid in done.drain(..) {
+                    if !ach.claimed.contains(&aid) {
+                        extra.push((
+                            proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                            proto::sc_achievement_complete(aid, 1, now_ms),
+                        ));
+                    }
+                }
+                ach.save(&cfg.data_dir, &account);
+            }
+        }
     }
     info!("#{n} collection operate uniq={uniq} op={op} drops={drop_ids:?} granted={any}");
     Some((proto::CMD_SC_COLLECTION_OPERATE, proto::sc_collection_operate(uniq, if any { 3 } else { 2 })))
