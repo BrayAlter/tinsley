@@ -9,6 +9,7 @@
 //!     keys, verify the client finished message, send our finished message and
 //!     decrypt the data channel.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
@@ -553,6 +554,7 @@ async fn session(
     let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
     let mut claimed_levels: Vec<u32> = Vec::new();
+    let mut char_levels: HashMap<u64, u32> = HashMap::new();
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
     let mut role_name: Vec<u8> = Vec::new();
@@ -1212,6 +1214,160 @@ async fn session(
                                                     };
                                                     Some((proto::CMD_SC_GET_BATTLE_DATA_RSP, reply))
                                                 }
+                                                proto::CMD_CS_CHECK_TEXT => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let et = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let text = proto::field_bytes(&f, 2).unwrap_or(b"").to_vec();
+                                                    Some((proto::CMD_SC_CHECK_TEXT, proto::sc_check_text(et, &text)))
+                                                }
+                                                proto::CMD_CS_CHARACTER_LEVEL_UP => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let inst_id = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let cid = proto::main_character_id(role_gender);
+                                                    let entry = char_levels.entry(inst_id).or_insert(1);
+                                                    *entry = (*entry + 1).min(80);
+                                                    let level = *entry;
+                                                    let exp = level * 200;
+                                                    info!("#{n} character level up inst={inst_id} -> level {level}");
+                                                    extra.push((
+                                                        proto::CMD_SC_PLAYER_LEVEL_DATA,
+                                                        proto::sc_player_level_data(
+                                                            (1, 1, level, exp.saturating_sub(10)),
+                                                            (1, 1, level, exp),
+                                                        ),
+                                                    ));
+                                                    Some((
+                                                        proto::CMD_SC_CHARACTER_LEVEL_UP,
+                                                        proto::sc_character_level_up(cid, inst_id, level, exp),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_TASK_GET => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut want = 0u32;
+                                                    if let Some(b) = proto::field_bytes(&f, 1) {
+                                                        let tf = proto::parse_fields(b);
+                                                        want = proto::field_varint(&tf, 1).unwrap_or(0) as u32;
+                                                    }
+                                                    let body = match (
+                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                        task_state.as_ref(),
+                                                    ) {
+                                                        (Some(engine), Some(st))
+                                                            if want == 0 || st.task_id == want =>
+                                                        {
+                                                            proto::sc_task_get_rsp(&st.encode_task_data(&engine.tables))
+                                                        }
+                                                        _ => proto::sc_task_get_rsp(&[]),
+                                                    };
+                                                    info!("#{n} task get {want}");
+                                                    Some((proto::CMD_SC_TASK_GET, body))
+                                                }
+                                                proto::CMD_CS_EXPOSE_MONSTER_LIST => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let sub = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    Some((
+                                                        proto::CMD_SC_EXPOSE_MONSTER_LIST,
+                                                        proto::sc_expose_monster_list(sub),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_COLLECTION_OPERATE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let uniq = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    info!("#{n} collection operate {uniq}");
+                                                    Some((
+                                                        proto::CMD_SC_COLLECTION_OPERATE,
+                                                        proto::sc_collection_operate(uniq, 2),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_SIGNIN_DATA => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let activity = proto::field_varint(&f, 1).unwrap_or(1001) as u32;
+                                                    const DAYS: [(u32, u32, u32); 7] = [
+                                                        (1, 21_100_001, 2),
+                                                        (2, 11_051_008, 1),
+                                                        (3, 11_051_505, 1),
+                                                        (4, 21_100_001, 3),
+                                                        (5, 11_051_008, 1),
+                                                        (6, 11_051_505, 1),
+                                                        (7, 21_100_001, 5),
+                                                    ];
+                                                    Some((
+                                                        proto::CMD_SC_SIGNIN_DATA,
+                                                        proto::sc_signin_data(activity, &DAYS),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_SIGNIN_REWARD => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let activity = proto::field_varint(&f, 1).unwrap_or(1001) as u32;
+                                                    let day = 1u32;
+                                                    let items = [(21_100_001u32, 2u32)];
+                                                    info!("#{n} sign-in reward activity={activity} day={day}");
+                                                    extra.push((
+                                                        proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                                                        proto::sc_item_bag_change_ntf(112, &items),
+                                                    ));
+                                                    extra.push((
+                                                        proto::CMD_SC_AWARD_SHOW_NTF,
+                                                        proto::sc_award_show_ntf(&items, 1, 16),
+                                                    ));
+                                                    Some((
+                                                        proto::CMD_SC_SIGNIN_REWARD,
+                                                        proto::sc_signin_reward(activity, day, &items),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_ROOKIE_GUIDE_STEP => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let guide = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    info!("#{n} rookie guide step {guide} complete");
+                                                    Some((
+                                                        proto::CMD_SC_ROOKIE_GUIDE_STEP,
+                                                        proto::sc_guide_step(guide, true),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_ROOKIE_GUIDE_EVENT => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let guide = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut idx: Vec<Vec<u8>> = Vec::new();
+                                                    for fl in &f {
+                                                        if let proto::Field::Bytes(2, b) = fl {
+                                                            idx.push(b.to_vec());
+                                                        }
+                                                    }
+                                                    Some((
+                                                        proto::CMD_SC_ROOKIE_GUIDE_EVENT,
+                                                        proto::sc_guide_event(guide, &idx),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_READ_GUIDE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut ids: Vec<u64> = Vec::new();
+                                                    for fl in &f {
+                                                        if let proto::Field::Bytes(1, b) = fl {
+                                                            let mut i = 0usize;
+                                                            while let Some(v) = proto::get_varint(b, &mut i) {
+                                                                ids.push(v);
+                                                            }
+                                                        }
+                                                    }
+                                                    Some((proto::CMD_SC_READ_GUIDE, proto::sc_read_guide(&ids)))
+                                                }
+                                                proto::CMD_CS_INTEL_RISK => Some((
+                                                    proto::CMD_SC_INTEL_RISK,
+                                                    proto::sc_intel_risk(300, 300),
+                                                )),
+                                                proto::CMD_CS_LOCK_PICKING_DATA => Some((
+                                                    proto::CMD_SC_LOCK_PICKING_DATA,
+                                                    proto::sc_lock_picking_data(1),
+                                                )),
+                                                proto::CMD_CS_PROFILE_DISPLAY => {
+                                                    let cid = proto::main_character_id(role_gender);
+                                                    let inst = u64::from(cid);
+                                                    let lvl = char_levels.get(&inst).copied().unwrap_or(1);
+                                                    Some((
+                                                        proto::CMD_SC_PROFILE_DISPLAY,
+                                                        proto::sc_profile_display(&[(cid, inst, lvl)]),
+                                                    ))
+                                                }
                                                 proto::CMD_CS_SAVEPOINT_UNLOCK => {
                                                     let f = proto::parse_fields(env.body);
                                                     let id = proto::field_varint(&f, 1).unwrap_or(0);
@@ -1395,6 +1551,13 @@ async fn session(
                                                     second_role_name = second_name.clone();
                                                     role_named = true;
                                                     save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &task_state, &items);
+                                                    let cid = proto::main_character_id(gender);
+                                                    let inst = u64::from(cid);
+                                                    char_levels.entry(inst).or_insert(1);
+                                                    extra.push((
+                                                        proto::CMD_SC_CHARACTER_NEWCOMER,
+                                                        proto::sc_character_newcomer(cid, inst, 1),
+                                                    ));
                                                     Some((
                                                         proto::CMD_SC_INIT_ROLE_GENDER_AND_NAME,
                                                         proto::sc_init_role_gender_and_name(gender, &name, &second_name),

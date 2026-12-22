@@ -1106,3 +1106,219 @@ pub fn sc_savepoint_unlock(savepoint_id: u64) -> Vec<u8> {
     put_varint_field(&mut out, 2, savepoint_id);
     out
 }
+// ---------------------------------------------------------------------------
+// Fresh-account systems from the second recording (docs/SESSION-RETURN.md).
+// ---------------------------------------------------------------------------
+
+pub const CMD_CS_CHECK_TEXT: u32 = 10022;
+pub const CMD_SC_CHECK_TEXT: u32 = 10023;
+pub const CMD_CS_CHARACTER_LEVEL_UP: u32 = 10103;
+pub const CMD_SC_CHARACTER_LEVEL_UP: u32 = 10104;
+pub const CMD_SC_CHARACTER_NEWCOMER: u32 = 10107;
+pub const CMD_SC_PLAYER_LEVEL_DATA: u32 = 10117;
+pub const CMD_CS_TASK_GET: u32 = 10318;
+pub const CMD_SC_TASK_GET: u32 = 10319;
+pub const CMD_CS_EXPOSE_MONSTER_LIST: u32 = 20008;
+pub const CMD_SC_EXPOSE_MONSTER_LIST: u32 = 20009;
+pub const CMD_CS_COLLECTION_OPERATE: u32 = 20102;
+pub const CMD_SC_COLLECTION_OPERATE: u32 = 20103;
+pub const CMD_CS_SIGNIN_DATA: u32 = 20751;
+pub const CMD_SC_SIGNIN_DATA: u32 = 20752;
+pub const CMD_CS_SIGNIN_REWARD: u32 = 20753;
+pub const CMD_SC_SIGNIN_REWARD: u32 = 20754;
+pub const CMD_CS_READ_GUIDE: u32 = 21303;
+pub const CMD_SC_READ_GUIDE: u32 = 21304;
+pub const CMD_CS_ROOKIE_GUIDE_STEP: u32 = 22402;
+pub const CMD_SC_ROOKIE_GUIDE_STEP: u32 = 22403;
+pub const CMD_CS_ROOKIE_GUIDE_EVENT: u32 = 22408;
+pub const CMD_SC_ROOKIE_GUIDE_EVENT: u32 = 22409;
+pub const CMD_CS_INTEL_RISK: u32 = 23400;
+pub const CMD_SC_INTEL_RISK: u32 = 23401;
+pub const CMD_CS_LOCK_PICKING_DATA: u32 = 23960;
+pub const CMD_SC_LOCK_PICKING_DATA: u32 = 23961;
+pub const CMD_CS_PROFILE_DISPLAY: u32 = 23914;
+pub const CMD_SC_PROFILE_DISPLAY: u32 = 23915;
+
+/// 10023: the name check echoes the candidate text back.
+pub fn sc_check_text(event_type: u64, text: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, event_type);
+    put_bytes_field(&mut b, 3, text);
+    b
+}
+
+/// 10107: the only permanent character unlock channel. A new account gets its
+/// starting detective through this, and story rewards hand out more of them.
+pub fn sc_character_newcomer(character_id: u32, inst_id: u64, level: u32) -> Vec<u8> {
+    let mut n = Vec::new();
+    put_varint_field(&mut n, 1, inst_id);
+    put_varint_field(&mut n, 2, character_id as u64);
+    put_varint_field(&mut n, 3, level as u64);
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 1, &n);
+    b
+}
+
+pub fn sc_character_level_up(character_id: u32, inst_id: u64, level: u32, exp: u32) -> Vec<u8> {
+    let mut d = Vec::new();
+    put_varint_field(&mut d, 1, inst_id);
+    put_varint_field(&mut d, 2, character_id as u64);
+    put_varint_field(&mut d, 3, level as u64);
+    put_varint_field(&mut d, 4, exp as u64);
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &d);
+    b
+}
+
+fn level_block(t: (u32, u32, u32, u32)) -> Vec<u8> {
+    let mut m = Vec::new();
+    put_varint_field(&mut m, 1, t.0 as u64);
+    put_varint_field(&mut m, 2, t.1 as u64);
+    put_varint_field(&mut m, 3, t.2 as u64);
+    put_varint_field(&mut m, 4, t.3 as u64);
+    m
+}
+
+/// 10117: player and team level, pushed with the before and after values.
+pub fn sc_player_level_data(before: (u32, u32, u32, u32), after: (u32, u32, u32, u32)) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 1, &level_block(after));
+    put_bytes_field(&mut b, 3, &level_block(before));
+    b
+}
+
+/// 10319: one task entry, reusing the task data the progress frames use.
+pub fn sc_task_get_rsp(task_data: &[u8]) -> Vec<u8> {
+    let mut entry = Vec::new();
+    put_bytes_field_always(&mut entry, 2, task_data);
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 2, &entry);
+    b
+}
+
+/// 20009: exposed monster groups for a subregion. Empty when the server does
+/// not place disguised monsters there.
+pub fn sc_expose_monster_list(subregion: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    if subregion == 0 {
+        put_varint_field(&mut b, 1, 0);
+    }
+    b
+}
+
+pub fn sc_collection_operate(uniq_id: u64, status: u32) -> Vec<u8> {
+    let mut c = Vec::new();
+    put_varint_field(&mut c, 1, uniq_id);
+    put_varint_field(&mut c, 3, status as u64);
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &c);
+    b
+}
+
+/// 20752: sign-in event data, seven days of rewards.
+pub fn sc_signin_data(activity_id: u32, days: &[(u32, u32, u32)]) -> Vec<u8> {
+    let mut confs = Vec::new();
+    for (day, item, count) in days {
+        let mut items = Vec::new();
+        let mut it = Vec::new();
+        put_varint_field(&mut it, 1, *item as u64);
+        put_varint_field(&mut it, 2, *count as u64);
+        put_bytes_field_always(&mut items, 2, &it);
+        let mut c = Vec::new();
+        put_varint_field(&mut c, 1, *day as u64);
+        put_bytes_field_always(&mut c, 2, &items);
+        put_bytes_field_always(&mut confs, 3, &c);
+    }
+    let mut data = Vec::new();
+    put_varint_field(&mut data, 1, activity_id as u64);
+    put_bytes_field_always(&mut data, 3, &confs);
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 2, &data);
+    b
+}
+
+pub fn sc_signin_reward(activity_id: u32, day: u32, items: &[(u32, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, activity_id as u64);
+    put_varint_field(&mut b, 3, day as u64);
+    for (item, count) in items {
+        let mut it = Vec::new();
+        put_varint_field(&mut it, 1, *item as u64);
+        put_varint_field(&mut it, 2, *count as u64);
+        put_bytes_field_always(&mut b, 4, &it);
+    }
+    b
+}
+
+/// 22403: a guide step completed.
+pub fn sc_guide_step(guide_id: u64, complete: bool) -> Vec<u8> {
+    let mut g = Vec::new();
+    put_varint_field(&mut g, 1, guide_id);
+    if complete {
+        put_varint_field(&mut g, 4, 1);
+    }
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &g);
+    b
+}
+
+/// 22409: echo of the completed guide events.
+pub fn sc_guide_event(guide_id: u64, indices: &[Vec<u8>]) -> Vec<u8> {
+    let mut g = Vec::new();
+    put_varint_field(&mut g, 1, guide_id);
+    for idx in indices {
+        put_bytes_field_always(&mut g, 2, idx);
+    }
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &g);
+    b
+}
+
+/// 21304: the guide entries the client asked to mark as read.
+pub fn sc_read_guide(ids: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for id in ids {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, *id);
+        put_varint_field(&mut e, 2, 1);
+        put_bytes_field_always(&mut b, 2, &e);
+    }
+    b
+}
+
+/// 23401: intel risk, the cost of exposing disguised monsters.
+pub fn sc_intel_risk(risk_value: u32, risk_capacity: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, risk_value as u64);
+    put_varint_field(&mut b, 4, risk_capacity as u64);
+    b
+}
+
+/// 23961: lock picking minigame state, one pin set.
+pub fn sc_lock_picking_data(level: u32) -> Vec<u8> {
+    let mut pin = Vec::new();
+    put_varint_field(&mut pin, 1, 1);
+    put_varint_field(&mut pin, 2, 4);
+    put_varint_field(&mut pin, 3, 100);
+    put_varint_field(&mut pin, 5, 5);
+    put_varint_field(&mut pin, 6, 100);
+    let mut info = Vec::new();
+    put_varint_field(&mut info, 1, level as u64);
+    put_bytes_field(&mut info, 3, &pin);
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &info);
+    b
+}
+
+/// 23915: the characters shown on the profile card.
+pub fn sc_profile_display(entries: &[(u32, u64, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (character_id, inst_id, level) in entries {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, *inst_id);
+        put_varint_field(&mut e, 2, *character_id as u64);
+        put_varint_field(&mut e, 3, *level as u64);
+        put_bytes_field_always(&mut b, 2, &e);
+    }
+    b
+}
