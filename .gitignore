@@ -2,6 +2,7 @@
 recon/
 script_names.txt
 data/
+captures/
 clientpatch/src/
 clientpatch/out/
 

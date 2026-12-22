@@ -428,13 +428,9 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     info!("gateway listening on {}:{}", cfg.gate_host, cfg.gate_port);
     let log_dir = Arc::new(log_dir);
     if cfg.gate_forward.is_some() {
-        let ucfg = cfg.clone();
-        let ulog = log_dir.clone();
-        tokio::spawn(async move {
-            if let Err(e) = udp_relay(ucfg, ulog).await {
-                warn!("udp relay failed: {e}");
-            }
-        });
+        // Recording mode: the MITM terminates the client's UDP channel itself
+        // and keeps the upstream heartbeat, so no byte-level UDP relay runs.
+        info!("udp channel handled by the recorder");
     } else {
         // UDP channel: log datagrams (format still being reversed).
         let ucfg = cfg.clone();
@@ -1510,6 +1506,7 @@ async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Resu
 }
 
 /// Relay UDP datagrams between the client and the upstream gate's UDP port.
+#[allow(dead_code)]
 async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Result<()> {
     use tokio::net::UdpSocket;
     let target = match cfg.udp_forward.clone() {

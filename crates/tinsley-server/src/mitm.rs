@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -16,7 +16,7 @@ use blake2::digest::consts::U32;
 use blake2::digest::{Digest, Mac};
 use blake2::{Blake2b, Blake2b512, Blake2bMac};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use tracing::info;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -30,6 +30,7 @@ const MT_SERVER_FINISHED: u8 = 4;
 const MT_APP: u8 = 5;
 const MT_DATA: u8 = 6;
 const LABEL_TCP: &[u8] = b"silver-gate-v1/tcp";
+const LABEL_UDP: &[u8] = b"silver-gate-v1/udp";
 const HEADER_LEN: usize = 5;
 const PREFIX_LEN: usize = 12;
 const TAG_LEN: usize = 16;
@@ -145,6 +146,7 @@ async fn handshake_with_client(sock: &mut TcpStream, udp_port: u16) -> Result<Se
 struct UpKeys {
     c2s: [u8; 32],
     s2c: [u8; 32],
+    c2s_udp: [u8; 32],
     conn_id: u64,
     udp_port: u16,
 }
@@ -188,6 +190,10 @@ async fn handshake_with_upstream(sock: &mut TcpStream) -> Result<UpKeys, String>
     msg.extend_from_slice(&transcript);
     let c2s = blake2b_keyed(&tx, &msg);
     let s2c = blake2b_keyed(&rx, &msg);
+    let mut umsg = Vec::with_capacity(LABEL_UDP.len() + 32);
+    umsg.extend_from_slice(LABEL_UDP);
+    umsg.extend_from_slice(&transcript);
+    let c2s_udp = blake2b_keyed(&tx, &umsg);
     let mut fin = vec![0u8; 17];
     fin[0] = 1;
     let f = seal_frame(&c2s, MT_CLIENT_FINISHED, 0, &fin).ok_or("up seal finished failed")?;
@@ -196,7 +202,43 @@ async fn handshake_with_upstream(sock: &mut TcpStream) -> Result<UpKeys, String>
     if mt2 != MT_SERVER_FINISHED {
         return Err(format!("up expected server finished, got {mt2}"));
     }
-    Ok(UpKeys { c2s, s2c, conn_id, udp_port })
+    Ok(UpKeys { c2s, s2c, c2s_udp, conn_id, udp_port })
+}
+
+/// Build a sealed UDP datagram: `[connid BE][counter LE][4 zero][ciphertext]`.
+fn udp_seal(key: &[u8; 32], conn_id: u64, counter: u64, plaintext: &[u8]) -> Option<Vec<u8>> {
+    let nonce = nonce_for(counter);
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    let ct = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload { msg: plaintext, aad: &conn_id.to_be_bytes() },
+        )
+        .ok()?;
+    let mut out = Vec::with_capacity(20 + ct.len());
+    out.extend_from_slice(&conn_id.to_be_bytes());
+    out.extend_from_slice(&counter.to_le_bytes());
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&ct);
+    Some(out)
+}
+
+/// Open a received UDP datagram into (conn_id, counter, plaintext).
+fn udp_open(key: &[u8; 32], buf: &[u8]) -> Option<(u64, u64, Vec<u8>)> {
+    if buf.len() < 36 {
+        return None;
+    }
+    let conn_id = u64::from_be_bytes(buf[0..8].try_into().ok()?);
+    let counter = u64::from_le_bytes(buf[8..16].try_into().ok()?);
+    let nonce = nonce_for(counter);
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    let pt = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce),
+            Payload { msg: &buf[20..], aad: &conn_id.to_be_bytes() },
+        )
+        .ok()?;
+    Some((conn_id, counter, pt))
 }
 
 fn log_msg(file: &Arc<std::sync::Mutex<File>>, line: String) {
@@ -206,6 +248,26 @@ fn log_msg(file: &Arc<std::sync::Mutex<File>>, line: String) {
     }
 }
 
+/// One recorded event as a JSON line. `body` is hex, so nothing needs quoting.
+fn rec(
+    file: &Arc<std::sync::Mutex<File>>,
+    t0: &std::time::Instant,
+    dir: &str,
+    kind: &str,
+    cmd: u32,
+    body: &[u8],
+) {
+    let t_ms = t0.elapsed().as_millis() as u64;
+    log_msg(
+        file,
+        format!(
+            "{{\"t_ms\":{t_ms},\"dir\":\"{dir}\",\"kind\":\"{kind}\",\"cmd\":{cmd},\"len\":{},\"body\":\"{}\"}}",
+            body.len(),
+            hex(body)
+        ),
+    );
+}
+
 pub async fn run(
     mut client: TcpStream,
     peer: std::net::SocketAddr,
@@ -213,6 +275,7 @@ pub async fn run(
     log_dir: Arc<PathBuf>,
     n: u64,
 ) {
+    let t0 = std::time::Instant::now();
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let log_path = log_dir.join(format!("mitm-{stamp}-{n}.log"));
     let file = match File::create(&log_path) {
@@ -224,7 +287,15 @@ pub async fn run(
     };
     log_msg(&file, format!("mitm #{n} from {peer} -> {target}"));
 
-    let ckeys = match handshake_with_client(&mut client, 0).await {
+    // Answer the client's UDP heartbeats ourselves (they only carry timing),
+    // so the game keeps its connection while we record the TCP channel.
+    let client_udp = UdpSocket::bind(("0.0.0.0", 0)).await.ok();
+    let udp_port = client_udp
+        .as_ref()
+        .and_then(|u| u.local_addr().ok())
+        .map(|a| a.port())
+        .unwrap_or(0);
+    let ckeys = match handshake_with_client(&mut client, udp_port).await {
         Ok(k) => k,
         Err(e) => {
             log_msg(&file, format!("client handshake failed: {e}"));
@@ -232,7 +303,13 @@ pub async fn run(
             return;
         }
     };
-    log_msg(&file, "client handshake ok".into());
+    log_msg(
+        &file,
+        format!(
+            "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"client_handshake_ok\",\"cmd\":0,\"len\":0,\"body\":\"\"}}",
+            t0.elapsed().as_millis()
+        ),
+    );
     let mut upstream = match TcpStream::connect(&target).await {
         Ok(s) => s,
         Err(e) => {
@@ -249,13 +326,91 @@ pub async fn run(
             return;
         }
     };
-    log_msg(&file, format!("upstream handshake ok connid={} udp={}", ukeys.conn_id, ukeys.udp_port));
+    log_msg(
+        &file,
+        format!(
+            "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"upstream_handshake_ok\",\"cmd\":0,\"len\":0,\"body\":\"conn=0x{:x};udp={}\"}}",
+            t0.elapsed().as_millis(),
+            ukeys.conn_id,
+            ukeys.udp_port
+        ),
+    );
     info!("#{n} mitm established {peer} <-> {target}");
+
+    if let Some(udp) = client_udp {
+        let f3 = file.clone();
+        let t0_u = t0;
+        let k_c2s = ckeys.c2s_udp;
+        let k_s2c = ckeys.s2c_udp;
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((nread, from)) = udp.recv_from(&mut buf).await else { break };
+                let Some((conn_id, counter, pt)) = udp_open(&k_c2s, &buf[..nread]) else {
+                    log_msg(&f3, format!("udp undecryptable {nread} bytes from {from}"));
+                    continue;
+                };
+                rec(&f3, &t0_u, "c2s", "udp_hb", 0, &pt);
+                let echoed = if pt.len() >= 9 { pt[1..9].to_vec() } else { vec![0u8; 8] };
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let mut ack = Vec::with_capacity(17);
+                ack.push(3u8);
+                ack.extend_from_slice(&echoed);
+                ack.extend_from_slice(&now.to_be_bytes());
+                for c in [counter, counter + 1] {
+                    if let Some(d) = udp_seal(&k_s2c, conn_id, c, &ack) {
+                        let _ = udp.send_to(&d, from).await;
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        // Keep the upstream session alive: the live gate expects the client's
+        // UDP heartbeat even when the application traffic is on TCP.
+        let host = target.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_default();
+        let conn_id = ukeys.conn_id;
+        let up_udp_port = ukeys.udp_port;
+        let k_up = ukeys.c2s_udp;
+        let f4 = file.clone();
+        if !host.is_empty() && up_udp_port != 0 {
+            tokio::spawn(async move {
+                let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)).await else { return };
+                let Ok(addr) = tokio::net::lookup_host((host.as_str(), up_udp_port)).await.map(|mut a| a.next()) else {
+                    return;
+                };
+                let Some(addr) = addr else { return };
+                let mut counter: u64 = 1;
+                loop {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let mut pt = Vec::with_capacity(17);
+                    pt.push(2u8);
+                    pt.extend_from_slice(&now.to_be_bytes());
+                    pt.extend_from_slice(&[0u8; 8]);
+                    if let Some(d) = udp_seal(&k_up, conn_id, counter, &pt) {
+                        let _ = sock.send_to(&d, addr).await;
+                        log_msg(&f4, format!("udp u hb connid={conn_id} counter={counter}"));
+                    }
+                    counter += 1;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            });
+        }
+    }
 
     let (mut cr, mut cw) = client.into_split();
     let (mut ur, mut uw) = upstream.into_split();
     let f1 = file.clone();
     let f2 = file.clone();
+    let t0_a = t0;
+    let t0_b = t0;
     let c2s_key = ckeys.c2s_tcp;
     let s2c_key = ckeys.s2c_tcp;
     let up_c2s = ukeys.c2s;
@@ -275,14 +430,14 @@ pub async fn run(
                         break;
                     };
                     if mt == MT_APP {
-                        if let Some(env) = proto::parse_envelope(&pt) {
-                            log_msg(&f1, format!("c->u app seq={seq} cmd={} bodyLen={} body={}", env.cmd, env.body.len(), hex(&env.body)));
-                        } else {
-                            log_msg(&f1, format!("c->u app seq={seq} (unparsed) {}", hex(&pt[..pt.len().min(120)])));
+                        match proto::parse_envelope(&pt) {
+                            Some(env) => rec(&f1, &t0_a, "c2s", "app", env.cmd, &env.body),
+                            None => rec(&f1, &t0_a, "c2s", "app_unparsed", 0, &pt[..pt.len().min(120)]),
                         }
                     } else {
-                        log_msg(&f1, format!("c->u data seq={seq} len={} {}", pt.len(), hex(&pt[..pt.len().min(64)])));
+                        rec(&f1, &t0_a, "c2s", "data", 0, &pt[..pt.len().min(64)]);
                     }
+                    let _ = seq;
                     let Some(f) = seal_frame(&up_c2s, mt, tx_up, &pt) else { break };
                     tx_up += 1;
                     if uw.write_all(&f).await.is_err() {
@@ -312,14 +467,14 @@ pub async fn run(
                         break;
                     };
                     if mt == MT_APP {
-                        if let Some(env) = proto::parse_envelope(&pt) {
-                            log_msg(&f2, format!("u->c app seq={seq} cmd={} bodyLen={} body={}", env.cmd, env.body.len(), hex(&env.body)));
-                        } else {
-                            log_msg(&f2, format!("u->c app seq={seq} (unparsed) {}", hex(&pt[..pt.len().min(120)])));
+                        match proto::parse_envelope(&pt) {
+                            Some(env) => rec(&f2, &t0_b, "s2c", "app", env.cmd, &env.body),
+                            None => rec(&f2, &t0_b, "s2c", "app_unparsed", 0, &pt[..pt.len().min(120)]),
                         }
                     } else {
-                        log_msg(&f2, format!("u->c data seq={seq} len={} {}", pt.len(), hex(&pt[..pt.len().min(64)])));
+                        rec(&f2, &t0_b, "s2c", "data", 0, &pt[..pt.len().min(64)]);
                     }
+                    let _ = seq;
                     let Some(f) = seal_frame(&s2c_key, mt, tx_cl, &pt) else { break };
                     tx_cl += 1;
                     if cw.write_all(&f).await.is_err() {
