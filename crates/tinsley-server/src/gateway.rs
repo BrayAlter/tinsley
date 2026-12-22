@@ -164,6 +164,28 @@ fn role_id_for(account: &str) -> u64 {
 /// Achievement table from the client data (data/achievements.json).
 static ACH_ENGINE: std::sync::OnceLock<crate::achievements::Engine> = std::sync::OnceLock::new();
 
+/// Item show type per item id (data/items.json, from p_itemtable ShowType).
+static ITEM_SHOW: std::sync::OnceLock<std::collections::HashMap<u32, u32>> = std::sync::OnceLock::new();
+
+fn load_item_show(data_dir: &std::path::Path) -> std::collections::HashMap<u32, u32> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("items.json")) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(obj) = v.as_object() {
+                for (k, e) in obj {
+                    if let Ok(id) = k.parse::<u32>() {
+                        if let Some(st) = e.get("show_type").and_then(|x| x.as_u64()) {
+                            out.insert(id, st as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+
 static COLLECT: std::sync::OnceLock<std::collections::HashMap<u64, Vec<u32>>> =
     std::sync::OnceLock::new();
 
@@ -255,7 +277,13 @@ fn ach_item_frames(ach: &mut crate::achievements::State, item_id: u32, cnt: u32)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let key = item_id.to_string();
-        for aid in ach.on_event(ae, 67, Some(&key), cnt) {
+        let mut done: Vec<u32> = Vec::new();
+        done.extend(ach.on_event(ae, 67, Some(&key), cnt));
+        if let Some(st) = ITEM_SHOW.get().and_then(|m| m.get(&item_id).copied()) {
+            let skey = st.to_string();
+            done.extend(ach.on_event(ae, 166, Some(&skey), cnt));
+        }
+        for aid in done {
             if !ach.claimed.contains(&aid) {
                 out.push((
                     proto::CMD_SC_ACHIEVEMENT_COMPLETE,
@@ -533,6 +561,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = DROPS.set(load_drops(&cfg.data_dir));
     let _ = COLLECT.set(load_collection(&cfg.data_dir));
     let _ = ACH_ENGINE.set(crate::achievements::Engine::load(&cfg.data_dir));
+    let _ = ITEM_SHOW.set(load_item_show(&cfg.data_dir));
     let _ = MAZE_BOARDS.set(load_maze_boards(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
@@ -1587,6 +1616,7 @@ async fn session(
                                                             consumed.push((*item_id, slot.1));
                                                         }
                                                     }
+                                                    let old_level = char_state.get(&inst_id).map(|x| x.0).unwrap_or(1);
                                                     let st = char_state.entry(inst_id).or_insert((1, 0));
                                                     let mut level = st.0.max(1);
                                                     let mut exp = st.1.saturating_add(gained);
@@ -1597,6 +1627,28 @@ async fn session(
                                                     st.0 = level;
                                                     st.1 = exp;
                                                     save_chars(&cfg.data_dir, &account, &char_state);
+                                                    if old_level < level {
+                                                        if let Some(ae) = ACH_ENGINE.get() {
+                                                            let mut done: Vec<u32> = Vec::new();
+                                                            for lv in (old_level + 1)..=level {
+                                                                let k = lv.to_string();
+                                                                done.extend(ach.on_event(ae, 1, Some(&k), 1));
+                                                            }
+                                                            let now_ms = std::time::SystemTime::now()
+                                                                .duration_since(std::time::UNIX_EPOCH)
+                                                                .map(|d| d.as_millis() as u64)
+                                                                .unwrap_or(0);
+                                                            for aid in done {
+                                                                if !ach.claimed.contains(&aid) {
+                                                                    extra.push((
+                                                                        proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                        proto::sc_achievement_complete(aid, 1, now_ms),
+                                                                    ));
+                                                                }
+                                                            }
+                                                            ach.save(&cfg.data_dir, &account);
+                                                        }
+                                                    }
                                                     info!("#{n} character level up inst={inst_id} cid={cid} spent={spent:?} -> level {level} exp {exp}");
                                                     if !consumed.is_empty() {
                                                         // reason 4: item consumed by the client action
