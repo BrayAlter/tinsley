@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 use xxhash_rust::xxh3::Xxh3;
 
 mod probe;
+mod tables;
 
 const TARGET_VERSION: &str = "1.0.1.16";
 
@@ -105,6 +106,22 @@ enum Cmd {
     Restore,
     /// Show live and backup file counts
     Status,
+    /// Regenerate the derived content tables from the client table dumps
+    ///
+    /// After a client update, re-extract the `*.data` table files from the new
+    /// paks and run this to refresh `data/*.json` (tasks, teams, drops, npcs,
+    /// unlock). Nothing here needs the game installed.
+    Tables {
+        /// Directory holding the extracted `<table>.data` files
+        #[arg(long)]
+        tables_dir: PathBuf,
+        /// Output directory (default: <repo>/data)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Client package generation these tables come from (for example 1.0.1.16)
+        #[arg(long)]
+        content_generation: Option<String>,
+    },
     /// Build the client patch pak (config override that points the client at the local server)
     Patch {
         /// Local server base URL written into the client config
@@ -685,6 +702,15 @@ fn main() {
         Cmd::Backup => cmd_backup(&env),
         Cmd::Restore => cmd_restore(&env),
         Cmd::Status => cmd_status(&env),
+        Cmd::Tables { tables_dir, out, content_generation } => {
+            let out = out.unwrap_or_else(|| env.project_dir.join("data"));
+            tables::run(&tables_dir, &out, content_generation.as_deref()).map(|lines| {
+                for line in lines {
+                    println!("{line}");
+                }
+                println!("derived tables written to {}", out.display());
+            })
+        }
         Cmd::Patch { base_url, out } => cmd_patch(&env, &base_url, out),
         Cmd::ProbeBattle { host, port, user, pass, version, out, battle_key, map_id, battle_field, battle_type, play_id, attr_ids, monsters, appid, channel_name, channel_token, hei_token, channel_uid, udid, dcsession_id, language, user_platform, auth_ver, plat_id, device_info_file, game_version_code, ipv4 } => {
             let parse_list = |s: &str| -> Vec<u64> {
