@@ -1388,6 +1388,69 @@ async fn session(
                                                         proto::sc_profile_display(&[(cid, inst, lvl)]),
                                                     ))
                                                 }
+                                                proto::CMD_CS_MAIL_GET_LIST => {
+                                                    info!("#{n} mail list");
+                                                    Some((
+                                                        proto::CMD_SC_MAIL_GET_LIST,
+                                                        proto::sc_mail_list(&mailbox()),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_MAIL_READ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    Some((proto::CMD_SC_MAIL_READ, proto::sc_mail_read(mail_id)))
+                                                }
+                                                proto::CMD_CS_MAIL_RECV_ALL => {
+                                                    let claimed = load_claimed_mails(&cfg.data_dir, &account);
+                                                    let mut newly: Vec<u64> = Vec::new();
+                                                    let mut changed: Vec<(u32, u32)> = Vec::new();
+                                                    let mut unlocked = false;
+                                                    for (id, mail_items, _t, _b) in mailbox() {
+                                                        if claimed.contains(&id) {
+                                                            continue;
+                                                        }
+                                                        newly.push(id);
+                                                        for (iid, cnt) in mail_items {
+                                                            if let Some(slot) = items.iter_mut().find(|(id, _)| id == iid) {
+                                                                slot.1 += *cnt;
+                                                            } else {
+                                                                items.push((*iid, *cnt));
+                                                            }
+                                                            changed.push((*iid, *cnt));
+                                                            if *iid == 11_051_011 {
+                                                                unlocked = true;
+                                                            }
+                                                        }
+                                                    }
+                                                    if !newly.is_empty() {
+                                                        save_claimed_mails(&cfg.data_dir, &account, &newly);
+                                                        info!("#{n} mail attachments claimed: {newly:?}");
+                                                        if unlocked {
+                                                            let inst = u64::from(1011u32);
+                                                            info!("#{n} release mail unlocked character 1011");
+                                                            extra.push((
+                                                                proto::CMD_SC_CHARACTER_NEWCOMER,
+                                                                proto::sc_character_newcomer(1011, inst, 1),
+                                                            ));
+                                                            extra.push((
+                                                                proto::CMD_SC_PRECIOUS_AWARD,
+                                                                proto::sc_precious_award(&[11_051_011], 23),
+                                                            ));
+                                                        }
+                                                        extra.push((
+                                                            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                                                            proto::sc_item_bag_change_ntf(112, &changed),
+                                                        ));
+                                                        extra.push((
+                                                            proto::CMD_SC_AWARD_SHOW_NTF,
+                                                            proto::sc_award_show_ntf(&changed, 1, 23),
+                                                        ));
+                                                    }
+                                                    Some((
+                                                        proto::CMD_SC_MAIL_RECV_ALL,
+                                                        proto::sc_mail_recv_all(&newly),
+                                                    ))
+                                                }
                                                 proto::CMD_CS_SAVEPOINT_UNLOCK => {
                                                     let f = proto::parse_fields(env.body);
                                                     let id = proto::field_varint(&f, 1).unwrap_or(0);
@@ -1973,4 +2036,50 @@ fn newcomer_grant(
             proto::sc_award_show_ntf(&[(MARKER, 1), (22_210_007, 1)], 1, 10),
         ),
     ]
+}
+/// The login mailbox: welcome gifts, compensation, the pre-registration
+/// milestone (which carries the character unlock item) and a survey invite.
+fn mailbox() -> Vec<(u64, &'static [(u32, u32)], &'static str, &'static str)> {
+    vec![
+        (1, &[(21_100_005, 10)], "Welcome Gift for Detectives (2/3)", "Thanks for joining. This is part of your starter supply."),
+        (2, &[(21_100_002, 10)], "Welcome Gift for Detectives (1/3)", "Thanks for joining. This is part of your starter supply."),
+        (3, &[(770_002, 100)], "Issue Fix Compensation", "Compensation for the issues reported during launch week."),
+        (4, &[(21_100_002, 10)], "Welcome Gift for Detectives (3/3)", "Thanks for joining. This is part of your starter supply."),
+        (
+            5,
+            &[(11_051_011, 1), (21_100_001, 20), (11_201_003, 10)],
+            "Global Pre-Registration Milestone Rewards",
+            "The pre-registration milestone was reached. Claim your reward, including a new character.",
+        ),
+        (6, &[(21_308_001, 10)], "Parcel From Firtho", "A small package arrived for you."),
+        (7, &[(1, 1000)], "Survey Invitation", "Complete the survey for a small reward."),
+    ]
+}
+
+fn mail_side_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let name = if safe.is_empty() { "progress".to_string() } else { format!("progress_{safe}") };
+    data_dir.join(format!("{name}_mails.json"))
+}
+
+fn load_claimed_mails(data_dir: &std::path::Path, account: &str) -> Vec<u64> {
+    std::fs::read(mail_side_file(data_dir, account))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<u64>>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_claimed_mails(data_dir: &std::path::Path, account: &str, newly: &[u64]) {
+    let mut all = load_claimed_mails(data_dir, account);
+    for id in newly {
+        if !all.contains(id) {
+            all.push(*id);
+        }
+    }
+    if let Ok(b) = serde_json::to_vec(&all) {
+        let _ = std::fs::write(mail_side_file(data_dir, account), b);
+    }
 }

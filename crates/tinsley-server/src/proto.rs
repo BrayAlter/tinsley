@@ -1336,3 +1336,59 @@ pub fn sc_precious_award(items: &[u32], source: u32) -> Vec<u8> {
     }
     b
 }
+// ---------------------------------------------------------------------------
+// Mail. Seven welcome and celebration mails at login; the pre-registration one
+// carries the item that unlocks character 1011.
+// ---------------------------------------------------------------------------
+
+pub const CMD_CS_MAIL_GET_LIST: u32 = 20600;
+pub const CMD_SC_MAIL_GET_LIST: u32 = 20601;
+pub const CMD_CS_MAIL_READ: u32 = 20602;
+pub const CMD_SC_MAIL_READ: u32 = 20603;
+pub const CMD_CS_MAIL_RECV_ALL: u32 = 20610;
+pub const CMD_SC_MAIL_RECV_ALL: u32 = 20611;
+
+/// 20601: `count` is -1 for "all", then one entry per mail.
+pub fn sc_mail_list(mails: &[(u64, &[(u32, u32)], &str, &str)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, u64::MAX);
+    for (id, items, title, body) in mails {
+        let mut m = Vec::new();
+        put_varint_field(&mut m, 1, *id);
+        for (item_id, count) in *items {
+            let mut it = Vec::new();
+            put_varint_field(&mut it, 1, *item_id as u64);
+            put_varint_field(&mut it, 2, *count as u64);
+            put_bytes_field_always(&mut m, 6, &it);
+        }
+        put_varint_field(&mut m, 8, 1_797_386_400);
+        put_varint_field(&mut m, 12, 1);
+        put_varint_field(&mut m, 13, 4_102_444_800);
+        let mut c = Vec::new();
+        put_bytes_field(&mut c, 1, b"en_US");
+        put_bytes_field(&mut c, 2, title.as_bytes());
+        put_bytes_field(&mut c, 3, b"Operations Team");
+        put_bytes_field(&mut c, 4, body.as_bytes());
+        put_bytes_field_always(&mut m, 14, &c);
+        put_bytes_field_always(&mut b, 3, &m);
+    }
+    b
+}
+
+/// 20603: the read marker echoes the mail id.
+pub fn sc_mail_read(mail_id: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, mail_id);
+    b
+}
+
+/// 20611: the claimed mail ids packed as varints.
+pub fn sc_mail_recv_all(ids: &[u64]) -> Vec<u8> {
+    let mut packed = Vec::new();
+    for id in ids {
+        put_varint(&mut packed, *id);
+    }
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 2, &packed);
+    b
+}
