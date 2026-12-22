@@ -554,6 +554,7 @@ async fn session(
     let mut roster: Vec<u32> = Vec::new();
     let mut team: Vec<(u64, u32)> = Vec::new();
     let mut team_slot: u32 = 1;
+    let mut chapter_unlocked: bool = false;
     let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
     let mut claimed_levels: Vec<u32> = Vec::new();
@@ -847,6 +848,16 @@ async fn session(
                                                             }
                                                         }
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
+                                                    }
+                                                }
+                                                if let Some(st) = task_state.as_ref() {
+                                                    if st.task_id == 11_001 && !chapter_unlocked {
+                                                        chapter_unlocked = true;
+                                                        frames.push((
+                                                            proto::CMD_SC_UNLOCK_FEATURE_UPDATE_NTF,
+                                                            proto::sc_unlock_feature_update(&proto::CHAPTER_ONE_FEATURES),
+                                                        ));
+                                                        info!("#{n} chapter one menus unlocked");
                                                     }
                                                 }
                                                 if let (Some(engine), Some(st)) = (
@@ -1509,6 +1520,495 @@ async fn session(
                                                         proto::CMD_SC_MAIL_RECV_ALL,
                                                         proto::sc_mail_recv_all(&newly),
                                                     ))
+                                                }
+                                                proto::CMD_CS_10137 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10138, b))
+                                                }
+                                                proto::CMD_CS_10145 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10146, b))
+                                                }
+                                                proto::CMD_CS_10600 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10601, b))
+                                                }
+                                                proto::CMD_CS_10700 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10701, b))
+                                                }
+                                                proto::CMD_CS_10824 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10825, b))
+                                                }
+                                                proto::CMD_CS_10930 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10931, b))
+                                                }
+                                                proto::CMD_CS_20019 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_20020, b))
+                                                }
+                                                proto::CMD_CS_20023 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_20024, b))
+                                                }
+                                                proto::CMD_CS_20027 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_20028, b))
+                                                }
+                                                proto::CMD_CS_20100 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_20101, b))
+                                                }
+                                                proto::CMD_CS_20310 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_20311, b))
+                                                }
+                                                proto::CMD_CS_20350 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_20351, b))
+                                                }
+                                                proto::CMD_CS_20910 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_20911, b))
+                                                }
+                                                proto::CMD_CS_21200 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21201, b))
+                                                }
+                                                proto::CMD_CS_21300 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21301, b))
+                                                }
+                                                proto::CMD_CS_21400 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21401, b))
+                                                }
+                                                proto::CMD_CS_21500 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21501, b))
+                                                }
+                                                proto::CMD_CS_21600 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21601, b))
+                                                }
+                                                proto::CMD_CS_21800 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21801, b))
+                                                }
+                                                proto::CMD_CS_21802 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21803, b))
+                                                }
+                                                proto::CMD_CS_21900 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21901, b))
+                                                }
+                                                proto::CMD_CS_22404 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_22405, b))
+                                                }
+                                                proto::CMD_CS_22502 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_22503, b))
+                                                }
+                                                proto::CMD_CS_22512 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_22513, b))
+                                                }
+                                                proto::CMD_CS_22518 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_22519, b))
+                                                }
+                                                proto::CMD_CS_22525 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_22526, b))
+                                                }
+                                                proto::CMD_CS_22700 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_22701, b))
+                                                }
+                                                proto::CMD_CS_23000 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_23001, b))
+                                                }
+                                                proto::CMD_CS_23009 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_23010, b))
+                                                }
+                                                proto::CMD_CS_23403 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_23404, b))
+                                                }
+                                                proto::CMD_CS_23970 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_23971, b))
+                                                }
+                                                proto::CMD_CS_23980 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_23981, b))
+                                                }
+                                                proto::CMD_CS_24303 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_24304, b))
+                                                }
+                                                proto::CMD_CS_24500 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_24501, b))
+                                                }
+                                                proto::CMD_CS_10316 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let v = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, v);
+                                                    Some((proto::CMD_SC_10317, b))
+                                                }
+                                                proto::CMD_CS_10900 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut b = Vec::new();
+                                                    for fl in &f {
+                                                        if let proto::Field::Bytes(2, x) = fl {
+                                                            proto::put_bytes_field_always(&mut b, 3, x);
+                                                        }
+                                                    }
+                                                    Some((proto::CMD_SC_10901, b))
+                                                }
+                                                proto::CMD_CS_20005 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let v = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, v);
+                                                    Some((proto::CMD_SC_20006, b))
+                                                }
+                                                proto::CMD_CS_23003 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let v = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, v);
+                                                    Some((proto::CMD_SC_23004, b))
+                                                }
+                                                proto::CMD_CS_20014 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 1, 401);
+                                                    proto::put_varint_field(&mut b, 2, 1);
+                                                    Some((proto::CMD_SC_20015, b))
+                                                }
+                                                proto::CMD_CS_20012 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let slip = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let weather = proto::field_varint(&f, 2).unwrap_or(0);
+                                                    let lock = proto::field_varint(&f, 3).unwrap_or(0);
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, slip);
+                                                    proto::put_varint_field(&mut b, 3, weather);
+                                                    proto::put_varint_field(&mut b, 4, lock);
+                                                    Some((proto::CMD_SC_20013, b))
+                                                }
+                                                proto::CMD_CS_22504 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let v = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &v);
+                                                    Some((proto::CMD_SC_22505, b))
+                                                }
+                                                proto::CMD_CS_22506 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 1, 4703);
+                                                    Some((proto::CMD_SC_22507, b))
+                                                }
+                                                proto::CMD_CS_24034 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let st = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut inner = Vec::new();
+                                                    proto::put_varint_field(&mut inner, 1, st);
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &inner);
+                                                    Some((proto::CMD_SC_24035, b))
+                                                }
+                                                proto::CMD_CS_10740 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10741, b))
+                                                }
+                                                proto::CMD_CS_10742 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut b = Vec::new();
+                                                    for fl in &f {
+                                                        if let proto::Field::Bytes(2, x) = fl {
+                                                            proto::put_bytes_field_always(&mut b, 3, x);
+                                                        }
+                                                    }
+                                                    Some((proto::CMD_SC_10743, b))
+                                                }
+                                                proto::CMD_CS_24032 => {
+                                                    let mut b = Vec::new();
+                                                    for (ty, val) in [(1u64, 1u64), (2, 0), (3, 0), (4, 1), (5, 1), (6, 0), (7, 1), (8, 0)] {
+                                                        let mut e = Vec::new();
+                                                        proto::put_varint_field(&mut e, 1, ty);
+                                                        if val != 0 {
+                                                            proto::put_varint_field(&mut e, 2, val);
+                                                        }
+                                                        proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    }
+                                                    Some((proto::CMD_SC_24033, b))
+                                                }
+                                                proto::CMD_CS_10313 => {
+                                                    let mut b = Vec::new();
+                                                    if let Some(st) = task_state.as_ref() {
+                                                        let mut e = Vec::new();
+                                                        proto::put_varint_field(&mut e, 1, st.task_id as u64);
+                                                        proto::put_varint_field(&mut e, 2, st.task_type as u64);
+                                                        proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    }
+                                                    Some((proto::CMD_SC_10314, b))
+                                                }
+                                                proto::CMD_CS_10400 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let shop = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let goods: &[(u64, u64, u64)] = match shop {
+                                                        199 => &[(19_901_001, 770_002, 360), (19_901_002, 770_002, 360), (19_901_003, 770_002, 360), (19_901_004, 770_002, 360)],
+                                                        _ => &[],
+                                                    };
+                                                    let mut b = Vec::new();
+                                                    for &(id, money, num) in goods {
+                                                        let mut e = Vec::new();
+                                                        proto::put_varint_field(&mut e, 1, id);
+                                                        proto::put_varint_field(&mut e, 2, money);
+                                                        proto::put_varint_field(&mut e, 3, num);
+                                                        proto::put_bytes_field_always(&mut b, 3, &e);
+                                                    }
+                                                    Some((proto::CMD_SC_10401, b))
+                                                }
+                                                proto::CMD_CS_10500 => {
+                                                    let mut b = Vec::new();
+                                                    for &cid in roster.iter() {
+                                                        let mut e = Vec::new();
+                                                        proto::put_varint_field(&mut e, 1, u64::from(cid));
+                                                        proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    }
+                                                    Some((proto::CMD_SC_10501, b))
+                                                }
+                                                proto::CMD_CS_10810 => {
+                                                    let mut b = Vec::new();
+                                                    let mut e = Vec::new();
+                                                    proto::put_varint_field(&mut e, 1, 1001);
+                                                    proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    Some((proto::CMD_SC_10811, b))
+                                                }
+                                                proto::CMD_CS_20162 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, 1);
+                                                    proto::put_varint_field(&mut b, 3, 1);
+                                                    Some((proto::CMD_SC_20163, b))
+                                                }
+                                                proto::CMD_CS_20305 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let channel = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
+                                                    let region = proto::field_bytes(&f, 2).unwrap_or(b"").to_vec();
+                                                    let mut b = Vec::new();
+                                                    let goods: [(u64, u64, &[u8], &[u8]); 2] = [
+                                                        (100_001, 1001, b"IDR", b"16000"),
+                                                        (100_002, 1002, b"IDR", b"79000"),
+                                                    ];
+                                                    let _ = (&channel, &region);
+                                                    for (id, sub, cur, price) in goods {
+                                                        let mut e = Vec::new();
+                                                        proto::put_varint_field(&mut e, 1, id);
+                                                        proto::put_varint_field(&mut e, 2, 2);
+                                                        proto::put_varint_field(&mut e, 3, sub);
+                                                        proto::put_bytes_field(&mut e, 4, cur);
+                                                        proto::put_bytes_field(&mut e, 5, price);
+                                                        proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    }
+                                                    Some((proto::CMD_SC_20306, b))
+                                                }
+                                                proto::CMD_CS_20550 => {
+                                                    let mut b = Vec::new();
+                                                    let mut e = Vec::new();
+                                                    proto::put_varint_field(&mut e, 1, 2001);
+                                                    proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    Some((proto::CMD_SC_20551, b))
+                                                }
+                                                proto::CMD_CS_20703 => {
+                                                    let mut common = Vec::new();
+                                                    let mut groups = Vec::new();
+                                                    let mut data = Vec::new();
+                                                    proto::put_bytes_field_always(&mut data, 1, &common);
+                                                    proto::put_bytes_field_always(&mut data, 4, &groups);
+                                                    let _ = &mut common;
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &data);
+                                                    Some((proto::CMD_SC_20704, b))
+                                                }
+                                                proto::CMD_CS_20850 => {
+                                                    let mut rewards = Vec::new();
+                                                    let items: [(u32, u32); 2] = [(21_100_001, 1), (12_230_001, 3)];
+                                                    for day in 1..=7u32 {
+                                                        let mut its = Vec::new();
+                                                        for (id, count) in items {
+                                                            let mut it = Vec::new();
+                                                            proto::put_varint_field(&mut it, 1, id as u64);
+                                                            proto::put_varint_field(&mut it, 2, count as u64);
+                                                            proto::put_bytes_field_always(&mut its, 2, &it);
+                                                        }
+                                                        let mut day_msg = Vec::new();
+                                                        proto::put_varint_field(&mut day_msg, 1, day as u64);
+                                                        proto::put_bytes_field_always(&mut day_msg, 2, &its);
+                                                        proto::put_bytes_field_always(&mut rewards, 8, &day_msg);
+                                                    }
+                                                    let mut gift = Vec::new();
+                                                    proto::put_varint_field(&mut gift, 1, 1001);
+                                                    proto::put_bytes_field_always(&mut gift, 8, &rewards);
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &gift);
+                                                    Some((proto::CMD_SC_20851, b))
+                                                }
+                                                proto::CMD_CS_21100 => {
+                                                    let mut b = Vec::new();
+                                                    for id in [1001u64, 1002u64] {
+                                                        let mut e = Vec::new();
+                                                        proto::put_varint_field(&mut e, 1, id);
+                                                        proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    }
+                                                    Some((proto::CMD_SC_21101, b))
+                                                }
+                                                proto::CMD_CS_21206 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21207, b))
+                                                }
+                                                proto::CMD_CS_21503 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_21504, b))
+                                                }
+                                                proto::CMD_CS_21700 => {
+                                                    let mut infos = Vec::new();
+                                                    let _ = &mut infos;
+                                                    let mut list = Vec::new();
+                                                    proto::put_bytes_field_always(&mut list, 1, &infos);
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &list);
+                                                    Some((proto::CMD_SC_21701, b))
+                                                }
+                                                proto::CMD_CS_22000 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, 1);
+                                                    proto::put_varint_field(&mut b, 3, 1);
+                                                    Some((proto::CMD_SC_22001, b))
+                                                }
+                                                proto::CMD_CS_22100 => {
+                                                    let mut abyss = Vec::new();
+                                                    let _ = &mut abyss;
+                                                    let mut act = Vec::new();
+                                                    proto::put_varint_field(&mut act, 1, 1000);
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &abyss);
+                                                    proto::put_bytes_field_always(&mut b, 3, &act);
+                                                    Some((proto::CMD_SC_22101, b))
+                                                }
+                                                proto::CMD_CS_22300 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 3, 12);
+                                                    proto::put_varint_field(&mut b, 5, 2);
+                                                    Some((proto::CMD_SC_22301, b))
+                                                }
+                                                proto::CMD_CS_22328 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_22329, b))
+                                                }
+                                                proto::CMD_CS_22520 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, 69);
+                                                    proto::put_varint_field(&mut b, 5, 1_792_011_600);
+                                                    Some((proto::CMD_SC_22521, b))
+                                                }
+                                                proto::CMD_CS_22800 => {
+                                                    let mut b = Vec::new();
+                                                    for &cid in roster.iter() {
+                                                        let mut e = Vec::new();
+                                                        proto::put_varint_field(&mut e, 1, u64::from(cid));
+                                                        proto::put_bytes_field_always(&mut b, 2, &e);
+                                                    }
+                                                    Some((proto::CMD_SC_22801, b))
+                                                }
+                                                proto::CMD_CS_22913 => {
+                                                    let mut inner = Vec::new();
+                                                    let _ = &mut inner;
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &inner);
+                                                    Some((proto::CMD_SC_22914, b))
+                                                }
+                                                proto::CMD_CS_23102 => {
+                                                    let mut inner = Vec::new();
+                                                    let _ = &mut inner;
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &inner);
+                                                    Some((proto::CMD_SC_23103, b))
+                                                }
+                                                proto::CMD_CS_23200 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_23201, b))
+                                                }
+                                                proto::CMD_CS_23407 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 2, 1);
+                                                    Some((proto::CMD_SC_23408, b))
+                                                }
+                                                proto::CMD_CS_23802 => {
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 1, 1);
+                                                    Some((proto::CMD_SC_23803, b))
+                                                }
+                                                proto::CMD_CS_24161 => {
+                                                    let mut p = Vec::new();
+                                                    proto::put_varint_field(&mut p, 1, 2);
+                                                    proto::put_varint_field(&mut p, 2, 1_790_395_200);
+                                                    proto::put_varint_field(&mut p, 3, 1_802_807_999);
+                                                    proto::put_varint_field(&mut p, 4, 1_802_804_399);
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &p);
+                                                    Some((proto::CMD_SC_24162, b))
+                                                }
+                                                proto::CMD_CS_24320 => {
+                                                    let mut eq = Vec::new();
+                                                    let _ = &mut eq;
+                                                    let mut owned = Vec::new();
+                                                    let _ = &mut owned;
+                                                    let mut unowned = Vec::new();
+                                                    let _ = &mut unowned;
+                                                    let mut vd = Vec::new();
+                                                    proto::put_bytes_field_always(&mut vd, 1, &owned);
+                                                    proto::put_bytes_field_always(&mut vd, 2, &unowned);
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &eq);
+                                                    proto::put_bytes_field_always(&mut b, 3, &vd);
+                                                    Some((proto::CMD_SC_24321, b))
+                                                }
+                                                proto::CMD_CS_24326 => {
+                                                    let mut inner = Vec::new();
+                                                    let _ = &mut inner;
+                                                    let mut b = Vec::new();
+                                                    proto::put_bytes_field_always(&mut b, 2, &inner);
+                                                    Some((proto::CMD_SC_24327, b))
+                                                }
+                                                proto::CMD_CS_24480 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_24481, b))
+                                                }
+                                                proto::CMD_CS_24520 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_24521, b))
+                                                }
+                                                proto::CMD_CS_10011 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_10012, b))
+                                                }
+                                                proto::CMD_CS_24000 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_24001, b))
+                                                }
+                                                proto::CMD_CS_24002 => {
+                                                    let b: Vec<u8> = Vec::new();
+                                                    Some((proto::CMD_SC_24003, b))
                                                 }
                                                 proto::CMD_CS_SAVEPOINT_UNLOCK => {
                                                     let f = proto::parse_fields(env.body);
