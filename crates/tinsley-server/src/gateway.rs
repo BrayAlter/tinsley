@@ -882,6 +882,34 @@ async fn session(
                                                 let task_type = proto::field_varint(&f, 2).unwrap_or(0) as u32;
                                                 let progress = proto::field_varint(&f, 3).unwrap_or(0) as u32;
                                                 let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+
+                                                if (9_100_000_000u64..9_200_000_000u64).contains(&action_id) {
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        if map_task.is_none() {
+                                                            map_task = TaskState::start(&engine.tables, 91_001);
+                                                        }
+                                                        if let Some(mt) = map_task.as_mut() {
+                                                            frames = engine.on_action_update(mt, action_id, task_type, progress);
+                                                        }
+                                                    }
+                                                    if frames.is_empty() {
+                                                        frames.push((
+                                                            tasks::CMD_SC_TASK_ACTION_UPDATE,
+                                                            tasks::sc_task_action_update(action_id, task_type, progress, progress.max(1)),
+                                                        ));
+                                                    }
+                                                    for (rcmd, rbody) in frames {
+                                                        let fb = proto::build_envelope(rcmd, &rbody);
+                                                        if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &fb) {
+                                                            tx_seq += 1;
+                                                            match socket.write_all(&f).await {
+                                                                Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", f.len()),
+                                                                Err(e) => warn!("#{n} map task write failed: {e}"),
+                                                            }
+                                                        }
+                                                    }
+                                                    continue;
+                                                }
                                                 if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                     if task_state.is_none() {
                                                         task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
