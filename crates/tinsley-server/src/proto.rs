@@ -341,6 +341,10 @@ pub fn sc_fin_enter_map(
     second_role_name: &[u8],
     gender: u64,
     named: bool,
+    savepoints: &[u64],
+    current_savepoint: u64,
+    teleports: &[u64],
+    task_data: &[u8],
 ) -> Vec<u8> {
     let mut base = Vec::new();
     put_varint_field(&mut base, 1, role_id);
@@ -374,7 +378,28 @@ pub fn sc_fin_enter_map(
     put_varint_field(&mut b, 2, role_id);
     put_varint_field(&mut b, 3, map_id);
     put_bytes_field(&mut b, 4, &ri);
+    // 5 unlocked savepoints, 6 last logout location (zero vector), 7 current
+    // savepoint, 9 task data, 11 unlocked teleport points: official sends
+    // these so the savepoint and teleport menus are populated on map enter
+    // (s_CSM_LP_SavePoint / s_CSM_LP_TeleportPoint read them from 10016).
+    for sp in savepoints {
+        if *sp != 0 {
+            put_varint_field(&mut b, 5, *sp);
+        }
+    }
+    put_bytes_field_always(&mut b, 6, &[]);
+    if current_savepoint != 0 {
+        put_varint_field(&mut b, 7, current_savepoint);
+    }
+    if !task_data.is_empty() {
+        put_bytes_field(&mut b, 9, task_data);
+    }
     put_varint_field(&mut b, 10, WORLD_MAP_ID);
+    for tp in teleports {
+        if *tp != 0 {
+            put_varint_field(&mut b, 11, *tp);
+        }
+    }
     b
 }
 
@@ -382,6 +407,7 @@ pub fn sc_fin_enter_map(
 pub fn sc_map_ready_ntf(map_id: u64) -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, map_id);
+    put_bytes_field_always(&mut b, 3, &[]);
     b
 }
 
@@ -770,7 +796,9 @@ pub fn sc_set_tmp_team_rsp(team_type: u64, src: u64, src_ext: u64, members: &[(u
     if team_type != 0 {
         put_varint_field(&mut b, 2, team_type);
     }
-    put_bytes_field(&mut b, 3, &team_src(src, src_ext));
+    // Official sends team_src even when it is an empty message (1a00) for the
+    // main-team restore reply.
+    put_bytes_field_always(&mut b, 3, &team_src(src, src_ext));
     let cur = if team_type == 0 {
         let ids: Vec<u32> = members.iter().map(|&(_, cid)| cid).collect();
         cur_team_data(&ids)
@@ -1219,10 +1247,29 @@ pub fn sc_task_get_rsp(task_data: &[u8]) -> Vec<u8> {
 
 /// 20009: exposed monster groups for a subregion. Empty when the server does
 /// not place disguised monsters there.
-pub fn sc_expose_monster_list(subregion: u64) -> Vec<u8> {
+pub fn sc_expose_monster_list(subregion: u64, groups: &[(u64, &[(u64, u32)])]) -> Vec<u8> {
     let mut b = Vec::new();
-    if subregion == 0 {
-        put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, subregion);
+    for (gid, battles) in groups {
+        let mut g = Vec::new();
+        put_varint_field(&mut g, 1, *gid);
+        for (bid, wt) in *battles {
+            let mut bl = Vec::new();
+            put_varint_field(&mut bl, 1, *bid);
+            put_varint_field(&mut bl, 2, *wt as u64);
+            put_bytes_field_always(&mut g, 2, &bl);
+        }
+        put_bytes_field_always(&mut b, 3, &g);
+    }
+    b
+}
+
+/// 20911: SC_Clear_Battle_Data_Rsp. Official sends remaining_count (field 2)
+/// only when it is non-zero.
+pub fn sc_clear_battle_data_rsp(remaining: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    if remaining > 0 {
+        put_varint_field(&mut b, 2, remaining as u64);
     }
     b
 }

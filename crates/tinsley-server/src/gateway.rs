@@ -254,6 +254,47 @@ static COLLECT: std::sync::OnceLock<std::collections::HashMap<u64, Vec<u32>>> =
 /// World objects whose template is the shared wallborne-maze board template (201).
 static MAZE_BOARDS: std::sync::OnceLock<std::collections::HashSet<u64>> = std::sync::OnceLock::new();
 
+/// Subregion -> exposed monster groups with their weighted battle lists
+/// (data/expose.json, built from p_subregionnpcgroup and p_npcgroupenterbattle).
+type ExposeMap = HashMap<u64, Vec<(u64, Vec<(u64, u32)>)>>;
+
+static EXPOSE: std::sync::OnceLock<ExposeMap> = std::sync::OnceLock::new();
+
+fn load_expose(data_dir: &std::path::Path) -> ExposeMap {
+    let mut out: ExposeMap = HashMap::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("expose.json")) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(obj) = v.as_object() {
+                for (k, groups) in obj {
+                    let Ok(sub) = k.parse::<u64>() else { continue };
+                    let mut list: Vec<(u64, Vec<(u64, u32)>)> = Vec::new();
+                    if let Some(arr) = groups.as_array() {
+                        for g in arr {
+                            let gid = g.get(0).and_then(|x| x.as_u64()).unwrap_or(0);
+                            let mut battles: Vec<(u64, u32)> = Vec::new();
+                            if let Some(bs) = g.get(1).and_then(|x| x.as_array()) {
+                                for b in bs {
+                                    let bid = b.get(0).and_then(|x| x.as_u64()).unwrap_or(0);
+                                    let wt = b.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                                    if bid != 0 {
+                                        battles.push((bid, wt));
+                                    }
+                                }
+                            }
+                            if gid != 0 {
+                                list.push((gid, battles));
+                            }
+                        }
+                    }
+                    out.insert(sub, list);
+                }
+            }
+        }
+    }
+    info!("expose: {} subregions loaded", out.len());
+    out
+}
+
 fn load_maze_boards(data_dir: &std::path::Path) -> std::collections::HashSet<u64> {
     let mut out = std::collections::HashSet::new();
     if let Ok(raw) = std::fs::read(data_dir.join("collection.json")) {
@@ -404,6 +445,45 @@ fn save_guide_store(data_dir: &std::path::Path, account: &str, st: &GuideStore) 
     }
     let v = serde_json::json!({"guides": guides, "events": events});
     let _ = std::fs::write(data_dir.join(format!("guide_{account}.json")), v.to_string());
+}
+
+/// Per-account world unlocks the client reads from SC_Fin_Enter_Map (10016):
+/// savepoints, the current savepoint and the unlocked teleport points.
+#[derive(Default, Clone)]
+struct WorldState {
+    savepoints: Vec<u64>,
+    current_savepoint: u64,
+    teleports: Vec<u64>,
+}
+
+fn load_world_state(data_dir: &std::path::Path, account: &str) -> WorldState {
+    let mut out = WorldState::default();
+    if let Ok(raw) = std::fs::read(data_dir.join(format!("world_{account}.json"))) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            let arr = |key: &str| -> Vec<u64> {
+                v.get(key)
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                    .unwrap_or_default()
+            };
+            out.savepoints = arr("savepoints");
+            out.teleports = arr("teleports");
+            out.current_savepoint = v
+                .get("current_savepoint")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+        }
+    }
+    out
+}
+
+fn save_world_state(data_dir: &std::path::Path, account: &str, w: &WorldState) {
+    let v = serde_json::json!({
+        "savepoints": w.savepoints,
+        "current_savepoint": w.current_savepoint,
+        "teleports": w.teleports,
+    });
+    let _ = std::fs::write(data_dir.join(format!("world_{account}.json")), v.to_string());
 }
 
 fn ach_on_steps(
@@ -776,6 +856,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = ITEM_RARE.set(load_item_rare(&cfg.data_dir));
     let _ = MOTIVE_IDS.set(load_motive_ids(&cfg.data_dir));
     let _ = COLLECT_BLOCK.set(load_collect_block(&cfg.data_dir));
+    let _ = EXPOSE.set(load_expose(&cfg.data_dir));
     let _ = MAZE_BOARDS.set(load_maze_boards(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
@@ -877,6 +958,7 @@ async fn session(
     let mut task_state: Option<TaskState> = None;
     let mut map_task: Option<TaskState> = None;
     let mut pushed_level: u32 = 1;
+    let mut battle_keys: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
     let mut motive_of: HashMap<u64, u64> = HashMap::new();
@@ -1322,7 +1404,12 @@ async fn session(
                                                     }
                                                 }
                                                 if frames.is_empty() {
-                                                    frames.push((env.cmd + 1, Vec::new()));
+                                                    // Official always echoes a valid 10304 for every 10303;
+                                                    // an empty body decodes as no progress echo.
+                                                    frames.push((
+                                                        tasks::CMD_SC_TASK_ACTION_UPDATE,
+                                                        tasks::sc_task_action_update(action_id, task_type, progress, 1),
+                                                    ));
                                                 }
                                                 for (rcmd, rbody) in frames {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -1379,8 +1466,30 @@ async fn session(
                                                 let req_role = proto::field_varint(&f, 1).unwrap_or(0);
                                                 let rid = if role_id != 0 { role_id } else if req_role != 0 { req_role } else { ROLE_ID };
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
+                                                let ws = load_world_state(&cfg.data_dir, &account);
+                                                let td_now = match (
+                                                    TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                    task_state.as_ref(),
+                                                ) {
+                                                    (Some(engine), Some(st)) => st.encode_task_data(&engine.tables),
+                                                    _ => Vec::new(),
+                                                };
                                                 let mut replies: Vec<(u32, Vec<u8>)> = vec![
-                                                    (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(rid, map_id, &role_name, &second_role_name, role_gender, role_named)),
+                                                    (
+                                                        proto::CMD_SC_FIN_ENTER_MAP,
+                                                        proto::sc_fin_enter_map(
+                                                            rid,
+                                                            map_id,
+                                                            &role_name,
+                                                            &second_role_name,
+                                                            role_gender,
+                                                            role_named,
+                                                            &ws.savepoints,
+                                                            ws.current_savepoint,
+                                                            &ws.teleports,
+                                                            &td_now,
+                                                        ),
+                                                    ),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
                                                     {
                                                         let lvl = account_level(&task_state);
@@ -1845,6 +1954,7 @@ async fn session(
                                                         proto::sc_get_battle_data_rsp_err(key, 1)
                                                     } else {
                                                         info!("#{n} serving {} battle data rows for key={key}", rows.len());
+                                                        battle_keys.insert(key);
                                                         proto::sc_get_battle_data_rsp_rows(key, &play_data, &rows)
                                                     };
                                                     Some((proto::CMD_SC_GET_BATTLE_DATA_RSP, reply))
@@ -1950,9 +2060,13 @@ async fn session(
                                                 proto::CMD_CS_EXPOSE_MONSTER_LIST => {
                                                     let f = proto::parse_fields(env.body);
                                                     let sub = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let groups: Vec<(u64, Vec<(u64, u32)>)> =
+                                                        EXPOSE.get().and_then(|m| m.get(&sub).cloned()).unwrap_or_default();
+                                                    let refs: Vec<(u64, &[(u64, u32)])> =
+                                                        groups.iter().map(|(g, b)| (*g, b.as_slice())).collect();
                                                     Some((
                                                         proto::CMD_SC_EXPOSE_MONSTER_LIST,
-                                                        proto::sc_expose_monster_list(sub),
+                                                        proto::sc_expose_monster_list(sub, &refs),
                                                     ))
                                                 }
                                                 proto::CMD_CS_MOTIVE_EQUIP => {
@@ -2365,8 +2479,20 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_20351, b))
                                                 }
                                                 proto::CMD_CS_20910 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_20911, b))
+                                                    let f = proto::parse_fields(env.body);
+                                                    let clear_all = proto::field_varint(&f, 1).unwrap_or(0) != 0;
+                                                    if clear_all {
+                                                        battle_keys.clear();
+                                                    } else {
+                                                        for fl in &f {
+                                                            if let proto::Field::Varint(2, k) = fl {
+                                                                battle_keys.remove(k);
+                                                            }
+                                                        }
+                                                    }
+                                                    let remaining = battle_keys.len() as u32;
+                                                    info!("#{n} clear battle data: clear_all={clear_all} remaining={remaining}");
+                                                    Some((proto::CMD_SC_20911, proto::sc_clear_battle_data_rsp(remaining)))
                                                 }
                                                 proto::CMD_CS_21200 => {
                                                     let b: Vec<u8> = Vec::new();
@@ -2487,6 +2613,22 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     }
                                                     // event 101: a subregion teleport point unlocked (arg = point id).
                                                     if event == 101 && !keys.is_empty() {
+                                                        {
+                                                            let mut ws = load_world_state(&cfg.data_dir, &account);
+                                                            let mut changed = false;
+                                                            for k in &keys {
+                                                                if let Ok(id) = k.parse::<u64>() {
+                                                                    if id != 0 && !ws.teleports.contains(&id) {
+                                                                        ws.teleports.push(id);
+                                                                        changed = true;
+                                                                    }
+                                                                }
+                                                            }
+                                                            if changed {
+                                                                save_world_state(&cfg.data_dir, &account, &ws);
+                                                            }
+                                                        }
+                                                    
                                                         if let Some(ae) = ACH_ENGINE.get() {
                                                             let mut done: Vec<u32> = Vec::new();
                                                             for k in &keys {
@@ -2512,6 +2654,14 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 proto::CMD_CS_20005 => {
                                                     let f = proto::parse_fields(env.body);
                                                     let v = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    if v != 0 {
+                                                        let mut ws = load_world_state(&cfg.data_dir, &account);
+                                                        if !ws.savepoints.contains(&v) {
+                                                            ws.savepoints.push(v);
+                                                        }
+                                                        ws.current_savepoint = v;
+                                                        save_world_state(&cfg.data_dir, &account, &ws);
+                                                    }
                                                     let mut b = Vec::new();
                                                     proto::put_varint_field(&mut b, 2, v);
                                                     Some((proto::CMD_SC_20006, b))
@@ -2851,6 +3001,13 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let f = proto::parse_fields(env.body);
                                                     let id = proto::field_varint(&f, 1).unwrap_or(0);
                                                     info!("#{n} savepoint unlock {id}");
+                                                    if id != 0 {
+                                                        let mut ws = load_world_state(&cfg.data_dir, &account);
+                                                        if !ws.savepoints.contains(&id) {
+                                                            ws.savepoints.push(id);
+                                                            save_world_state(&cfg.data_dir, &account, &ws);
+                                                        }
+                                                    }
                                                     Some((
                                                         proto::CMD_SC_SAVEPOINT_UNLOCK,
                                                         proto::sc_savepoint_unlock(id),

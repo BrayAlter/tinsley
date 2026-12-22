@@ -180,7 +180,9 @@ pub fn sc_task_action_update(action_id: u64, task_type: u32, progress: u32, max_
     proto::put_varint_field(&mut b, 2, action_id);
     proto::put_varint_field(&mut b, 3, task_type as u64);
     proto::put_varint_field(&mut b, 4, progress as u64);
-    proto::put_varint_field(&mut b, 5, max_progress as u64);
+    // Official recordings never send max_progress (field 5) on 10304; the client
+    // falls back to 1 (s_Common_TS_TaskInfoSystem.lua: max_progress or 1).
+    let _ = max_progress;
     b
 }
 
