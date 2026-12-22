@@ -552,6 +552,8 @@ async fn session(
     let mut role_id: u64 = 0;
     let mut items: Vec<(u32, u32)> = Vec::new();
     let mut roster: Vec<u32> = Vec::new();
+    let mut team: Vec<(u64, u32)> = Vec::new();
+    let mut team_slot: u32 = 1;
     let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
     let mut claimed_levels: Vec<u32> = Vec::new();
@@ -1021,6 +1023,7 @@ async fn session(
                                                         &account,
                                                         proto::main_character_id(role_gender),
                                                     );
+                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
                                                     info!("#{n} account '{account}' roster={roster:?}");
                                                     if let (Some(engine), Some(st)) = (
                                                         TASK_ENGINE.get().and_then(|o| o.as_ref()),
@@ -1081,12 +1084,44 @@ async fn session(
                                                     ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_TEAMS => {
-                                                    let cid = proto::main_character_id(role_gender);
-                                                    Some((proto::CMD_SC_CHARACTER_TEAMS, proto::sc_character_teams(&[cid])))
+                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    Some((
+                                                        proto::CMD_SC_CHARACTER_TEAMS,
+                                                        proto::sc_character_teams_full(&team, team_slot),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_CHARACTER_UPDATE_TEAM => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut members: Vec<(u64, u32)> = Vec::new();
+                                                    if let Some(td) = proto::field_bytes(&f, 1) {
+                                                        let tf = proto::parse_fields(td);
+                                                        for fl in &tf {
+                                                            if let proto::Field::Bytes(3, mb) = fl {
+                                                                let mf = proto::parse_fields(mb);
+                                                                let inst = proto::field_varint(&mf, 2).unwrap_or(0);
+                                                                let cid = proto::field_varint(&mf, 3).unwrap_or(0) as u32;
+                                                                if cid != 0 {
+                                                                    members.push((inst, cid));
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if !members.is_empty() {
+                                                        team = members;
+                                                        save_team(&cfg.data_dir, &account, &team, team_slot);
+                                                        info!("#{n} team updated: {:?}", team);
+                                                    }
+                                                    Some((
+                                                        proto::CMD_SC_CHARACTER_UPDATE_TEAM,
+                                                        proto::sc_character_update_team(&team, team_slot),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_CUR_TEAM_REQ => {
-                                                    let cid = proto::main_character_id(role_gender);
-                                                    Some((proto::CMD_SC_CHARACTER_CUR_TEAM_RSP, proto::sc_character_cur_team(&[cid])))
+                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    Some((
+                                                        proto::CMD_SC_CHARACTER_CUR_TEAM_RSP,
+                                                        proto::sc_character_cur_team_full(&team, team_slot),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_SET_TMP_TEAM_REQ => {
                                                     let f = proto::parse_fields(env.body);
@@ -2132,5 +2167,70 @@ fn save_claimed_mails(data_dir: &std::path::Path, account: &str, newly: &[u64]) 
     }
     if let Ok(b) = serde_json::to_vec(&all) {
         let _ = std::fs::write(mail_side_file(data_dir, account), b);
+    }
+}
+/// Load the saved team for this account, drop members the account no longer
+/// owns, and fall back to every owned character when there is no saved team.
+fn refresh_team(
+    team: &mut Vec<(u64, u32)>,
+    slot: &mut u32,
+    roster: &[u32],
+    data_dir: &std::path::Path,
+    account: &str,
+    role_gender: u64,
+) {
+    if team.is_empty() {
+        if let Some((saved, saved_slot)) = load_team(data_dir, account) {
+            *team = saved;
+            *slot = saved_slot;
+        }
+    }
+    team.retain(|(_, cid)| roster.contains(cid));
+    if team.is_empty() {
+        let main = proto::main_character_id(role_gender);
+        let ordered: Vec<u32> = std::iter::once(main)
+            .chain(roster.iter().copied().filter(|c| *c != main))
+            .collect();
+        *team = ordered.into_iter().map(|cid| (u64::from(cid), cid)).collect();
+    }
+}
+
+fn team_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let name = if safe.is_empty() { "progress".to_string() } else { format!("progress_{safe}") };
+    data_dir.join(format!("{name}_team.json"))
+}
+
+fn load_team(data_dir: &std::path::Path, account: &str) -> Option<(Vec<(u64, u32)>, u32)> {
+    let raw = std::fs::read(team_file(data_dir, account)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let slot = v.get("slot").and_then(|s| s.as_u64()).unwrap_or(1) as u32;
+    let members = v
+        .get("members")?
+        .as_array()?
+        .iter()
+        .filter_map(|m| {
+            let inst = m.get(0)?.as_u64()?;
+            let cid = m.get(1)?.as_u64()? as u32;
+            Some((inst, cid))
+        })
+        .collect::<Vec<_>>();
+    if members.is_empty() {
+        None
+    } else {
+        Some((members, slot))
+    }
+}
+
+fn save_team(data_dir: &std::path::Path, account: &str, team: &[(u64, u32)], slot: u32) {
+    let v = serde_json::json!({
+        "slot": slot,
+        "members": team.iter().map(|(inst, cid)| serde_json::json!([inst, cid])).collect::<Vec<_>>(),
+    });
+    if let Ok(b) = serde_json::to_vec(&v) {
+        let _ = std::fs::write(team_file(data_dir, account), b);
     }
 }

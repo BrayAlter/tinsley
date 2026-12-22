@@ -1392,3 +1392,74 @@ pub fn sc_mail_recv_all(ids: &[u64]) -> Vec<u8> {
     put_bytes_field_always(&mut b, 2, &packed);
     b
 }
+// ---------------------------------------------------------------------------
+// Team edits from the teams menu. The live server answers `10108` with `10109`
+// carrying the saved team and the attribute block; without that the client
+// closes the menu into a black screen.
+// ---------------------------------------------------------------------------
+
+pub const CMD_CS_CHARACTER_UPDATE_TEAM: u32 = 10108;
+pub const CMD_SC_CHARACTER_UPDATE_TEAM: u32 = 10109;
+
+/// 10109: the saved team, its attribute block and the per-member liquid.
+pub fn sc_character_update_team(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &team_data_pairs(1, members));
+    put_varint_field(&mut b, 3, slot as u64);
+    for &(inst, _cid) in members {
+        put_bytes_field(&mut b, 4, &attrib_data_for(inst));
+    }
+    for &(inst, _cid) in members {
+        let mut l = Vec::new();
+        put_varint_field(&mut l, 1, inst);
+        put_varint_field(&mut l, 2, 10000);
+        put_bytes_field(&mut b, 5, &l);
+    }
+    b
+}
+
+/// 10121 with the full current team block: the team list, then the current
+/// team with its attribute block and liquid.
+pub fn sc_character_teams_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 2, &team_data_pairs(1, members));
+    let mut cur = Vec::new();
+    let mut src = Vec::new();
+    put_varint_field(&mut src, 1, 1);
+    put_bytes_field(&mut cur, 2, &src);
+    put_varint_field(&mut cur, 3, slot as u64);
+    put_bytes_field(&mut cur, 4, &team_data_pairs(1, members));
+    for &(inst, _cid) in members {
+        put_bytes_field(&mut cur, 6, &attrib_data_for(inst));
+    }
+    for &(inst, _cid) in members {
+        let mut l = Vec::new();
+        put_varint_field(&mut l, 1, inst);
+        put_varint_field(&mut l, 2, 10000);
+        put_bytes_field(&mut cur, 7, &l);
+    }
+    put_bytes_field_always(&mut b, 3, &cur);
+    b
+}
+
+/// 10150 with the attribute block on the current team.
+pub fn sc_character_cur_team_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+    let mut cur = Vec::new();
+    let mut src = Vec::new();
+    put_varint_field(&mut src, 1, 1);
+    put_bytes_field(&mut cur, 2, &src);
+    put_varint_field(&mut cur, 3, slot as u64);
+    put_bytes_field(&mut cur, 4, &team_data_pairs(1, members));
+    for &(inst, _cid) in members {
+        put_bytes_field(&mut cur, 6, &attrib_data_for(inst));
+    }
+    for &(inst, _cid) in members {
+        let mut l = Vec::new();
+        put_varint_field(&mut l, 1, inst);
+        put_varint_field(&mut l, 2, 10000);
+        put_bytes_field(&mut cur, 7, &l);
+    }
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 2, &cur);
+    b
+}
