@@ -559,7 +559,8 @@ async fn session(
     let mut task_state: Option<TaskState> = None;
     let mut pushed_level: u32 = 1;
     let mut claimed_levels: Vec<u32> = Vec::new();
-    let mut char_levels: HashMap<u64, u32> = HashMap::new();
+    let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
+    let mut wallet: u64 = load_wallet(&cfg.data_dir, &account);
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
     let mut role_name: Vec<u8> = Vec::new();
@@ -1340,12 +1341,50 @@ async fn session(
                                                 proto::CMD_CS_CHARACTER_LEVEL_UP => {
                                                     let f = proto::parse_fields(env.body);
                                                     let inst_id = proto::field_varint(&f, 1).unwrap_or(0);
-                                                    let cid = proto::main_character_id(role_gender);
-                                                    let entry = char_levels.entry(inst_id).or_insert(1);
-                                                    *entry = (*entry + 1).min(80);
-                                                    let level = *entry;
-                                                    let exp = level * 200;
-                                                    info!("#{n} character level up inst={inst_id} -> level {level}");
+                                                    let cid = proto::owned_character_id(inst_id)
+                                                        .unwrap_or_else(|| proto::main_character_id(role_gender));
+                                                    // The client sends the exp books it is spending.
+                                                    let mut gained: u32 = 0;
+                                                    let mut spent: Vec<(u32, u32)> = Vec::new();
+                                                    for field in &f {
+                                                        if let proto::Field::Bytes(2, b) = field {
+                                                            let e = proto::parse_fields(b);
+                                                            let item_id = proto::field_varint(&e, 1).unwrap_or(0) as u32;
+                                                            let cnt = proto::field_varint(&e, 2).unwrap_or(0) as u32;
+                                                            if item_id != 0 && cnt != 0 {
+                                                                spent.push((item_id, cnt));
+                                                                // 11201003: the character exp book, 10000 exp each.
+                                                                if item_id == 11_201_003 {
+                                                                    gained = gained.saturating_add(cnt.saturating_mul(10_000));
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    let mut consumed: Vec<(u32, u32)> = Vec::new();
+                                                    for (item_id, cnt) in &spent {
+                                                        if let Some(slot) = items.iter_mut().find(|(i, _)| i == item_id) {
+                                                            slot.1 = slot.1.saturating_sub(*cnt);
+                                                            consumed.push((*item_id, slot.1));
+                                                        }
+                                                    }
+                                                    let st = char_state.entry(inst_id).or_insert((1, 0));
+                                                    let mut level = st.0.max(1);
+                                                    let mut exp = st.1.saturating_add(gained);
+                                                    while level < 80 && exp >= char_level_need(level) {
+                                                        exp -= char_level_need(level);
+                                                        level += 1;
+                                                    }
+                                                    st.0 = level;
+                                                    st.1 = exp;
+                                                    save_chars(&cfg.data_dir, &account, &char_state);
+                                                    info!("#{n} character level up inst={inst_id} cid={cid} spent={spent:?} -> level {level} exp {exp}");
+                                                    if !consumed.is_empty() {
+                                                        // reason 4: item consumed by the client action
+                                                        extra.push((
+                                                            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                                                            proto::sc_item_bag_change_ntf(4, &consumed),
+                                                        ));
+                                                    }
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_LEVEL_UP,
                                                         proto::sc_character_level_up(cid, inst_id, level, exp),
@@ -1472,7 +1511,7 @@ async fn session(
                                                 proto::CMD_CS_PROFILE_DISPLAY => {
                                                     let cid = proto::main_character_id(role_gender);
                                                     let inst = proto::owned_inst_id(cid);
-                                                    let lvl = char_levels.get(&inst).copied().unwrap_or(1);
+                                                    let lvl = char_state.get(&inst).map(|x| x.0).unwrap_or(1);
                                                     Some((
                                                         proto::CMD_SC_PROFILE_DISPLAY,
                                                         proto::sc_profile_display(&[(cid, inst, lvl)]),
@@ -2125,27 +2164,51 @@ async fn session(
                                                     }
                                                     claimed_levels.extend(claim.iter().copied());
                                                     if !claim.is_empty() {
-                                                        let n = claim.len() as u32;
                                                         info!("#{n} level reward claim, levels {claim:?}");
-                                                        extra.push((
-                                                            proto::CMD_SC_MONEY_UPDATE,
-                                                            proto::sc_money_update(u64::from(2_000 * n), 1),
-                                                        ));
-                                                        extra.push((
-                                                            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
-                                                            proto::sc_item_bag_change_ntf(
-                                                                112,
-                                                                &[(11_201_002, 2 * n)],
-                                                            ),
-                                                        ));
-                                                        extra.push((
-                                                            proto::CMD_SC_AWARD_SHOW_NTF,
-                                                            proto::sc_award_show_ntf(
-                                                                &[(11_201_002, 2 * n)],
-                                                                1,
-                                                                16,
-                                                            ),
-                                                        ));
+                                                        let mut bag: Vec<(u32, u32)> = Vec::new();
+                                                        let mut award: Vec<(u32, u32)> = Vec::new();
+                                                        let mut money_pushes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                        for &lv in &claim {
+                                                            // P_TeamLevelTable.level_reward_drop = 99011000 + level.
+                                                            let drop_id = 99_011_000 + lv;
+                                                            if let Some(drops) = DROPS.get() {
+                                                                if let Some(list) = drops.get(&drop_id) {
+                                                                    for &(item_id, cnt) in list {
+                                                                        if item_id == 1 {
+                                                                            wallet = wallet.saturating_add(u64::from(cnt));
+                                                                            money_pushes.push((
+                                                                                proto::CMD_SC_MONEY_UPDATE,
+                                                                                proto::sc_money_update(wallet, 1),
+                                                                            ));
+                                                                        } else if let Some(slot) = items.iter_mut().find(|(i, _)| *i == item_id) {
+                                                                            slot.1 = slot.1.saturating_add(cnt);
+                                                                            bag.push((item_id, slot.1));
+                                                                        } else {
+                                                                            items.push((item_id, cnt));
+                                                                            bag.push((item_id, cnt));
+                                                                        }
+                                                                        award.push((item_id, cnt));
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        for (c, b) in money_pushes {
+                                                            extra.push((c, b));
+                                                        }
+                                                        save_wallet(&cfg.data_dir, &account, wallet);
+                                                        if !bag.is_empty() {
+                                                            extra.push((
+                                                                proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                                                                proto::sc_item_bag_change_ntf(112, &bag),
+                                                            ));
+                                                        }
+                                                        if !award.is_empty() {
+                                                            // reason 112 = the player level reward source
+                                                            extra.push((
+                                                                proto::CMD_SC_AWARD_SHOW_NTF,
+                                                                proto::sc_award_show_ntf(&award, 1, 112),
+                                                            ));
+                                                        }
                                                     }
                                                     Some((
                                                         proto::CMD_SC_LEVEL_REWARD_CLAIM,
@@ -2219,7 +2282,7 @@ async fn session(
                                                     save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &task_state, &items);
                                                     let cid = proto::main_character_id(gender);
                                                     let inst = proto::owned_inst_id(cid);
-                                                    char_levels.entry(inst).or_insert(1);
+                                                    char_state.entry(inst).or_insert((1, 0));
                                                     extra.push((
                                                         proto::CMD_SC_CHARACTER_NEWCOMER,
                                                         proto::sc_character_newcomer(cid, inst, 1),
@@ -2786,6 +2849,74 @@ fn load_team(data_dir: &std::path::Path, account: &str) -> Option<(Vec<(u64, u32
     } else {
         Some((members, slot))
     }
+}
+
+/// Per account character progress: instance id -> (level, exp), stored next to
+/// the team file as `chars_<account>.json`.
+fn chars_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    data_dir.join(format!("chars_{safe}.json"))
+}
+
+fn load_chars(data_dir: &std::path::Path, account: &str) -> HashMap<u64, (u32, u32)> {
+    let mut out = HashMap::new();
+    if let Ok(raw) = std::fs::read(chars_file(data_dir, account)) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(obj) = v.as_object() {
+                for (k, val) in obj {
+                    if let (Ok(inst), Some(arr)) = (k.parse::<u64>(), val.as_array()) {
+                        let lvl = arr.first().and_then(|x| x.as_u64()).unwrap_or(1) as u32;
+                        let exp = arr.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                        out.insert(inst, (lvl, exp));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_chars(data_dir: &std::path::Path, account: &str, chars: &HashMap<u64, (u32, u32)>) {
+    let mut obj = serde_json::Map::new();
+    for (inst, (lvl, exp)) in chars {
+        obj.insert(inst.to_string(), serde_json::json!([lvl, exp]));
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::Value::Object(obj)) {
+        let _ = std::fs::write(chars_file(data_dir, account), bytes);
+    }
+}
+
+fn wallet_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    data_dir.join(format!("wallet_{safe}.json"))
+}
+
+fn load_wallet(data_dir: &std::path::Path, account: &str) -> u64 {
+    std::fs::read(wallet_file(data_dir, account))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("money").and_then(|m| m.as_u64()))
+        .unwrap_or(0)
+}
+
+fn save_wallet(data_dir: &std::path::Path, account: &str, money: u64) {
+    let body = serde_json::json!({ "money": money });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
+        let _ = std::fs::write(wallet_file(data_dir, account), bytes);
+    }
+}
+
+/// Exp a character level needs to reach the next one. The recorded level up
+/// (one 10000 exp book taking Munin from 1 to 6 with 1000 exp left) pins the
+/// curve to 600 * level per level.
+fn char_level_need(level: u32) -> u32 {
+    600u32.saturating_mul(level)
 }
 
 fn save_team(data_dir: &std::path::Path, account: &str, team: &[(u64, u32)], slot: u32) {

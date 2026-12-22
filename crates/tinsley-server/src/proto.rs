@@ -580,6 +580,16 @@ const BASE_ATTRIBUTES: &[(u32, u64)] = &[
 /// them equal makes the client skip its "team changed" branch and then read a
 /// field the server never sends (`team_data.characters`), which black screens
 /// the teams menu.
+/// Reverse of `owned_inst_id`: the character id behind an instance id.
+pub fn owned_character_id(inst: u64) -> Option<u32> {
+    let base = 7_362_406_472_674_000_000u64;
+    if inst >= base && inst - base <= u64::from(u32::MAX) {
+        Some((inst - base) as u32)
+    } else {
+        None
+    }
+}
+
 pub fn owned_inst_id(character_id: u32) -> u64 {
     7_362_406_472_674_000_000u64 + character_id as u64
 }
