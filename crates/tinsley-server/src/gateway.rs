@@ -846,6 +846,16 @@ async fn session(
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
                                                     }
                                                 }
+                                                if let (Some(engine), Some(st)) = (
+                                                    TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                    task_state.as_ref(),
+                                                ) {
+                                                    let granted = newcomer_grant(engine, st, &mut items);
+                                                    if !granted.is_empty() {
+                                                        info!("#{n} story newcomer granted: character 1006");
+                                                        frames.extend(granted);
+                                                    }
+                                                }
                                                 if frames.is_empty() {
                                                     frames.push((env.cmd + 1, Vec::new()));
                                                 }
@@ -1000,6 +1010,16 @@ async fn session(
                                                         }
                                                         if engine.rewind_to_battle_step(st) {
                                                             info!("#{n} battle report step without a running battle: rewound to step_idx={} step={:?}", st.step_idx, st.step_id(&engine.tables));
+                                                        }
+                                                    }
+                                                    if let (Some(engine), Some(st)) = (
+                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                        task_state.as_ref(),
+                                                    ) {
+                                                        let granted = newcomer_grant(engine, st, &mut items);
+                                                        if !granted.is_empty() {
+                                                            info!("#{n} story newcomer granted on login: character 1006");
+                                                            extra.extend(granted);
                                                         }
                                                     }
                                                     role_id = role_id_for(&account);
@@ -1918,4 +1938,39 @@ fn account_level(task_state: &Option<TaskState>) -> u32 {
         Some(st) if st.step_idx >= 66 => 3,
         _ => 1,
     }
+}
+/// The first quest hands out a permanent character when one of its steps
+/// completes (action 1100100100, the end of step 11001001). The precious item
+/// it awards doubles as the marker, so a relog or a save that is already past
+/// the step does not hand the character out twice.
+fn newcomer_grant(
+    engine: &TaskEngine,
+    st: &TaskState,
+    items: &mut Vec<(u32, u32)>,
+) -> Vec<(u32, Vec<u8>)> {
+    const MARKER: u32 = 11_041_006;
+    const TASK: u32 = 11_001;
+    const STEP: &str = "11001001";
+    const CHARACTER: u32 = 1006;
+    if items.iter().any(|(id, _)| *id == MARKER) {
+        return Vec::new();
+    }
+    let Some(task) = engine.tables.task(TASK) else { return Vec::new() };
+    let Some(pos) = task.steps.iter().position(|s| s == STEP) else { return Vec::new() };
+    let done = st.finished.iter().any(|(id, _)| *id == TASK) || (st.task_id == TASK && st.step_idx > pos);
+    if !done {
+        return Vec::new();
+    }
+    items.push((MARKER, 1));
+    vec![
+        (
+            proto::CMD_SC_CHARACTER_NEWCOMER,
+            proto::sc_character_newcomer(CHARACTER, u64::from(CHARACTER), 1),
+        ),
+        (proto::CMD_SC_PRECIOUS_AWARD, proto::sc_precious_award(&[MARKER], 10)),
+        (
+            proto::CMD_SC_AWARD_SHOW_NTF,
+            proto::sc_award_show_ntf(&[(MARKER, 1), (22_210_007, 1)], 1, 10),
+        ),
+    ]
 }

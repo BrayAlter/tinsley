@@ -1322,3 +1322,17 @@ pub fn sc_profile_display(entries: &[(u32, u64, u32)]) -> Vec<u8> {
     }
     b
 }
+/// 10206: an award that also carries the item as a "precious" (first-time) drop.
+pub const CMD_SC_PRECIOUS_AWARD: u32 = 10206;
+
+pub fn sc_precious_award(items: &[u32], source: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, source as u64);
+    for it in items {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, *it as u64);
+        put_varint_field(&mut e, 2, 1);
+        put_bytes_field_always(&mut b, 2, &e);
+    }
+    b
+}
