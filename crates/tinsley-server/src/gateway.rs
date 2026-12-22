@@ -883,7 +883,7 @@ async fn session(
                                                 let progress = proto::field_varint(&f, 3).unwrap_or(0) as u32;
                                                 let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
 
-                                                if (9_100_000_000u64..9_200_000_000u64).contains(&action_id) {
+                                                if map_task.is_some() && (9_100_000_000u64..9_200_000_000u64).contains(&action_id) {
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                         if map_task.is_none() {
                                                             map_task = TaskState::start(&engine.tables, 91_001);
@@ -1035,20 +1035,20 @@ async fn session(
                                                     },
                                                 ];
 
-                                                if map_id == 212_001_001_001 {
+                                                if let Some(map_task_id) = map_task_for(&cfg.data_dir, map_id) {
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                        if map_task.is_none() {
-                                                            map_task = TaskState::start(&engine.tables, 91_001);
-                                                        }
+                                                        map_task = TaskState::start(&engine.tables, map_task_id);
                                                         if let Some(mt) = map_task.as_ref() {
                                                             let td = mt.encode_task_data(&engine.tables);
                                                             replies.push((
                                                                 tasks::CMD_SC_TASK_PROGRESS_NTF,
                                                                 tasks::sc_task_progress_ntf(&td, tasks::UPDATE_NEW),
                                                             ));
-                                                            info!("#{n} map task 91001 activated on entering 212001001001");
+                                                            info!("#{n} map task {map_task_id} activated on entering map {map_id}");
                                                         }
                                                     }
+                                                } else if map_id != proto::WORLD_MAP_ID {
+                                                    map_task = None;
                                                 }
                                                 for (rcmd, rbody) in replies {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -3088,6 +3088,46 @@ fn load_team(data_dir: &std::path::Path, account: &str) -> Option<(Vec<(u64, u32
 
 /// Per account character progress: instance id -> (level, exp), stored next to
 /// the team file as `chars_<account>.json`.
+/// Finds the map task tied to a thought map: a task whose step actions carry
+/// the map id in their params. Actions aimed at the map (target_type 0) win over
+/// the story's "enter map" action (target_type 1021), which belongs to questmain.
+fn map_task_for(data_dir: &std::path::Path, map_id: u64) -> Option<u32> {
+    let raw = std::fs::read(data_dir.join("tasks.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let want = map_id.to_string();
+    let actions = v.get("actions")?.as_object()?;
+    let steps = v.get("steps")?.as_object()?;
+    let tasks = v.get("tasks")?.as_object()?;
+    let mut fallback: Option<u32> = None;
+    for (_aid, a) in actions {
+        let hit = ["client_param1", "server_param1"]
+            .iter()
+            .any(|f| a.get(*f).and_then(|x| x.as_str()) == Some(want.as_str()));
+        if !hit {
+            continue;
+        }
+        let sid = a.get("step_id").and_then(|x| x.as_str()).unwrap_or("");
+        let Some(tid) = steps.get(sid).and_then(|st| st.get("task_id")).and_then(|t| t.as_u64()) else {
+            continue;
+        };
+        let tt = tasks
+            .get(&tid.to_string())
+            .and_then(|t| t.get("task_type"))
+            .and_then(|x| x.as_u64());
+        if tt != Some(1) {
+            continue;
+        }
+        let target = a.get("target_type").and_then(|x| x.as_u64()).unwrap_or(1);
+        if target == 0 {
+            return Some(tid as u32);
+        }
+        if fallback.is_none() {
+            fallback = Some(tid as u32);
+        }
+    }
+    fallback
+}
+
 fn chars_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
     let safe: String = account
         .chars()
