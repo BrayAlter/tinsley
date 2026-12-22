@@ -2996,7 +2996,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         let facts = UnlockFacts::from_task_state(
                                                             &engine.tables,
                                                             task_state.as_ref(),
-                                                            1,
+                                                            account_level(&task_state),
                                                             1,
                                                         );
                                                         let (c, f) = crate::unlock::evaluate(tables, &facts);
