@@ -2518,6 +2518,12 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let cid = proto::main_character_id(gender);
                                                     let inst = proto::owned_inst_id(cid);
                                                     char_state.entry(inst).or_insert((1, 0));
+                                                    // A fresh role starts with the default protagonist in the roster; once the
+                                                    // player names the character, only the chosen detective belongs there.
+                                                    roster = vec![cid];
+                                                    save_roster(&cfg.data_dir, &account, &roster);
+                                                    team = vec![(inst, cid)];
+                                                    save_team(&cfg.data_dir, &account, &team, team_slot);
                                                     extra.push((
                                                         proto::CMD_SC_CHARACTER_NEWCOMER,
                                                         proto::sc_character_newcomer(cid, inst, 1),
