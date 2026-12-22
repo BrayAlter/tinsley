@@ -612,6 +612,7 @@ async fn session(
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
     let mut motive_of: HashMap<u64, u64> = HashMap::new();
+    let mut claimed_ach: std::collections::HashSet<u32> = load_claimed_ach(&cfg.data_dir, &account);
     let mut wallet: u64 = load_wallet(&cfg.data_dir, &account);
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
@@ -1035,6 +1036,20 @@ async fn session(
                                                     },
                                                 ];
 
+                                                {
+                                                    let now_ms = std::time::SystemTime::now()
+                                                        .duration_since(std::time::UNIX_EPOCH)
+                                                        .map(|d| d.as_millis() as u64)
+                                                        .unwrap_or(0);
+                                                    for &aid in proto::PROLOGUE_ACHIEVEMENTS.iter() {
+                                                        if !claimed_ach.contains(&aid) {
+                                                            replies.push((
+                                                                proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                proto::sc_achievement_complete(aid, 1, now_ms),
+                                                            ));
+                                                        }
+                                                    }
+                                                }
                                                 if let Some(map_task_id) = map_task_for(&cfg.data_dir, map_id) {
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                         map_task = TaskState::start(&engine.tables, map_task_id);
@@ -2354,6 +2369,28 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     }
                                                     let n = ids.len().max(1) as u32;
                                                     info!("#{n} achievement claim, {} ids", ids.len());
+                                                    for id in &ids {
+                                                        if let Some(raw_id) = id.first() {
+                                                            let (mut val, mut shift) = (0u32, 0u32);
+                                                            let mut ok = true;
+                                                            for b in id.iter() {
+                                                                val |= u32::from(b & 0x7f) << shift;
+                                                                if b & 0x80 == 0 {
+                                                                    break;
+                                                                }
+                                                                shift += 7;
+                                                                if shift > 28 {
+                                                                    ok = false;
+                                                                    break;
+                                                                }
+                                                            }
+                                                            if ok {
+                                                                claimed_ach.insert(val);
+                                                            }
+                                                            let _ = raw_id;
+                                                        }
+                                                    }
+                                                    save_claimed_ach(&cfg.data_dir, &account, &claimed_ach);
                                                     extra.push((
                                                         proto::CMD_SC_MONEY_UPDATE,
                                                         proto::sc_money_update(u64::from(5 * n), 3),
@@ -3140,6 +3177,40 @@ fn map_task_for(data_dir: &std::path::Path, map_id: u64) -> Option<u32> {
         }
     }
     fallback
+}
+
+/// Achievement ids already claimed for this account (data/ach_<account>.json).
+fn ach_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    data_dir.join(format!("ach_{safe}.json"))
+}
+
+fn load_claimed_ach(data_dir: &std::path::Path, account: &str) -> std::collections::HashSet<u32> {
+    let mut out = std::collections::HashSet::new();
+    if let Ok(raw) = std::fs::read(ach_file(data_dir, account)) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(arr) = v.get("claimed").and_then(|a| a.as_array()) {
+                for x in arr {
+                    if let Some(n) = x.as_u64() {
+                        out.insert(n as u32);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_claimed_ach(data_dir: &std::path::Path, account: &str, claimed: &std::collections::HashSet<u32>) {
+    let mut list: Vec<u32> = claimed.iter().copied().collect();
+    list.sort();
+    let body = serde_json::json!({ "claimed": list });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
+        let _ = std::fs::write(ach_file(data_dir, account), bytes);
+    }
 }
 
 fn chars_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
