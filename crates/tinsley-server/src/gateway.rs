@@ -160,6 +160,33 @@ fn role_id_for(account: &str) -> u64 {
 }
 
 /// Task/quest reward drops (data/drops.json): drop_id -> fixed items.
+/// World collectible objects: uniq id -> reward drop ids (data/collection.json).
+static COLLECT: std::sync::OnceLock<std::collections::HashMap<u64, Vec<u32>>> =
+    std::sync::OnceLock::new();
+
+fn load_collection(data_dir: &std::path::Path) -> std::collections::HashMap<u64, Vec<u32>> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("collection.json")) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(w) = v.get("world").and_then(|x| x.as_object()) {
+                for (k, e) in w {
+                    if let Ok(uniq) = k.parse::<u64>() {
+                        let drops: Vec<u32> = e
+                            .get("drops")
+                            .and_then(|d| d.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect())
+                            .unwrap_or_default();
+                        if !drops.is_empty() {
+                            out.insert(uniq, drops);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 static DROPS: std::sync::OnceLock<std::collections::HashMap<u32, Vec<(u32, u32)>>> =
     std::sync::OnceLock::new();
 
@@ -459,6 +486,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = UNLOCK_TABLES.set(UnlockTables::load(&cfg.data_dir));
     let _ = NPCS.set(load_npcs(&cfg.data_dir));
     let _ = DROPS.set(load_drops(&cfg.data_dir));
+    let _ = COLLECT.set(load_collection(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
     if let Some(saved) = cfg.saved_dir.as_deref() {
@@ -1419,15 +1447,64 @@ async fn session(
                                                         proto::sc_expose_monster_list(sub),
                                                     ))
                                                 }
-                                                proto::CMD_CS_COLLECTION_OPERATE => {
-                                                    let f = proto::parse_fields(env.body);
-                                                    let uniq = proto::field_varint(&f, 1).unwrap_or(0);
-                                                    info!("#{n} collection operate {uniq}");
-                                                    Some((
-                                                        proto::CMD_SC_COLLECTION_OPERATE,
-                                                        proto::sc_collection_operate(uniq, 2),
-                                                    ))
-                                                }
+                                                proto::CMD_CS_COLLECTION_OPERATE => {
+    let f = proto::parse_fields(env.body);
+    let uniq = proto::field_varint(&f, 1).unwrap_or(0);
+    let op = proto::field_varint(&f, 3).unwrap_or(0);
+    let drop_ids: Vec<u32> = COLLECT
+        .get()
+        .and_then(|m| m.get(&uniq).cloned())
+        .unwrap_or_default();
+    let mut bag: Vec<(u32, u32)> = Vec::new();
+    let mut award: Vec<(u32, u32)> = Vec::new();
+    let mut money_pushes: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut any = false;
+    if let Some(drops) = DROPS.get() {
+        for drop_id in &drop_ids {
+            if let Some(list) = drops.get(drop_id) {
+                for &(item_id, cnt) in list {
+                    any = true;
+                    if item_id == 1 {
+                        wallet = wallet.saturating_add(u64::from(cnt));
+                        money_pushes.push((
+                            proto::CMD_SC_MONEY_UPDATE,
+                            proto::sc_money_update(wallet, 1),
+                        ));
+                    } else if let Some(slot) = items.iter_mut().find(|(i, _)| *i == item_id) {
+                        slot.1 = slot.1.saturating_add(cnt);
+                        bag.push((item_id, slot.1));
+                    } else {
+                        items.push((item_id, cnt));
+                        bag.push((item_id, cnt));
+                    }
+                    award.push((item_id, cnt));
+                }
+            }
+        }
+    }
+    for (c, b) in money_pushes {
+        extra.push((c, b));
+    }
+    save_wallet(&cfg.data_dir, &account, wallet);
+    if !bag.is_empty() {
+        // reason 12: world collection reward
+        extra.push((
+            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+            proto::sc_item_bag_change_ntf(12, &bag),
+        ));
+    }
+    if !award.is_empty() {
+        extra.push((
+            proto::CMD_SC_AWARD_SHOW_NTF,
+            proto::sc_award_show_ntf(&award, 1, 12),
+        ));
+    }
+    info!("#{n} collection operate uniq={uniq} op={op} drops={drop_ids:?} granted={any}");
+    Some((
+        proto::CMD_SC_COLLECTION_OPERATE,
+        proto::sc_collection_operate(uniq, if any { 3 } else { 2 }),
+    ))
+}
                                                 proto::CMD_CS_SIGNIN_DATA => {
                                                     let f = proto::parse_fields(env.body);
                                                     let activity = proto::field_varint(&f, 1).unwrap_or(1001) as u32;
