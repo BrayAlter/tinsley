@@ -983,6 +983,7 @@ async fn session(
                                                 continue;
                                             }
                                             let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+                                            let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let reply = match env.cmd {
                                                 proto::CMD_CS_ACCOUNT_LOGIN => {
                                                     let f = proto::parse_fields(env.body);
@@ -1122,6 +1123,11 @@ async fn session(
                                                         save_team(&cfg.data_dir, &account, &team, team_slot);
                                                         info!("#{n} team updated: {:?}", team);
                                                     }
+                                                    let insts: Vec<u64> = team.iter().map(|(i, _)| *i).collect();
+                                                    post_reply.push((
+                                                        proto::CMD_SC_OUTSIDE_ATTRIB_NTF,
+                                                        proto::sc_outside_attrib_ntf(&insts),
+                                                    ));
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_UPDATE_TEAM,
                                                         proto::sc_character_update_team(&team, team_slot),
@@ -2309,6 +2315,17 @@ async fn session(
                                                     match socket.write_all(&f).await {
                                                         Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", f.len()),
                                                         Err(e) => warn!("#{n} app reply write failed: {e}"),
+                                                    }
+                                                }
+                                            }
+                                            // Frames the live server sends after its reply, in that order.
+                                            for (pcmd, pbody) in post_reply {
+                                                let envbytes = proto::build_envelope(pcmd, &pbody);
+                                                if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                    tx_seq += 1;
+                                                    match socket.write_all(&f).await {
+                                                        Ok(()) => info!("#{n} sent app cmd={pcmd} ({} bytes)", f.len()),
+                                                        Err(e) => warn!("#{n} app push write failed: {e}"),
                                                     }
                                                 }
                                             }

@@ -739,7 +739,6 @@ fn cur_team_data_full(team_type: u64, src: u64, src_ext: u64, members: &[(u64, u
     for &(inst, _) in members {
         let mut l = Vec::new();
         put_varint_field(&mut l, 1, inst);
-        put_varint_field(&mut l, 2, 10000);
         put_bytes_field(&mut b, 7, &l);
     }
     b
@@ -1412,7 +1411,6 @@ pub fn sc_character_update_team(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
     for &(inst, _cid) in members {
         let mut l = Vec::new();
         put_varint_field(&mut l, 1, inst);
-        put_varint_field(&mut l, 2, 10000);
         put_bytes_field(&mut b, 5, &l);
     }
     b
@@ -1435,7 +1433,6 @@ pub fn sc_character_teams_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
     for &(inst, _cid) in members {
         let mut l = Vec::new();
         put_varint_field(&mut l, 1, inst);
-        put_varint_field(&mut l, 2, 10000);
         put_bytes_field(&mut cur, 7, &l);
     }
     put_bytes_field_always(&mut b, 3, &cur);
@@ -1456,7 +1453,6 @@ pub fn sc_character_cur_team_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> 
     for &(inst, _cid) in members {
         let mut l = Vec::new();
         put_varint_field(&mut l, 1, inst);
-        put_varint_field(&mut l, 2, 10000);
         put_bytes_field(&mut cur, 7, &l);
     }
     let mut b = Vec::new();
@@ -1633,6 +1629,18 @@ pub fn sc_unlock_feature_update(features: &[u32]) -> Vec<u8> {
         let mut e = Vec::new();
         put_varint_field(&mut e, 1, *f as u64);
         put_bytes_field_always(&mut b, 1, &e);
+    }
+    b
+}
+/// 20802: the outside attribute refresh the live server pushes right after a
+/// team change. One message per member; the client refreshes the team panel
+/// from it and black screens on exit when it never arrives.
+pub const CMD_SC_OUTSIDE_ATTRIB_NTF: u32 = 20802;
+
+pub fn sc_outside_attrib_ntf(inst_ids: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &id in inst_ids {
+        put_bytes_field_always(&mut b, 1, &attrib_data_for(id));
     }
     b
 }
