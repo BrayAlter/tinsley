@@ -747,3 +747,144 @@ pub fn run(args: Args) -> Result<(), String> {
     println!("wrote {}", args.out.display());
     Ok(())
 }
+
+// ---- replay (capture conformance harness) -----------------------------------
+
+/// Replays a recorded client session against a gate and writes the replies.
+///
+/// The capture is the recorder's JSONL file. Only `kind: "app"` `c2s` frames are
+/// sent. The login body is rebuilt for the given account: the user id field is
+/// replaced and the SDK token fields (8, 9) are dropped, so no official
+/// credentials ever leave the capture file.
+pub struct ReplayArgs {
+    pub host: String,
+    pub port: u16,
+    pub capture: String,
+    pub out: String,
+    pub account: String,
+    pub wait_ms: u64,
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len() / 2);
+    let mut i = 0;
+    while i + 1 < b.len() {
+        let hi = (b[i] as char).to_digit(16);
+        let lo = (b[i + 1] as char).to_digit(16);
+        if let (Some(h), Some(l)) = (hi, lo) {
+            out.push(((h << 4) | l) as u8);
+        }
+        i += 2;
+    }
+    out
+}
+
+fn is_timeout(e: &str) -> bool {
+    e.contains("timed out") || e.contains("WouldBlock") || e.contains("10060") || e.contains("10035")
+}
+
+pub fn replay(args: ReplayArgs) -> Result<(), String> {
+    let raw = std::fs::read_to_string(&args.capture).map_err(|e| format!("read capture: {e}"))?;
+    let mut reqs: Vec<(u32, Vec<u8>)> = Vec::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v.get("kind").and_then(|x| x.as_str()) != Some("app") {
+            continue;
+        }
+        if v.get("dir").and_then(|x| x.as_str()) != Some("c2s") {
+            continue;
+        }
+        let cmd = v.get("cmd").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let body = v
+            .get("body")
+            .and_then(|x| x.as_str())
+            .map(unhex)
+            .unwrap_or_default();
+        reqs.push((cmd, body));
+    }
+    let acct = args.account.as_bytes().to_vec();
+    for (cmd, body) in reqs.iter_mut() {
+        if *cmd == CMD_CS_ACCOUNT_LOGIN {
+            let f = parse_fields(body);
+            let mut nb = Vec::new();
+            for (field, wt, varint, bytes) in &f {
+                if *field == 1 || *field == 8 || *field == 9 {
+                    continue;
+                }
+                match wt {
+                    0 => put_varint_field(&mut nb, *field, *varint),
+                    2 => put_bytes_field(&mut nb, *field, bytes),
+                    _ => {}
+                }
+            }
+            put_bytes_field(&mut nb, 1, &acct);
+            *body = nb;
+        }
+    }
+    let addr = format!("{}:{}", args.host, args.port);
+    let sock = TcpStream::connect(&addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    sock.set_nodelay(true).ok();
+    sock.set_read_timeout(Some(Duration::from_millis(3000))).ok();
+    let mut conn = handshake(sock)?;
+    let mut out = String::new();
+    let mut total_replies = 0usize;
+    let mut closed = false;
+    for (i, (cmd, body)) in reqs.iter().enumerate() {
+        conn.s
+            .set_read_timeout(Some(Duration::from_millis(args.wait_ms.max(1))))
+            .ok();
+        if let Err(e) = conn.send_app(*cmd, body) {
+            eprintln!("send #{i} cmd={cmd} failed: {e}");
+            closed = true;
+            break;
+        }
+        let mut replies: Vec<(u32, Vec<u8>)> = Vec::new();
+        loop {
+            match conn.read_frame() {
+                Ok((mt, hdr, payload)) => {
+                    if mt == MT_APP {
+                        if let Some((_seq, pt)) = open_frame(&conn.s2c, &hdr, &payload) {
+                            if let Some((rcmd, rbody)) = parse_envelope(&pt) {
+                                replies.push((rcmd, rbody));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    if is_timeout(&e) {
+                        break;
+                    }
+                    eprintln!("read error after #{i} cmd={cmd}: {e}");
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        total_replies += replies.len();
+        let mut line = format!("{{\"i\":{i},\"req\":{cmd},\"replies\":[");
+        for (k, (rc, rb)) in replies.iter().enumerate() {
+            if k > 0 {
+                line.push(',');
+            }
+            line.push_str(&format!("{{\"cmd\":{rc},\"body\":\"{}\"}}", hex(rb)));
+        }
+        line.push_str("]}");
+        out.push_str(&line);
+        out.push('\n');
+        if closed {
+            break;
+        }
+    }
+    std::fs::write(&args.out, out).map_err(|e| format!("write out: {e}"))?;
+    println!(
+        "replay: {} requests, {} replies -> {}",
+        reqs.len(),
+        total_replies,
+        args.out
+    );
+    Ok(())
+}

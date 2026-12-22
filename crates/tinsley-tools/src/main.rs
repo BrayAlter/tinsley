@@ -220,6 +220,27 @@ enum Cmd {
         #[arg(long, default_value = "")]
         ipv4: String,
     },
+    /// Replay a recorded client session against a local gate and log the replies
+    Replay {
+        /// Gate host
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Gate port
+        #[arg(long, default_value_t = 40000)]
+        port: u16,
+        /// Recorded session file (JSONL from the recorder)
+        #[arg(long)]
+        capture: PathBuf,
+        /// Output JSONL with the local server replies
+        #[arg(long)]
+        out: PathBuf,
+        /// Account id to log in with (a fresh account starts fresh progress)
+        #[arg(long)]
+        account: String,
+        /// Quiet window per request in milliseconds
+        #[arg(long, default_value_t = 40)]
+        wait_ms: u64,
+    },
 }
 
 fn iter_files(root: &Path) -> Vec<(String, PathBuf)> {
@@ -769,6 +790,14 @@ fn main() {
             };
             probe::run(a)
         }
+        Cmd::Replay { host, port, capture, out, account, wait_ms } => probe::replay(probe::ReplayArgs {
+            host,
+            port,
+            capture: capture.to_string_lossy().to_string(),
+            out: out.to_string_lossy().to_string(),
+            account,
+            wait_ms,
+        }),
     };
     if let Err(e) = res {
         eprintln!("error: {e}");

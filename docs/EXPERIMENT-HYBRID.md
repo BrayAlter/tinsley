@@ -212,3 +212,42 @@ not work" problem: missing logic is found before you hit it in game, and the
   test account if E1 to E3 are attempted.
 - Same build on both sides is a precondition, not a detail: one client version, one
   manifest source.
+
+## First slice implemented on this branch (option D, replay conformance)
+
+Two small pieces of tooling were added; they are optional tooling, the main server code path is
+untouched:
+
+- `tinsley-tools replay` (`crates/tinsley-tools/src/probe.rs`): connects to a local gate with the
+  normal client handshake and replays the c2s app frames of a recorder file. The login body is
+  rebuilt for the given account: field 1 is replaced with `--account` and the SDK token fields
+  8 and 9 are dropped, so no official token is ever sent to or stored by the local server.
+  Output: one JSONL line per request with the reply frames received.
+- `tools/capture/compare_replay.py`: aligns the capture and the replay by request order and
+  reports reply command set differences (missing or extra reply commands) and top-level
+  protobuf field differences for replies that share a command.
+
+Run:
+
+```
+target\release\tinsley-tools.exe replay --capture data/logs/mitm-<stamp>-1.log \
+    --out data/replay.jsonl --account conformance-1 --wait-ms 35
+python tools/capture/compare_replay.py --capture data/logs/mitm-<stamp>-1.log \
+    --replay data/replay.jsonl --out data/report.json
+```
+
+First run against a fresh account using the prologue capture (`mitm-1797929621-1.log`):
+770 of 770 client requests replayed, 989 replies collected, no request left without any reply.
+The diff immediately produced a short, evidence-backed fix list:
+
+- reply `10304` carries an extra top-level field 5 in tinsley (73 occurrences), official uses
+  fields 2, 3, 4 only.
+- `20911` (clear battle data) is answered empty; official replies with field 2.
+- `20009` (monster list for a subregion) is answered empty; official replies with fields 2 and 3.
+- reply command sets differ on busier requests (`10303`, `20102`, `20550`, `23800`, `20305`,
+  `10600`, `22402`, ...), many of which are likely timing or windowing noise because the diff
+  aligns replies to the request window, but they are the right place to look next.
+
+Known limitation of the comparer: replies are attributed to the request window (frames between
+this request and the next one), so a reply that arrives late appears as extra in one window and
+missing in the next. Aggregate counts are meaningful; single lines need a manual look.
