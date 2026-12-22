@@ -331,6 +331,47 @@ fn load_drops(data_dir: &std::path::Path) -> std::collections::HashMap<u32, Vec<
 /// Add a drop's fixed items to the bag and return the notification frames
 /// (item bag change + award show popup). Source reason 9 = ENM_ITEM_CHANGE_TASK.
 /// Frames for GES_AddItemCount (67) when items enter the bag.
+/// Re-checks the state-based achievement events (same idea as Lunaria's
+/// ProgressionHooks reconcile): PlayerLv = team level, WorldLv = world level,
+/// RoleLvUp = number of characters whose level is at least the arg threshold.
+fn ach_reconcile(
+    ach: &mut crate::achievements::State,
+    char_state: &HashMap<u64, (u32, u32)>,
+    task_state: &Option<TaskState>,
+) -> Vec<u32> {
+    let mut done = Vec::new();
+    let Some(ae) = ACH_ENGINE.get() else { return done };
+    let team_level = account_level(task_state);
+    let world_level = 1u32;
+    let chars: Vec<u32> = char_state.values().map(|x| x.0).collect();
+    for d in ae.defs.iter() {
+        let target: Option<u32> = match d.subtype {
+            3 => Some(team_level),
+            2 => Some(world_level),
+            1 => {
+                let lvl = d
+                    .args
+                    .iter()
+                    .filter_map(|a| a.trim().parse::<u32>().ok())
+                    .next()
+                    .unwrap_or(0);
+                if lvl == 0 {
+                    None
+                } else {
+                    Some(chars.iter().filter(|l| **l >= lvl).count() as u32)
+                }
+            }
+            _ => None,
+        };
+        if let Some(t) = target {
+            if ach.ensure_at_least(ae, d.id, t) {
+                done.push(d.id);
+            }
+        }
+    }
+    done
+}
+
 fn ach_item_frames(ach: &mut crate::achievements::State, item_id: u32, cnt: u32) -> Vec<(u32, Vec<u8>)> {
     let mut out = Vec::new();
     if let Some(ae) = ACH_ENGINE.get() {
@@ -1150,6 +1191,25 @@ async fn session(
                                                         }
                                                     }
                                                 }
+                                                // state-based achievement events follow team level and roster changes
+                                                {
+                                                    let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                                                    if !done.is_empty() {
+                                                        let now_ms = std::time::SystemTime::now()
+                                                            .duration_since(std::time::UNIX_EPOCH)
+                                                            .map(|d| d.as_millis() as u64)
+                                                            .unwrap_or(0);
+                                                        for aid in done {
+                                                            if !ach.claimed.contains(&aid) {
+                                                                frames.push((
+                                                                        proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                        proto::sc_achievement_complete(aid, 1, now_ms),
+                                                                    ));
+                                                            }
+                                                        }
+                                                        ach.save(&cfg.data_dir, &account);
+                                                    }
+                                                }
                                                 if frames.is_empty() {
                                                     frames.push((env.cmd + 1, Vec::new()));
                                                 }
@@ -1368,6 +1428,25 @@ async fn session(
                                                     );
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
                                                     info!("#{n} account '{account}' roster={roster:?}");
+
+                        {
+                            let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                            if !done.is_empty() {
+                                let now_ms = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                for aid in done {
+                                    if !ach.claimed.contains(&aid) {
+                                        extra.push((
+                                            proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                            proto::sc_achievement_complete(aid, 1, now_ms),
+                                        ));
+                                    }
+                                }
+                                ach.save(&cfg.data_dir, &account);
+                            }
+                        }
                                                     if let (Some(engine), Some(st)) = (
                                                         TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                         task_state.as_ref(),
@@ -1698,13 +1777,9 @@ async fn session(
                                                     st.0 = level;
                                                     st.1 = exp;
                                                     save_chars(&cfg.data_dir, &account, &char_state);
-                                                    if old_level < level {
-                                                        if let Some(ae) = ACH_ENGINE.get() {
-                                                            let mut done: Vec<u32> = Vec::new();
-                                                            for lv in (old_level + 1)..=level {
-                                                                let k = lv.to_string();
-                                                                done.extend(ach.on_event(ae, 1, Some(&k), 1));
-                                                            }
+                                                    {
+                                                        let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                                                        if !done.is_empty() {
                                                             let now_ms = std::time::SystemTime::now()
                                                                 .duration_since(std::time::UNIX_EPOCH)
                                                                 .map(|d| d.as_millis() as u64)

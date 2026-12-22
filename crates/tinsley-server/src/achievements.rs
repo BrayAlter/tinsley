@@ -145,6 +145,26 @@ impl State {
         done
     }
 
+    /// Raise progress to at least `target` (capped at `need`), for state-based
+    /// events like team level or character level counts. Returns true when the
+    /// achievement just completed.
+    pub fn ensure_at_least(&mut self, engine: &Engine, id: u32, target: u32) -> bool {
+        let Some(d) = engine.def(id) else { return false };
+        if self.completed.contains(&id) {
+            return false;
+        }
+        let cap = target.min(d.need);
+        let cur = self.progress.entry(id).or_insert(0);
+        if cap > *cur {
+            *cur = cap;
+        }
+        if *cur >= d.need {
+            self.completed.insert(id);
+            return true;
+        }
+        false
+    }
+
     /// Mark achievements claimed (20452) and therefore cleared as well.
     pub fn claim(&mut self, ids: &[u32]) {
         for &id in ids {
