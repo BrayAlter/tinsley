@@ -557,6 +557,7 @@ async fn session(
     let mut chapter_unlocked: bool = false;
     let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
+    let mut pushed_level: u32 = 1;
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_levels: HashMap<u64, u32> = HashMap::new();
     let mut task_list_sent = false;
@@ -851,6 +852,18 @@ async fn session(
                                                     }
                                                 }
                                                 if let Some(st) = task_state.as_ref() {
+                                                    let lvl_now = account_level(&task_state);
+                                                    if lvl_now != pushed_level {
+                                                        let before = pushed_level;
+                                                        pushed_level = lvl_now;
+                                                        frames.push(player_level_frame(
+                                                            lvl_now,
+                                                            before,
+                                                            account_exp(lvl_now),
+                                                            account_exp(before),
+                                                        ));
+                                                        info!("#{n} team level {} -> {lvl_now}", before);
+                                                    }
                                                     if st.task_id == 11_001 && !chapter_unlocked {
                                                         chapter_unlocked = true;
                                                         frames.push((
@@ -934,6 +947,11 @@ async fn session(
                                                 let replies = [
                                                     (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(rid, map_id, &role_name, &second_role_name, role_gender, role_named)),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
+                                                    {
+                                                        let lvl = account_level(&task_state);
+                                                        let exp = account_exp(lvl);
+                                                        player_level_frame(lvl, lvl, exp, exp)
+                                                    },
                                                 ];
                                                 for (rcmd, rbody) in replies {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -1328,13 +1346,6 @@ async fn session(
                                                     let level = *entry;
                                                     let exp = level * 200;
                                                     info!("#{n} character level up inst={inst_id} -> level {level}");
-                                                    extra.push((
-                                                        proto::CMD_SC_PLAYER_LEVEL_DATA,
-                                                        proto::sc_player_level_data(
-                                                            (1, 1, level, exp.saturating_sub(10)),
-                                                            (1, 1, level, exp),
-                                                        ),
-                                                    ));
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_LEVEL_UP,
                                                         proto::sc_character_level_up(cid, inst_id, level, exp),
@@ -2579,11 +2590,33 @@ async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Re
 /// the prologue and level 3 by the time the first chapter opens, and the live
 /// server sends no level-up notification, so it is derived from story progress.
 fn account_level(task_state: &Option<TaskState>) -> u32 {
-    match task_state {
-        Some(st) if st.finished.iter().any(|(id, _)| *id == tasks::FIRST_TASK_ID) => 3,
-        Some(st) if st.step_idx >= 66 => 3,
-        _ => 1,
+    let Some(st) = task_state.as_ref() else { return 1 };
+    let done = |id: u32| st.finished.iter().any(|(tid, _)| *tid == id);
+    if done(11_001) || st.task_id > 11_001 {
+        6
+    } else if done(tasks::FIRST_TASK_ID) || st.step_idx >= 66 || st.task_id == 11_001 {
+        3
+    } else {
+        1
     }
+}
+
+/// Team exp that goes with a team level in the 10117 push. The live server
+/// tracks exp separately; the records show 100 at level 6, the first push.
+fn account_exp(level: u32) -> u32 {
+    if level >= 6 {
+        100
+    } else {
+        0
+    }
+}
+
+/// 10117 frame for the derived team level.
+fn player_level_frame(level: u32, before_level: u32, exp: u32, before_exp: u32) -> (u32, Vec<u8>) {
+    (
+        proto::CMD_SC_PLAYER_LEVEL_DATA,
+        proto::sc_player_level_data((1, 1, before_level, before_exp), (1, 1, level, exp)),
+    )
 }
 /// The first quest hands out a permanent character when one of its steps
 /// completes (step 11001001). Returns the character ids whose step is behind
