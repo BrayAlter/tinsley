@@ -2,6 +2,15 @@
 
 Branch: `experiment/hybrid-official`. Research note only, no runtime code is changed here.
 
+## Branch status
+
+The research note and the replay conformance tooling on this branch were merged into `main`
+fast-forward (`996b70b`, `216eabb`). The branch is kept as the home of the hybrid research;
+it currently holds no unmerged changes. Direction D (replay conformance and parity work) is
+what `main` follows now. The hybrid runtime idea stays documented here as a possible future
+direction and is not part of the running server.
+
+
 ## The idea being tested
 
 Keep playing on tinsley (the private server), but let the official service supply the
