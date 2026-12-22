@@ -588,6 +588,7 @@ async fn session(
     let mut pushed_level: u32 = 1;
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
+    let mut motive_of: HashMap<u64, u64> = HashMap::new();
     let mut wallet: u64 = load_wallet(&cfg.data_dir, &account);
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
@@ -1447,65 +1448,152 @@ async fn session(
                                                         proto::sc_expose_monster_list(sub),
                                                     ))
                                                 }
-                                                proto::CMD_CS_COLLECTION_OPERATE => {
-    let f = proto::parse_fields(env.body);
-    let uniq = proto::field_varint(&f, 1).unwrap_or(0);
-    let op = proto::field_varint(&f, 3).unwrap_or(0);
-    let drop_ids: Vec<u32> = COLLECT
-        .get()
-        .and_then(|m| m.get(&uniq).cloned())
-        .unwrap_or_default();
-    let mut bag: Vec<(u32, u32)> = Vec::new();
-    let mut award: Vec<(u32, u32)> = Vec::new();
-    let mut money_pushes: Vec<(u32, Vec<u8>)> = Vec::new();
-    let mut any = false;
-    if let Some(drops) = DROPS.get() {
-        for drop_id in &drop_ids {
-            if let Some(list) = drops.get(drop_id) {
-                for &(item_id, cnt) in list {
-                    any = true;
-                    if item_id == 1 {
-                        wallet = wallet.saturating_add(u64::from(cnt));
-                        money_pushes.push((
-                            proto::CMD_SC_MONEY_UPDATE,
-                            proto::sc_money_update(wallet, 1),
-                        ));
-                    } else if let Some(slot) = items.iter_mut().find(|(i, _)| *i == item_id) {
-                        slot.1 = slot.1.saturating_add(cnt);
-                        bag.push((item_id, slot.1));
-                    } else {
-                        items.push((item_id, cnt));
-                        bag.push((item_id, cnt));
-                    }
-                    award.push((item_id, cnt));
-                }
-            }
-        }
-    }
-    for (c, b) in money_pushes {
-        extra.push((c, b));
-    }
-    save_wallet(&cfg.data_dir, &account, wallet);
-    if !bag.is_empty() {
-        // reason 12: world collection reward
-        extra.push((
-            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
-            proto::sc_item_bag_change_ntf(12, &bag),
-        ));
-    }
-    if !award.is_empty() {
-        extra.push((
-            proto::CMD_SC_AWARD_SHOW_NTF,
-            proto::sc_award_show_ntf(&award, 1, 12),
-        ));
-    }
-    info!("#{n} collection operate uniq={uniq} op={op} drops={drop_ids:?} granted={any}");
-    Some((
-        proto::CMD_SC_COLLECTION_OPERATE,
-        proto::sc_collection_operate(uniq, if any { 3 } else { 2 }),
-    ))
-}
-                                                proto::CMD_CS_SIGNIN_DATA => {
+                                                proto::CMD_CS_MOTIVE_EQUIP => {
+    let f = proto::parse_fields(env.body);
+    let motive = proto::field_varint(&f, 1).unwrap_or(0);
+    let inst = proto::field_varint(&f, 2).unwrap_or(0);
+    let cid = proto::owned_character_id(inst)
+        .unwrap_or_else(|| proto::main_character_id(role_gender));
+    let (level, exp) = char_state.get(&inst).copied().unwrap_or((1, 0));
+    motive_of.insert(inst, motive);
+    info!("#{n} motive equip motive={motive} inst={inst}");
+    extra.push((
+        proto::CMD_SC_CHARACTER_UPDATE_NTF,
+        proto::sc_character_update_ntf(cid, inst, level, exp, motive),
+    ));
+    Some((proto::CMD_SC_MOTIVE_EQUIP, proto::sc_motive_equip(motive, inst)))
+}
+proto::CMD_CS_COLLECTION_OPERATE => {
+    let f = proto::parse_fields(env.body);
+    let uniq = proto::field_varint(&f, 1).unwrap_or(0);
+    let op = proto::field_varint(&f, 3).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Wallborne Maze board: spawns the four reward collectibles.
+    if uniq == 102050 {
+        let block = 1_000_010_010_02u64;
+        let spawns: [(u64, u32, (u64, u64, u64)); 4] = [
+            (10, 12010, (141033, 40162, 0)),
+            (11, 12020, (141036, 40194, 0)),
+            (12, 12032, (141100, 40176, 0)),
+            (13, 12041, (141068, 40183, 0)),
+        ];
+        for (k, cfg, loc) in spawns {
+            extra.push((
+                proto::CMD_SC_COLLECTION_DATA_NTF,
+                proto::sc_collection_data_ntf(1_000_000_000 + k, cfg, 1, now, block, loc, uniq),
+            ));
+        }
+        info!("#{n} maze board 102050 spawns 4 collectibles");
+        Some((proto::CMD_SC_COLLECTION_OPERATE, proto::sc_collection_operate(uniq, 3)))
+    } else if (1_000_000_010..=1_000_000_013).contains(&uniq) {
+        let mut bag: Vec<(u32, u32)> = Vec::new();
+        let mut award: Vec<(u32, u32)> = Vec::new();
+        let mut money_pushes: Vec<(u32, Vec<u8>)> = Vec::new();
+        if uniq == 1_000_000_010 || uniq == 1_000_000_011 {
+            let prize: [(u32, u32); 5] = [
+                (770_002, 10),
+                (11_201_002, 2),
+                (12_230_001, 2),
+                (1, 2000),
+                (770_004, 20),
+            ];
+            for (item_id, cnt) in prize {
+                if item_id == 1 {
+                    wallet = wallet.saturating_add(u64::from(cnt));
+                    // type 3 (second currency) then type 1 (Ounce)
+                    money_pushes.push((
+                        proto::CMD_SC_MONEY_UPDATE,
+                        proto::sc_money_update(wallet.saturating_add(377), 3),
+                    ));
+                    money_pushes.push((
+                        proto::CMD_SC_MONEY_UPDATE,
+                        proto::sc_money_update(wallet, 1),
+                    ));
+                } else if let Some(slot) = items.iter_mut().find(|(i, _)| *i == item_id) {
+                    slot.1 = slot.1.saturating_add(cnt);
+                    bag.push((item_id, slot.1));
+                } else {
+                    items.push((item_id, cnt));
+                    bag.push((item_id, cnt));
+                }
+                award.push((item_id, cnt));
+            }
+            for (c, b) in money_pushes {
+                extra.push((c, b));
+            }
+            save_wallet(&cfg.data_dir, &account, wallet);
+            if !bag.is_empty() {
+                extra.push((
+                    proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                    proto::sc_item_bag_change_ntf(12, &bag),
+                ));
+            }
+            if !award.is_empty() {
+                extra.push((
+                    proto::CMD_SC_AWARD_SHOW_NTF,
+                    proto::sc_award_show_ntf(&award, 1, 12),
+                ));
+            }
+        }
+        info!("#{n} maze collectible {uniq} collected");
+        Some((proto::CMD_SC_COLLECTION_OPERATE, proto::sc_collection_operate(uniq, 3)))
+    } else {
+    let drop_ids: Vec<u32> = COLLECT
+        .get()
+        .and_then(|m| m.get(&uniq).cloned())
+        .unwrap_or_default();
+    let mut bag: Vec<(u32, u32)> = Vec::new();
+    let mut award: Vec<(u32, u32)> = Vec::new();
+    let mut money_pushes: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut any = false;
+    if let Some(drops) = DROPS.get() {
+        for drop_id in &drop_ids {
+            if let Some(list) = drops.get(drop_id) {
+                for &(item_id, cnt) in list {
+                    any = true;
+                    if item_id == 1 {
+                        wallet = wallet.saturating_add(u64::from(cnt));
+                        money_pushes.push((
+                            proto::CMD_SC_MONEY_UPDATE,
+                            proto::sc_money_update(wallet, 1),
+                        ));
+                    } else if let Some(slot) = items.iter_mut().find(|(i, _)| *i == item_id) {
+                        slot.1 = slot.1.saturating_add(cnt);
+                        bag.push((item_id, slot.1));
+                    } else {
+                        items.push((item_id, cnt));
+                        bag.push((item_id, cnt));
+                    }
+                    award.push((item_id, cnt));
+                }
+            }
+        }
+    }
+    for (c, b) in money_pushes {
+        extra.push((c, b));
+    }
+    save_wallet(&cfg.data_dir, &account, wallet);
+    if !bag.is_empty() {
+        // reason 12: world collection reward
+        extra.push((
+            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+            proto::sc_item_bag_change_ntf(12, &bag),
+        ));
+    }
+    if !award.is_empty() {
+        extra.push((
+            proto::CMD_SC_AWARD_SHOW_NTF,
+            proto::sc_award_show_ntf(&award, 1, 12),
+        ));
+    }
+    info!("#{n} collection operate uniq={uniq} op={op} drops={drop_ids:?} granted={any}");
+    Some((proto::CMD_SC_COLLECTION_OPERATE, proto::sc_collection_operate(uniq, if any { 3 } else { 2 })))
+    }
+}
+                                                                                                proto::CMD_CS_SIGNIN_DATA => {
                                                     let f = proto::parse_fields(env.body);
                                                     let activity = proto::field_varint(&f, 1).unwrap_or(1001) as u32;
                                                     const DAYS: [(u32, u32, u32); 7] = [

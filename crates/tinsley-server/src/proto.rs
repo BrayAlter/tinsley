@@ -1657,3 +1657,60 @@ pub fn sc_outside_attrib_ntf(inst_ids: &[u64]) -> Vec<u8> {
     }
     b
 }
+
+pub const CMD_SC_CHARACTER_UPDATE_NTF: u32 = 10114;
+pub const CMD_CS_MOTIVE_EQUIP: u32 = 20150;
+pub const CMD_SC_MOTIVE_EQUIP: u32 = 20151;
+pub const CMD_SC_MOTIVE_ADD_NTF: u32 = 20166;
+pub const CMD_SC_COLLECTION_DATA_NTF: u32 = 20104;
+
+/// 10114: one character with its current level, exp and equipped motive.
+pub fn sc_character_update_ntf(cid: u32, inst: u64, level: u32, exp: u32, motive: u64) -> Vec<u8> {
+    let mut c = Vec::new();
+    put_varint_field(&mut c, 1, inst);
+    put_varint_field(&mut c, 2, cid as u64);
+    put_varint_field(&mut c, 3, level as u64);
+    put_varint_field(&mut c, 4, exp as u64);
+    if motive != 0 {
+        put_varint_field(&mut c, 6, motive);
+    }
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 1, &c);
+    b
+}
+
+/// 20151: the equip answer, echoing the motive and the character.
+pub fn sc_motive_equip(motive: u64, inst: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, motive);
+    put_varint_field(&mut b, 3, inst);
+    b
+}
+
+/// 20104: one world collectible placed by the server (maze reward objects).
+pub fn sc_collection_data_ntf(
+    uniq: u64,
+    cfg: u32,
+    status: u32,
+    time: u64,
+    block: u64,
+    loc: (u64, u64, u64),
+    from_id: u64,
+) -> Vec<u8> {
+    let mut l = Vec::new();
+    put_varint_field(&mut l, 1, loc.0);
+    put_varint_field(&mut l, 2, loc.1);
+    put_varint_field(&mut l, 3, loc.2);
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, uniq);
+    put_varint_field(&mut e, 2, cfg as u64);
+    put_varint_field(&mut e, 3, status as u64);
+    put_varint_field(&mut e, 4, time);
+    put_varint_field(&mut e, 5, block);
+    put_bytes_field(&mut e, 6, &l);
+    put_varint_field(&mut e, 8, 2);
+    put_varint_field(&mut e, 9, from_id);
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &e);
+    b
+}
