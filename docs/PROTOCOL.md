@@ -261,3 +261,8 @@ chapter. These are the shapes the server has to produce, not guesses.
   milestone lands.
 - Map entry: `10013` request, `10014` answer, `10017` map ready, `10015` client finished,
   `10016` finished.
+- Map entry: `10013` request, `10014` answer, `10017` map ready, `10015` client finished,
+  `10016` finished.
+
+The full index of that session, the same events in order and one payload per state-changing
+command, is in [SESSION-PROLOGUE.md](SESSION-PROLOGUE.md).
