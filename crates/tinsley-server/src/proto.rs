@@ -955,3 +955,154 @@ pub fn next_battle_uid() -> u64 {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     SEQ.fetch_add(1, Ordering::Relaxed)
 }
+// ---------------------------------------------------------------------------
+// Battle log, achievements, profile and level rewards.
+//
+// Shapes taken from a recorded live session (docs/SESSION-PROLOGUE.md):
+// the battle is client authoritative and only wants its segment id echoed,
+// achievements are pushed by id and claimed by the raw id bytes the client
+// sends, and the profile block is what the main menu reads the player level
+// from.
+// ---------------------------------------------------------------------------
+
+pub const CMD_SC_MONEY_UPDATE: u32 = 10404;
+pub const CMD_CS_ACHIEVEMENT_QUERY: u32 = 20450;
+pub const CMD_SC_ACHIEVEMENT_QUERY: u32 = 20451;
+pub const CMD_CS_ACHIEVEMENT_CLAIM: u32 = 20452;
+pub const CMD_SC_ACHIEVEMENT_CLAIM: u32 = 20453;
+pub const CMD_SC_ACHIEVEMENT_COMPLETE: u32 = 20454;
+pub const CMD_CS_BATTLE_LOG_REPORT: u32 = 23800;
+pub const CMD_SC_BATTLE_LOG_REPORT: u32 = 23801;
+pub const CMD_CS_PROFILE_FULL: u32 = 23900;
+pub const CMD_SC_PROFILE_FULL: u32 = 23901;
+pub const CMD_CS_PROFILE_QUERY: u32 = 23902;
+pub const CMD_SC_PROFILE_QUERY: u32 = 23903;
+pub const CMD_CS_LEVEL_REWARD_DATA: u32 = 23930;
+pub const CMD_SC_LEVEL_REWARD_DATA: u32 = 23931;
+pub const CMD_CS_LEVEL_REWARD_CLAIM: u32 = 23932;
+pub const CMD_SC_LEVEL_REWARD_CLAIM: u32 = 23933;
+
+/// Achievement groups the client asks for on entering a map. Group ids only;
+/// each one expands to its own achievements on the client.
+pub const ACHIEVEMENT_GROUPS: [u32; 21] = [
+    101, 102, 103, 104, 201, 202, 203, 204, 205, 206, 301, 302, 303, 304, 401, 402, 403, 501, 502,
+    503, 504,
+];
+
+/// Achievements a finished prologue hands out.
+pub const PROLOGUE_ACHIEVEMENTS: [u32; 3] = [40102, 40108, 40109];
+
+pub fn sc_money_update(amount: u64, kind: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 2, kind as u64);
+    put_varint_field(&mut out, 3, amount);
+    out
+}
+
+/// 23801: the entire server side of a battle. The client streams its own event
+/// segments and only needs the segment id echoed back.
+pub fn sc_battle_log_report(battle_uid: u64, segment_id: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 2, battle_uid);
+    put_varint_field(&mut out, 3, segment_id as u64);
+    out
+}
+
+pub fn sc_achievement_complete(achievement_id: u32, progress: u32, finish_ms: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, achievement_id as u64);
+    put_varint_field(&mut out, 2, progress as u64);
+    put_varint_field(&mut out, 3, finish_ms);
+    out
+}
+
+/// 20451: `data { achievement_list, achievement_group_list }`.
+pub fn sc_achievement_query(achievements: &[u32], groups: &[u32]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for a in achievements {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, *a as u64);
+        put_bytes_field_always(&mut data, 1, &e);
+    }
+    for g in groups {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, *g as u64);
+        put_bytes_field_always(&mut data, 2, &e);
+    }
+    let mut out = Vec::new();
+    put_bytes_field_always(&mut out, 2, &data);
+    out
+}
+
+/// 20453: echoes the raw id bytes the client claimed with.
+pub fn sc_achievement_claim(ids: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for id in ids {
+        put_bytes_field_always(&mut out, 2, id);
+    }
+    out
+}
+
+/// The profile block the main menu and the profile card read.
+pub fn profile_data(level: u32, gender: u64, name: &[u8], name_code: u32, achievement_low: u32) -> Vec<u8> {
+    let mut p = Vec::new();
+    put_bytes_field(&mut p, 2, name);
+    put_varint_field(&mut p, 3, name_code as u64);
+    put_varint_field(&mut p, 4, level as u64);
+    put_varint_field(&mut p, 5, 22_210_012);
+    put_varint_field(&mut p, 6, 22_220_001);
+    put_varint_field(&mut p, 8, 22_240_001);
+    put_varint_field(&mut p, 13, 1);
+    put_varint_field(&mut p, 15, 1);
+    put_varint_field(&mut p, 17, achievement_low as u64);
+    put_varint_field(&mut p, 22, gender);
+    p
+}
+
+pub fn sc_profile_full(profile: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_bytes_field_always(&mut out, 2, profile);
+    out
+}
+
+pub fn sc_profile_query(profile: &[u8]) -> Vec<u8> {
+    let mut entry = Vec::new();
+    put_bytes_field_always(&mut entry, 2, profile);
+    let mut out = Vec::new();
+    put_bytes_field_always(&mut out, 2, &entry);
+    out
+}
+
+/// 23931: one node per level, state 2 when already claimed.
+pub fn sc_level_reward_data(player_level: u32, max_level: u32, claimed: &[u32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for lv in 1..=max_level {
+        let mut n = Vec::new();
+        put_varint_field(&mut n, 1, lv as u64);
+        let state = if claimed.contains(&lv) || lv <= player_level { 2 } else { 1 };
+        put_varint_field(&mut n, 3, state);
+        put_bytes_field_always(&mut out, 2, &n);
+    }
+    out
+}
+
+/// 23933: the claimed levels packed as varints, as the live server sends them.
+pub fn sc_level_reward_claim(levels: &[u32]) -> Vec<u8> {
+    let mut packed = Vec::new();
+    for lv in levels {
+        put_varint(&mut packed, *lv as u64);
+    }
+    let mut out = Vec::new();
+    put_bytes_field_always(&mut out, 2, &packed);
+    out
+}
+pub const CMD_CS_SAVEPOINT_UNLOCK: u32 = 20000;
+pub const CMD_SC_SAVEPOINT_UNLOCK: u32 = 20001;
+
+/// 20001: the live server echoes the savepoint the client reports, which is
+/// what makes it permanent on the client side.
+pub fn sc_savepoint_unlock(savepoint_id: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 2, savepoint_id);
+    out
+}

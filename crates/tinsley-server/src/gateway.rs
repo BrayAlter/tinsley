@@ -552,6 +552,7 @@ async fn session(
     let mut items: Vec<(u32, u32)> = Vec::new();
     let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
+    let mut claimed_levels: Vec<u32> = Vec::new();
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
     let mut role_name: Vec<u8> = Vec::new();
@@ -1211,6 +1212,124 @@ async fn session(
                                                     };
                                                     Some((proto::CMD_SC_GET_BATTLE_DATA_RSP, reply))
                                                 }
+                                                proto::CMD_CS_SAVEPOINT_UNLOCK => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let id = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    info!("#{n} savepoint unlock {id}");
+                                                    Some((
+                                                        proto::CMD_SC_SAVEPOINT_UNLOCK,
+                                                        proto::sc_savepoint_unlock(id),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_BATTLE_LOG_REPORT => {
+                                                    // The battle is client authoritative: the client
+                                                    // streams its own event segments and the only thing
+                                                    // it needs back is the segment id.
+                                                    let f = proto::parse_fields(env.body);
+                                                    let uid = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let segment = proto::field_varint(&f, 2).unwrap_or(0) as u32;
+                                                    Some((
+                                                        proto::CMD_SC_BATTLE_LOG_REPORT,
+                                                        proto::sc_battle_log_report(uid, segment),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_ACHIEVEMENT_QUERY => Some((
+                                                    proto::CMD_SC_ACHIEVEMENT_QUERY,
+                                                    proto::sc_achievement_query(
+                                                        &proto::PROLOGUE_ACHIEVEMENTS,
+                                                        &proto::ACHIEVEMENT_GROUPS,
+                                                    ),
+                                                )),
+                                                proto::CMD_CS_ACHIEVEMENT_CLAIM => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut ids: Vec<Vec<u8>> = Vec::new();
+                                                    for fl in &f {
+                                                        if let proto::Field::Bytes(1, b) = fl {
+                                                            ids.push(b.to_vec());
+                                                        }
+                                                    }
+                                                    let n = ids.len().max(1) as u32;
+                                                    info!("#{n} achievement claim, {} ids", ids.len());
+                                                    extra.push((
+                                                        proto::CMD_SC_MONEY_UPDATE,
+                                                        proto::sc_money_update(u64::from(5 * n), 3),
+                                                    ));
+                                                    extra.push((
+                                                        proto::CMD_SC_AWARD_SHOW_NTF,
+                                                        proto::sc_award_show_ntf(&[(770_002, 5 * n)], 1, 16),
+                                                    ));
+                                                    Some((
+                                                        proto::CMD_SC_ACHIEVEMENT_CLAIM,
+                                                        proto::sc_achievement_claim(&ids),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_PROFILE_FULL | proto::CMD_CS_PROFILE_QUERY => {
+                                                    let level = account_level(&task_state);
+                                                    let profile = proto::profile_data(
+                                                        level,
+                                                        1,
+                                                        &role_name,
+                                                        7160,
+                                                        proto::PROLOGUE_ACHIEVEMENTS.len() as u32,
+                                                    );
+                                                    info!("#{n} profile request, level={level}");
+                                                    if env.cmd == proto::CMD_CS_PROFILE_FULL {
+                                                        Some((
+                                                            proto::CMD_SC_PROFILE_FULL,
+                                                            proto::sc_profile_full(&profile),
+                                                        ))
+                                                    } else {
+                                                        Some((
+                                                            proto::CMD_SC_PROFILE_QUERY,
+                                                            proto::sc_profile_query(&profile),
+                                                        ))
+                                                    }
+                                                }
+                                                proto::CMD_CS_LEVEL_REWARD_DATA => Some((
+                                                    proto::CMD_SC_LEVEL_REWARD_DATA,
+                                                    proto::sc_level_reward_data(
+                                                        account_level(&task_state),
+                                                        80,
+                                                        &claimed_levels,
+                                                    ),
+                                                )),
+                                                proto::CMD_CS_LEVEL_REWARD_CLAIM => {
+                                                    let level = account_level(&task_state);
+                                                    let mut claim: Vec<u32> = Vec::new();
+                                                    for lv in 1..=level {
+                                                        if !claimed_levels.contains(&lv) {
+                                                            claim.push(lv);
+                                                        }
+                                                    }
+                                                    claimed_levels.extend(claim.iter().copied());
+                                                    if !claim.is_empty() {
+                                                        let n = claim.len() as u32;
+                                                        info!("#{n} level reward claim, levels {claim:?}");
+                                                        extra.push((
+                                                            proto::CMD_SC_MONEY_UPDATE,
+                                                            proto::sc_money_update(u64::from(2_000 * n), 1),
+                                                        ));
+                                                        extra.push((
+                                                            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                                                            proto::sc_item_bag_change_ntf(
+                                                                112,
+                                                                &[(11_201_002, 2 * n)],
+                                                            ),
+                                                        ));
+                                                        extra.push((
+                                                            proto::CMD_SC_AWARD_SHOW_NTF,
+                                                            proto::sc_award_show_ntf(
+                                                                &[(11_201_002, 2 * n)],
+                                                                1,
+                                                                16,
+                                                            ),
+                                                        ));
+                                                    }
+                                                    Some((
+                                                        proto::CMD_SC_LEVEL_REWARD_CLAIM,
+                                                        proto::sc_level_reward_claim(&claim),
+                                                    ))
+                                                }
                                                 proto::CMD_CS_TASK_TRACK_REQ | proto::CMD_CS_TASK_CANCEL_TRACK_REQ => {
                                                     let f = proto::parse_fields(env.body);
                                                     let mut task_id = 0u32;
@@ -1625,5 +1744,15 @@ async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Re
                 }
             }
         }
+    }
+}
+/// The player level the live service reports. A new account is level 1 during
+/// the prologue and level 3 by the time the first chapter opens, and the live
+/// server sends no level-up notification, so it is derived from story progress.
+fn account_level(task_state: &Option<TaskState>) -> u32 {
+    match task_state {
+        Some(st) if st.finished.iter().any(|(id, _)| *id == tasks::FIRST_TASK_ID) => 3,
+        Some(st) if st.step_idx >= 66 => 3,
+        _ => 1,
     }
 }
