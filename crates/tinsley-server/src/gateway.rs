@@ -334,6 +334,38 @@ fn load_drops(data_dir: &std::path::Path) -> std::collections::HashMap<u32, Vec<
 /// Re-checks the state-based achievement events (same idea as Lunaria's
 /// ProgressionHooks reconcile): PlayerLv = team level, WorldLv = world level,
 /// RoleLvUp = number of characters whose level is at least the arg threshold.
+/// Fires the per-step achievement event (GES_TaskStep, subtype 5) for each
+/// task step id the engine just completed.
+fn ach_on_steps(
+    ach: &mut crate::achievements::State,
+    steps: &[String],
+    data_dir: &std::path::Path,
+    account: &str,
+    out: &mut Vec<(u32, Vec<u8>)>,
+) {
+    if steps.is_empty() {
+        return;
+    }
+    let Some(ae) = ACH_ENGINE.get() else { return };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut done: Vec<u32> = Vec::new();
+    for sid in steps {
+        done.extend(ach.on_event(ae, 5, Some(sid), 1));
+    }
+    for aid in done {
+        if !ach.claimed.contains(&aid) {
+            out.push((
+                proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                proto::sc_achievement_complete(aid, 1, now_ms),
+            ));
+        }
+    }
+    ach.save(data_dir, account);
+}
+
 fn ach_reconcile(
     ach: &mut crate::achievements::State,
     char_state: &HashMap<u64, (u32, u32)>,
@@ -1013,6 +1045,12 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         let mut frames = engine.on_enter_map(st, map_id);
+
+                                                        let passed: Vec<String> = st.steps_passed.drain(..).collect();
+                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
+
+                                                        let passed: Vec<String> = st.steps_passed.drain(..).collect();
+                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                         if st.finished.len() > prev_finished {
                                                             if let Some(drops) = DROPS.get() {
                                                                 for (tid, _) in st.finished[prev_finished..].to_vec() {
@@ -1103,6 +1141,9 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         frames = engine.on_action_update(st, action_id, task_type, progress);
+
+                                                        let passed: Vec<String> = st.steps_passed.drain(..).collect();
+                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                         if st.finished.len() > prev_finished {
                                                             if let Some(drops) = DROPS.get() {
                                                                 for (tid, _) in st.finished[prev_finished..].to_vec() {
@@ -1324,6 +1365,12 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         let mut frames = engine.on_enter_map(st, map_id);
+
+                                                        let passed: Vec<String> = st.steps_passed.drain(..).collect();
+                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
+
+                                                        let passed: Vec<String> = st.steps_passed.drain(..).collect();
+                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                         if st.finished.len() > prev_finished {
                                                             if let Some(drops) = DROPS.get() {
                                                                 for (tid, _) in st.finished[prev_finished..].to_vec() {
@@ -1396,6 +1443,7 @@ async fn session(
                                                                 step_idx: t.step_idx,
                                                                 progress: t.progress.iter().cloned().collect(),
                                                                 finished: t.finished.clone(),
+                                steps_passed: Vec::new(),
                                                             });
                                                             info!("#{n} account '{account}' progress loaded: named={} gender={} map={} task={:?}", p.named, p.gender, p.map_id, p.task.as_ref().map(|t| (t.task_id, t.step_idx)));
                                                             items = p.items.clone();

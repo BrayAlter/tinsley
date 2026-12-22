@@ -100,6 +100,8 @@ pub struct TaskState {
     pub step_idx: usize,
     pub progress: HashMap<u64, u32>,
     pub finished: Vec<(u32, u32)>,
+    /// Step ids finished since the gateway last drained them (achievement hooks).
+    pub steps_passed: Vec<String>,
 }
 
 impl TaskState {
@@ -111,6 +113,7 @@ impl TaskState {
             step_idx: 0,
             progress: HashMap::new(),
             finished: Vec::new(),
+            steps_passed: Vec::new(),
         })
     }
 
@@ -242,6 +245,9 @@ impl TaskEngine {
                 None => return out,
             };
             if st.step_idx + 1 < steps.len() {
+                if let Some(sid) = steps.get(st.step_idx) {
+                    st.steps_passed.push(sid.clone());
+                }
                 st.step_idx += 1;
                 st.progress.clear();
                 out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL));
@@ -251,6 +257,9 @@ impl TaskEngine {
                 return out;
             }
             // Task finished.
+            if let Some(sid) = steps.get(st.step_idx) {
+                st.steps_passed.push(sid.clone());
+            }
             st.finished.push((st.task_id, st.task_type));
             let done_data = st.encode_task_data(&self.tables);
             out.push(sc_task_progress_ntf(&done_data, UPDATE_FINISH));
@@ -293,6 +302,11 @@ impl TaskEngine {
     fn jump_to_action_step(&self, st: &mut TaskState, action_id: u64) -> Option<Vec<u8>> {
         let idx = self.action_step_index(st, action_id)?;
         if idx > st.step_idx {
+            if let Some(t) = self.tables.task(st.task_id) {
+                for sid in t.steps.iter().take(idx).skip(st.step_idx) {
+                    st.steps_passed.push(sid.clone());
+                }
+            }
             st.step_idx = idx;
             st.progress.clear();
             return Some(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL));
