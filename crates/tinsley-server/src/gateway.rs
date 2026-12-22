@@ -246,6 +246,27 @@ fn load_drops(data_dir: &std::path::Path) -> std::collections::HashMap<u32, Vec<
 
 /// Add a drop's fixed items to the bag and return the notification frames
 /// (item bag change + award show popup). Source reason 9 = ENM_ITEM_CHANGE_TASK.
+/// Frames for GES_AddItemCount (67) when items enter the bag.
+fn ach_item_frames(ach: &mut crate::achievements::State, item_id: u32, cnt: u32) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Some(ae) = ACH_ENGINE.get() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let key = item_id.to_string();
+        for aid in ach.on_event(ae, 67, Some(&key), cnt) {
+            if !ach.claimed.contains(&aid) {
+                out.push((
+                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                    proto::sc_achievement_complete(aid, 1, now_ms),
+                ));
+            }
+        }
+    }
+    out
+}
+
 fn grant_drop(
     drops: &std::collections::HashMap<u32, Vec<(u32, u32)>>,
     items: &mut Vec<(u32, u32)>,
@@ -1693,6 +1714,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                     bag.push((item_id, cnt));
                 }
                 award.push((item_id, cnt));
+                                                    extra.extend(ach_item_frames(&mut ach, item_id, cnt));
             }
             for (c, b) in money_pushes {
                 extra.push((c, b));
@@ -1741,6 +1763,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                         bag.push((item_id, cnt));
                     }
                     award.push((item_id, cnt));
+                                                    extra.extend(ach_item_frames(&mut ach, item_id, cnt));
                 }
             }
         }
@@ -1882,6 +1905,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 slot.1 += *cnt;
                                                             } else {
                                                                 items.push((*iid, *cnt));
+                                                                extra.extend(ach_item_frames(&mut ach, *iid, *cnt));
                                                             }
                                                             changed.push((*iid, *cnt));
                                                             if *iid == 11_051_011 {
@@ -2567,6 +2591,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                             bag.push((item_id, cnt));
                                                                         }
                                                                         award.push((item_id, cnt));
+                                                    extra.extend(ach_item_frames(&mut ach, item_id, cnt));
                                                                     }
                                                                 }
                                                             }
