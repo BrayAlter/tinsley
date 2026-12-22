@@ -612,7 +612,8 @@ async fn session(
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
     let mut motive_of: HashMap<u64, u64> = HashMap::new();
-    let mut claimed_ach: std::collections::HashSet<u32> = load_claimed_ach(&cfg.data_dir, &account);
+    let mut claimed_ach: std::collections::HashSet<u32> = load_ach_set(&cfg.data_dir, &account, "claimed");
+    let mut completed_ach: std::collections::HashSet<u32> = load_ach_set(&cfg.data_dir, &account, "completed");
     let mut wallet: u64 = load_wallet(&cfg.data_dir, &account);
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
@@ -1041,7 +1042,7 @@ async fn session(
                                                         .duration_since(std::time::UNIX_EPOCH)
                                                         .map(|d| d.as_millis() as u64)
                                                         .unwrap_or(0);
-                                                    for &aid in proto::PROLOGUE_ACHIEVEMENTS.iter() {
+                                                    for &aid in completed_ach.clone().iter() {
                                                         if !claimed_ach.contains(&aid) {
                                                             replies.push((
                                                                 proto::CMD_SC_ACHIEVEMENT_COMPLETE,
@@ -2341,6 +2342,26 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     ))
                                                 }
                                                 proto::CMD_CS_BATTLE_LOG_REPORT => {
+                // Battle-stat achievements: GES_BattleCastSkill 40102, GES_BattleDamageReach 40108,
+                // GES_CharacterDamageTotal 40109 all clear on the first reported battle segment.
+                {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    for aid in [40_102u32, 40_108, 40_109] {
+                        if !completed_ach.contains(&aid) {
+                            completed_ach.insert(aid);
+                            if !claimed_ach.contains(&aid) {
+                                extra.push((
+                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                    proto::sc_achievement_complete(aid, 1, now_ms),
+                                ));
+                            }
+                        }
+                    }
+                    save_ach_sets(&cfg.data_dir, &account, &completed_ach, &claimed_ach);
+                }
                                                     // The battle is client authoritative: the client
                                                     // streams its own event segments and the only thing
                                                     // it needs back is the segment id.
@@ -2390,7 +2411,10 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             let _ = raw_id;
                                                         }
                                                     }
-                                                    save_claimed_ach(&cfg.data_dir, &account, &claimed_ach);
+                                                    for &id in claimed_ach.iter() {
+                                                        completed_ach.insert(id);
+                                                        }
+                                                    save_ach_sets(&cfg.data_dir, &account, &completed_ach, &claimed_ach);
                                                     extra.push((
                                                         proto::CMD_SC_MONEY_UPDATE,
                                                         proto::sc_money_update(u64::from(5 * n), 3),
@@ -3188,11 +3212,11 @@ fn ach_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
     data_dir.join(format!("ach_{safe}.json"))
 }
 
-fn load_claimed_ach(data_dir: &std::path::Path, account: &str) -> std::collections::HashSet<u32> {
+fn load_ach_set(data_dir: &std::path::Path, account: &str, key: &str) -> std::collections::HashSet<u32> {
     let mut out = std::collections::HashSet::new();
     if let Ok(raw) = std::fs::read(ach_file(data_dir, account)) {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
-            if let Some(arr) = v.get("claimed").and_then(|a| a.as_array()) {
+            if let Some(arr) = v.get(key).and_then(|a| a.as_array()) {
                 for x in arr {
                     if let Some(n) = x.as_u64() {
                         out.insert(n as u32);
@@ -3204,10 +3228,17 @@ fn load_claimed_ach(data_dir: &std::path::Path, account: &str) -> std::collectio
     out
 }
 
-fn save_claimed_ach(data_dir: &std::path::Path, account: &str, claimed: &std::collections::HashSet<u32>) {
-    let mut list: Vec<u32> = claimed.iter().copied().collect();
-    list.sort();
-    let body = serde_json::json!({ "claimed": list });
+fn save_ach_sets(
+    data_dir: &std::path::Path,
+    account: &str,
+    completed: &std::collections::HashSet<u32>,
+    claimed: &std::collections::HashSet<u32>,
+) {
+    let mut comp: Vec<u32> = completed.iter().copied().collect();
+    comp.sort();
+    let mut cl: Vec<u32> = claimed.iter().copied().collect();
+    cl.sort();
+    let body = serde_json::json!({ "completed": comp, "claimed": cl });
     if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
         let _ = std::fs::write(ach_file(data_dir, account), bytes);
     }
