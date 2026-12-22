@@ -1124,10 +1124,15 @@ async fn session(
                                                         info!("#{n} team updated: {:?}", team);
                                                     }
                                                     let insts: Vec<u64> = team.iter().map(|(i, _)| *i).collect();
-                                                    post_reply.push((
-                                                        proto::CMD_SC_OUTSIDE_ATTRIB_NTF,
-                                                        proto::sc_outside_attrib_ntf(&insts),
-                                                    ));
+                                                    // The live server sends one 20802 per member, each with a
+                                                    // single data block; packing them into one message makes
+                                                    // the client read a malformed attribute set.
+                                                    for inst in insts {
+                                                        post_reply.push((
+                                                            proto::CMD_SC_OUTSIDE_ATTRIB_NTF,
+                                                            proto::sc_outside_attrib_ntf(&[inst]),
+                                                        ));
+                                                    }
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_UPDATE_TEAM,
                                                         proto::sc_character_update_team(&team, team_slot),
