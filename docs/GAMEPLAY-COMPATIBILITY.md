@@ -39,11 +39,12 @@ whenever a system moves to a new status or a new difference is found.
 | Monsters and battles | Partially Working | Battle rows recovered from recordings; clone fallback for unknown ids |
 | Gacha and summoning | Not Investigated | No implementation or capture decoding yet |
 | Achievements | Partially Working | Engine and several event hooks live; many event types blocked |
-| Mail and rewards | Partially Working | List, read marker and claim all verified in game; dynamic mail pushes missing |
-| Activity tasks and events | Investigating | Sign-in and activity list stubs; task activity data (23201) still empty |
+| Mail and rewards | Partially Working | List, claim, delete and 20612 push with persistence; full relog flow replay-verified |
+| Activity tasks and events | Partially Working | 23200-23205 implemented; progress matches official on 5 recorded activities; claim persists |
 | Shops and purchases | Investigating | Goods list replies exist; charge goods, month card and purchase flow not verified |
 | Multiplayer and social features | Not Investigated | No implementation |
-| Rookie guide and UI tutorials | Partially Working | Guide state persists; newbie progress system missing |
+| Rookie guide and UI tutorials | Partially Working | Guide state persists; newbie data/claim endpoints implemented, UI check pending |
+| Newbie progress (beginner stages) | Partially Working | 10850-10856 wired, state-derived events and claims replay-verified; many event types unsupported |
 | Collection, chests and minigames | Partially Working | Maze board and collectibles implemented from tables; lock pick unresolved |
 | Reputation (team) level | Functionally Working | Level and exp derived from story progress and pushed as 10117 |
 | Teleport points and savepoints | Functionally Working | Unlocks tracked per account and sent in 10016 |
@@ -205,38 +206,79 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Mail and rewards
 
-- **Status:** Partially Working (basic claim verified in game).
-- **Official behaviour:** mail list `20600`/`20601` (echo max id, mail entries with items,
-  times, title/body), read marker `20602`/`20603`, claim all attachments `20610`/`20611`
-  returning packed claimed ids, server push `20612` when mail is added or removed.
-- **Tinsley behaviour:** static mailbox content from recordings per account, claimed ids saved
-  per account, claim adds items to bag, sends bag change and award show, grants character 1011
-  when the release mail is claimed, `20612` push not implemented.
-- **Known issues:** mail state is not driven by a server mail model; read flag not persisted;
-  expiry/overflow not handled; `20612` add/delete notifications missing (replay diff still
-  shows extra/missing reply sets around `20600`).
-- **Evidence:** in-game: "the mail i claimed got all the item attached too"; replay shows
-  `20601` top-level fields matching (`field 2 = u64::MAX`, entries under field 3) and `20611`
-  packing ids the same way as official (`12 07 01..07`).
-- **Next steps:** move mail to a persisted mail store (add/claim/read/expire), emit `20612` on
-  changes, verify relog persistence in game.
+- **Status:** Partially Working (claim verified in game; delete/notification/persistence verified by replay).
+- **Official behaviour:** mail list `20600`/`20601` (echo `field 2 = u64::MAX`, `MailData` entries under field 3
+  with id, items, times, type and localized contents), read marker `20602`/`20603`, claim one
+  `20604`/`20605`, delete `20606`/`20607`, delete all read `20608`/`20609`, claim all `20610`/`20611`
+  returning packed claimed ids, and `20612 SC_MAIL_ADD_DEL_NTF` (add mail data in field 1, deleted ids
+  packed in field 2) pushed at session start and on changes.
+- **Tinsley behaviour:** per-account `mail_<account>.json` (`claimed`, `deleted`, `delivered`, with migration
+  from the old `_mails.json` file); list excludes deleted mail; single claim and claim-all add money
+  (`item id 1` -> `10404` money type 1 wallet update) or items with bag changes, award show and
+  achievement item hooks; the pre-registration mail unlocks character 1011; delete and delete-all-read
+  push `20612` with the removed ids; `20612` is also pushed on world enter with every undelivered mail
+  and the delivered set is saved, so a relog does not resend it.
+- **Known issues:** mailbox contents are still the seven recorded mails in `mailbox()` rather than a
+  server mail table; read state is not tracked (protocol only echoes the id, the client keeps read state);
+  mail expiry is not enforced (fixed far-future expire time); reward reason is approximated.
+- **Evidence:** replay report 8 keeps `20600`/`20610` out of the field diff list; crafted replay tests:
+  `20612` push at `10015` lists all 7 mail ids, `20604` mail 7 returns money update `type 1 amount 1000`
+  and award show, `20606` mail 6 pushes `del_mail_ids [6]` and `20601` then lists `[1,2,3,4,5,7]`,
+  a second replay on the same account lists `[1,2,3,4,5,7]` and does not resend `20612`.
+- **Next steps:** in-game check of delete and single-mail claim; later drive mail from a real mail table
+  and emit `20612` on reward events.
 
 ### Activity tasks and events
 
+- **Status:** Partially Working (core data path, claims and persistence replay-verified).
+- **Official behaviour:** `CS_Task_Activity_Data_Req 23200 {activity_id}` answers `23201` with the
+  activity id and `TaskActivityData {activity_task_id, progress, is_finished, has_claimed}`; reward
+  claim `23202`/`23203` returns the reward items; claim all `23204`/`23205` returns claimed task ids;
+  periodic reset notify `23206`. Task conditions use the same GlobalEventSub event model as
+  achievements (from `p_activitytasktable` field 5 subtype, field 6 need, field 7 args, field 8
+  rewards).
+- **Tinsley behaviour:** `data/activity_tasks.json` generated by `tools/capture/gen_activity_tasks.py`
+  from `p_activitytasktable` and `p_activitytaskgrouptable` (14 activities, 45 tasks); `23200`/`23202`/
+  `23204` implemented with per-account `acttask_<account>.json` holding progress, finished and claimed
+  flags; rewards go through `grant_reward_list` (money id 1 to wallet, other ids to the bag with
+  bag change and award show); progress is derived from current server state for event subtypes that
+  tinsley can compute: RoleLvUp (1), WorldLv (2), PlayerLv (3), Task (4), TaskStep (5), TeleportPoint
+  (27), UnlockSubRegionTeleportPoint (42), item count (67), item show type (166) and login days (138).
+- **Known issues:** event subtypes outside that set report 0 progress (for example affinity 70/72,
+  wanted/poster 28, hunt 64, Balatro 94, coffee 106, task tag 107, intel center 65, abyss 144, daily
+  mission active point 145, stamina cost 22); task order in `23201` is table order while official used
+  a different order on activity 1002 (values identical); reset notify `23206` not sent.
+- **Evidence:** replay report 8 no longer lists `23201`; comparing the 8 recorded `23200` exchanges:
+  activities 1003, 1011, 1031, 1010 and 1022 match official responses field for field (including
+  `10201 progress 1 is_finished`), activity 1002 returns the same five tasks with the same progress 6
+  in a different order, activity 1006 returns the same 10 tasks with official progress missing only
+  on the unsupported subtype tasks. Crafted replay: `23202` for 10201 returns reward
+  `11041006=1`, bag/award frames appear, a second `23200` shows `has_claimed`, and a relog replay
+  (same account) still shows `has_claimed`.
+- **Next steps:** add the remaining event subtypes as their systems land; verify in game that the
+  activity task panel renders and that claiming updates the task state; implement `23206` when a
+  reset boundary matters.
+
+### Affinity
+
 - **Status:** Investigating.
-- **Official behaviour:** `CS_Task_Activity_Data_Req 23200` with activity id answers `23201`
-  with `activity_id` and a list of `TaskActivityData { activity_task_id, progress,
-  is_finished, has_claimed }`; reward claim `23202`/`23203`; sign-in `20753` and activity
-  info `20755` exist.
-- **Tinsley behaviour:** sign-in claim and activity list stubs work; `23200` falls through to
-  the generic fallback (empty reply).
-- **Known issues:** task activity data and rewards absent; activity definitions read from
-  capture rather than tables.
-- **Evidence:** official `23201` samples decoded (ids like 10102 with progress 6; others with
-  `is_finished` field 4); client reader `s_CSM_AT_ActivityTask.lua`; replay diff lists `23201`
-  x8.
-- **Next steps:** extract `c_activitytasktable` and related activity tables from the pak, map
-  activity id to task list, implement `23200`/`23202` with per-account persist and rewards.
+- **Official behaviour:** `22300`/`22301 SC_Res_Affinity_Info {result, affinity_list, total_remaining_day_gift_cnt,
+  task_gift_quota_list, daily_invite_remaining_cnt}`; first recorded response is an empty affinity
+  list with field 3 = 12 and field 5 = 2; after affinity activity the list carries `AffinityInfo`
+  per character (`char_uid`, level, exp, assistant_pos, gift counters, companion days, memoir
+  photos, red point info, invite locations). `22328`/`22329` returns memoir event completion entries.
+  Gift, invite, assistant, memoir reading, couple actions and date tasks have their own commands
+  (`22302`-`22326`).
+- **Tinsley behaviour:** `22300` already answers the default `22301` (fields 3 = 12, 5 = 2);
+  `22328` answers empty. No affinity state, gifts, invite or memoir logic.
+- **Known issues:** no per-character affinity info, no gift/invite counters, no memoir events.
+- **Evidence:** session 2 decodes at 684962 (empty affinity list, field 3 = 12, field 5 = 2) and
+  832950 (one affinity entry for character instance 73624064726741540: level 1, assistant_pos 3,
+  companion days 1, red point info with one read stage); `22329` sample carries one memoir event
+  entry. Replay diff lists `22301` x1 (missing `affinity_list`) and `22329` x2.
+- **Next steps:** needs a recording that opens the affinity/dating screen and performs one gift and
+  one invite, plus extracting the affinity tables from the client pak; then implement `22300`/`22301`
+  per owned character and `22302`-`22310` state changes with per-account persistence.
 
 ### Shops and purchases
 
@@ -266,17 +308,43 @@ whenever a system moves to a new status or a new difference is found.
 
 - **Status:** Partially Working.
 - **Official behaviour:** client requests guide infos `22404`/`22405`; client reports step
-  start/complete and event modify (`22400`/`22402`/`22408`); newbie progress (`10850`-`10853`,
-  tables `p_newbietable`, `p_newbiestagetable`, `p_newbieeventfinishtable`).
-- **Tinsley behaviour:** guide store per account `guide_<account>.json`, answers `22404` with
-  full infos, stores completions and event indices; newbie data request still answers empty.
-- **Known issues:** newbie progress and stage unlocks absent (blocked by table semantics not
-  fully mapped); team guide `10103` not observed starting in PS after the persistence fix.
-- **Evidence:** capture `22405` decode lists completed guides `10103`, `20039`, `40008`,
-  `40019`; PS log shows guide completions `1002`, `1006`, `1008`, `1016`; replay diff shows
-  empty `22405` was the gap before commit `ded92e0`.
-- **Next steps:** implement newbie system: derive progress events from `p_globaleventfinish_newbie`,
-  push `10852` changes, verify `DetectiveGuide_GameStage` popups in game.
+  start/complete and event modify (`22400`/`22402`/`22408`); completion list includes guide ids such
+  as `10103` (TeamGuide_Step1 chain), `20039`, `40008`, `40019`.
+- **Tinsley behaviour:** guide store per account `guide_<account>.json`, answers `22404` with full
+  infos, stores completions and event indices, answers step start `22400`.
+- **Known issues:** the team guide `10103` was not observed starting in PS; the guide chain itself is
+  started client-side, so the missing piece may be the newbie data that drives the beginner flow.
+- **Evidence:** capture `22405` decode; PS log shows guide completions `1002`, `1006`, `1008`, `1016`;
+  replay before `ded92e0` showed empty `22405`.
+- **Next steps:** verify in game whether the team guide appears now that both guide info and newbie
+  data exist; if not, trace the client trigger for guide 10103.
+
+### Newbie progress (beginner stages)
+
+- **Status:** Partially Working (endpoints, state derivation, claims and persistence replay-verified;
+  not yet checked in the game client).
+- **Official behaviour:** `10850` returns `10851` with stage states (`stage_id`, `is_unlocked`,
+  `is_reward`) and newbie states (`newbie_id`, `progress`, `is_finish`, `is_reward`); `10852`
+  notifies progress changes (the only recorded push is newbie 505, an exploration event); stage
+  reward claim `10853`/`10854`; newbie reward claim `10855`/`10856`.
+- **Tinsley behaviour:** `data/newbie.json` generated by `tools/capture/gen_newbie.py` from
+  `p_newbietable` and `p_newbiestagetable` (8 stages, 52 newbie rows; each row is a GlobalEventSub
+  condition: field 5 subtype, field 6 need, field 7 args, field 4 rewards, field 2 stage). State in
+  `newbie_<account>.json`. `10850` reconciles from live state and returns full data; `10855` grants
+  finished newbie rewards; `10853` grants stage rewards once the stage is unlocked and all its newbie
+  rows are finished; stages unlock sequentially (stage 1 always, stage N when stage N-1 is complete).
+  `10852` pushes progress and stage changes on world enter, on task actions and on teleport unlock.
+  Login days tracked in `events_<account>.json` for subtype 138.
+- **Known issues:** 20 of the 25 event subtypes used by newbie rows are not derivable yet, including
+  the recorded 505 exploration event (subtype 38) and progression 9/23/29/31/35/37/40/44/52/56/64/65/68/81/94/106/129/158/160;
+  stage unlock rule is inferred (no official 10851 capture to confirm); no in-game UI check yet.
+- **Evidence:** fresh replay: `10015` pushes `10852` with stage 1 unlocked; crafted replay: `10900`
+  teleport unlock `11112401` pushes `10852` with newbie 102 `progress 1 is_finish`, `10850` then
+  returns newbie 102 finished, `10855` claims it and returns bag change (770004 x800, 41030001 x3)
+  and award show, the next `10850` shows `is_reward`, and a relog replay on the same account still
+  shows newbie 102 finished and claimed.
+- **Next steps:** map the remaining subtypes to server state as systems land (exploration for 505 and
+  38, collect item type 25, affinity 70/72, etc.); confirm stage unlock behaviour in game.
 
 ### Collection, chests and minigames
 
@@ -333,6 +401,24 @@ whenever a system moves to a new status or a new difference is found.
 - **Next steps:** run the extractor across every future recording automatically as part of the
   analysis step.
 
+## Recording needs versus reconstructable work
+
+Reconstructable from existing recordings, tables or replay tests (no player action needed):
+- Battle rows (`extract_battle_rows.py`); newbie and activity task tables and state derivation;
+  mail flows; savepoint/teleport lists; expose monster lists; achievement events that read state.
+
+Needs a new official recording (or a probe run) because the current captures have no such traffic
+or no completed example:
+- Gacha: open the banner page and do one pull.
+- Affinity: open the affinity screen, send one gift, start one invite, set an assistant.
+- Chest opening and lock pick minigame (the earlier recording only had the maze board and a static
+  lock pick info reply).
+- Side task types: daily tasks, POI tasks and wanted poster.
+- Shops and charge: open the shop, buy one item with currency, open the month card page.
+- Events and battle buffs: a session where outside-world buffs are active (`10601` non-empty).
+- Newbie exploration event (newbie 505, subtype 38) if exploration percentages are wanted before
+  the map exploration system is modelled.
+
 ## Branch state
 
 - `main` contains the replay tooling and the hybrid research note (`996b70b`, `216eabb`
@@ -344,6 +430,9 @@ whenever a system moves to a new status or a new difference is found.
 
 ## Change log
 
+- 2026-12-22 (later): newbie progress system (10850-10856), activity task system
+  (23200-23205), mail persistence and 20612 notifications; battle rows 30001/30003 recovered from
+  recordings; affinity investigated.
 - 2026-12-22: first version. Fixed `10304` max_progress and empty fallback, `10133` team_src,
   `20009` expose monster list, `20911` remaining count, `10016`/`10017` savepoint/task/teleport
   fields; recovered battle rows 30001/30003 and others from recordings; verified buff sync

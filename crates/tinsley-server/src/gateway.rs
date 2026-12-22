@@ -486,6 +486,644 @@ fn save_world_state(data_dir: &std::path::Path, account: &str, w: &WorldState) {
     let _ = std::fs::write(data_dir.join(format!("world_{account}.json")), v.to_string());
 }
 
+// ---- newbie + activity task event engine ---------------------------------
+
+#[derive(Clone)]
+struct NewbieDef {
+    id: u32,
+    stage: u32,
+    sub: u32,
+    need: u32,
+    args: Vec<String>,
+    rewards: Vec<(u32, u32)>,
+}
+
+struct NewbieTables {
+    stages: Vec<u32>,
+    stage_rewards: HashMap<u32, Vec<(u32, u32)>>,
+    newbies: Vec<NewbieDef>,
+}
+
+static NEWBIE_TABLES: std::sync::OnceLock<Option<NewbieTables>> = std::sync::OnceLock::new();
+
+fn json_str_args(v: Option<&serde_json::Value>) -> Vec<String> {
+    v.and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|x| match x {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_reward_list(v: Option<&serde_json::Value>) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    if let Some(arr) = v.and_then(|x| x.as_array()) {
+        for it in arr {
+            if let Some(pair) = it.as_array() {
+                let a = pair.get(0).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                let b = pair.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                if a != 0 && b != 0 {
+                    out.push((a, b));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn load_newbie_tables(data_dir: &std::path::Path) -> Option<NewbieTables> {
+    let raw = std::fs::read(data_dir.join("newbie.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let mut stages = Vec::new();
+    let mut stage_rewards = HashMap::new();
+    if let Some(arr) = v.get("stages").and_then(|x| x.as_array()) {
+        for st in arr {
+            let id = st.get("id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            if id != 0 {
+                stages.push(id);
+                stage_rewards.insert(id, parse_reward_list(st.get("rewards")));
+            }
+        }
+    }
+    let mut newbies = Vec::new();
+    if let Some(arr) = v.get("newbies").and_then(|x| x.as_array()) {
+        for n in arr {
+            newbies.push(NewbieDef {
+                id: n.get("id").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                stage: n.get("stage").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                sub: n.get("sub").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                need: n.get("need").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                args: json_str_args(n.get("args")),
+                rewards: parse_reward_list(n.get("rewards")),
+            });
+        }
+    }
+    info!("newbie: {} stages, {} defs loaded", stages.len(), newbies.len());
+    Some(NewbieTables { stages, stage_rewards, newbies })
+}
+
+#[derive(Clone)]
+struct ActTaskDef {
+    id: u32,
+    sub: u32,
+    need: u32,
+    args: Vec<String>,
+    rewards: Vec<(u32, u32)>,
+}
+
+static ACT_TASKS: std::sync::OnceLock<HashMap<u32, Vec<ActTaskDef>>> = std::sync::OnceLock::new();
+
+fn load_activity_tasks(data_dir: &std::path::Path) -> HashMap<u32, Vec<ActTaskDef>> {
+    let mut out: HashMap<u32, Vec<ActTaskDef>> = HashMap::new();
+    let Ok(raw) = std::fs::read(data_dir.join("activity_tasks.json")) else {
+        return out;
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return out;
+    };
+    if let Some(acts) = v.get("activities").and_then(|x| x.as_object()) {
+        for (k, a) in acts {
+            let Ok(activity) = k.parse::<u32>() else { continue };
+            let mut list = Vec::new();
+            if let Some(arr) = a.get("tasks").and_then(|x| x.as_array()) {
+                for t in arr {
+                    list.push(ActTaskDef {
+                        id: t.get("id").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                        sub: t.get("sub").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                        need: t.get("need").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                        args: json_str_args(t.get("args")),
+                        rewards: parse_reward_list(t.get("rewards")),
+                    });
+                }
+            }
+            out.insert(activity, list);
+        }
+    }
+    info!("activity tasks: {} activities loaded", out.len());
+    out
+}
+
+fn login_day_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    data_dir.join(format!("events_{account}.json"))
+}
+
+fn load_login_days(data_dir: &std::path::Path, account: &str) -> u32 {
+    std::fs::read(login_day_file(data_dir, account))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("login_days").and_then(|x| x.as_u64()))
+        .unwrap_or(0) as u32
+}
+
+fn touch_login_days(data_dir: &std::path::Path, account: &str) -> u32 {
+    let day_now = (now_secs() / 86_400) as u64;
+    let prev = std::fs::read(login_day_file(data_dir, account))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let prev_day = prev
+        .as_ref()
+        .and_then(|v| v.get("day").and_then(|x| x.as_u64()))
+        .unwrap_or(0);
+    let prev_days = prev
+        .as_ref()
+        .and_then(|v| v.get("login_days").and_then(|x| x.as_u64()))
+        .unwrap_or(0) as u32;
+    if prev_day == day_now && prev_days > 0 {
+        return prev_days;
+    }
+    let days = prev_days.saturating_add(1);
+    let v = serde_json::json!({"day": day_now, "login_days": days});
+    let _ = std::fs::write(login_day_file(data_dir, account), v.to_string());
+    days
+}
+
+struct EventCtx<'a> {
+    char_state: &'a HashMap<u64, (u32, u32)>,
+    items: &'a [(u32, u32)],
+    task_state: &'a Option<TaskState>,
+    world: &'a WorldState,
+    login_days: u32,
+}
+
+fn event_task_done(st: &Option<TaskState>, task_id: u32) -> bool {
+    st.as_ref()
+        .map(|s| s.finished.iter().any(|(t, _)| *t == task_id))
+        .unwrap_or(false)
+}
+
+fn event_step_done(engine: &TaskEngine, st: &Option<TaskState>, step_id: &str) -> bool {
+    let Some(st) = st.as_ref() else { return false };
+    if let Some(task) = engine.tables.task(st.task_id) {
+        if let Some(pos) = task.steps.iter().position(|x| x == step_id) {
+            if pos < st.step_idx {
+                return true;
+            }
+        }
+    }
+    for (tid, _) in &st.finished {
+        if let Some(task) = engine.tables.task(*tid) {
+            if task.steps.iter().any(|x| x == step_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Progress value for the GlobalEventSub types tinsley can derive from state.
+fn event_progress(sub: u32, args: &[String], ctx: &EventCtx) -> Option<u32> {
+    match sub {
+        1 => {
+            let lvl = args
+                .first()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(0);
+            if lvl == 0 {
+                return None;
+            }
+            Some(ctx.char_state.values().filter(|x| x.0 >= lvl).count() as u32)
+        }
+        2 => Some(1),
+        3 => Some(account_level(ctx.task_state)),
+        4 => {
+            let tid = args.first().and_then(|s| s.trim().parse::<u32>().ok())?;
+            Some(if event_task_done(ctx.task_state, tid) { 1 } else { 0 })
+        }
+        5 => {
+            let sid = args.first()?;
+            let engine = TASK_ENGINE.get().and_then(|o| o.as_ref())?;
+            Some(if event_step_done(engine, ctx.task_state, sid) { 1 } else { 0 })
+        }
+        27 | 42 => {
+            let id = args
+                .first()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            if id == 0 {
+                return None;
+            }
+            Some(if ctx.world.teleports.contains(&id) { 1 } else { 0 })
+        }
+        67 => {
+            let iid = args.first().and_then(|s| s.trim().parse::<u32>().ok())?;
+            Some(
+                ctx.items
+                    .iter()
+                    .filter(|(i, _)| *i == iid)
+                    .map(|(_, c)| *c)
+                    .sum(),
+            )
+        }
+        166 => {
+            let st = args.first().and_then(|s| s.trim().parse::<u32>().ok())?;
+            let cnt = ctx
+                .items
+                .iter()
+                .filter(|(i, _)| {
+                    ITEM_SHOW
+                        .get()
+                        .and_then(|m| m.get(i).copied())
+                        == Some(st)
+                })
+                .map(|(_, c)| *c)
+                .sum();
+            Some(cnt)
+        }
+        138 => Some(ctx.login_days),
+        _ => None,
+    }
+}
+
+#[derive(Default, Clone)]
+struct NewbieState {
+    newbies: HashMap<u32, (u32, bool, bool)>,
+    stages: HashMap<u32, (bool, bool)>,
+}
+
+fn newbie_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    data_dir.join(format!("newbie_{account}.json"))
+}
+
+fn load_newbie_state(data_dir: &std::path::Path, account: &str) -> NewbieState {
+    let mut out = NewbieState::default();
+    if let Ok(raw) = std::fs::read(newbie_file(data_dir, account)) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(nb) = v.get("newbies").and_then(|x| x.as_object()) {
+                for (k, e) in nb {
+                    if let Ok(id) = k.parse::<u32>() {
+                        out.newbies.insert(
+                            id,
+                            (
+                                e.get("progress").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                                e.get("finished").and_then(|x| x.as_bool()).unwrap_or(false),
+                                e.get("claimed").and_then(|x| x.as_bool()).unwrap_or(false),
+                            ),
+                        );
+                    }
+                }
+            }
+            if let Some(sg) = v.get("stages").and_then(|x| x.as_object()) {
+                for (k, e) in sg {
+                    if let Ok(id) = k.parse::<u32>() {
+                        out.stages.insert(
+                            id,
+                            (
+                                e.get("unlocked").and_then(|x| x.as_bool()).unwrap_or(false),
+                                e.get("claimed").and_then(|x| x.as_bool()).unwrap_or(false),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_newbie_state(data_dir: &std::path::Path, account: &str, st: &NewbieState) {
+    let mut nb = serde_json::Map::new();
+    for (id, e) in &st.newbies {
+        nb.insert(
+            id.to_string(),
+            serde_json::json!({"progress": e.0, "finished": e.1, "claimed": e.2}),
+        );
+    }
+    let mut sg = serde_json::Map::new();
+    for (id, e) in &st.stages {
+        sg.insert(id.to_string(), serde_json::json!({"unlocked": e.0, "claimed": e.1}));
+    }
+    let v = serde_json::json!({"newbies": nb, "stages": sg});
+    let _ = std::fs::write(newbie_file(data_dir, account), v.to_string());
+}
+
+fn newbie_reconcile(tables: &NewbieTables, st: &mut NewbieState, ctx: &EventCtx) {
+    for d in &tables.newbies {
+        let e = st.newbies.entry(d.id).or_insert((0, false, false));
+        if let Some(val) = event_progress(d.sub, &d.args, ctx) {
+            let p = val.min(d.need.max(1));
+            if p > e.0 {
+                e.0 = p;
+            }
+        }
+        e.1 = d.need > 0 && e.0 >= d.need;
+    }
+    let mut prev_done = true;
+    for (idx, sid) in tables.stages.iter().enumerate() {
+        let e = st.stages.entry(*sid).or_insert((false, false));
+        if idx == 0 || prev_done {
+            e.0 = true;
+        }
+        let all_done = tables
+            .newbies
+            .iter()
+            .filter(|n| n.stage == *sid)
+            .all(|n| st.newbies.get(&n.id).map(|x| x.1).unwrap_or(false));
+        prev_done = prev_done && e.0 && all_done;
+    }
+}
+
+fn newbie_snapshot(
+    tables: &NewbieTables,
+    st: &NewbieState,
+) -> (Vec<(u32, bool, bool)>, Vec<(u32, u64, bool, bool)>) {
+    let stages = tables
+        .stages
+        .iter()
+        .map(|sid| {
+            let e = st.stages.get(sid).copied().unwrap_or((false, false));
+            (*sid, e.0, e.1)
+        })
+        .collect();
+    let newbies = tables
+        .newbies
+        .iter()
+        .map(|d| {
+            let e = st.newbies.get(&d.id).copied().unwrap_or((0, false, false));
+            (d.id, e.0 as u64, e.1, e.2)
+        })
+        .collect();
+    (stages, newbies)
+}
+
+fn newbie_sync_frame(
+    data_dir: &std::path::Path,
+    account: &str,
+    ctx: &EventCtx,
+) -> Option<(u32, Vec<u8>)> {
+    let tables = NEWBIE_TABLES.get().and_then(|o| o.as_ref())?;
+    let mut st = load_newbie_state(data_dir, account);
+    let before_n = st.newbies.clone();
+    let before_s = st.stages.clone();
+    newbie_reconcile(tables, &mut st, ctx);
+    let mut changed_n: Vec<(u32, u64, bool, bool)> = Vec::new();
+    for d in &tables.newbies {
+        let e = st.newbies.get(&d.id).copied().unwrap_or((0, false, false));
+        let b = before_n.get(&d.id).copied().unwrap_or((0, false, false));
+        if e.0 != b.0 || e.1 != b.1 {
+            changed_n.push((d.id, e.0 as u64, e.1, e.2));
+        }
+    }
+    let mut changed_s: Vec<(u32, bool, bool)> = Vec::new();
+    for sid in &tables.stages {
+        let e = st.stages.get(sid).copied().unwrap_or((false, false));
+        let b = before_s.get(sid).copied().unwrap_or((false, false));
+        if e.0 != b.0 {
+            changed_s.push((*sid, e.0, e.1));
+        }
+    }
+    save_newbie_state(data_dir, account, &st);
+    if changed_n.is_empty() && changed_s.is_empty() {
+        return None;
+    }
+    Some((
+        proto::CMD_SC_NEWBIE_PROGRESS,
+        proto::sc_newbie_progress(&changed_n, &changed_s),
+    ))
+}
+
+fn acttask_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    data_dir.join(format!("acttask_{account}.json"))
+}
+
+fn load_acttask_state(
+    data_dir: &std::path::Path,
+    account: &str,
+) -> HashMap<u32, (u32, bool, bool)> {
+    let mut out = HashMap::new();
+    if let Ok(raw) = std::fs::read(acttask_file(data_dir, account)) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(tasks) = v.get("tasks").and_then(|x| x.as_object()) {
+                for (k, e) in tasks {
+                    if let Ok(id) = k.parse::<u32>() {
+                        out.insert(
+                            id,
+                            (
+                                e.get("progress").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                                e.get("finished").and_then(|x| x.as_bool()).unwrap_or(false),
+                                e.get("claimed").and_then(|x| x.as_bool()).unwrap_or(false),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_acttask_state(
+    data_dir: &std::path::Path,
+    account: &str,
+    st: &HashMap<u32, (u32, bool, bool)>,
+) {
+    let mut tasks = serde_json::Map::new();
+    for (id, e) in st {
+        tasks.insert(
+            id.to_string(),
+            serde_json::json!({"progress": e.0, "finished": e.1, "claimed": e.2}),
+        );
+    }
+    let v = serde_json::json!({"tasks": tasks});
+    let _ = std::fs::write(acttask_file(data_dir, account), v.to_string());
+}
+
+fn acttask_reconcile(
+    defs: &[ActTaskDef],
+    st: &mut HashMap<u32, (u32, bool, bool)>,
+    ctx: &EventCtx,
+) {
+    for d in defs {
+        let e = st.entry(d.id).or_insert((0, false, false));
+        if !e.2 {
+            if let Some(val) = event_progress(d.sub, &d.args, ctx) {
+                let p = val.min(d.need.max(1));
+                if p > e.0 {
+                    e.0 = p;
+                }
+            }
+        }
+        e.1 = e.1 || (d.need > 0 && e.0 >= d.need);
+    }
+}
+
+/// Adds a reward list (item id 1 = money type 1) to the bag/wallet and returns
+/// the client notifications.
+fn grant_reward_list(
+    items: &mut Vec<(u32, u32)>,
+    wallet: &mut u64,
+    list: &[(u32, u32)],
+    reason: u32,
+) -> Vec<(u32, Vec<u8>)> {
+    let mut frames = Vec::new();
+    let mut bag: Vec<(u32, u32)> = Vec::new();
+    let mut award: Vec<(u32, u32)> = Vec::new();
+    for &(iid, cnt) in list {
+        if iid == 1 {
+            *wallet = wallet.saturating_add(u64::from(cnt));
+            frames.push((
+                proto::CMD_SC_MONEY_UPDATE,
+                proto::sc_money_update(*wallet, 1),
+            ));
+            award.push((1, cnt));
+            continue;
+        }
+        if let Some(e) = items.iter_mut().find(|(i, _)| *i == iid) {
+            e.1 = e.1.saturating_add(cnt);
+            bag.push((iid, e.1));
+        } else {
+            items.push((iid, cnt));
+            bag.push((iid, cnt));
+        }
+        award.push((iid, cnt));
+    }
+    if !bag.is_empty() {
+        frames.push((
+            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+            proto::sc_item_bag_change_ntf(reason, &bag),
+        ));
+        frames.push((
+            proto::CMD_SC_AWARD_SHOW_NTF,
+            proto::sc_award_show_ntf(&award, 2, reason),
+        ));
+    }
+    frames
+}
+
+#[derive(Default, Clone)]
+struct MailState {
+    claimed: Vec<u64>,
+    deleted: Vec<u64>,
+    delivered: Vec<u64>,
+}
+
+fn mail_state_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    data_dir.join(format!("mail_{account}.json"))
+}
+
+fn load_mail_state(data_dir: &std::path::Path, account: &str) -> MailState {
+    let mut out = MailState::default();
+    if let Ok(raw) = std::fs::read(mail_state_file(data_dir, account)) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            let arr = |k: &str| -> Vec<u64> {
+                v.get(k)
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                    .unwrap_or_default()
+            };
+            out.claimed = arr("claimed");
+            out.deleted = arr("deleted");
+            out.delivered = arr("delivered");
+        }
+    }
+    if out.claimed.is_empty() {
+        out.claimed = load_claimed_mails(data_dir, account);
+    }
+    out
+}
+
+fn save_mail_state(data_dir: &std::path::Path, account: &str, st: &MailState) {
+    let v = serde_json::json!({
+        "claimed": st.claimed,
+        "deleted": st.deleted,
+        "delivered": st.delivered,
+    });
+    let _ = std::fs::write(mail_state_file(data_dir, account), v.to_string());
+}
+
+fn mail_available(
+    st: &MailState,
+) -> Vec<(u64, &'static [(u32, u32)], &'static str, &'static str)> {
+    mailbox()
+        .into_iter()
+        .filter(|(id, ..)| !st.deleted.contains(id))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claim_mail_items(
+    data_dir: &std::path::Path,
+    account: &str,
+    ids: &[u64],
+    st: &mut MailState,
+    items: &mut Vec<(u32, u32)>,
+    wallet: &mut u64,
+    ach: &mut crate::achievements::State,
+    roster: &mut Vec<u32>,
+    out: &mut Vec<(u32, Vec<u8>)>,
+) -> Vec<u64> {
+    let mut newly = Vec::new();
+    let mut changed: Vec<(u32, u32)> = Vec::new();
+    let mut award: Vec<(u32, u32)> = Vec::new();
+    let mut unlocked_char = false;
+    for mid in ids {
+        if st.claimed.contains(mid) || st.deleted.contains(mid) {
+            continue;
+        }
+        let Some((_id, mail_items, _title, _body)) =
+            mailbox().into_iter().find(|(id, ..)| id == mid)
+        else {
+            continue;
+        };
+        newly.push(*mid);
+        for &(iid, cnt) in mail_items {
+            if iid == 1 {
+                *wallet = wallet.saturating_add(u64::from(cnt));
+                out.push((
+                    proto::CMD_SC_MONEY_UPDATE,
+                    proto::sc_money_update(*wallet, 1),
+                ));
+            } else {
+                if let Some(slot) = items.iter_mut().find(|(id, _)| *id == iid) {
+                    slot.1 = slot.1.saturating_add(cnt);
+                    changed.push((iid, slot.1));
+                } else {
+                    items.push((iid, cnt));
+                    changed.push((iid, cnt));
+                }
+                out.extend(ach_item_frames(ach, iid, cnt));
+            }
+            award.push((iid, cnt));
+            if iid == 11_051_011 {
+                unlocked_char = true;
+            }
+        }
+        st.claimed.push(*mid);
+    }
+    if !newly.is_empty() {
+        save_mail_state(data_dir, account, st);
+        if !changed.is_empty() {
+            out.push((
+                proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                proto::sc_item_bag_change_ntf(112, &changed),
+            ));
+        }
+        if !award.is_empty() {
+            out.push((
+                proto::CMD_SC_AWARD_SHOW_NTF,
+                proto::sc_award_show_ntf(&award, 1, 23),
+            ));
+        }
+        if unlocked_char && !roster.contains(&1011) {
+            roster.push(1011);
+            save_roster(data_dir, account, roster);
+            let inst = proto::owned_inst_id(1011);
+            out.push((
+                proto::CMD_SC_CHARACTER_NEWCOMER,
+                proto::sc_character_newcomer(1011, inst, 1),
+            ));
+            out.push((
+                proto::CMD_SC_PRECIOUS_AWARD,
+                proto::sc_precious_award(&[11_051_011], 23),
+            ));
+        }
+    }
+    newly
+}
+
 fn ach_on_steps(
     ach: &mut crate::achievements::State,
     steps: &[String],
@@ -857,6 +1495,8 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = MOTIVE_IDS.set(load_motive_ids(&cfg.data_dir));
     let _ = COLLECT_BLOCK.set(load_collect_block(&cfg.data_dir));
     let _ = EXPOSE.set(load_expose(&cfg.data_dir));
+    let _ = NEWBIE_TABLES.set(load_newbie_tables(&cfg.data_dir));
+    let _ = ACT_TASKS.set(load_activity_tasks(&cfg.data_dir));
     let _ = MAZE_BOARDS.set(load_maze_boards(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
@@ -1403,6 +2043,21 @@ async fn session(
                                                         ach.save(&cfg.data_dir, &account);
                                                     }
                                                 }
+                                                // newbie progress follows the same state changes
+                                                {
+                                                    let ws_now = load_world_state(&cfg.data_dir, &account);
+                                                    let days_now = load_login_days(&cfg.data_dir, &account);
+                                                    let ctx = EventCtx {
+                                                        char_state: &char_state,
+                                                        items: items.as_slice(),
+                                                        task_state: &task_state,
+                                                        world: &ws_now,
+                                                        login_days: days_now,
+                                                    };
+                                                    if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
+                                                        frames.push(fr);
+                                                    }
+                                                }
                                                 if frames.is_empty() {
                                                     // Official always echoes a valid 10304 for every 10303;
                                                     // an empty body decodes as no progress echo.
@@ -1497,6 +2152,38 @@ async fn session(
                                                         player_level_frame(lvl, lvl, exp, exp)
                                                     },
                                                 ];
+        touch_login_days(&cfg.data_dir, &account);
+        {
+            let mut mst = load_mail_state(&cfg.data_dir, &account);
+            let avail = mail_available(&mst);
+            let fresh: Vec<u64> = avail
+                .iter()
+                .map(|(id, ..)| *id)
+                .filter(|id| !mst.delivered.contains(id))
+                .collect();
+            if !fresh.is_empty() {
+                let adds: Vec<(u64, &[(u32, u32)], &str, &str)> =
+                    avail.iter().cloned().filter(|(id, ..)| fresh.contains(id)).collect();
+                replies.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del(&adds, &[])));
+                for id in fresh {
+                    mst.delivered.push(id);
+                }
+                save_mail_state(&cfg.data_dir, &account, &mst);
+            }
+        }
+        {
+            let days_now = load_login_days(&cfg.data_dir, &account);
+            let ctx = EventCtx {
+                char_state: &char_state,
+                items: items.as_slice(),
+                task_state: &task_state,
+                world: &ws,
+                login_days: days_now,
+            };
+            if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
+                replies.push(fr);
+            }
+        }
 
                                                 {
                                                     let now_ms = std::time::SystemTime::now()
@@ -2365,70 +3052,177 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     ))
                                                 }
                                                 proto::CMD_CS_MAIL_GET_LIST => {
-                                                    info!("#{n} mail list");
-                                                    Some((
-                                                        proto::CMD_SC_MAIL_GET_LIST,
-                                                        proto::sc_mail_list(&mailbox()),
-                                                    ))
+                                                    let mst = load_mail_state(&cfg.data_dir, &account);
+                                                    let list = mail_available(&mst);
+                                                    info!("#{n} mail list -> {} mails", list.len());
+                                                    Some((proto::CMD_SC_MAIL_GET_LIST, proto::sc_mail_list(&list)))
                                                 }
                                                 proto::CMD_CS_MAIL_READ => {
                                                     let f = proto::parse_fields(env.body);
                                                     let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
                                                     Some((proto::CMD_SC_MAIL_READ, proto::sc_mail_read(mail_id)))
                                                 }
+                                                proto::CMD_CS_MAIL_RECV_ONE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut mst = load_mail_state(&cfg.data_dir, &account);
+                                                    claim_mail_items(&cfg.data_dir, &account, &[mail_id], &mut mst, &mut items, &mut wallet, &mut ach, &mut roster, &mut extra);
+                                                    info!("#{n} mail {mail_id} attachments claimed (single)");
+                                                    Some((proto::CMD_SC_MAIL_RECV_ONE, proto::sc_mail_recv_one(mail_id)))
+                                                }
+                                                proto::CMD_CS_MAIL_DEL => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let mut mst = load_mail_state(&cfg.data_dir, &account);
+                                                    if mail_id != 0 && !mst.deleted.contains(&mail_id) {
+                                                        mst.deleted.push(mail_id);
+                                                        save_mail_state(&cfg.data_dir, &account, &mst);
+                                                    }
+                                                    extra.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del(&[], &[mail_id])));
+                                                    Some((proto::CMD_SC_MAIL_DEL, proto::sc_mail_del(mail_id)))
+                                                }
+                                                proto::CMD_CS_MAIL_DEL_ALL_READ => {
+                                                    let mut mst = load_mail_state(&cfg.data_dir, &account);
+                                                    let mut dels: Vec<u64> = Vec::new();
+                                                    for id in mst.claimed.clone() {
+                                                        if !mst.deleted.contains(&id) {
+                                                            mst.deleted.push(id);
+                                                            dels.push(id);
+                                                        }
+                                                    }
+                                                    if !dels.is_empty() {
+                                                        save_mail_state(&cfg.data_dir, &account, &mst);
+                                                        extra.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del(&[], &dels)));
+                                                    }
+                                                    Some((proto::CMD_SC_MAIL_DEL_ALL_READ, Vec::new()))
+                                                }
                                                 proto::CMD_CS_MAIL_RECV_ALL => {
-                                                    let claimed = load_claimed_mails(&cfg.data_dir, &account);
-                                                    let mut newly: Vec<u64> = Vec::new();
-                                                    let mut changed: Vec<(u32, u32)> = Vec::new();
-                                                    let mut unlocked = false;
-                                                    for (id, mail_items, _t, _b) in mailbox() {
-                                                        if claimed.contains(&id) {
-                                                            continue;
-                                                        }
-                                                        newly.push(id);
-                                                        for (iid, cnt) in mail_items {
-                                                            if let Some(slot) = items.iter_mut().find(|(id, _)| id == iid) {
-                                                                slot.1 += *cnt;
-                                                            } else {
-                                                                items.push((*iid, *cnt));
-                                                                extra.extend(ach_item_frames(&mut ach, *iid, *cnt));
-                                                            }
-                                                            changed.push((*iid, *cnt));
-                                                            if *iid == 11_051_011 {
-                                                                unlocked = true;
+                                                    let mut mst = load_mail_state(&cfg.data_dir, &account);
+                                                    let ids: Vec<u64> = mail_available(&mst).iter().map(|(id, ..)| *id).filter(|id| !mst.claimed.contains(id)).collect();
+                                                    let newly = claim_mail_items(&cfg.data_dir, &account, &ids, &mut mst, &mut items, &mut wallet, &mut ach, &mut roster, &mut extra);
+                                                    Some((proto::CMD_SC_MAIL_RECV_ALL, proto::sc_mail_recv_all(&newly)))
+                                                }
+                                                proto::CMD_CS_NEWBIE_GET_DATA => {
+                                                    let mut body = Vec::new();
+                                                    if let Some(tables) = NEWBIE_TABLES.get().and_then(|o| o.as_ref()) {
+                                                        let days_now = load_login_days(&cfg.data_dir, &account);
+                                                        let ws_now = load_world_state(&cfg.data_dir, &account);
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now };
+                                                        let mut st = load_newbie_state(&cfg.data_dir, &account);
+                                                        newbie_reconcile(tables, &mut st, &ctx);
+                                                        save_newbie_state(&cfg.data_dir, &account, &st);
+                                                        let (stages, newbies) = newbie_snapshot(tables, &st);
+                                                        info!("#{n} newbie data: {} stages, {} newbies", stages.len(), newbies.len());
+                                                        body = proto::sc_newbie_data(&stages, &newbies);
+                                                    }
+                                                    Some((proto::CMD_SC_NEWBIE_GET_DATA, body))
+                                                }
+                                                proto::CMD_CS_NEWBIE_CLAIM_NEWBIE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let nid = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    if let Some(tables) = NEWBIE_TABLES.get().and_then(|o| o.as_ref()) {
+                                                        if let Some(d) = tables.newbies.iter().find(|n| n.id == nid).cloned() {
+                                                            let mut st = load_newbie_state(&cfg.data_dir, &account);
+                                                            let e = st.newbies.entry(nid).or_insert((0, false, false));
+                                                            if e.1 && !e.2 {
+                                                                let frames = grant_reward_list(&mut items, &mut wallet, &d.rewards, 23);
+                                                                extra.extend(frames);
+                                                                e.2 = true;
+                                                                save_newbie_state(&cfg.data_dir, &account, &st);
+                                                                info!("#{n} newbie {nid} reward claimed");
                                                             }
                                                         }
                                                     }
-                                                    if !newly.is_empty() {
-                                                        save_claimed_mails(&cfg.data_dir, &account, &newly);
-                                                        info!("#{n} mail attachments claimed: {newly:?}");
-                                                        if unlocked && !roster.contains(&1011) {
-                                                            roster.push(1011);
-                                                            save_roster(&cfg.data_dir, &account, &roster);
-                                                            info!("#{n} release mail unlocked character 1011");
-                                                            let inst = proto::owned_inst_id(1011);
-                                                            extra.push((
-                                                                proto::CMD_SC_CHARACTER_NEWCOMER,
-                                                                proto::sc_character_newcomer(1011, inst, 1),
-                                                            ));
-                                                            extra.push((
-                                                                proto::CMD_SC_PRECIOUS_AWARD,
-                                                                proto::sc_precious_award(&[11_051_011], 23),
-                                                            ));
+                                                    Some((proto::CMD_SC_NEWBIE_CLAIM_NEWBIE, proto::sc_newbie_claim_newbie(nid)))
+                                                }
+                                                proto::CMD_CS_NEWBIE_CLAIM_STAGE => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let sid = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    if let Some(tables) = NEWBIE_TABLES.get().and_then(|o| o.as_ref()) {
+                                                        let mut st = load_newbie_state(&cfg.data_dir, &account);
+                                                        let se = st.stages.get(&sid).copied().unwrap_or((false, false));
+                                                        let all_done = tables.newbies.iter().filter(|n| n.stage == sid).all(|n| st.newbies.get(&n.id).map(|x| x.1).unwrap_or(false));
+                                                        if se.0 && !se.1 && all_done {
+                                                            if let Some(list) = tables.stage_rewards.get(&sid).cloned() {
+                                                                let frames = grant_reward_list(&mut items, &mut wallet, &list, 23);
+                                                                extra.extend(frames);
+                                                            }
+                                                            if let Some(e) = st.stages.get_mut(&sid) {
+                                                                e.1 = true;
+                                                            }
+                                                            save_newbie_state(&cfg.data_dir, &account, &st);
+                                                            info!("#{n} newbie stage {sid} reward claimed");
                                                         }
-                                                        extra.push((
-                                                            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
-                                                            proto::sc_item_bag_change_ntf(112, &changed),
-                                                        ));
-                                                        extra.push((
-                                                            proto::CMD_SC_AWARD_SHOW_NTF,
-                                                            proto::sc_award_show_ntf(&changed, 1, 23),
-                                                        ));
                                                     }
-                                                    Some((
-                                                        proto::CMD_SC_MAIL_RECV_ALL,
-                                                        proto::sc_mail_recv_all(&newly),
-                                                    ))
+                                                    Some((proto::CMD_SC_NEWBIE_CLAIM_STAGE, proto::sc_newbie_claim_stage(sid)))
+                                                }
+                                                proto::CMD_CS_TASK_ACTIVITY_DATA => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let activity_id = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    let mut data: Vec<(u32, u32, bool, bool)> = Vec::new();
+                                                    if let Some(defs) = ACT_TASKS.get().and_then(|m| m.get(&activity_id)) {
+                                                        let days_now = load_login_days(&cfg.data_dir, &account);
+                                                        let ws_now = load_world_state(&cfg.data_dir, &account);
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now };
+                                                        let mut st = load_acttask_state(&cfg.data_dir, &account);
+                                                        acttask_reconcile(defs, &mut st, &ctx);
+                                                        save_acttask_state(&cfg.data_dir, &account, &st);
+                                                        for d in defs {
+                                                            let e = st.get(&d.id).copied().unwrap_or((0, false, false));
+                                                            data.push((d.id, e.0, e.1, e.2));
+                                                        }
+                                                    }
+                                                    info!("#{n} task activity {activity_id}: {} tasks", data.len());
+                                                    Some((proto::CMD_SC_TASK_ACTIVITY_DATA, proto::sc_task_activity_data(activity_id, &data)))
+                                                }
+                                                proto::CMD_CS_TASK_ACTIVITY_REWARD => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let tid = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    let mut def: Option<ActTaskDef> = None;
+                                                    if let Some(m) = ACT_TASKS.get() {
+                                                        for list in m.values() {
+                                                            if let Some(d) = list.iter().find(|t| t.id == tid) {
+                                                                def = Some(d.clone());
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                    let mut reward_items: Vec<(u32, u32)> = Vec::new();
+                                                    if let Some(d) = def {
+                                                        let mut st = load_acttask_state(&cfg.data_dir, &account);
+                                                        let e = st.entry(tid).or_insert((0, false, false));
+                                                        if e.1 && !e.2 {
+                                                            extra.extend(grant_reward_list(&mut items, &mut wallet, &d.rewards, 23));
+                                                            reward_items = d.rewards.clone();
+                                                            e.2 = true;
+                                                            save_acttask_state(&cfg.data_dir, &account, &st);
+                                                            info!("#{n} task activity {tid} reward claimed");
+                                                        }
+                                                    }
+                                                    Some((proto::CMD_SC_TASK_ACTIVITY_REWARD, proto::sc_task_activity_reward(tid, &reward_items)))
+                                                }
+                                                proto::CMD_CS_TASK_ACTIVITY_CLAIM_ALL => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let activity_id = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    let mut claimed_ids: Vec<u32> = Vec::new();
+                                                    if let Some(defs) = ACT_TASKS.get().and_then(|m| m.get(&activity_id)).cloned() {
+                                                        let days_now = load_login_days(&cfg.data_dir, &account);
+                                                        let ws_now = load_world_state(&cfg.data_dir, &account);
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now };
+                                                        let mut st = load_acttask_state(&cfg.data_dir, &account);
+                                                        acttask_reconcile(&defs, &mut st, &ctx);
+                                                        for d in &defs {
+                                                            let e = st.entry(d.id).or_insert((0, false, false));
+                                                            if e.1 && !e.2 {
+                                                                extra.extend(grant_reward_list(&mut items, &mut wallet, &d.rewards, 23));
+                                                                e.2 = true;
+                                                                claimed_ids.push(d.id);
+                                                            }
+                                                        }
+                                                        save_acttask_state(&cfg.data_dir, &account, &st);
+                                                        info!("#{n} task activity {activity_id} claim all: {}", claimed_ids.len());
+                                                    }
+                                                    Some((proto::CMD_SC_TASK_ACTIVITY_CLAIM_ALL, proto::sc_task_activity_claim_all(activity_id, &claimed_ids)))
                                                 }
                                                 proto::CMD_CS_10137 => {
                                                     let b: Vec<u8> = Vec::new();
@@ -2629,6 +3423,21 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             }
                                                         }
                                                     
+                                                        // newbie progress (teleport points) is pushed right away
+                                                        {
+                                                            let ws_now = load_world_state(&cfg.data_dir, &account);
+                                                            let days_now = load_login_days(&cfg.data_dir, &account);
+                                                            let ctx = EventCtx {
+                                                                char_state: &char_state,
+                                                                items: items.as_slice(),
+                                                                task_state: &task_state,
+                                                                world: &ws_now,
+                                                                login_days: days_now,
+                                                            };
+                                                            if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
+                                                                extra.push(fr);
+                                                            }
+                                                        }
                                                         if let Some(ae) = ACH_ENGINE.get() {
                                                             let mut done: Vec<u32> = Vec::new();
                                                             for k in &keys {

@@ -1479,29 +1479,71 @@ pub const CMD_CS_MAIL_RECV_ALL: u32 = 20610;
 pub const CMD_SC_MAIL_RECV_ALL: u32 = 20611;
 
 /// 20601: `count` is -1 for "all", then one entry per mail.
+fn mail_entry(id: u64, items: &[(u32, u32)], title: &str, body: &str) -> Vec<u8> {
+    let mut m = Vec::new();
+    put_varint_field(&mut m, 1, id);
+    for (item_id, count) in items {
+        let mut it = Vec::new();
+        put_varint_field(&mut it, 1, *item_id as u64);
+        put_varint_field(&mut it, 2, *count as u64);
+        put_bytes_field_always(&mut m, 6, &it);
+    }
+    put_varint_field(&mut m, 8, 1_797_386_400);
+    put_varint_field(&mut m, 12, 1);
+    put_varint_field(&mut m, 13, 4_102_444_800);
+    let mut c = Vec::new();
+    put_bytes_field(&mut c, 1, b"en_US");
+    put_bytes_field(&mut c, 2, title.as_bytes());
+    put_bytes_field(&mut c, 3, b"Operations Team");
+    put_bytes_field(&mut c, 4, body.as_bytes());
+    put_bytes_field_always(&mut m, 14, &c);
+    m
+}
+
 pub fn sc_mail_list(mails: &[(u64, &[(u32, u32)], &str, &str)]) -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 2, u64::MAX);
     for (id, items, title, body) in mails {
-        let mut m = Vec::new();
-        put_varint_field(&mut m, 1, *id);
-        for (item_id, count) in *items {
-            let mut it = Vec::new();
-            put_varint_field(&mut it, 1, *item_id as u64);
-            put_varint_field(&mut it, 2, *count as u64);
-            put_bytes_field_always(&mut m, 6, &it);
-        }
-        put_varint_field(&mut m, 8, 1_797_386_400);
-        put_varint_field(&mut m, 12, 1);
-        put_varint_field(&mut m, 13, 4_102_444_800);
-        let mut c = Vec::new();
-        put_bytes_field(&mut c, 1, b"en_US");
-        put_bytes_field(&mut c, 2, title.as_bytes());
-        put_bytes_field(&mut c, 3, b"Operations Team");
-        put_bytes_field(&mut c, 4, body.as_bytes());
-        put_bytes_field_always(&mut m, 14, &c);
-        put_bytes_field_always(&mut b, 3, &m);
+        put_bytes_field_always(&mut b, 3, &mail_entry(*id, items, title, body));
     }
+    b
+}
+
+pub const CMD_SC_MAIL_ADD_DEL: u32 = 20612;
+pub const CMD_CS_MAIL_RECV_ONE: u32 = 20604;
+pub const CMD_SC_MAIL_RECV_ONE: u32 = 20605;
+pub const CMD_CS_MAIL_DEL: u32 = 20606;
+pub const CMD_SC_MAIL_DEL: u32 = 20607;
+pub const CMD_CS_MAIL_DEL_ALL_READ: u32 = 20608;
+pub const CMD_SC_MAIL_DEL_ALL_READ: u32 = 20609;
+
+/// 20612: SC_Mail_Add_Del_Ntf, new mails (field 1) and deleted mail ids (field 2 packed).
+pub fn sc_mail_add_del(add: &[(u64, &[(u32, u32)], &str, &str)], del: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (id, items, title, body) in add {
+        put_bytes_field_always(&mut b, 1, &mail_entry(*id, items, title, body));
+    }
+    if !del.is_empty() {
+        let mut packed = Vec::new();
+        for id in del {
+            put_varint(&mut packed, *id);
+        }
+        put_bytes_field_always(&mut b, 2, &packed);
+    }
+    b
+}
+
+/// 20605: SC_Mail_Recv_Attachments response, result 0 and mail id echo.
+pub fn sc_mail_recv_one(mail_id: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, mail_id);
+    b
+}
+
+/// 20607: SC_Mail_Del response, result 0 and mail id echo.
+pub fn sc_mail_del(mail_id: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, mail_id);
     b
 }
 
@@ -1824,5 +1866,137 @@ pub fn sc_collection_data_ntf(
     put_varint_field(&mut e, 9, from_id);
     let mut b = Vec::new();
     put_bytes_field(&mut b, 2, &e);
+    b
+}
+
+// ---- newbie progress (10850..10856) ---------------------------------------
+
+pub const CMD_CS_NEWBIE_GET_DATA: u32 = 10850;
+pub const CMD_SC_NEWBIE_GET_DATA: u32 = 10851;
+pub const CMD_SC_NEWBIE_PROGRESS: u32 = 10852;
+pub const CMD_CS_NEWBIE_CLAIM_STAGE: u32 = 10853;
+pub const CMD_SC_NEWBIE_CLAIM_STAGE: u32 = 10854;
+pub const CMD_CS_NEWBIE_CLAIM_NEWBIE: u32 = 10855;
+pub const CMD_SC_NEWBIE_CLAIM_NEWBIE: u32 = 10856;
+
+fn newbie_info(id: u32, progress: u64, finished: bool, reward: bool) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, id as u64);
+    if progress != 0 {
+        put_varint_field(&mut b, 2, progress);
+    }
+    if finished {
+        put_varint_field(&mut b, 3, 1);
+    }
+    if reward {
+        put_varint_field(&mut b, 4, 1);
+    }
+    b
+}
+
+fn newbie_stage(id: u32, unlocked: bool, reward: bool) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, id as u64);
+    if unlocked {
+        put_varint_field(&mut b, 2, 1);
+    }
+    if reward {
+        put_varint_field(&mut b, 3, 1);
+    }
+    b
+}
+
+/// 10851: SC_Newbie_Get_Data_Response {result 0, stages = field 2, newbies = field 3}.
+pub fn sc_newbie_data(stages: &[(u32, bool, bool)], newbies: &[(u32, u64, bool, bool)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (id, unlocked, reward) in stages {
+        put_bytes_field_always(&mut b, 2, &newbie_stage(*id, *unlocked, *reward));
+    }
+    for (id, progress, finished, reward) in newbies {
+        put_bytes_field_always(&mut b, 3, &newbie_info(*id, *progress, *finished, *reward));
+    }
+    b
+}
+
+/// 10852: SC_Newbie_Progress_Update_Ntf {newbies = field 1, stages = field 2}.
+pub fn sc_newbie_progress(newbies: &[(u32, u64, bool, bool)], stages: &[(u32, bool, bool)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (id, progress, finished, reward) in newbies {
+        put_bytes_field_always(&mut b, 1, &newbie_info(*id, *progress, *finished, *reward));
+    }
+    for (id, unlocked, reward) in stages {
+        put_bytes_field_always(&mut b, 2, &newbie_stage(*id, *unlocked, *reward));
+    }
+    b
+}
+
+/// 10854: SC_Newbie_Claim_Stage_Reward_Response {result 0, stage_id = field 2}.
+pub fn sc_newbie_claim_stage(stage_id: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, stage_id as u64);
+    b
+}
+
+/// 10856: SC_Newbie_Claim_Newbie_Reward_Response {result 0, newbie_id = field 2}.
+pub fn sc_newbie_claim_newbie(newbie_id: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, newbie_id as u64);
+    b
+}
+
+// ---- task activity (23200..23205) -----------------------------------------
+
+pub const CMD_CS_TASK_ACTIVITY_DATA: u32 = 23200;
+pub const CMD_SC_TASK_ACTIVITY_DATA: u32 = 23201;
+pub const CMD_CS_TASK_ACTIVITY_REWARD: u32 = 23202;
+pub const CMD_SC_TASK_ACTIVITY_REWARD: u32 = 23203;
+pub const CMD_CS_TASK_ACTIVITY_CLAIM_ALL: u32 = 23204;
+pub const CMD_SC_TASK_ACTIVITY_CLAIM_ALL: u32 = 23205;
+
+/// 23201: SC_Task_Activity_Data_Rsp {result 0, activity_id = 2, activity_data = 3}.
+pub fn sc_task_activity_data(activity_id: u32, data: &[(u32, u32, bool, bool)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, activity_id as u64);
+    for (id, progress, finished, claimed) in data {
+        let mut d = Vec::new();
+        put_varint_field(&mut d, 1, *id as u64);
+        if *progress != 0 {
+            put_varint_field(&mut d, 2, *progress as u64);
+        }
+        if *finished {
+            put_varint_field(&mut d, 3, 1);
+        }
+        if *claimed {
+            put_varint_field(&mut d, 4, 1);
+        }
+        put_bytes_field_always(&mut b, 3, &d);
+    }
+    b
+}
+
+/// 23203: SC_Task_Activity_Reward_Rsp {result 0, task id = 2, items = 3}.
+pub fn sc_task_activity_reward(task_id: u32, items: &[(u32, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, task_id as u64);
+    for (iid, cnt) in items {
+        let mut it = Vec::new();
+        put_varint_field(&mut it, 1, *iid as u64);
+        put_varint_field(&mut it, 2, *cnt as u64);
+        put_bytes_field_always(&mut b, 3, &it);
+    }
+    b
+}
+
+/// 23205: SC_Task_Activity_Claim_All_Rsp {result 0, activity id = 2, packed task ids = 3}.
+pub fn sc_task_activity_claim_all(activity_id: u32, ids: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, activity_id as u64);
+    if !ids.is_empty() {
+        let mut packed = Vec::new();
+        for id in ids {
+            put_varint(&mut packed, *id as u64);
+        }
+        put_bytes_field_always(&mut b, 3, &packed);
+    }
     b
 }
