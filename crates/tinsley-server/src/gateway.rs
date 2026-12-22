@@ -2233,10 +2233,39 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 }
                                                 proto::CMD_CS_10900 => {
                                                     let f = proto::parse_fields(env.body);
+                                                    let event = proto::field_varint(&f, 1).unwrap_or(0);
                                                     let mut b = Vec::new();
+                                                    let mut keys: Vec<String> = Vec::new();
                                                     for fl in &f {
                                                         if let proto::Field::Bytes(2, x) = fl {
                                                             proto::put_bytes_field_always(&mut b, 3, x);
+                                                            if event == 101 {
+                                                                if let Ok(txt) = std::str::from_utf8(x) {
+                                                                    keys.push(txt.to_string());
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    // event 101: a subregion teleport point unlocked (arg = point id).
+                                                    if event == 101 && !keys.is_empty() {
+                                                        if let Some(ae) = ACH_ENGINE.get() {
+                                                            let mut done: Vec<u32> = Vec::new();
+                                                            for k in &keys {
+                                                                done.extend(ach.on_event(ae, 42, Some(k), 1));
+                                                            }
+                                                            let now_ms = std::time::SystemTime::now()
+                                                                .duration_since(std::time::UNIX_EPOCH)
+                                                                .map(|d| d.as_millis() as u64)
+                                                                .unwrap_or(0);
+                                                            for aid in done {
+                                                                if !ach.claimed.contains(&aid) {
+                                                                    extra.push((
+                                                                        proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                        proto::sc_achievement_complete(aid, 1, now_ms),
+                                                                    ));
+                                                                }
+                                                            }
+                                                            ach.save(&cfg.data_dir, &account);
                                                         }
                                                     }
                                                     Some((proto::CMD_SC_10901, b))
