@@ -1991,7 +1991,9 @@ async fn session(
                                                     Some((proto::CMD_SC_24327, b))
                                                 }
                                                 proto::CMD_CS_24480 => {
-                                                    let b: Vec<u8> = Vec::new();
+                                                    // Recorded answer for an activity that is not open.
+                                                    let mut b = Vec::new();
+                                                    proto::put_varint_field(&mut b, 1, 2206);
                                                     Some((proto::CMD_SC_24481, b))
                                                 }
                                                 proto::CMD_CS_24520 => {
