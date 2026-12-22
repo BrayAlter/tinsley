@@ -149,11 +149,60 @@ World IDs: ASIA 976, HMT 977, EU 978, NA 979, CN 975.
   `CSNotifyGMText{ bytes text; }` (cmd 105); `GMDocItem{CMD, DESC, PARAM, EXAMPLE}` for help.
 - Client Lua has GM handler modules (`s_CSM_G_GMCommand`, `GM_*Handlers`, `QAGM*`).
 
-## 6. Open questions
+## 6. Story state: tasks, rewards, temporary teams
 
-- Minimal server message set for the first story after naming: the client enters the world
-  (HUD visible, character spawned) but the opening story cutscene / gameplay does not start.
+### Task state and recovery
+
+- The story task (`P_TasksList_QuestMain`) is server driven: `SC_Task_List` carries the current
+  step plus per-action progress, and the client reports progress with `CS_Task_ActionUpdate`
+  (action id, task type, progress).
+- A step completes when its authored actions are satisfied. Steps with necessary actions need all
+  of them; a step whose actions are all optional needs every optional action reported, and a
+  client that has already moved on (it reports an action that belongs to a later step) pulls the
+  server step forward instead of leaving it behind.
+- On login the saved step is re-synced from the saved action progress. A battle report step
+  (`target_type 1001`) with no running battle rewinds to the nearest earlier step that starts the
+  battle (`target_type 1014`), which matches the authored `rollback_step_when_fail` checkpoint.
+
+### Quest rewards
+
+- `P_TasksList_QuestMain.reward_id` is a drop id resolved through the drop tables (`FixedDrop`
+  entries of the form `item=count`; `P_DropTable_System` and `P_DropTable_Mono` use the same
+  encoding).
+- Delivery on task completion: `SC_Item_Bag_Change_Ntf` (reason 9 = task, final item counts)
+  followed by `SC_AWARD_SHOW_NTF` (type 2 = middle popup, source 9 = task). Every `ShowAwardInfo`
+  needs `item_id` and `item_count`, and the item must exist in `P_ItemTable`, otherwise the client
+  skips it without any visible error.
+- When the task finishes on a map transition the client is still loading, so the popup opens
+  behind the loading screen and looks like a missing reward. The server now queues award frames
+  produced during a map enter and flushes them with the next client request.
+
+### Temporary (story) teams
+
+- Chain: `P_TaskPersistentTable_QuestMain` (SystemType 12 = AreaControl; its `id` is the
+  `team_src` the client asks for) -> `ObjectParam` = `P_TmpTeamTable.ID` -> `TmpCharacters` =
+  `P_TmpCharacterTable.ID` -> `CharacterID` plus `GenderAdaptiveType` (1 = the player's own
+  detective, 2 = the partner).
+- The client asks with `CS_Set_Tmp_Team_Req` and expects `SC_TmpCharacter_Add_Ntf` before
+  `SC_Set_Tmp_Team_Rsp`; the temp container uses `team_id = 0`.
+- Attributes: the client applies the per-member `attrib_data` of the team reply
+  (`cur_team.attrib_data`, `s_CSM_PDD_TeamData.lua`) and that is what the character container
+  uses. The flat develop base there pins the character to level 1 stats; the training group
+  profile (level, gear, motive, talent) reproduces the live numbers.
+- Profiles live in `data/temporary_characters.json`. Only the four prologue characters are
+  derived so far; any other team logs `temp char <id> has no attribute profile`.
+
+## 7. Open questions
+
+- Attribute profiles for story temporary characters beyond the prologue: the level and break
+  scaling alone does not reproduce the live values (develop 7056 x level-40 scale 3724 gives
+  26,276,544 MAXHP against a real 43,524,744), so the equipment refine, motive, talent and
+  constellation chains still have to be recovered before those teams can be served correctly.
+- Case and side quests: they run on their own task types and persistent tables, and their reward
+  claims are none of the story flow.
+- Unlock gating: `P_UnlockConditionTable`, `P_UnlockFeatureTable` and `P_GlobalEventFinish_Unlock`
+  are evaluated from task progress, but every feature mapping still needs checking against the
+  live client behaviour.
 - `server_info` record fields: `world_id`, `name`, `region`, `branch`, `tag`, `status`, `private`,
   `addr {ip, port}` are read by `ServerDirScheduler`/`ServerSelectionData`; live shape confirmed.
 - How the client resolves `Config/BaseVersion.ini` (pak vs loose override) -> patch-pak test.
-- Persistence: roles, progress and inventory are still in-memory only.

@@ -11,6 +11,7 @@
 
 use std::fs::{self, File};
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -390,6 +391,64 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Newest package generation installed in the client (for example `1.0.1.16`),
+/// read from the hotfix package directory names.
+fn installed_content_generation(paks_dir: &std::path::Path) -> Option<String> {
+    let mut best: Option<(Vec<u64>, String)> = None;
+    for entry in fs::read_dir(paks_dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(token) = name.split('-').find(|part| {
+            let mut dots = 0;
+            let mut ok = !part.is_empty();
+            for ch in part.chars() {
+                if ch == '.' {
+                    dots += 1;
+                } else if !ch.is_ascii_digit() {
+                    ok = false;
+                    break;
+                }
+            }
+            ok && dots >= 2
+        }) else {
+            continue;
+        };
+        let nums: Vec<u64> = token.split('.').filter_map(|p| p.parse().ok()).collect();
+        if nums.len() < 3 {
+            continue;
+        }
+        if best.as_ref().map(|(b, _)| nums > *b).unwrap_or(true) {
+            best = Some((nums, token.to_string()));
+        }
+    }
+    best.map(|(_, token)| token)
+}
+
+/// Compare the installed package generation with the one the derived tables
+/// were built from, so a client update does not silently run on stale data.
+fn check_content_generation(saved_dir: &Path, data_dir: &Path) {
+    let paks = saved_dir.join("PersistentDownloadDir").join("Paks");
+    let Some(current) = installed_content_generation(&paks) else {
+        return;
+    };
+    let marker = data_dir.join(".content_generation");
+    let recorded = fs::read_to_string(&marker)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match recorded.as_deref() {
+        Some(version) if version == current => {
+            info!("client content generation {current}, derived tables match");
+        }
+        Some(version) => warn!(
+            "client content is {current} but data/ was derived from {version}: re-extract the tables and run `tinsley-tools tables --tables-dir <dir> --out data --content-generation {current}`"
+        ),
+        None => {
+            let _ = fs::write(&marker, &current);
+            info!("client content generation {current} recorded in data/.content_generation");
+        }
+    }
+}
+
 pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let log_dir = cfg.data_dir.join("logs");
     fs::create_dir_all(&log_dir)?;
@@ -401,6 +460,9 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = DROPS.set(load_drops(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
+    if let Some(saved) = cfg.saved_dir.as_deref() {
+        check_content_generation(saved, &cfg.data_dir);
+    }
     if let Some(t) = UNLOCK_TABLES.get().and_then(|o| o.as_ref()) {
         info!("unlock tables: {} events, {} conditions, {} features", t.events.len(), t.conditions.len(), t.features.len());
     }
@@ -499,6 +561,10 @@ async fn session(
     // Temp characters currently sent to the client (inst ids), so a team
     // change can replace or delete them.
     let mut tmp_chars: Vec<(u64, u32)> = Vec::new();
+    // Award frames (bag change + award popup) that were produced while the
+    // client was still loading a map. They are flushed with the next request
+    // so the reward popup lands in gameplay instead of the loading screen.
+    let mut pending_awards: Vec<(u32, Vec<u8>)> = Vec::new();
     // Story source (task persistent id) that granted the active temp team.
     let mut active_tmp_src: u64 = 0;
     loop {
@@ -726,7 +792,7 @@ async fn session(
                                                                     if reward != 0 {
                                                                         let granted = grant_drop(drops, &mut items, reward);
                                                                         info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
-                                                                        frames.extend(granted);
+                                                                        pending_awards.extend(granted);
                                                                     }
                                                                 }
                                                             }
@@ -769,7 +835,7 @@ async fn session(
                                                                     if reward != 0 {
                                                                         let granted = grant_drop(drops, &mut items, reward);
                                                                         info!("#{n} task {tid} finished: reward drop {reward} -> {} frames", granted.len());
-                                                                        frames.extend(granted);
+                                                                        pending_awards.extend(granted);
                                                                     }
                                                                 }
                                                             }
@@ -863,7 +929,7 @@ async fn session(
                                                                     if reward != 0 {
                                                                         let granted = grant_drop(drops, &mut items, reward);
                                                                         info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
-                                                                        frames.extend(granted);
+                                                                        pending_awards.extend(granted);
                                                                     }
                                                                 }
                                                             }
@@ -1052,7 +1118,12 @@ async fn session(
                                                         for &(inst, tid) in &tmp_chars {
                                                             let maxhp = crate::attributes::temp_attributes(tid)
                                                                 .and_then(|a| a.iter().find(|x| x.attrib_type == 101).map(|x| x.total_base));
-                                                            info!("#{n} temp char push inst={inst} tid={tid} maxhp={maxhp:?}");
+                                                            match maxhp {
+                                                                Some(v) => info!("#{n} temp char push inst={inst} tid={tid} maxhp={v}"),
+                                                                None => warn!(
+                                                                    "#{n} temp char {tid} has no attribute profile (only the develop base is available); its stats will be the level-1 base"
+                                                                ),
+                                                            }
                                                         }
                                                         extra.push((proto::CMD_SC_TMP_CHARACTER_ADD_NTF, proto::sc_tmp_character_add_ntf(&tmp_chars)));
                                                     } else if !tmp_chars.is_empty() {
@@ -1286,6 +1357,13 @@ async fn session(
                                                     Some((env.cmd + 1, Vec::new()))
                                                 }
                                             };
+                                            // Deferred rewards from an earlier request (usually a
+                                            // map enter) go out with this reply, once the client has
+                                            // finished loading and can show the reward popup.
+                                            if !pending_awards.is_empty() {
+                                                info!("#{n} flushing {} deferred award frames", pending_awards.len());
+                                                extra.append(&mut pending_awards);
+                                            }
                                             // Pushes first: temp characters must exist on the client
                                             // before the team response references their inst ids.
                                             for (xcmd, xbody) in extra {
@@ -1506,7 +1584,6 @@ async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Resu
 }
 
 /// Relay UDP datagrams between the client and the upstream gate's UDP port.
-#[allow(dead_code)]
 async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Result<()> {
     use tokio::net::UdpSocket;
     let target = match cfg.udp_forward.clone() {
