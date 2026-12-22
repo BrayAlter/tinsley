@@ -551,6 +551,7 @@ async fn session(
     let mut account: String = String::new();
     let mut role_id: u64 = 0;
     let mut items: Vec<(u32, u32)> = Vec::new();
+    let mut roster: Vec<u32> = Vec::new();
     let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
     let mut claimed_levels: Vec<u32> = Vec::new();
@@ -850,10 +851,13 @@ async fn session(
                                                     TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                     task_state.as_ref(),
                                                 ) {
-                                                    let granted = newcomer_grant(engine, st, &mut items);
-                                                    if !granted.is_empty() {
-                                                        info!("#{n} story newcomer granted: character 1006");
-                                                        frames.extend(granted);
+                                                    for cid_new in story_newcomers(engine, st) {
+                                                        if !roster.contains(&cid_new) {
+                                                            roster.push(cid_new);
+                                                            save_roster(&cfg.data_dir, &account, &roster);
+                                                            info!("#{n} story newcomer granted: character {cid_new}");
+                                                            frames.extend(newcomer_frames(cid_new));
+                                                        }
                                                     }
                                                 }
                                                 if frames.is_empty() {
@@ -1012,14 +1016,23 @@ async fn session(
                                                             info!("#{n} battle report step without a running battle: rewound to step_idx={} step={:?}", st.step_idx, st.step_id(&engine.tables));
                                                         }
                                                     }
+                                                    roster = load_roster(
+                                                        &cfg.data_dir,
+                                                        &account,
+                                                        proto::main_character_id(role_gender),
+                                                    );
+                                                    info!("#{n} account '{account}' roster={roster:?}");
                                                     if let (Some(engine), Some(st)) = (
                                                         TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                         task_state.as_ref(),
                                                     ) {
-                                                        let granted = newcomer_grant(engine, st, &mut items);
-                                                        if !granted.is_empty() {
-                                                            info!("#{n} story newcomer granted on login: character 1006");
-                                                            extra.extend(granted);
+                                                        for cid_new in story_newcomers(engine, st) {
+                                                            if !roster.contains(&cid_new) {
+                                                                roster.push(cid_new);
+                                                                save_roster(&cfg.data_dir, &account, &roster);
+                                                                info!("#{n} story newcomer granted on login: character {cid_new}");
+                                                                extra.extend(newcomer_frames(cid_new));
+                                                            }
                                                         }
                                                     }
                                                     role_id = role_id_for(&account);
@@ -1055,8 +1068,17 @@ async fn session(
                                                     Some((proto::CMD_SC_SCHEMA_INFO_SYNC, proto::sc_schema_info_sync(1)))
                                                 }
                                                 proto::CMD_CS_REQ_CHARACTER_LIST => {
-                                                    let cid = proto::main_character_id(role_gender);
-                                                    Some((proto::CMD_SC_RES_CHARACTER_LIST, proto::sc_character_list(&[cid])))
+                                                    if roster.is_empty() {
+                                                        roster = load_roster(
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            proto::main_character_id(role_gender),
+                                                        );
+                                                    }
+                                                    Some((
+                                                        proto::CMD_SC_RES_CHARACTER_LIST,
+                                                        proto::sc_character_list(&roster),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_TEAMS => {
                                                     let cid = proto::main_character_id(role_gender);
@@ -1425,9 +1447,11 @@ async fn session(
                                                     if !newly.is_empty() {
                                                         save_claimed_mails(&cfg.data_dir, &account, &newly);
                                                         info!("#{n} mail attachments claimed: {newly:?}");
-                                                        if unlocked {
-                                                            let inst = u64::from(1011u32);
+                                                        if unlocked && !roster.contains(&1011) {
+                                                            roster.push(1011);
+                                                            save_roster(&cfg.data_dir, &account, &roster);
                                                             info!("#{n} release mail unlocked character 1011");
+                                                            let inst = u64::from(1011u32);
                                                             extra.push((
                                                                 proto::CMD_SC_CHARACTER_NEWCOMER,
                                                                 proto::sc_character_newcomer(1011, inst, 1),
@@ -2003,40 +2027,67 @@ fn account_level(task_state: &Option<TaskState>) -> u32 {
     }
 }
 /// The first quest hands out a permanent character when one of its steps
-/// completes (action 1100100100, the end of step 11001001). The precious item
-/// it awards doubles as the marker, so a relog or a save that is already past
-/// the step does not hand the character out twice.
-fn newcomer_grant(
-    engine: &TaskEngine,
-    st: &TaskState,
-    items: &mut Vec<(u32, u32)>,
-) -> Vec<(u32, Vec<u8>)> {
-    const MARKER: u32 = 11_041_006;
+/// completes (step 11001001). Returns the character ids whose step is behind
+/// the save, so the grant happens once whether the step is reported live or
+/// the account logs in already past it.
+fn story_newcomers(engine: &TaskEngine, st: &TaskState) -> Vec<u32> {
     const TASK: u32 = 11_001;
     const STEP: &str = "11001001";
     const CHARACTER: u32 = 1006;
-    if items.iter().any(|(id, _)| *id == MARKER) {
-        return Vec::new();
-    }
     let Some(task) = engine.tables.task(TASK) else { return Vec::new() };
     let Some(pos) = task.steps.iter().position(|s| s == STEP) else { return Vec::new() };
     let done = st.finished.iter().any(|(id, _)| *id == TASK) || (st.task_id == TASK && st.step_idx > pos);
-    if !done {
-        return Vec::new();
+    if done {
+        vec![CHARACTER]
+    } else {
+        Vec::new()
     }
-    items.push((MARKER, 1));
-    vec![
-        (
-            proto::CMD_SC_CHARACTER_NEWCOMER,
-            proto::sc_character_newcomer(CHARACTER, u64::from(CHARACTER), 1),
-        ),
-        (proto::CMD_SC_PRECIOUS_AWARD, proto::sc_precious_award(&[MARKER], 10)),
-        (
-            proto::CMD_SC_AWARD_SHOW_NTF,
-            proto::sc_award_show_ntf(&[(MARKER, 1), (22_210_007, 1)], 1, 10),
-        ),
-    ]
 }
+
+fn newcomer_frames(character: u32) -> Vec<(u32, Vec<u8>)> {
+    let inst = u64::from(character);
+    let mut frames = vec![(
+        proto::CMD_SC_CHARACTER_NEWCOMER,
+        proto::sc_character_newcomer(character, inst, 1),
+    )];
+    if character == 1006 {
+        frames.push((proto::CMD_SC_PRECIOUS_AWARD, proto::sc_precious_award(&[11_041_006], 10)));
+        frames.push((
+            proto::CMD_SC_AWARD_SHOW_NTF,
+            proto::sc_award_show_ntf(&[(11_041_006, 1), (22_210_007, 1)], 1, 10),
+        ));
+    }
+    frames
+}
+
+fn roster_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let name = if safe.is_empty() { "progress".to_string() } else { format!("progress_{safe}") };
+    data_dir.join(format!("{name}_chars.json"))
+}
+
+/// Owned characters for an account. The main detective is always first, and a
+/// missing file means "only the starting character".
+fn load_roster(data_dir: &std::path::Path, account: &str, main_cid: u32) -> Vec<u32> {
+    let mut roster: Vec<u32> = std::fs::read(roster_file(data_dir, account))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<u32>>(&b).ok())
+        .unwrap_or_default();
+    if main_cid != 0 && !roster.contains(&main_cid) {
+        roster.insert(0, main_cid);
+    }
+    roster
+}
+
+fn save_roster(data_dir: &std::path::Path, account: &str, roster: &[u32]) {
+    if let Ok(b) = serde_json::to_vec(roster) {
+        let _ = std::fs::write(roster_file(data_dir, account), b);
+    }
+}
+
 /// The login mailbox: welcome gifts, compensation, the pre-registration
 /// milestone (which carries the character unlock item) and a survey invite.
 fn mailbox() -> Vec<(u64, &'static [(u32, u32)], &'static str, &'static str)> {
