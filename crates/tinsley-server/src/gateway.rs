@@ -1236,6 +1236,14 @@ async fn session(
                                                     if !members.is_empty() {
                                                         team = members;
                                                         save_team(&cfg.data_dir, &account, &team, team_slot);
+                                                        // Creation reward the live server shows right after naming
+                                                        // (10217 source 119: 22210001 x1 and 22210012 x1).
+                                                        items.push((22_210_001, 1));
+                                                        items.push((22_210_012, 1));
+                                                        extra.push((
+                                                            proto::CMD_SC_AWARD_SHOW_NTF,
+                                                            proto::sc_award_show_ntf(&[(22_210_001, 1), (22_210_012, 1)], 1, 119),
+                                                        ));
                                                         info!("#{n} team updated: {:?}", team);
                                                     }
                                                     let insts: Vec<u64> = team.iter().map(|(i, _)| *i).collect();
