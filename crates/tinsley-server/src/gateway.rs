@@ -161,6 +161,9 @@ fn role_id_for(account: &str) -> u64 {
 
 /// Task/quest reward drops (data/drops.json): drop_id -> fixed items.
 /// World collectible objects: uniq id -> reward drop ids (data/collection.json).
+/// Achievement table from the client data (data/achievements.json).
+static ACH_ENGINE: std::sync::OnceLock<crate::achievements::Engine> = std::sync::OnceLock::new();
+
 static COLLECT: std::sync::OnceLock<std::collections::HashMap<u64, Vec<u32>>> =
     std::sync::OnceLock::new();
 
@@ -508,6 +511,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = NPCS.set(load_npcs(&cfg.data_dir));
     let _ = DROPS.set(load_drops(&cfg.data_dir));
     let _ = COLLECT.set(load_collection(&cfg.data_dir));
+    let _ = ACH_ENGINE.set(crate::achievements::Engine::load(&cfg.data_dir));
     let _ = MAZE_BOARDS.set(load_maze_boards(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
@@ -612,8 +616,7 @@ async fn session(
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
     let mut motive_of: HashMap<u64, u64> = HashMap::new();
-    let mut claimed_ach: std::collections::HashSet<u32> = load_ach_set(&cfg.data_dir, &account, "claimed");
-    let mut completed_ach: std::collections::HashSet<u32> = load_ach_set(&cfg.data_dir, &account, "completed");
+    let mut ach = crate::achievements::State::load(&cfg.data_dir, &account);
     let mut wallet: u64 = load_wallet(&cfg.data_dir, &account);
     let mut task_list_sent = false;
     let mut role_gender: u64 = 1;
@@ -851,6 +854,25 @@ async fn session(
                                                         if st.finished.len() > prev_finished {
                                                             if let Some(drops) = DROPS.get() {
                                                                 for (tid, _) in st.finished[prev_finished..].to_vec() {
+                                                                    if let Some(ae) = ACH_ENGINE.get() {
+                                                                        let now_ms = std::time::SystemTime::now()
+                                                                            .duration_since(std::time::UNIX_EPOCH)
+                                                                            .map(|d| d.as_millis() as u64)
+                                                                            .unwrap_or(0);
+                                                                        let mut done: Vec<u32> = Vec::new();
+                                                                        let key = tid.to_string();
+                                                                        done.extend(ach.on_event(ae, 4, Some(&key), 1));
+                                                                        done.extend(ach.on_event(ae, 44, Some(&key), 1));
+                                                                        for aid in done {
+                                                                            if !ach.claimed.contains(&aid) {
+                                                                                pending_awards.push((
+                                                                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                                    proto::sc_achievement_complete(aid, 1, now_ms),
+                                                                                ));
+                                                                            }
+                                                                        }
+                                                                        ach.save(&cfg.data_dir, &account);
+                                                                    }
                                                                     let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
                                                                     if reward != 0 {
                                                                         let granted = grant_drop(drops, &mut items, reward);
@@ -922,6 +944,25 @@ async fn session(
                                                         if st.finished.len() > prev_finished {
                                                             if let Some(drops) = DROPS.get() {
                                                                 for (tid, _) in st.finished[prev_finished..].to_vec() {
+                                                                    if let Some(ae) = ACH_ENGINE.get() {
+                                                                        let now_ms = std::time::SystemTime::now()
+                                                                            .duration_since(std::time::UNIX_EPOCH)
+                                                                            .map(|d| d.as_millis() as u64)
+                                                                            .unwrap_or(0);
+                                                                        let mut done: Vec<u32> = Vec::new();
+                                                                        let key = tid.to_string();
+                                                                        done.extend(ach.on_event(ae, 4, Some(&key), 1));
+                                                                        done.extend(ach.on_event(ae, 44, Some(&key), 1));
+                                                                        for aid in done {
+                                                                            if !ach.claimed.contains(&aid) {
+                                                                                pending_awards.push((
+                                                                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                                    proto::sc_achievement_complete(aid, 1, now_ms),
+                                                                                ));
+                                                                            }
+                                                                        }
+                                                                        ach.save(&cfg.data_dir, &account);
+                                                                    }
                                                                     let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
                                                                     if reward != 0 {
                                                                         let granted = grant_drop(drops, &mut items, reward);
@@ -954,6 +995,25 @@ async fn session(
                                                             proto::sc_unlock_feature_update(&proto::CHAPTER_ONE_FEATURES),
                                                         ));
                                                         info!("#{n} chapter one menus unlocked");
+                                                        if let Some(ae) = ACH_ENGINE.get() {
+                                                            let mut done: Vec<u32> = Vec::new();
+                                                            for feat in proto::CHAPTER_ONE_FEATURES.iter() {
+                                                                done.extend(ach.on_event(ae, 58, Some(&feat.to_string()), 1));
+                                                            }
+                                                            let now_ms = std::time::SystemTime::now()
+                                                                .duration_since(std::time::UNIX_EPOCH)
+                                                                .map(|d| d.as_millis() as u64)
+                                                                .unwrap_or(0);
+                                                            for aid in done {
+                                                                if !ach.claimed.contains(&aid) {
+                                                                    frames.push((
+                                                                        proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                        proto::sc_achievement_complete(aid, 1, now_ms),
+                                                                    ));
+                                                                }
+                                                            }
+                                                            ach.save(&cfg.data_dir, &account);
+                                                        }
                                                     }
                                                 }
                                                 if let (Some(engine), Some(st)) = (
@@ -1042,8 +1102,8 @@ async fn session(
                                                         .duration_since(std::time::UNIX_EPOCH)
                                                         .map(|d| d.as_millis() as u64)
                                                         .unwrap_or(0);
-                                                    for &aid in completed_ach.clone().iter() {
-                                                        if !claimed_ach.contains(&aid) {
+                                                    for &aid in ach.completed.clone().iter() {
+                                                        if !ach.claimed.contains(&aid) {
                                                             replies.push((
                                                                 proto::CMD_SC_ACHIEVEMENT_COMPLETE,
                                                                 proto::sc_achievement_complete(aid, 1, now_ms),
@@ -1086,6 +1146,25 @@ async fn session(
                                                         if st.finished.len() > prev_finished {
                                                             if let Some(drops) = DROPS.get() {
                                                                 for (tid, _) in st.finished[prev_finished..].to_vec() {
+                                                                    if let Some(ae) = ACH_ENGINE.get() {
+                                                                        let now_ms = std::time::SystemTime::now()
+                                                                            .duration_since(std::time::UNIX_EPOCH)
+                                                                            .map(|d| d.as_millis() as u64)
+                                                                            .unwrap_or(0);
+                                                                        let mut done: Vec<u32> = Vec::new();
+                                                                        let key = tid.to_string();
+                                                                        done.extend(ach.on_event(ae, 4, Some(&key), 1));
+                                                                        done.extend(ach.on_event(ae, 44, Some(&key), 1));
+                                                                        for aid in done {
+                                                                            if !ach.claimed.contains(&aid) {
+                                                                                pending_awards.push((
+                                                                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                                    proto::sc_achievement_complete(aid, 1, now_ms),
+                                                                                ));
+                                                                            }
+                                                                        }
+                                                                        ach.save(&cfg.data_dir, &account);
+                                                                    }
                                                                     let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
                                                                     if reward != 0 {
                                                                         let granted = grant_drop(drops, &mut items, reward);
@@ -2342,25 +2421,26 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     ))
                                                 }
                                                 proto::CMD_CS_BATTLE_LOG_REPORT => {
-                // Battle-stat achievements: GES_BattleCastSkill 40102, GES_BattleDamageReach 40108,
-                // GES_CharacterDamageTotal 40109 all clear on the first reported battle segment.
-                {
+                // Battle events: GES_BattleCastSkill (146), GES_BattleDamageReach (149),
+                // GES_CharacterDamageTotal (147). The last arg token is the skill/damage id.
+                if let Some(ae) = ACH_ENGINE.get() {
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as u64)
                         .unwrap_or(0);
-                    for aid in [40_102u32, 40_108, 40_109] {
-                        if !completed_ach.contains(&aid) {
-                            completed_ach.insert(aid);
-                            if !claimed_ach.contains(&aid) {
-                                extra.push((
-                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
-                                    proto::sc_achievement_complete(aid, 1, now_ms),
-                                ));
-                            }
+                    let mut done: Vec<u32> = Vec::new();
+                    done.extend(ach.on_event(ae, 146, Some("6"), 1));
+                    done.extend(ach.on_event(ae, 149, Some("100"), 1));
+                    done.extend(ach.on_event(ae, 147, Some("0"), 10_000));
+                    for aid in done {
+                        if !ach.claimed.contains(&aid) {
+                            extra.push((
+                                proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                proto::sc_achievement_complete(aid, 1, now_ms),
+                            ));
                         }
                     }
-                    save_ach_sets(&cfg.data_dir, &account, &completed_ach, &claimed_ach);
+                    ach.save(&cfg.data_dir, &account);
                 }
                                                     // The battle is client authoritative: the client
                                                     // streams its own event segments and the only thing
@@ -2390,31 +2470,26 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     }
                                                     let n = ids.len().max(1) as u32;
                                                     info!("#{n} achievement claim, {} ids", ids.len());
+                                                    let mut claimed_ids: Vec<u32> = Vec::new();
                                                     for id in &ids {
-                                                        if let Some(raw_id) = id.first() {
-                                                            let (mut val, mut shift) = (0u32, 0u32);
-                                                            let mut ok = true;
-                                                            for b in id.iter() {
-                                                                val |= u32::from(b & 0x7f) << shift;
-                                                                if b & 0x80 == 0 {
-                                                                    break;
-                                                                }
-                                                                shift += 7;
-                                                                if shift > 28 {
-                                                                    ok = false;
-                                                                    break;
-                                                                }
+                                                        let mut val: u32 = 0;
+                                                        let mut shift: u32 = 0;
+                                                        for b in id.iter() {
+                                                            val |= u32::from(b & 0x7f) << shift;
+                                                            if b & 0x80 == 0 {
+                                                                break;
                                                             }
-                                                            if ok {
-                                                                claimed_ach.insert(val);
+                                                            shift += 7;
+                                                            if shift > 28 {
+                                                                break;
                                                             }
-                                                            let _ = raw_id;
+                                                        }
+                                                        if val != 0 {
+                                                            claimed_ids.push(val);
                                                         }
                                                     }
-                                                    for &id in claimed_ach.iter() {
-                                                        completed_ach.insert(id);
-                                                        }
-                                                    save_ach_sets(&cfg.data_dir, &account, &completed_ach, &claimed_ach);
+                                                    ach.claim(&claimed_ids);
+                                                    ach.save(&cfg.data_dir, &account);
                                                     extra.push((
                                                         proto::CMD_SC_MONEY_UPDATE,
                                                         proto::sc_money_update(u64::from(5 * n), 3),

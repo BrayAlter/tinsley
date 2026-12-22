@@ -1,5 +1,6 @@
 //! tinsley-server: HTTP directory server + gateway skeleton.
 
+mod achievements;
 mod attributes;
 mod battle_codec;
 mod config;
