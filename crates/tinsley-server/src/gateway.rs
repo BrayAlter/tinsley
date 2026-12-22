@@ -607,6 +607,7 @@ async fn session(
     let mut chapter_unlocked: bool = false;
     let mut tracked: Option<(u32, u32, u64)> = None;
     let mut task_state: Option<TaskState> = None;
+    let mut map_task: Option<TaskState> = None;
     let mut pushed_level: u32 = 1;
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
@@ -996,7 +997,7 @@ async fn session(
                                                 let req_role = proto::field_varint(&f, 1).unwrap_or(0);
                                                 let rid = if role_id != 0 { role_id } else if req_role != 0 { req_role } else { ROLE_ID };
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
-                                                let replies = [
+                                                let mut replies: Vec<(u32, Vec<u8>)> = vec![
                                                     (proto::CMD_SC_FIN_ENTER_MAP, proto::sc_fin_enter_map(rid, map_id, &role_name, &second_role_name, role_gender, role_named)),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
                                                     {
@@ -1005,6 +1006,22 @@ async fn session(
                                                         player_level_frame(lvl, lvl, exp, exp)
                                                     },
                                                 ];
+
+                                                if map_id == 212_001_001_001 {
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        if map_task.is_none() {
+                                                            map_task = TaskState::start(&engine.tables, 91_001);
+                                                        }
+                                                        if let Some(mt) = map_task.as_ref() {
+                                                            let td = mt.encode_task_data(&engine.tables);
+                                                            replies.push((
+                                                                tasks::CMD_SC_TASK_PROGRESS_NTF,
+                                                                tasks::sc_task_progress_ntf(&td, tasks::UPDATE_NEW),
+                                                            ));
+                                                            info!("#{n} map task 91001 activated on entering 212001001001");
+                                                        }
+                                                    }
+                                                }
                                                 for (rcmd, rbody) in replies {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
                                                     if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
