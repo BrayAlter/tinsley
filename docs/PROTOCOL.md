@@ -266,3 +266,76 @@ chapter. These are the shapes the server has to produce, not guesses.
 
 The full index of that session, the same events in order and one payload per state-changing
 command, is in [SESSION-PROLOGUE.md](SESSION-PROLOGUE.md).
+
+## 9. A fresh account through the first quest
+
+
+From a second recording, this one starting at role creation and running into the second
+story quest. These are the systems that only appear on a new account.
+
+### Naming and the starting detective
+
+- `10022 CS_CHECK_TEXT {event_type 1, text}` is sent before committing a name; `10023`
+  echoes it. The client only commits once the check comes back.
+- `10020 CS_INIT_ROLE_GENDER_AND_NAME {gender, language_id, role_name, second_role_name}`
+  sets both names at once. `10021` echoes them and adds `name_code`.
+- Right after that `10107 SC_CHARACTER_NEWCOMER_NTF {newcomer {character_id, inst_id,
+  level 1}}` grants the starting detective: the first choice gives `1001`, the other `1002`.
+  The same notification is the only permanent character unlock channel; temporary story
+  characters still use `23302`/`23303`. Further `10107` pushes (1006, 1011) arrive during
+  the first quest, so an unlock is not a temp character just because it happens mid quest.
+
+### Levels
+
+- Character level up: `10103 CS_CHARACTER_LEVEL_UP {inst_id, items [{item_id 11201003,
+  count 1}]}` answered by `10104 {current_data {character_id, inst_id, level, exp}}`.
+- Player and team level: `10117 SC_PLAYER_LEVEL_DATA_NTF {before_list, update_list}` with
+  `{team_level, team_exp, world_level_cur, world_level_max}` on each side. It is pushed on
+  every exp change, and it is where the level belongs rather than in `10008`.
+
+### Guides and tutorial popups
+
+- `22408/22409 CS_ROOKIE_GUIDE_EVENT_MODIFY_REQ {guide_id, index_completed ["01"]}` echoes
+  as `event_complete_info`.
+- `22402/22403 CS_ROOKIE_GUIDE_STEP_COMPLETE_REQ {guide_id 1001}` answers
+  `{guide_info {guide_id, is_guide_complete true}}`.
+- `21303/21304 CS_REQ_READ_GUIDE {guide_id packed}` returns a `{guide_id, state}` list, and
+  `10914/10915` plays a feature unlock animation for a `feature_id`.
+
+### Mail and events
+
+- `20612 SC_MAIL_ADD_DEL_NTF {add_mails}` adds the welcome mail at login.
+  `20600 CS_MAIL_GET_LIST {count -1}` returns every mail, `20602/20603` marks one read, and
+  `20610 {}` collects all attachments at once, answered by `20611 {mail_ids packed}` followed
+  by the reward trio.
+- Sign-in: `20755 SC_SIGNIN_ACTIVITY_POP` carries the event and its per-day reward table at
+  login, `20751/20752` returns the data for one `activity_id`, and `20753/20754` claims it,
+  answering `{activity_id, day, reward_items}`.
+
+### Free roam
+
+- Disguised monsters: `20008 CS_EXPOSE_GET_MONSTER_LIST {subregion}` answers
+  `20009 {npcgroup_data [{npc_group_id, battle_list [{battle_id, weight}]}]}`. The subregion
+  is the key that selects the group table. Expose counters are `20023/20024` and `20025`.
+- Intel risk: `23400/23401 {risk_capacity, risk_value}`, pushes on change with
+  `23402 {risk_value, risk_capacity, full_recover_time}` and `23409 {total_intel_coin_earned}`.
+- World collectibles and chests: `20102 CS_COLLECTION_OPERATE {uniq_id, op 1}` answers
+  `20103 {collection_item {uniq_id, status 2}}`; `20104 SC_COLLECTION_DATA_NTF` lists the
+  placed objects with `{uniq_id, cfg_id, block_id, location, rotation, from_id, from_type,
+  status, status_time}`.
+- Lock picking minigame: `23960/23961` carries `{info {level, pin_info {count, durability,
+  max_count, max_durability, quality}}}`.
+
+### Profile card
+
+- `23914 CS_PROFILE_CHANGE_DISPLAY_CHARACTERS_REQ` sends the chosen characters as packed
+  inst ids and `23915` returns `{display_character_list [{character_id, inst_id, level}]}`.
+- `23916 SC_PROFILE_HEAD_ICON_UNLOCK_NTF {unlocked_head_icon_list packed}` unlocks icons.
+
+### Taking the next quest
+
+- `10318 CS_TASK_GET_REQ {task [{task_id, task_type}]}` answers `10319 {tasks [{task {task_id,
+  task_type, current_step {step_id, actions}}}]}`, with `10316/10317` for accept conditions
+  and `10315` as the accept notification.
+
+The full index of this session is in [SESSION-RETURN.md](SESSION-RETURN.md).
