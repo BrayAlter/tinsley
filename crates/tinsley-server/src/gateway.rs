@@ -164,6 +164,27 @@ fn role_id_for(account: &str) -> u64 {
 static COLLECT: std::sync::OnceLock<std::collections::HashMap<u64, Vec<u32>>> =
     std::sync::OnceLock::new();
 
+/// World objects whose template is the shared wallborne-maze board template (201).
+static MAZE_BOARDS: std::sync::OnceLock<std::collections::HashSet<u64>> = std::sync::OnceLock::new();
+
+fn load_maze_boards(data_dir: &std::path::Path) -> std::collections::HashSet<u64> {
+    let mut out = std::collections::HashSet::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("collection.json")) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(w) = v.get("world").and_then(|x| x.as_object()) {
+                for (k, e) in w {
+                    if e.get("template").and_then(|t| t.as_u64()) == Some(201) {
+                        if let Ok(uniq) = k.parse::<u64>() {
+                            out.insert(uniq);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn load_collection(data_dir: &std::path::Path) -> std::collections::HashMap<u64, Vec<u32>> {
     let mut out = std::collections::HashMap::new();
     if let Ok(raw) = std::fs::read(data_dir.join("collection.json")) {
@@ -487,6 +508,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let _ = NPCS.set(load_npcs(&cfg.data_dir));
     let _ = DROPS.set(load_drops(&cfg.data_dir));
     let _ = COLLECT.set(load_collection(&cfg.data_dir));
+    let _ = MAZE_BOARDS.set(load_maze_boards(&cfg.data_dir));
     let n_temp = crate::attributes::init(&cfg.data_dir);
     info!("temp character profiles: {n_temp} loaded");
     if let Some(saved) = cfg.saved_dir.as_deref() {
@@ -1472,8 +1494,11 @@ proto::CMD_CS_COLLECTION_OPERATE => {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // Wallborne Maze board: spawns the four reward collectibles.
-    if uniq == 102050 {
+    let is_maze_board = MAZE_BOARDS.get().map(|s| s.contains(&uniq)).unwrap_or(false);
+    if is_maze_board {
         let block = 1_000_010_010_02u64;
+        // Each board owns a block of four collectible ids derived from its uniq id.
+        let base = 900_000_000u64 + uniq * 100;
         let spawns: [(u64, u32, (u64, u64, u64)); 4] = [
             (10, 12010, (141033, 40162, 0)),
             (11, 12020, (141036, 40194, 0)),
@@ -1483,16 +1508,16 @@ proto::CMD_CS_COLLECTION_OPERATE => {
         for (k, cfg, loc) in spawns {
             extra.push((
                 proto::CMD_SC_COLLECTION_DATA_NTF,
-                proto::sc_collection_data_ntf(1_000_000_000 + k, cfg, 1, now, block, loc, uniq),
+                proto::sc_collection_data_ntf(base + k, cfg, 1, now, block, loc, uniq),
             ));
         }
         info!("#{n} maze board 102050 spawns 4 collectibles");
         Some((proto::CMD_SC_COLLECTION_OPERATE, proto::sc_collection_operate(uniq, 3)))
-    } else if (1_000_000_010..=1_000_000_013).contains(&uniq) {
+    } else if uniq > 900_000_000 && uniq < 910_000_000 && (uniq % 100) >= 10 && (uniq % 100) <= 13 {
         let mut bag: Vec<(u32, u32)> = Vec::new();
         let mut award: Vec<(u32, u32)> = Vec::new();
         let mut money_pushes: Vec<(u32, Vec<u8>)> = Vec::new();
-        if uniq == 1_000_000_010 || uniq == 1_000_000_011 {
+        if uniq % 100 == 10 || uniq % 100 == 11 {
             let prize: [(u32, u32); 5] = [
                 (770_002, 10),
                 (11_201_002, 2),
