@@ -575,6 +575,15 @@ const BASE_ATTRIBUTES: &[(u32, u64)] = &[
 ];
 
 /// SC_Outside_Attrib_Query (20801): result 0, repeated PBCharacterAttribData.
+/// Instance id of an owned character. The live server gives every character
+/// instance a 64-bit id that is distinct from the small character id; keeping
+/// them equal makes the client skip its "team changed" branch and then read a
+/// field the server never sends (`team_data.characters`), which black screens
+/// the teams menu.
+pub fn owned_inst_id(character_id: u32) -> u64 {
+    7_362_406_472_674_000_000u64 + character_id as u64
+}
+
 pub fn sc_outside_attrib_query(inst_ids: &[u64]) -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0); // result
@@ -621,7 +630,7 @@ pub fn character_data(inst_id: u64, character_id: u32) -> Vec<u8> {
 pub fn sc_character_list(ids: &[u32]) -> Vec<u8> {
     let mut b = Vec::new();
     for &id in ids {
-        put_bytes_field(&mut b, 2, &character_data(id as u64, id));
+        put_bytes_field(&mut b, 2, &character_data(owned_inst_id(id), id));
     }
     b
 }

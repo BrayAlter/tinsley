@@ -1460,7 +1460,7 @@ async fn session(
                                                 )),
                                                 proto::CMD_CS_PROFILE_DISPLAY => {
                                                     let cid = proto::main_character_id(role_gender);
-                                                    let inst = u64::from(cid);
+                                                    let inst = proto::owned_inst_id(cid);
                                                     let lvl = char_levels.get(&inst).copied().unwrap_or(1);
                                                     Some((
                                                         proto::CMD_SC_PROFILE_DISPLAY,
@@ -1508,7 +1508,7 @@ async fn session(
                                                             roster.push(1011);
                                                             save_roster(&cfg.data_dir, &account, &roster);
                                                             info!("#{n} release mail unlocked character 1011");
-                                                            let inst = u64::from(1011u32);
+                                                            let inst = proto::owned_inst_id(1011);
                                                             extra.push((
                                                                 proto::CMD_SC_CHARACTER_NEWCOMER,
                                                                 proto::sc_character_newcomer(1011, inst, 1),
@@ -1794,7 +1794,7 @@ async fn session(
                                                     let mut b = Vec::new();
                                                     for &cid in roster.iter() {
                                                         let mut e = Vec::new();
-                                                        proto::put_varint_field(&mut e, 1, u64::from(cid));
+                                                        proto::put_varint_field(&mut e, 1, proto::owned_inst_id(cid));
                                                         proto::put_bytes_field_always(&mut b, 2, &e);
                                                     }
                                                     Some((proto::CMD_SC_10501, b))
@@ -1936,7 +1936,7 @@ async fn session(
                                                     let mut b = Vec::new();
                                                     for &cid in roster.iter() {
                                                         let mut e = Vec::new();
-                                                        proto::put_varint_field(&mut e, 1, u64::from(cid));
+                                                        proto::put_varint_field(&mut e, 1, proto::owned_inst_id(cid));
                                                         proto::put_bytes_field_always(&mut b, 2, &e);
                                                     }
                                                     Some((proto::CMD_SC_22801, b))
@@ -2207,7 +2207,7 @@ async fn session(
                                                     role_named = true;
                                                     save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &task_state, &items);
                                                     let cid = proto::main_character_id(gender);
-                                                    let inst = u64::from(cid);
+                                                    let inst = proto::owned_inst_id(cid);
                                                     char_levels.entry(inst).or_insert(1);
                                                     extra.push((
                                                         proto::CMD_SC_CHARACTER_NEWCOMER,
@@ -2604,7 +2604,7 @@ fn story_newcomers(engine: &TaskEngine, st: &TaskState) -> Vec<u32> {
 }
 
 fn newcomer_frames(character: u32) -> Vec<(u32, Vec<u8>)> {
-    let inst = u64::from(character);
+    let inst = proto::owned_inst_id(character);
     let mut frames = vec![(
         proto::CMD_SC_CHARACTER_NEWCOMER,
         proto::sc_character_newcomer(character, inst, 1),
@@ -2715,7 +2715,7 @@ fn refresh_team(
         let ordered: Vec<u32> = std::iter::once(main)
             .chain(roster.iter().copied().filter(|c| *c != main))
             .collect();
-        *team = ordered.into_iter().map(|cid| (u64::from(cid), cid)).collect();
+        *team = ordered.into_iter().map(|cid| (proto::owned_inst_id(cid), cid)).collect();
     }
 }
 
@@ -2739,6 +2739,12 @@ fn load_team(data_dir: &std::path::Path, account: &str) -> Option<(Vec<(u64, u32
         .filter_map(|m| {
             let inst = m.get(0)?.as_u64()?;
             let cid = m.get(1)?.as_u64()? as u32;
+            // Older saves used the character id as the instance id.
+            let inst = if inst <= u64::from(u32::MAX) {
+                proto::owned_inst_id(inst as u32)
+            } else {
+                inst
+            };
             Some((inst, cid))
         })
         .collect::<Vec<_>>();
