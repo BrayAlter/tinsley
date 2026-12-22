@@ -6,6 +6,10 @@
   <p>
     <a href="docs/PROTOCOL.md">Protocol notes</a>
     &nbsp;·&nbsp;
+    <a href="docs/RECORDING.md">Recording notes</a>
+    &nbsp;·&nbsp;
+    <a href="docs/UPDATING.md">Update runbook</a>
+    &nbsp;·&nbsp;
     <a href="docs/ROADMAP.md">Roadmap</a>
     &nbsp;·&nbsp;
     <a href="CONTRIBUTING.md">Contributing</a>
@@ -37,9 +41,10 @@ What the investigation has turned up so far:
 | --- | --- |
 | Script layer | ~7,300 Lua 5.4 scripts drive the whole client; all decompiled and readable |
 | Rulebook | ~1,050 protobuf messages, fully documented in the client's own `.proto` files |
-| Transport | A custom encrypted gateway (TCP + UDP, handshake v2) that we are taking apart by hand |
+| Transport | A custom encrypted gateway (TCP + UDP, handshake v2), reversed down to the key schedule |
 | Updates | The client validates local packages against a hot-update manifest it fetches over HTTP |
 | Login | The client ships an account/password mode alongside its SDK login; a config flag switches it |
+| Behaviour | A man-in-the-middle recorder turns any live session into a decoded message timeline |
 
 ## The Plan
 
@@ -48,16 +53,18 @@ What the investigation has turned up so far:
 | 1 | Own launcher that updates the game from the official patch CDN | Planned |
 | 2 | Microtransactions are free | Planned |
 | 3 | Custom items and currencies in game (drops or custom commands) | Planned |
-| 4 | All levels and mobs work | Planned |
-| 5 | Player progress is saved | Planned |
+| 4 | All levels and mobs work | In progress: story encounters serve real battle rows |
+| 5 | Player progress is saved | In progress: per-account story progress, teams, items and rewards |
 
 The milestone list, architecture sketch and risks live in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Running It
 
 > [!IMPORTANT]
-> This is a developer's workshop, not a one-click installer. The gateway handshake is still being
-> reverse engineered, so the server does not let you into the world yet.
+> This is a developer's workshop, not a one-click installer. The gateway handshake, login and the
+> story chain work end to end from the prologue through the opening missions; the systems that come
+> after the story are still mostly empty replies, so expect missing menus rather than a finished
+> game.
 
 **What you need**
 
@@ -100,7 +107,37 @@ cargo build --release
 ./target/release/tinsley-tools backup     # hardlink mirror of the packages (see Field Safety)
 ./target/release/tinsley-tools restore    # put missing packages back from the mirror
 ./target/release/tinsley-tools status     # live / backup file counts
+./target/release/tinsley-tools tables --tables-dir <dir> --out data
+                                          # regenerate the derived content tables
 ```
+
+## Watching the Live Service
+
+The fastest way to learn how a system behaves is to record it. The server doubles as a gate
+man-in-the-middle: with `TINSLEY_GATE_FORWARD=<gate-host:port>` it terminates the client's
+handshake, opens its own session to the live gate and rewrites every frame in both directions, so
+each application message is logged in cleartext with timings.
+
+```sh
+scripts\record-official.cmd <gate-host:port>   # record a session into data/logs
+scripts\analyze-recording.cmd                  # decode it into captures/<session>.timeline.txt
+```
+
+The analyzer names each command and decodes its body against your own proto extraction (set
+`TINSLEY_MSGID_FILE` and `TINSLEY_PROTOS_DIR`), then prints a chronological transcript plus the
+messages that moved state: map, task step, temporary team, bag, awards, unlock gates. Details and
+the reasoning behind captures are in [docs/RECORDING.md](docs/RECORDING.md).
+
+Recordings are evidence, never data: they contain the account's login body, so they stay out of
+the repository.
+
+## Keeping Up With Updates
+
+The server ships no game files; everything it serves is derived from the installed client. After a
+client update, re-extract the tables and run `tinsley-tools tables` to regenerate `data/` in one
+command, and the server warns at startup when its tables are older than the installed packages.
+The full loop, including re-applying the patch and the package safety checks, is in
+[docs/UPDATING.md](docs/UPDATING.md).
 
 ## Field Safety
 
