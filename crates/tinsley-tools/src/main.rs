@@ -127,6 +127,11 @@ enum Cmd {
         /// Local server base URL written into the client config
         #[arg(long, default_value = "http://127.0.0.1:8080")]
         base_url: String,
+        /// Keep the client's SDK login instead of switching to account/password.
+        /// Needed when the patched client has to reach the live gate through the
+        /// recorder: the live gate rejects password-mode logins.
+        #[arg(long)]
+        keep_auth: bool,
         /// Output pak path (default: <repo>/clientpatch/out/tinsley-patch_P.pak)
         #[arg(long)]
         out: Option<PathBuf>,
@@ -620,7 +625,12 @@ fn pak_entry(prefix: &str, rel: &str) -> String {
     }
 }
 
-fn cmd_patch(env: &Env, base_url: &str, out: Option<PathBuf>) -> Result<(), String> {
+fn cmd_patch(
+    env: &Env,
+    base_url: &str,
+    out: Option<PathBuf>,
+    keep_auth: bool,
+) -> Result<(), String> {
     let key = var("TINSLEY_PAK_KEY");
     if env.project_dir.as_os_str().is_empty() || key.is_empty() {
         return Err("set TINSLEY_PROJECT_DIR and TINSLEY_PAK_KEY".into());
@@ -648,7 +658,11 @@ fn cmd_patch(env: &Env, base_url: &str, out: Option<PathBuf>) -> Result<(), Stri
     };
     let base = get(&pak_entry(&env.pak_prefix, "Config/BaseVersion.ini"))?;
     let logv = get(&pak_entry(&env.pak_prefix, "Config/LogVerbosity.ini"))?;
-    let base = rewrite_ini_urls(&base.replace("IsAuth=True", "IsAuth=False"), base_url);
+    let base = if keep_auth {
+        rewrite_ini_urls(&base, base_url)
+    } else {
+        rewrite_ini_urls(&base.replace("IsAuth=True", "IsAuth=False"), base_url)
+    };
     let logv = logv.replace("BlockSavedLogFile=True", "BlockSavedLogFile=False");
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -711,7 +725,7 @@ fn main() {
                 println!("derived tables written to {}", out.display());
             })
         }
-        Cmd::Patch { base_url, out } => cmd_patch(&env, &base_url, out),
+        Cmd::Patch { base_url, out, keep_auth } => cmd_patch(&env, &base_url, out, keep_auth),
         Cmd::ProbeBattle { host, port, user, pass, version, out, battle_key, map_id, battle_field, battle_type, play_id, attr_ids, monsters, appid, channel_name, channel_token, hei_token, channel_uid, udid, dcsession_id, language, user_platform, auth_ver, plat_id, device_info_file, game_version_code, ipv4 } => {
             let parse_list = |s: &str| -> Vec<u64> {
                 s.split(',').filter_map(|x| x.trim().parse::<u64>().ok()).collect()

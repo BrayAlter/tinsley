@@ -206,3 +206,58 @@ World IDs: ASIA 976, HMT 977, EU 978, NA 979, CN 975.
 - `server_info` record fields: `world_id`, `name`, `region`, `branch`, `tag`, `status`, `private`,
   `addr {ip, port}` are read by `ServerDirScheduler`/`ServerSelectionData`; live shape confirmed.
 - How the client resolves `Config/BaseVersion.ini` (pak vs loose override) -> patch-pak test.
+## 8. What a live session shows (prologue to chapter 1)
+
+Recorded from a real account with the gate recorder, from login to the opening of the first
+chapter. These are the shapes the server has to produce, not guesses.
+
+### Battle
+
+- `20900 CS_ENTER_BATTLE {battle_field_id, battle_play_id, battle_type}` opens the fight; the
+  answer `20901 SC_ENTER_BATTLE` carries `battle_uid`, `random_seed` and echoes the field and type.
+- `20906 CS_START_BATTLE` is echoed by `20907` with the same uid.
+- The fight is **client authoritative**. The client keeps sending `23800 CS_BATTLE_LOG_REPORT`
+  about every five seconds with `segment_id` counting up, a `start_frame`/`end_frame` window, an
+  `events` list and a `state` block holding every character's attribute snapshot. Events seen:
+  `skill_cast`, `attack_hit`, `add_buff`, `add_affix`, `deactive_affix`, `summon_spawn`,
+  `parry_success`, `attribute_mutations`, `battle_end`.
+- The server answers only `23801 SC_BATTLE_LOG_REPORT {battle_uid, segment_id}`. It sends no
+  damage, no monster state and no verdict; the closing `battle_end` event in the last segment is
+  what ends the fight. `23802/23803` is a verification feature toggle query.
+- Consequence for this server: issuing a uid and a seed, echoing the segment id and granting the
+  step reward when `battle_end` arrives is the whole battle contract.
+
+### Achievements
+
+- `20454 SC_ACHIEVEMENT_COMPLETE_NOTIFY {achievement_id, progress, finish_time}` is pushed the
+  moment a condition trips, not pulled. Three of them landed during the prologue fight.
+- `20452 CS_ACHIEVEMENT_CLAIM_REWARD` sends `all_achievement_ids` as **hex strings**
+  (for example `a6b902`), not as numbers. The answer `20453` echoes the same list, and is
+  preceded by `10404 SC_MONEY_UPDATE {amount 5, type 3}` and
+  `10217 SC_AWARD_SHOW_NTF {item 770002 x5, source 16, type 1}`. One claim per achievement, in
+  order, and the popup comes from `10217`.
+
+### Story rewards
+
+- A finished step pays out as a burst: `10404 SC_MONEY_UPDATE`, then
+  `10212 SC_ITEM_BAG_CHANGE_NTF` (`reason 112` for a prologue completion) and
+  `10217 SC_AWARD_SHOW_NTF` for the popup.
+
+### Temporary teams
+
+- `10132 CS_SET_TMP_TEAM_REQ {team_src {src, src_ext}, team_type}` and its answer
+  `10133 SC_SET_TMP_TEAM_RSP`. During the prologue the source moved from the partner group to the
+  main pair.
+- An empty `team_src` clears the team, and the answer then carries the owned character's own base
+  (`7056000` MAXHP). That is how the game hands control back to your character when the prologue
+  ends, and it is the signal this server needs to do the same.
+
+### Progress plumbing
+
+- Savepoints: `20000 CS_SAVEPOINT_UNLOCK {savepoint_id}` answered by `20001`. The chapter
+  transition unlocks one, a side area unlocks another.
+- Unlock bursts: `10912 SC_UNLOCK_CONDITION_UPDATE_NTF` carries a packed hex blob and
+  `10913 SC_UNLOCK_FEATURE_UPDATE_NTF` a list of `feature_id`s, both pushed together when a
+  milestone lands.
+- Map entry: `10013` request, `10014` answer, `10017` map ready, `10015` client finished,
+  `10016` finished.

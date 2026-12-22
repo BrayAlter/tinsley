@@ -215,12 +215,18 @@ def read_events(path):
             continue
         if line.startswith("{"):
             ev = json.loads(line)
+            body_text = ev.get("body") or ""
+            try:
+                body = bytes.fromhex(body_text)
+            except ValueError:
+                # non-payload events (udp notes, plain-text bodies) carry no hex
+                body = b""
             yield (
                 ev.get("t_ms", 0),
                 ev.get("dir", "?"),
                 ev.get("kind", "app"),
                 ev.get("cmd", 0),
-                bytes.fromhex(ev.get("body", "") or ""),
+                body,
             )
             continue
         # older plain-text sessions

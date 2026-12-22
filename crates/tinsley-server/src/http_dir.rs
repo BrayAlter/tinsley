@@ -35,7 +35,13 @@ const REGION_WORLDS: [(&str, u32, &str); 5] = [
 ];
 
 pub fn router(cfg: Config) -> Router {
-    let manifest_path = cfg.data_dir.join("manifest.json");
+    // The manifest has to describe the packages actually installed: serving a
+    // manifest built from a different build makes the client fail its local
+    // MD5 check and refuse to enter the world. Point TINSLEY_MANIFEST at the
+    // matching file when serving more than one install.
+    let manifest_path = std::env::var("TINSLEY_MANIFEST")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| cfg.data_dir.join("manifest.json"));
     let state = Arc::new(AppState { cfg, manifest_path });
     Router::new()
         .route("/query_client_url", get(query_client_url))
@@ -89,13 +95,39 @@ async fn query_client_url(
     }))
 }
 
+/// The live directory answer captured for recording, with every gate address
+/// pointed at this host. Returns None when there is nothing captured.
+fn recorded_directory(cfg: &Config, local: &Value) -> Option<Value> {
+    let raw = fs::read(cfg.data_dir.join("server_info_official.json")).ok()?;
+    let mut v: Value = serde_json::from_slice(&raw).ok()?;
+    let list = v.get_mut("server_info")?.as_array_mut()?;
+    for rec in list.iter_mut() {
+        rec["addr"] = local.clone();
+        rec["addrs"] = json!([local.clone()]);
+    }
+    if list.is_empty() {
+        return None;
+    }
+    Some(v)
+}
+
 async fn server_info(
     State(st): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     info!("server_info {:?}", q);
     let cfg = &st.cfg;
-    let addr = json!({ "ip": cfg.public_host, "port": cfg.gate_port });
+    let local = json!({ "ip": cfg.public_host, "port": cfg.gate_port });
+    // Recording mode serves the directory answer captured from the live
+    // service, with every gate address pointed at this host. The world id,
+    // name, status and branch then match what the gate expects, so the client
+    // enters the world instead of failing on a world it does not know.
+    if cfg.gate_forward.is_some() {
+        if let Some(v) = recorded_directory(cfg, &local) {
+            return Json(v);
+        }
+    }
+    let addr = local;
     // Shape taken from the live directory service: a top-level `Code`
     // (0 = ok) plus `server_info` records; the C++ NetCommon layer treats any
     // other shape as a failed directory lookup.
@@ -207,11 +239,17 @@ async fn query_version_res(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     info!("queryversionres {:?}", q);
-    // The C++ startup-update stage sends no uuid and only looks for StartUp
-    // urgent patches; it is happy with an empty Data array. The Lua
-    // version-update stage (uuid=HotUpdate_User) needs the full manifest.
+    // The C++ startup-update stage sends no account hints and only looks for
+    // StartUp urgent patches; it is happy with an empty Data array. Every
+    // account-scoped stage needs the full manifest: the password flow sends
+    // `uuid=HotUpdate_User`, and the SDK flow (which is what the live gate
+    // requires) sends `app_id`/`hei_token` with a `udid` but no `uuid`. Answering
+    // that one with an empty Data array makes the client fail the version check
+    // with -21007 (VersionDataInvalid).
     let empty = json!({ "ReqResult": "OK", "ErrorCode": "", "Ext": "", "Data": [] });
-    if !q.contains_key("uuid") || !st.manifest_path.exists() {
+    let account_scoped =
+        q.contains_key("uuid") || q.contains_key("app_id") || q.contains_key("hei_token");
+    if !account_scoped || !st.manifest_path.exists() {
         return Json(empty).into_response();
     }
     let raw = match fs::read(&st.manifest_path) {
