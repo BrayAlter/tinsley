@@ -1422,9 +1422,6 @@ pub fn sc_character_teams_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
     let mut b = Vec::new();
     put_bytes_field_always(&mut b, 2, &team_data_pairs(1, members));
     let mut cur = Vec::new();
-    let mut src = Vec::new();
-    put_varint_field(&mut src, 1, 1);
-    put_bytes_field(&mut cur, 2, &src);
     put_varint_field(&mut cur, 3, slot as u64);
     put_bytes_field(&mut cur, 4, &team_data_pairs(1, members));
     for &(inst, _cid) in members {
@@ -1442,9 +1439,6 @@ pub fn sc_character_teams_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
 /// 10150 with the attribute block on the current team.
 pub fn sc_character_cur_team_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
     let mut cur = Vec::new();
-    let mut src = Vec::new();
-    put_varint_field(&mut src, 1, 1);
-    put_bytes_field(&mut cur, 2, &src);
     put_varint_field(&mut cur, 3, slot as u64);
     put_bytes_field(&mut cur, 4, &team_data_pairs(1, members));
     for &(inst, _cid) in members {
