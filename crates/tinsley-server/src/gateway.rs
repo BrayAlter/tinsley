@@ -336,6 +336,76 @@ fn load_drops(data_dir: &std::path::Path) -> std::collections::HashMap<u32, Vec<
 /// RoleLvUp = number of characters whose level is at least the arg threshold.
 /// Fires the per-step achievement event (GES_TaskStep, subtype 5) for each
 /// task step id the engine just completed.
+#[derive(Default)]
+struct GuideStore {
+    guides: std::collections::BTreeMap<u32, (u32, bool, bool)>,
+    events: std::collections::BTreeMap<u32, String>,
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        let hi = (b[i] as char).to_digit(16);
+        let lo = (b[i + 1] as char).to_digit(16);
+        if let (Some(h), Some(l)) = (hi, lo) {
+            out.push(((h << 4) | l) as u8);
+        }
+        i += 2;
+    }
+    out
+}
+
+fn load_guide_store(data_dir: &std::path::Path, account: &str) -> GuideStore {
+    let mut out = GuideStore::default();
+    if let Ok(raw) = std::fs::read(data_dir.join(format!("guide_{account}.json"))) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(g) = v.get("guides").and_then(|x| x.as_object()) {
+                for (k, e) in g {
+                    if let Ok(id) = k.parse::<u32>() {
+                        let step = e.get("step").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                        let st = e.get("started").and_then(|x| x.as_bool()).unwrap_or(false);
+                        let cp = e.get("complete").and_then(|x| x.as_bool()).unwrap_or(false);
+                        out.guides.insert(id, (step, st, cp));
+                    }
+                }
+            }
+            if let Some(ev) = v.get("events").and_then(|x| x.as_object()) {
+                for (k, e) in ev {
+                    if let Ok(id) = k.parse::<u32>() {
+                        if let Some(sv) = e.as_str() {
+                            out.events.insert(id, sv.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_guide_store(data_dir: &std::path::Path, account: &str, st: &GuideStore) {
+    let mut guides = serde_json::Map::new();
+    for (id, entry) in &st.guides {
+        guides.insert(id.to_string(), serde_json::json!({"step": entry.0, "started": entry.1, "complete": entry.2}));
+    }
+    let mut events = serde_json::Map::new();
+    for (id, blob) in &st.events {
+        events.insert(id.to_string(), serde_json::Value::String(blob.clone()));
+    }
+    let v = serde_json::json!({"guides": guides, "events": events});
+    let _ = std::fs::write(data_dir.join(format!("guide_{account}.json")), v.to_string());
+}
+
 fn ach_on_steps(
     ach: &mut crate::achievements::State,
     steps: &[String],
@@ -2092,13 +2162,43 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         proto::sc_signin_reward(activity, day, &items),
                                                     ))
                                                 }
+                                                proto::CMD_CS_ROOKIE_GUIDE_START => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let guide = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    let step = proto::field_varint(&f, 2).unwrap_or(0) as u32;
+                                                    let mut gs = load_guide_store(&cfg.data_dir, &account);
+                                                    let e = gs.guides.entry(guide).or_insert((0, false, false));
+                                                    if step != 0 {
+                                                        e.0 = step;
+                                                    }
+                                                    if !e.2 {
+                                                        e.1 = true;
+                                                    }
+                                                    let info = *e;
+                                                    save_guide_store(&cfg.data_dir, &account, &gs);
+                                                    info!("#{n} rookie guide {guide} started (step {})", info.0);
+                                                    Some((
+                                                        proto::CMD_SC_ROOKIE_GUIDE_START,
+                                                        proto::sc_rookie_guide_step(guide as u64, info.0 as u64, info.1, info.2),
+                                                    ))
+                                                }
                                                 proto::CMD_CS_ROOKIE_GUIDE_STEP => {
                                                     let f = proto::parse_fields(env.body);
                                                     let guide = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    let step = proto::field_varint(&f, 2).unwrap_or(0) as u32;
+                                                    let mut gs = load_guide_store(&cfg.data_dir, &account);
+                                                    let e = gs.guides.entry(guide as u32).or_insert((0, false, false));
+                                                    if step != 0 {
+                                                        e.0 = step;
+                                                    }
+                                                    e.1 = false;
+                                                    e.2 = true;
+                                                    let step_now = e.0 as u64;
+                                                    save_guide_store(&cfg.data_dir, &account, &gs);
                                                     info!("#{n} rookie guide step {guide} complete");
                                                     Some((
                                                         proto::CMD_SC_ROOKIE_GUIDE_STEP,
-                                                        proto::sc_guide_step(guide, true),
+                                                        proto::sc_rookie_guide_step(guide, step_now, false, true),
                                                     ))
                                                 }
                                                 proto::CMD_CS_ROOKIE_GUIDE_EVENT => {
@@ -2109,6 +2209,11 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         if let proto::Field::Bytes(2, b) = fl {
                                                             idx.push(b.to_vec());
                                                         }
+                                                    }
+                                                    let mut gs = load_guide_store(&cfg.data_dir, &account);
+                                                    if let Some(first) = idx.first() {
+                                                        gs.events.insert(guide as u32, hex_of(first));
+                                                        save_guide_store(&cfg.data_dir, &account, &gs);
                                                     }
                                                     Some((
                                                         proto::CMD_SC_ROOKIE_GUIDE_EVENT,
@@ -2296,8 +2401,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_21901, b))
                                                 }
                                                 proto::CMD_CS_22404 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_22405, b))
+                                                    let gs = load_guide_store(&cfg.data_dir, &account);
+                                                    let infos: Vec<(u32, u32, bool, bool)> = gs
+                                                        .guides
+                                                        .iter()
+                                                        .map(|(g, e)| (*g, e.0, e.1, e.2))
+                                                        .collect();
+                                                    let evs: Vec<(u32, Vec<u8>)> =
+                                                        gs.events.iter().map(|(g, h)| (*g, unhex(h))).collect();
+                                                    info!("#{n} rookie guide infos: {} guides, {} events", infos.len(), evs.len());
+                                                    Some((
+                                                        proto::CMD_SC_22405,
+                                                        proto::sc_rookie_guide_infos(&infos, &evs),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_22502 => {
                                                     let b: Vec<u8> = Vec::new();

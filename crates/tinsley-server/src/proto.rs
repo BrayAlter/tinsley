@@ -1146,6 +1146,9 @@ pub const CMD_CS_SIGNIN_REWARD: u32 = 20753;
 pub const CMD_SC_SIGNIN_REWARD: u32 = 20754;
 pub const CMD_CS_READ_GUIDE: u32 = 21303;
 pub const CMD_SC_READ_GUIDE: u32 = 21304;
+pub const CMD_CS_ROOKIE_GUIDE_START: u32 = 22400;
+pub const CMD_SC_ROOKIE_GUIDE_START: u32 = 22401;
+pub const CMD_SC_ROOKIE_GUIDE_CHANGE: u32 = 22406;
 pub const CMD_CS_ROOKIE_GUIDE_STEP: u32 = 22402;
 pub const CMD_SC_ROOKIE_GUIDE_STEP: u32 = 22403;
 pub const CMD_CS_ROOKIE_GUIDE_EVENT: u32 = 22408;
@@ -1277,6 +1280,68 @@ pub fn sc_guide_step(guide_id: u64, complete: bool) -> Vec<u8> {
     }
     let mut b = Vec::new();
     put_bytes_field(&mut b, 2, &g);
+    b
+}
+
+/// 22401/22403: SC_Rookie_Guide_Step_Start_Res / Step_Complete_Res with step id.
+pub fn sc_rookie_guide_step(guide_id: u64, step_id: u64, started: bool, complete: bool) -> Vec<u8> {
+    let mut g = Vec::new();
+    put_varint_field(&mut g, 1, guide_id);
+    if step_id != 0 {
+        put_varint_field(&mut g, 2, step_id);
+    }
+    if started {
+        put_varint_field(&mut g, 3, 1);
+    }
+    if complete {
+        put_varint_field(&mut g, 4, 1);
+    }
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &g);
+    b
+}
+
+/// 22405: SC_Rookie_Guide_Infos_Res with every stored guide and event completion.
+pub fn sc_rookie_guide_infos(infos: &[(u32, u32, bool, bool)], events: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (gid, step, started, complete) in infos {
+        let mut g = Vec::new();
+        put_varint_field(&mut g, 1, *gid as u64);
+        if *step != 0 {
+            put_varint_field(&mut g, 2, *step as u64);
+        }
+        if *started {
+            put_varint_field(&mut g, 3, 1);
+        }
+        if *complete {
+            put_varint_field(&mut g, 4, 1);
+        }
+        put_bytes_field_always(&mut b, 2, &g);
+    }
+    for (gid, blob) in events {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, *gid as u64);
+        put_bytes_field_always(&mut e, 2, blob);
+        put_bytes_field_always(&mut b, 3, &e);
+    }
+    b
+}
+
+/// 22406: SC_Rookie_Guide_Info_Change_Ntf for a guide that started or finished.
+pub fn sc_rookie_guide_change(guide_id: u32, step_id: u32, started: bool, complete: bool) -> Vec<u8> {
+    let mut g = Vec::new();
+    put_varint_field(&mut g, 1, guide_id as u64);
+    if step_id != 0 {
+        put_varint_field(&mut g, 2, step_id as u64);
+    }
+    if started {
+        put_varint_field(&mut g, 3, 1);
+    }
+    if complete {
+        put_varint_field(&mut g, 4, 1);
+    }
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 1, &g);
     b
 }
 
