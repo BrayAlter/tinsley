@@ -241,6 +241,17 @@ enum Cmd {
         #[arg(long, default_value_t = 40)]
         wait_ms: u64,
     },
+    /// Send a private-server GM command (items, currency, equipment, testing)
+    Gm {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 40000)]
+        port: u16,
+        #[arg(long)]
+        account: String,
+        /// Command text, e.g. "grant 11201003 5" or "addequip 71201011 1"
+        command: String,
+    },
 }
 
 fn iter_files(root: &Path) -> Vec<(String, PathBuf)> {
@@ -797,6 +808,12 @@ fn main() {
             out: out.to_string_lossy().to_string(),
             account,
             wait_ms,
+        }),
+        Cmd::Gm { host, port, account, command } => probe::gm(probe::GmArgs {
+            host,
+            port,
+            account,
+            command,
         }),
     };
     if let Err(e) = res {

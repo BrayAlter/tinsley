@@ -888,3 +888,44 @@ pub fn replay(args: ReplayArgs) -> Result<(), String> {
     );
     Ok(())
 }
+
+// ---- direct GM command client (private-server testing) ----------------------
+
+pub struct GmArgs {
+    pub host: String,
+    pub port: u16,
+    pub account: String,
+    pub command: String,
+}
+
+/// Connect as `account`, do the normal 10001 login, send CS_REQ_GM (104) with
+/// the command text and print the SC_NTF_GM_TEXT (105) reply. Commands are
+/// handled by progression_net::gm_command, e.g. "grant 11201003 5",
+/// "addmoney 1 50000", "addequip 71201011 1", "addmotive 12031001 1",
+/// "setworld 2", "setlevel 1001 20".
+pub fn gm(args: GmArgs) -> Result<(), String> {
+    let addr = format!("{}:{}", args.host, args.port);
+    let sock = TcpStream::connect(&addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    sock.set_nodelay(true).ok();
+    sock.set_read_timeout(Some(Duration::from_millis(800))).ok();
+    let mut conn = handshake(sock)?;
+    let mut login = Vec::new();
+    put_bytes_field(&mut login, 1, args.account.as_bytes());
+    conn.send_app(CMD_CS_ACCOUNT_LOGIN, &login)?;
+    let _ = conn.wait_for(CMD_SC_ACCOUNT_LOGIN)?;
+    let mut body = Vec::new();
+    put_bytes_field(&mut body, 1, args.command.as_bytes());
+    conn.send_app(104, &body)?;
+    match conn.wait_for(105)? {
+        Some((_, reply)) => {
+            let f = parse_fields(&reply);
+            let text = fb(&f, 1).unwrap_or_default();
+            println!("{}", String::from_utf8_lossy(&text));
+        }
+        None => {
+            // collect any late reply frames briefly
+            println!("no GM reply (command may still have executed)");
+        }
+    }
+    Ok(())
+}

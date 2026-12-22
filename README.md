@@ -131,6 +131,24 @@ the reasoning behind captures are in [docs/RECORDING.md](docs/RECORDING.md).
 Recordings are evidence, never data: they contain the account's login body, so they stay out of
 the repository.
 
+## Progression and Economy slice
+
+Work on the first complete gameplay slice lives on `feature/progression-economy-slice`. It adds
+table-driven rewards, multi-currency wallet, bag item use and buffs, character level up and
+breakthrough with calculated attributes, motive growth, equipment wear and refine, shops with
+persistent quotas, atomic per-account state with migration from older saves, and a GM command
+for isolated testing.
+
+Generate the slice tables from the merged client table dumps with:
+
+```sh
+python tools/capture/gen_progression_tables.py
+```
+
+Send a private-server GM command with `tinsley-tools gm --account <name> "grant 11201003 5"`
+(see [docs/PROGRESSION-SLICE.md](docs/PROGRESSION-SLICE.md) for the full command list, expected
+numbers and the in-game test checklist).
+
 ## Keeping Up With Updates
 
 The server ships no game files; everything it serves is derived from the installed client. After a

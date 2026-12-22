@@ -9,6 +9,8 @@ mod handshake;
 mod http_dir;
 mod mitm;
 mod progress;
+mod progression;
+mod progression_net;
 mod proto;
 mod tasks;
 mod tmp_teams;
@@ -54,6 +56,7 @@ async fn main() {
         }
         return;
     }
+    progression::init(&cfg.data_dir);
     let http_cfg = cfg.clone();
     let gate_cfg = cfg;
 

@@ -950,46 +950,30 @@ fn acttask_reconcile(
     }
 }
 
-/// Adds a reward list (item id 1 = money type 1) to the bag/wallet and returns
-/// the client notifications.
+/// Adds a reward list through the progression reward service (UseType routing,
+/// atomic save) and returns the client notifications.
 fn grant_reward_list(
     items: &mut Vec<(u32, u32)>,
     wallet: &mut u64,
+    pstate: &mut crate::progression::State,
+    roster: &mut Vec<u32>,
+    data_dir: &std::path::Path,
+    account: &str,
     list: &[(u32, u32)],
     reason: u32,
 ) -> Vec<(u32, Vec<u8>)> {
     let mut frames = Vec::new();
-    let mut bag: Vec<(u32, u32)> = Vec::new();
-    let mut award: Vec<(u32, u32)> = Vec::new();
-    for &(iid, cnt) in list {
-        if iid == 1 {
-            *wallet = wallet.saturating_add(u64::from(cnt));
-            frames.push((
-                proto::CMD_SC_MONEY_UPDATE,
-                proto::sc_money_update(*wallet, 1),
-            ));
-            award.push((1, cnt));
-            continue;
-        }
-        if let Some(e) = items.iter_mut().find(|(i, _)| *i == iid) {
-            e.1 = e.1.saturating_add(cnt);
-            bag.push((iid, e.1));
-        } else {
-            items.push((iid, cnt));
-            bag.push((iid, cnt));
-        }
-        award.push((iid, cnt));
+    if let Some(tb) = crate::progression::tables() {
+        crate::progression::grant_items(tb, pstate, items, roster, list, reason, 2, &mut frames);
     }
-    if !bag.is_empty() {
-        frames.push((
-            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
-            proto::sc_item_bag_change_ntf(reason, &bag),
-        ));
-        frames.push((
-            proto::CMD_SC_AWARD_SHOW_NTF,
-            proto::sc_award_show_ntf(&award, 2, reason),
-        ));
+    *wallet = pstate.wallet(1);
+    if let Err(e) = pstate.save(data_dir, account) {
+        tracing::warn!("caller: progression save failed: {e}");
     }
+    if let Err(e) = crate::progression::save_bag(data_dir, account, items) {
+        tracing::warn!("caller: bag save failed: {e}");
+    }
+    let _ = crate::progression::save_roster_file(data_dir, account, roster);
     frames
 }
 
@@ -1051,6 +1035,7 @@ fn claim_mail_items(
     st: &mut MailState,
     items: &mut Vec<(u32, u32)>,
     wallet: &mut u64,
+    pstate: &mut crate::progression::State,
     ach: &mut crate::achievements::State,
     roster: &mut Vec<u32>,
     out: &mut Vec<(u32, Vec<u8>)>,
@@ -1069,32 +1054,62 @@ fn claim_mail_items(
             continue;
         };
         newly.push(*mid);
+        let mut normal_items: Vec<(u32, u32)> = Vec::new();
         for &(iid, cnt) in mail_items {
-            if iid == 1 {
-                *wallet = wallet.saturating_add(u64::from(cnt));
-                out.push((
-                    proto::CMD_SC_MONEY_UPDATE,
-                    proto::sc_money_update(*wallet, 1),
-                ));
-            } else {
-                if let Some(slot) = items.iter_mut().find(|(id, _)| *id == iid) {
-                    slot.1 = slot.1.saturating_add(cnt);
-                    changed.push((iid, slot.1));
-                } else {
-                    items.push((iid, cnt));
-                    changed.push((iid, cnt));
-                }
-                out.extend(ach_item_frames(ach, iid, cnt));
-            }
-            award.push((iid, cnt));
             if iid == 11_051_011 {
                 unlocked_char = true;
+                award.push((iid, cnt));
+                continue;
             }
+            if let Some(tb) = crate::progression::tables() {
+                let ut = tb.item_use_type(iid);
+                if ut == 9 {
+                    if let Some(mt) = tb.money_type_for_item(iid).or_else(|| tb.item_param(iid).first().copied()) {
+                        pstate.add_money(mt, u64::from(cnt));
+                        out.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(pstate.wallet(mt), mt)));
+                    }
+                    award.push((iid, cnt));
+                    continue;
+                }
+                if ut == 0 {
+                    if let Some(slot) = items.iter_mut().find(|(id, _)| *id == iid) {
+                        slot.1 = slot.1.saturating_add(cnt);
+                        normal_items.push((iid, slot.1));
+                    } else {
+                        items.push((iid, cnt));
+                        normal_items.push((iid, cnt));
+                    }
+                    out.extend(ach_item_frames(ach, iid, cnt));
+                    award.push((iid, cnt));
+                    continue;
+                }
+            }
+            // other UseTypes: route through the reward service
+            let mut f2 = Vec::new();
+            if let Some(tb) = crate::progression::tables() {
+                crate::progression::grant_items(tb, pstate, items, roster, &[(iid, cnt)], 23, 1, &mut f2);
+            }
+            // keep the mail's own award frame; drop the per-item award frame
+            for (c, b) in f2 {
+                if c != proto::CMD_SC_AWARD_SHOW_NTF {
+                    out.push((c, b));
+                }
+            }
+            award.push((iid, cnt));
         }
+        changed.extend(normal_items);
         st.claimed.push(*mid);
     }
     if !newly.is_empty() {
         save_mail_state(data_dir, account, st);
+        *wallet = pstate.wallet(1);
+        if let Err(e) = pstate.save(data_dir, account) {
+            tracing::warn!("mail: progression save failed: {e}");
+        }
+        if let Err(e) = crate::progression::save_bag(data_dir, account, items) {
+            tracing::warn!("mail: bag save failed: {e}");
+        }
+        let _ = crate::progression::save_roster_file(data_dir, account, roster);
         if !changed.is_empty() {
             out.push((
                 proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
@@ -1228,6 +1243,10 @@ fn grant_drop(
     drops: &std::collections::HashMap<u32, Vec<(u32, u32)>>,
     items: &mut Vec<(u32, u32)>,
     drop_id: u32,
+    pstate: &mut crate::progression::State,
+    roster: &mut Vec<u32>,
+    data_dir: &std::path::Path,
+    account: &str,
 ) -> Vec<(u32, Vec<u8>)> {
     let mut frames = Vec::new();
     let Some(list) = drops.get(&drop_id) else {
@@ -1236,24 +1255,16 @@ fn grant_drop(
     if list.is_empty() {
         return frames;
     }
-    let mut changed: Vec<(u32, u32)> = Vec::new();
-    for &(item_id, cnt) in list {
-        if let Some(e) = items.iter_mut().find(|(i, _)| *i == item_id) {
-            e.1 = e.1.saturating_add(cnt);
-            changed.push((item_id, e.1));
-        } else {
-            items.push((item_id, cnt));
-            changed.push((item_id, cnt));
-        }
+    if let Some(tb) = crate::progression::tables() {
+        crate::progression::grant_items(tb, pstate, items, roster, list, 9, 2, &mut frames);
     }
-    frames.push((
-        proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
-        proto::sc_item_bag_change_ntf(9, &changed),
-    ));
-    frames.push((
-        proto::CMD_SC_AWARD_SHOW_NTF,
-        proto::sc_award_show_ntf(list, 2, 9),
-    ));
+    if let Err(e) = pstate.save(data_dir, account) {
+        tracing::warn!("drop: progression save failed: {e}");
+    }
+    if let Err(e) = crate::progression::save_bag(data_dir, account, items) {
+        tracing::warn!("drop: bag save failed: {e}");
+    }
+    let _ = crate::progression::save_roster_file(data_dir, account, roster);
     frames
 }
 
@@ -1602,6 +1613,7 @@ async fn session(
     let mut claimed_levels: Vec<u32> = Vec::new();
     let mut char_state: HashMap<u64, (u32, u32)> = load_chars(&cfg.data_dir, &account);
     let mut motive_of: HashMap<u64, u64> = HashMap::new();
+    let mut pstate = crate::progression::State::default();
     let mut ach = crate::achievements::State::load(&cfg.data_dir, &account);
     let mut wallet: u64 = load_wallet(&cfg.data_dir, &account);
     let mut task_list_sent = false;
@@ -1867,7 +1879,7 @@ async fn session(
                                                                     }
                                                                     let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
                                                                     if reward != 0 {
-                                                                        let granted = grant_drop(drops, &mut items, reward);
+                                                                        let granted = grant_drop(drops, &mut items, reward, &mut pstate, &mut roster, &cfg.data_dir, &account);
                                                                         info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
                                                                         pending_awards.extend(granted);
                                                                     }
@@ -1960,7 +1972,7 @@ async fn session(
                                                                     }
                                                                     let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
                                                                     if reward != 0 {
-                                                                        let granted = grant_drop(drops, &mut items, reward);
+                                                                        let granted = grant_drop(drops, &mut items, reward, &mut pstate, &mut roster, &cfg.data_dir, &account);
                                                                         info!("#{n} task {tid} finished: reward drop {reward} -> {} frames", granted.len());
                                                                         pending_awards.extend(granted);
                                                                     }
@@ -2261,7 +2273,7 @@ async fn session(
                                                                     }
                                                                     let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
                                                                     if reward != 0 {
-                                                                        let granted = grant_drop(drops, &mut items, reward);
+                                                                        let granted = grant_drop(drops, &mut items, reward, &mut pstate, &mut roster, &cfg.data_dir, &account);
                                                                         info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
                                                                         pending_awards.extend(granted);
                                                                     }
@@ -2288,7 +2300,45 @@ async fn session(
                                             }
                                             let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
-                                            let reply = match env.cmd {
+                                            let mut prog_reply: Option<(u32, Vec<u8>)> = None;
+                                            if !account.is_empty() {
+                                                let mut pctx = crate::progression_net::Ctx {
+                                                    data_dir: &cfg.data_dir,
+                                                    account: &account,
+                                                    state: &mut pstate,
+                                                    items: &mut items,
+                                                    roster: &mut roster,
+                                                    role_gender,
+                                                    task_state: &task_state,
+                                                    extra: &mut extra,
+                                                };
+                                                prog_reply = crate::progression_net::handle(env.cmd, env.body, &mut pctx);
+                                            }
+                                            if prog_reply.is_some() {
+                                                wallet = pstate.wallet(1);
+                                                char_state = pstate
+                                                    .chars
+                                                    .iter()
+                                                    .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
+                                                    .collect();
+                                                let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                                                if !done.is_empty() {
+                                                    let now_ms = std::time::SystemTime::now()
+                                                        .duration_since(std::time::UNIX_EPOCH)
+                                                        .map(|d| d.as_millis() as u64)
+                                                        .unwrap_or(0);
+                                                    for aid in done {
+                                                        if !ach.claimed.contains(&aid) {
+                                                            extra.push((
+                                                                proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                                proto::sc_achievement_complete(aid, 1, now_ms),
+                                                            ));
+                                                        }
+                                                    }
+                                                    ach.save(&cfg.data_dir, &account);
+                                                }
+                                            }
+                                            let reply = if prog_reply.is_some() { prog_reply } else { match env.cmd {
                                                 proto::CMD_CS_ACCOUNT_LOGIN => {
                                                     let f = proto::parse_fields(env.body);
                                                     let userid = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
@@ -2341,7 +2391,15 @@ async fn session(
                                                         proto::main_character_id(role_gender),
                                                     );
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
-                                                    info!("#{n} account '{account}' roster={roster:?}");
+                                                    let legacy_level = account_level(&task_state);
+                                                    pstate = crate::progression::load_or_migrate(&cfg.data_dir, &account, &mut items, &mut roster, legacy_level);
+                                                    wallet = pstate.wallet(1);
+                                                    char_state = pstate
+                                                        .chars
+                                                        .iter()
+                                                        .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
+                                                        .collect();
+                                                    info!("#{n} account '{account}' progression loaded: wallet1={} chars={} motives={} equipment={} roster={roster:?}", pstate.wallet(1), pstate.chars.len(), pstate.motives.len(), pstate.equipment.len());
 
                         {
                             let done = ach_reconcile(&mut ach, &char_state, &task_state);
@@ -2460,10 +2518,7 @@ async fn session(
                                                     // single data block; packing them into one message makes
                                                     // the client read a malformed attribute set.
                                                     for inst in insts {
-                                                        post_reply.push((
-                                                            proto::CMD_SC_OUTSIDE_ATTRIB_NTF,
-                                                            proto::sc_outside_attrib_ntf(&[inst]),
-                                                        ));
+                                                        post_reply.extend(crate::progression_net::attrib_ntf_for_state(&pstate, &[inst]));
                                                     }
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_UPDATE_TEAM,
@@ -2813,11 +2868,12 @@ proto::CMD_CS_COLLECTION_OPERATE => {
             ];
             for (item_id, cnt) in prize {
                 if item_id == 1 {
-                    wallet = wallet.saturating_add(u64::from(cnt));
+                    pstate.add_money(1, u64::from(cnt));
+                        wallet = pstate.wallet(1);
                     // type 3 (second currency) then type 1 (Ounce)
                     money_pushes.push((
                         proto::CMD_SC_MONEY_UPDATE,
-                        proto::sc_money_update(wallet.saturating_add(377), 3),
+                        proto::sc_money_update(pstate.wallet(1), 1),
                     ));
                     money_pushes.push((
                         proto::CMD_SC_MONEY_UPDATE,
@@ -2837,6 +2893,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                 extra.push((c, b));
             }
             save_wallet(&cfg.data_dir, &account, wallet);
+            let _ = pstate.save(&cfg.data_dir, &account);
             if !bag.is_empty() {
                 extra.push((
                     proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
@@ -2867,7 +2924,8 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                 for &(item_id, cnt) in list {
                     any = true;
                     if item_id == 1 {
-                        wallet = wallet.saturating_add(u64::from(cnt));
+                        pstate.add_money(1, u64::from(cnt));
+                        wallet = pstate.wallet(1);
                         money_pushes.push((
                             proto::CMD_SC_MONEY_UPDATE,
                             proto::sc_money_update(wallet, 1),
@@ -2889,6 +2947,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
         extra.push((c, b));
     }
     save_wallet(&cfg.data_dir, &account, wallet);
+    let _ = pstate.save(&cfg.data_dir, &account);
     if !bag.is_empty() {
         // reason 12: world collection reward
         extra.push((
@@ -3066,7 +3125,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let f = proto::parse_fields(env.body);
                                                     let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
-                                                    claim_mail_items(&cfg.data_dir, &account, &[mail_id], &mut mst, &mut items, &mut wallet, &mut ach, &mut roster, &mut extra);
+                                                    claim_mail_items(&cfg.data_dir, &account, &[mail_id], &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
                                                     info!("#{n} mail {mail_id} attachments claimed (single)");
                                                     Some((proto::CMD_SC_MAIL_RECV_ONE, proto::sc_mail_recv_one(mail_id)))
                                                 }
@@ -3099,7 +3158,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 proto::CMD_CS_MAIL_RECV_ALL => {
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
                                                     let ids: Vec<u64> = mail_available(&mst).iter().map(|(id, ..)| *id).filter(|id| !mst.claimed.contains(id)).collect();
-                                                    let newly = claim_mail_items(&cfg.data_dir, &account, &ids, &mut mst, &mut items, &mut wallet, &mut ach, &mut roster, &mut extra);
+                                                    let newly = claim_mail_items(&cfg.data_dir, &account, &ids, &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
                                                     Some((proto::CMD_SC_MAIL_RECV_ALL, proto::sc_mail_recv_all(&newly)))
                                                 }
                                                 proto::CMD_CS_NEWBIE_GET_DATA => {
@@ -3125,7 +3184,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             let mut st = load_newbie_state(&cfg.data_dir, &account);
                                                             let e = st.newbies.entry(nid).or_insert((0, false, false));
                                                             if e.1 && !e.2 {
-                                                                let frames = grant_reward_list(&mut items, &mut wallet, &d.rewards, 23);
+                                                                let frames = grant_reward_list(&mut items, &mut wallet, &mut pstate, &mut roster, &cfg.data_dir, &account, &d.rewards, 23);
                                                                 extra.extend(frames);
                                                                 e.2 = true;
                                                                 save_newbie_state(&cfg.data_dir, &account, &st);
@@ -3144,7 +3203,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         let all_done = tables.newbies.iter().filter(|n| n.stage == sid).all(|n| st.newbies.get(&n.id).map(|x| x.1).unwrap_or(false));
                                                         if se.0 && !se.1 && all_done {
                                                             if let Some(list) = tables.stage_rewards.get(&sid).cloned() {
-                                                                let frames = grant_reward_list(&mut items, &mut wallet, &list, 23);
+                                                                let frames = grant_reward_list(&mut items, &mut wallet, &mut pstate, &mut roster, &cfg.data_dir, &account, &list, 23);
                                                                 extra.extend(frames);
                                                             }
                                                             if let Some(e) = st.stages.get_mut(&sid) {
@@ -3192,7 +3251,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         let mut st = load_acttask_state(&cfg.data_dir, &account);
                                                         let e = st.entry(tid).or_insert((0, false, false));
                                                         if e.1 && !e.2 {
-                                                            extra.extend(grant_reward_list(&mut items, &mut wallet, &d.rewards, 23));
+                                                            extra.extend(grant_reward_list(&mut items, &mut wallet, &mut pstate, &mut roster, &cfg.data_dir, &account, &d.rewards, 23));
                                                             reward_items = d.rewards.clone();
                                                             e.2 = true;
                                                             save_acttask_state(&cfg.data_dir, &account, &st);
@@ -3214,7 +3273,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         for d in &defs {
                                                             let e = st.entry(d.id).or_insert((0, false, false));
                                                             if e.1 && !e.2 {
-                                                                extra.extend(grant_reward_list(&mut items, &mut wallet, &d.rewards, 23));
+                                                                extra.extend(grant_reward_list(&mut items, &mut wallet, &mut pstate, &mut roster, &cfg.data_dir, &account, &d.rewards, 23));
                                                                 e.2 = true;
                                                                 claimed_ids.push(d.id);
                                                             }
@@ -3956,7 +4015,8 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 if let Some(list) = drops.get(&drop_id) {
                                                                     for &(item_id, cnt) in list {
                                                                         if item_id == 1 {
-                                                                            wallet = wallet.saturating_add(u64::from(cnt));
+                                                                            pstate.add_money(1, u64::from(cnt));
+                        wallet = pstate.wallet(1);
                                                                             money_pushes.push((
                                                                                 proto::CMD_SC_MONEY_UPDATE,
                                                                                 proto::sc_money_update(wallet, 1),
@@ -3978,6 +4038,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             extra.push((c, b));
                                                         }
                                                         save_wallet(&cfg.data_dir, &account, wallet);
+                                                        let _ = pstate.save(&cfg.data_dir, &account);
                                                         if !bag.is_empty() {
                                                             extra.push((
                                                                 proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
@@ -4155,7 +4216,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     // body so the client's init waiting list can complete.
                                                     Some((env.cmd + 1, Vec::new()))
                                                 }
-                                            };
+                                            } };
                                             // Deferred rewards from an earlier request (usually a
                                             // map enter) go out with this reply, once the client has
                                             // finished loading and can show the reward popup.

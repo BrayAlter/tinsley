@@ -1987,6 +1987,103 @@ pub fn sc_task_activity_reward(task_id: u32, items: &[(u32, u32)]) -> Vec<u8> {
     b
 }
 
+pub fn base_attribute_rows() -> Vec<(u32, u64, u64, u64)> {
+    let mut out: Vec<(u32, u64, u64, u64)> = BASE_ATTRIBUTES
+        .iter()
+        .map(|&(ty, base)| (ty, base, 0, 0))
+        .collect();
+    out.push((1150, 0, 0, 0));
+    out
+}
+
+/// CmdMotiveData for progression/motive notifications.
+pub fn prog_motive_data(m: &crate::progression::Motive) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, m.uniq_id);
+    put_varint_field(&mut b, 2, m.claim_time);
+    put_varint_field(&mut b, 3, m.level as u64);
+    put_varint_field(&mut b, 4, m.refine as u64);
+    put_varint_field(&mut b, 5, u64::from(m.lock_state));
+    put_varint_field(&mut b, 6, m.exp as u64);
+    put_varint_field(&mut b, 7, m.break_level as u64);
+    put_varint_field(&mut b, 8, m.motive_id as u64);
+    if m.skin_id != 0 {
+        put_varint_field(&mut b, 9, m.skin_id as u64);
+    }
+    b
+}
+
+/// 20166 SC_Motive_Add_Ntf: reason, repeated CmdMotiveData.
+pub fn sc_motive_add_ntf(reason: u32, elems: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, reason as u64);
+    for e in elems {
+        put_bytes_field_always(&mut b, 2, e);
+    }
+    b
+}
+
+/// 20167 SC_Motive_Remove_Ntf: reason, repeated motive_uniq_id.
+pub fn sc_motive_remove_ntf(reason: u32, uniq_ids: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, reason as u64);
+    for id in uniq_ids {
+        put_varint_field(&mut b, 2, *id);
+    }
+    b
+}
+
+/// CmdEquipmentData: tid, uid, owner_uid, is_lock, refine_level_array, enchant_data.
+pub fn prog_equipment_data(e: &crate::progression::Equip) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, e.tid as u64);
+    put_varint_field(&mut b, 2, e.uid);
+    if e.owner_uid != 0 {
+        put_varint_field(&mut b, 3, e.owner_uid);
+    }
+    if e.is_lock {
+        put_varint_field(&mut b, 4, 1);
+    }
+    for &lv in &e.refine {
+        put_varint_field(&mut b, 5, lv as u64);
+    }
+    if !e.enchant_slots.is_empty() || e.enchant_candidate != 0 || e.total_enchant != 0 {
+        let mut ed = Vec::new();
+        for &(id, lv) in &e.enchant_slots {
+            let mut s = Vec::new();
+            put_varint_field(&mut s, 1, id as u64);
+            put_varint_field(&mut s, 2, lv as u64);
+            put_bytes_field_always(&mut ed, 1, &s);
+        }
+        if e.enchant_candidate != 0 {
+            put_varint_field(&mut ed, 2, e.enchant_candidate as u64);
+        }
+        if e.total_enchant != 0 {
+            put_varint_field(&mut ed, 3, e.total_enchant as u64);
+        }
+        put_bytes_field_always(&mut b, 6, &ed);
+    }
+    b
+}
+
+/// 22008 SC_Equipment_Add_Ntf: repeated CmdEquipmentData field 1.
+pub fn sc_equipment_add_ntf(elems: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for e in elems {
+        put_bytes_field_always(&mut b, 1, e);
+    }
+    b
+}
+
+/// 22009 SC_Equipment_Remove_Ntf: repeated uid field 1.
+pub fn sc_equipment_remove_ntf(uids: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for u in uids {
+        put_varint_field(&mut b, 1, *u);
+    }
+    b
+}
+
 /// 23205: SC_Task_Activity_Claim_All_Rsp {result 0, activity id = 2, packed task ids = 3}.
 pub fn sc_task_activity_claim_all(activity_id: u32, ids: &[u32]) -> Vec<u8> {
     let mut b = Vec::new();

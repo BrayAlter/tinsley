@@ -31,9 +31,9 @@ whenever a system moves to a new status or a new difference is found.
 | System | Status | Short note |
 | --- | --- | --- |
 | Authentication and account management | Functionally Working | Login, fresh account, prologue gate flow verified in game |
-| Character data and progression | Partially Working | Roster, levels, newcomer work; talents, breaks, constellations missing |
+| Character data and progression | Partially Working | Real level up, break, break reward and dynamic attributes implemented and replay-verified; talents/constellations missing; in-game acceptance pending |
 | Quests and missions | Partially Working | Main story verified in game; side task types not implemented |
-| Inventory and items | Partially Working | Drops, bag notices, currency persist; several item use paths absent |
+| Inventory and items | Partially Working | UseType reward routing, bag separation, item use (buff and select award) and buff sync implemented and replay-verified; in-game acceptance pending |
 | Equipment and upgrades | Partially Working | Motive equip works; main/sub equipment, refine, enchant missing |
 | Open-world exploration | Partially Working | Maps, expose lists, savepoints and teleports implemented; subregion updates partial |
 | Monsters and battles | Partially Working | Battle rows recovered from recordings; clone fallback for unknown ids |
@@ -41,7 +41,8 @@ whenever a system moves to a new status or a new difference is found.
 | Achievements | Partially Working | Engine and several event hooks live; many event types blocked |
 | Mail and rewards | Partially Working | List, claim, delete and 20612 push with persistence; full relog flow replay-verified |
 | Activity tasks and events | Partially Working | 23200-23205 implemented; progress matches official on 5 recorded activities; claim persists |
-| Shops and purchases | Investigating | Goods list replies exist; charge goods, month card and purchase flow not verified |
+| Shops and purchases | Partially Working | Table-driven goods, single/multi list, buy validation, quotas and persistence implemented and replay-verified; premium charge/store missing; in-game acceptance pending |
+| Motives (character weapons) | Partially Working | Instances, equip/unequip, level up, break, refine, lock, decompose and attributes implemented and replay-verified; in-game acceptance pending |
 | Multiplayer and social features | Not Investigated | No implementation |
 | Rookie guide and UI tutorials | Partially Working | Guide state persists; newbie data/claim endpoints implemented, UI check pending |
 | Newbie progress (beginner stages) | Partially Working | 10850-10856 wired, state-derived events and claims replay-verified; many event types unsupported |
@@ -71,22 +72,13 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Character data and progression
 
-- **Status:** Partially Working.
-- **Official behaviour:** character roster, level up with items, exp, attributes from
-  `p_charactertable`/battle attribute profiles, motive equip (`20150`/`20151`/`20166`, `10114`),
-  talents, breaks, constellations, equipment.
-- **Tinsley behaviour:** owned roster per account, `10107` newcomer, story temp characters
-  (`23302`/`23303`), character level up `10103`/`10104` (level up verified in game after the
-  earlier fix), motive equip and 10114 echo, attribute blocks for temp and owned characters.
-- **Known issues:** motive level up and break missing (`GES_FirstMotiveLevelUp`, `GES_FirstMotiveBreakLevelUp`
-  blocked); talent, constellation, main equipment stats not implemented; later story temp
-  characters fall back to level 1 base profile (705 HP) because profiles exist only for four
-  prologue temp ids.
-- **Evidence:** third recording decode (`20150`, `20151`, `20166`, `10114`), in-game level up to
-  6 report, replay diffs for `10133` team source fixed in `3227d4b`.
-- **Next steps:** extract attribute profiles for all story temp characters; investigate the
-  character growth tables for talents and constellations; add motive level up once a source
-  event exists.
+- **Status:** Partially Working (level up, break, break reward, attributes and roster persistence implemented and replay-verified; in-game acceptance pending; talents and constellations missing).
+- **Official behaviour:** character roster `10101`/`10102`, level up `10103`/`10104`, break `10105`/`10106`, break reward `10143`/`10144`, attribute query and pushes `20801`/`20802`, growth costs from `P_CharacterConstConfig`, `P_LevelUpCostTable`, `P_LevelUpTemplateTable`, `P_BreakLimitTable`, `P_BreakTemplateTable`; motive equip `20150`/`20151`/`10114`.
+- **Tinsley behaviour:** the slice replaces the stub level-up with real exp-book validation, level curve by rarity, gold deduction per level, break-tier level cap, overflow recycle items, world-level gated breakthrough, break reward claim tracking and calculated attributes (recorded level 6 MAXHP 8,798,832, ATK 621,884, DEF 607,250 match exactly). Character state lives in `prog_<account>.json`; legacy `chars_<account>.json` is migrated once. Temporary story characters still use the training-group profiles.
+- **Known issues:** talents (`10500`-`10504`), constellations (`22800`-`22803`) and equipment enchant/decompose remain missing; world level is still 1 in normal play so break tier 1 needs world level progression or GM testing; later story temp characters still fall back to the level 1 base profile; official capture coverage for break and break reward is absent.
+- **Evidence:** recorded `10103`/`10104` and `20802` level 6 values; Rust tests for attributes and level cost; synthetic replay flow for level up to 6, break at 20, break reward claim, relog and migration.
+- **Next steps:** verify the character UI flow in game; implement world level progression, then talents/constellations in a later character depth slice; record one official breakthrough session.
+
 
 ### Quests and missions
 
@@ -108,32 +100,23 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Inventory and items
 
-- **Status:** Partially Working.
-- **Official behaviour:** item bag changes `10212`, award shows `10217`, money updates `10404`,
-  drops from tasks and collections, item use/consume.
-- **Tinsley behaviour:** per-account items and wallet JSON, `grant_drop`, bag change and award
-  show frames, item show type table for achievements, money types 1 and 3 decoded from the
-  recording.
-- **Known issues:** item use for many systems (talent books, constellation items, equipment)
-  has no target system; bag capacity rules not modelled; some award reasons are approximated.
-- **Evidence:** in-game: mail attachments and level-up item consumption worked; maze reward
-  batch decode at `427565` matches the items granted.
-- **Next steps:** inventory persistence check in game (relog after drop), then hook remaining
-  item use categories as their systems land.
+- **Status:** Partially Working (reward routing, bag separation, currency updates, consumable buff use and buff sync implemented and replay-verified; in-game acceptance pending).
+- **Official behaviour:** bag list `10210`/`10211` contains normal items only; item use `10213`/`10214`; bag change `10212`; award show `10217`; money updates `10404`; buffs `10600`-`10604`; UseTypes from `P_ItemTable` (currency 9, team exp 10, character 6, motive 7, equipment 13, buff 1, select award 28).
+- **Tinsley behaviour:** a single reward service routes UseTypes into the multi-currency wallet, bag, roster, motive store, equipment store or pending team exp. Legacy bag entries with non-bag UseTypes are migrated out once. `10213` supports AddBuffEffect (item effect table, buff definitions, mutex/refresh) and SelectAward with candidate validation, sends consumption and buff notifications and persists. `10600` returns active buffs and prunes expired timed buffs.
+- **Known issues:** team exp items bank into `pending_team_exp` until the recorded `10117` mismatch is fixed; timed item batch expiry and some UseTypes (stamina, books, compose recipes) remain unsupported and return an explicit error; SelectAward `Param` layout needs official confirmation; bag capacity rules are not modelled.
+- **Evidence:** in-game earlier mail and item consumption; synthetic replay for 21206001 use, buff add/sync and relog; recorded reward drops route correctly; Rust UseType routing test.
+- **Next steps:** verify item use UI in game; record one official consumable use; add remaining item use types with their own systems.
+
 
 ### Equipment and upgrades
 
-- **Status:** Partially Working.
-- **Official behaviour:** main equipment (`50301`-`50310` achievements refer to categories),
-  sub equipment, refine, enchant, motive equip (`20150`).
-- **Tinsley behaviour:** motive equip / unequip (`20150`/`20151`) and `20166` motive grant;
-  level and exp in `10114`.
-- **Known issues:** main and sub equipment, refine, enchant, gear stats and CP derivation not
-  implemented; achievement subtypes 54, 55, 80, 81, 160 have no server events.
-- **Evidence:** third recording (`20150`, `20151`, `20166`); client tables `c_motivetable` and
-  `p_levelupcosttable` extracted.
-- **Next steps:** inspect equipment protocol messages in recordings if any appear; otherwise
-  use client tables to model the minimum equip flow.
+- **Status:** Partially Working (motive equip/unequip/level up/break/refine/lock/decompose implemented; main/sub equipment data, wear, unwear, lock and refine implemented; in-game acceptance pending).
+- **Official behaviour:** motive protocol `20150` to `20167`; equipment protocol `22000` to `22013`; growth costs from `P_Motive*`, `P_MainEquipment*`, `P_SubEquipment*` and constant config tables.
+- **Tinsley behaviour:** persisted motive instances with durable ids, query pagination, equip/unequip with character data update, level up with exp items and duplicate motives, break with world level and materials, refine with duplicate motives, lock and decompose. Main/sub equipment instances with durable uids, page query, wear with slot replacement, unwear, lock, refine with duplicate gear or generic refine item and currency cost. Both contribute to dynamic attributes. Equipment can be granted for testing through the GM command and no natural early source exists.
+- **Known issues:** equipment enchant and decompose are not implemented; equipment acquisition is GM-assisted in chapter 1; talent and constellation growth remain missing; official captures exist only for motive equip/query, not for upgrades or equipment actions.
+- **Evidence:** recorded `20150`/`20162`/`20163`; synthetic replay flows for level up, break, refine, wear, unwear, refine, GM grant and relog persistence; recorded `20802` values for character attributes.
+- **Next steps:** verify in game, obtain short official recordings for motive upgrade/refine and one equipment session, then handle enchant/decompose and talents in a later character depth slice.
+
 
 ### Open-world exploration
 
@@ -282,16 +265,12 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Shops and purchases
 
-- **Status:** Investigating.
-- **Official behaviour:** multi shop goods `10405`/`10406`, store goods list `24052`, charge
-  goods `20305`, month card `20550`, money updates `10404`.
-- **Tinsley behaviour:** `10405`/`10406` reply shape exists; `20305` and `20550` are empty
-  fallbacks; no purchase validation.
-- **Known issues:** purchase flow, quotas, charge and month card not implemented.
-- **Evidence:** decodes of `10405`/`10406` in the third recording; replay shows missing reply
-  commands for `20305` and `20550`.
-- **Next steps:** decode shop goods tables and implement read paths first; stream purchase flow
-  for the basic currency shop.
+- **Status:** Partially Working (single/multi goods, buy validation, quotas and persistence replay-verified; in-game acceptance pending). Premium store and charge are not implemented.
+- **Official behaviour:** single goods `10400`/`10401`, multi goods `10405`/`10406`, buy `10402`/`10403`, price and quotas from `P_ShopTable` / `P_ShopGoodsTable`, preconditions from `P_ShopGoodsPreconditionTable`, money updates `10404`.
+- **Tinsley behaviour:** table-driven shop goods with cost item/amount, limit type and count, priority order and precondition fields. Buy validates shop membership, quantity, period quota, precondition and currency balance, deducts currency, grants items through the progression reward service, stores quota counters in `prog_<account>.json` and returns `10403` with notifications. Weekly/forever limits survive relog. Unsupported preconditions such as intelligence center level report unmet with current progress 0. Premium store `p_storetable_item` data is generated but purchase/charge remains out of scope.
+- **Known issues:** no official capture of a completed purchase yet; the buy response and notification ordering need in-game confirmation. Store, month card and charge flows remain unimplemented.
+- **Evidence:** recorded `10401` (shop 199) and `10406` (shop 302) shapes; synthetic replay purchases in shop 198 and 102 with balance deduction, quota rejection and relog persistence.
+- **Next steps:** verify in game, record one purchase per shop type, then implement game-currency store rows in a later monetization slice.
 
 ### Multiplayer and social features
 
@@ -414,10 +393,44 @@ or no completed example:
 - Chest opening and lock pick minigame (the earlier recording only had the maze board and a static
   lock pick info reply).
 - Side task types: daily tasks, POI tasks and wanted poster.
-- Shops and charge: open the shop, buy one item with currency, open the month card page.
+- Shops and charge: open shop 198 or 102 and buy one item with gold; later open the premium store and month card page.
+- Item use: use one consumable from the bag (for example 21206001) and let the buff appear.
+- Character break at level 20 and break reward claim.
+- Motive level up, break and refine once with a duplicate.
+- Equipment screen: open equipment data, wear one item, refine once, unwear it.
 - Events and battle buffs: a session where outside-world buffs are active (`10601` non-empty).
 - Newbie exploration event (newbie 505, subtype 38) if exploration percentages are wanted before
   the map exploration system is modelled.
+
+## Progression and Economy slice status
+
+Detailed plan, data pipeline, GM commands and the full in-game test checklist are in
+`docs/PROGRESSION-SLICE.md`. The implementation lives on branch
+`feature/progression-economy-slice` and is not merged to `main` until the player accepts the
+in-game flow.
+
+Verified by tests or synthetic gate replays so far:
+- UseType reward routing into currency, bag, roster, motive, equipment and pending team exp.
+- Legacy save migration once without duplicating currency; roster, state and bag persistence.
+- Character level up matching the recorded level 6 / exp 1000 / gold 2160 case and exact
+  recorded level 6 attribute values; break, break reward claim and level cap.
+- Shop goods lists and purchases with balance deduction, period quotas and relog persistence.
+- Consumable use (21206001 buff), buff sync and persistence.
+- Motive creation, equip, level up, break, refine, query and attribute effects.
+- Equipment creation (GM), wear, unwear, refine with duplicate gear and attribute effects.
+
+Not yet verified in the game client (status remains Partially Working):
+- Character screen level up, break and break reward UI flow.
+- Shop buy UI flow and goods list rendering for shops 198/102/199/302.
+- Bag item use UI, buff display and relog buff sync.
+- Motive screen equip/level/break/refine UI and equipment screen wear/refine UI.
+- No-account-reset check on an existing player save during real login.
+
+Honest limitations at this point:
+- Team exp from 770004 is banked in `pending_team_exp`; team level remains story-derived until the recorded 10117 mismatch with `P_TeamLevelTable` is reconciled. No gameplay gate uses pending exp.
+- World level stays 1 in normal play, so break tier 1 is blocked by world level 2 until world level progression is implemented. GM `setworld` is available for isolated testing.
+- Talents, constellations, equipment enchant/decompose, compose, premium store/charge and gacha remain later slices.
+- SelectAward `Param` layout and several response shapes (shop buy, break, motive upgrade, equipment) are derived from protos and Lua and still need one short official capture each.
 
 ## Branch state
 
@@ -430,6 +443,10 @@ or no completed example:
 
 ## Change log
 
+- 2026-12-23: Progression and Economy slice implemented on `feature/progression-economy-slice`
+  with table generator, persistent economy state, reward routing, item/buff use, shops, character
+  level/break/attributes, motives and equipment; supports `tinsley-tools gm`; automated tests and
+  synthetic replays pass, in-game acceptance pending.
 - 2026-12-22 (later): newbie progress system (10850-10856), activity task system
   (23200-23205), mail persistence and 20612 notifications; battle rows 30001/30003 recovered from
   recordings; affinity investigated.

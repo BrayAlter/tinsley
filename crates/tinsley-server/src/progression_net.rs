@@ -1,0 +1,1899 @@
+//! Command handlers for the Progression and Economy slice.
+//!
+//! Parsing and proto encoding live here; state, tables, rewards and attribute
+//! math live in `progression.rs`. Every mutating handler works on a cloned
+//! account state, validates and applies the whole transaction, saves the new
+//! state atomically, and only then commits it and emits notifications.
+
+use std::collections::BTreeMap;
+
+use crate::progression::{self as pg, json_list, json_str, json_u32, json_u64, json_i64, Equip, Motive, State};
+use crate::proto::{self, field_bytes, field_varint, parse_fields, put_bytes_field, put_bytes_field_always, put_varint, put_varint_field, Field};
+
+pub const CMD_REQ_GM: u32 = 104;
+pub const CMD_NTF_GM_TEXT: u32 = 105;
+pub const CMD_CS_CHARACTER_LEVEL_BREAK: u32 = 10105;
+pub const CMD_SC_CHARACTER_LEVEL_BREAK: u32 = 10106;
+pub const CMD_CS_CHARACTER_BREAK_REWARD: u32 = 10143;
+pub const CMD_SC_CHARACTER_BREAK_REWARD: u32 = 10144;
+pub const CMD_CS_ITEM_USE_COUNT: u32 = 10213;
+pub const CMD_SC_ITEM_USE_COUNT: u32 = 10214;
+pub const CMD_CS_SHOP_BUY: u32 = 10402;
+pub const CMD_SC_SHOP_BUY: u32 = 10403;
+pub const CMD_CS_MULTI_SHOP_GOODS: u32 = 10405;
+pub const CMD_SC_MULTI_SHOP_GOODS: u32 = 10406;
+pub const CMD_CS_BUFF_SYNC: u32 = 10600;
+pub const CMD_SC_BUFF_SYNC: u32 = 10601;
+pub const CMD_SC_BUFF_ADD: u32 = 10602;
+pub const CMD_SC_BUFF_DEL: u32 = 10603;
+pub const CMD_CS_MOTIVE_EQUIP: u32 = 20150;
+pub const CMD_SC_MOTIVE_EQUIP: u32 = 20151;
+pub const CMD_CS_MOTIVE_LEVELUP: u32 = 20152;
+pub const CMD_SC_MOTIVE_LEVELUP: u32 = 20153;
+pub const CMD_CS_MOTIVE_REFINE: u32 = 20154;
+pub const CMD_SC_MOTIVE_REFINE: u32 = 20155;
+pub const CMD_CS_MOTIVE_DECOMPOSE: u32 = 20156;
+pub const CMD_SC_MOTIVE_DECOMPOSE: u32 = 20157;
+pub const CMD_CS_MOTIVE_LOCK: u32 = 20158;
+pub const CMD_SC_MOTIVE_LOCK: u32 = 20159;
+pub const CMD_CS_MOTIVE_UNEQUIP: u32 = 20160;
+pub const CMD_SC_MOTIVE_UNEQUIP: u32 = 20161;
+pub const CMD_CS_MOTIVE_QUERY: u32 = 20162;
+pub const CMD_SC_MOTIVE_QUERY: u32 = 20163;
+pub const CMD_CS_MOTIVE_BREAK: u32 = 20164;
+pub const CMD_SC_MOTIVE_BREAK: u32 = 20165;
+pub const CMD_SC_MOTIVE_REMOVE_NTF: u32 = 20167;
+pub const CMD_CS_EQUIPMENT_DATA: u32 = 22000;
+pub const CMD_SC_EQUIPMENT_DATA: u32 = 22001;
+pub const CMD_CS_EQUIPMENT_WEAR: u32 = 22002;
+pub const CMD_SC_EQUIPMENT_WEAR: u32 = 22003;
+pub const CMD_CS_EQUIPMENT_UNWEAR: u32 = 22004;
+pub const CMD_SC_EQUIPMENT_UNWEAR: u32 = 22005;
+pub const CMD_CS_EQUIPMENT_LOCK: u32 = 22006;
+pub const CMD_SC_EQUIPMENT_LOCK: u32 = 22007;
+pub const CMD_SC_EQUIPMENT_ADD_NTF: u32 = 22008;
+pub const CMD_SC_EQUIPMENT_REMOVE_NTF: u32 = 22009;
+pub const CMD_CS_EQUIPMENT_REFINE: u32 = 22012;
+pub const CMD_SC_EQUIPMENT_REFINE: u32 = 22013;
+
+pub struct Ctx<'a> {
+    pub data_dir: &'a std::path::Path,
+    pub account: &'a str,
+    pub state: &'a mut State,
+    pub items: &'a mut Vec<(u32, u32)>,
+    pub roster: &'a mut Vec<u32>,
+    pub role_gender: u64,
+    pub task_state: &'a Option<crate::tasks::TaskState>,
+    pub extra: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
+    match cmd {
+        10101 => Some((10102, sc_character_list(ctx))),
+        10103 => Some((proto::CMD_SC_CHARACTER_LEVEL_UP, character_level_up(body, ctx))),
+        10105 => Some((CMD_SC_CHARACTER_LEVEL_BREAK, character_break(body, ctx))),
+        10143 => Some((CMD_SC_CHARACTER_BREAK_REWARD, character_break_reward(body, ctx))),
+        10210 => Some((proto::CMD_SC_ITEM_BAG_GET_LIST, proto::sc_item_bag_get_list(ctx.items))),
+        10213 => Some((CMD_SC_ITEM_USE_COUNT, item_use(body, ctx))),
+        10400 => Some((proto::CMD_SC_10401, shop_goods_single(body, ctx))),
+        10402 => Some((CMD_SC_SHOP_BUY, shop_buy(body, ctx))),
+        10405 => Some((CMD_SC_MULTI_SHOP_GOODS, shop_goods_multi(body, ctx))),
+        10600 => Some((CMD_SC_BUFF_SYNC, buff_sync(ctx))),
+        104 => Some((CMD_NTF_GM_TEXT, gm_command(body, ctx))),
+        20150 => Some((CMD_SC_MOTIVE_EQUIP, motive_equip(body, ctx))),
+        20152 => Some((CMD_SC_MOTIVE_LEVELUP, motive_level_up(body, ctx))),
+        20154 => Some((CMD_SC_MOTIVE_REFINE, motive_refine(body, ctx))),
+        20156 => Some((CMD_SC_MOTIVE_DECOMPOSE, motive_decompose(body, ctx))),
+        20158 => Some((CMD_SC_MOTIVE_LOCK, motive_lock(body, ctx))),
+        20160 => Some((CMD_SC_MOTIVE_UNEQUIP, motive_unequip(body, ctx))),
+        20162 => Some((CMD_SC_MOTIVE_QUERY, motive_query(body, ctx))),
+        20164 => Some((CMD_SC_MOTIVE_BREAK, motive_break(body, ctx))),
+        20801 => Some((proto::CMD_SC_OUTSIDE_ATTRIB_QUERY, attrib_query(body, ctx))),
+        22000 => Some((CMD_SC_EQUIPMENT_DATA, equipment_data(body, ctx))),
+        22002 => Some((CMD_SC_EQUIPMENT_WEAR, equipment_wear(body, ctx))),
+        22004 => Some((CMD_SC_EQUIPMENT_UNWEAR, equipment_unwear(body, ctx))),
+        22006 => Some((CMD_SC_EQUIPMENT_LOCK, equipment_lock(body, ctx))),
+        22012 => Some((CMD_SC_EQUIPMENT_REFINE, equipment_refine(body, ctx))),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing / encoding helpers
+// ---------------------------------------------------------------------------
+
+fn parse_item_list(f: &[Field], num: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for fl in f {
+        if let Field::Bytes(n, b) = fl {
+            if *n == num {
+                let e = parse_fields(b);
+                let id = field_varint(&e, 1).unwrap_or(0) as u32;
+                let cnt = field_varint(&e, 2).unwrap_or(0) as u32;
+                if id != 0 && cnt != 0 {
+                    out.push((id, cnt));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_repeated_u64(f: &[Field], num: u32) -> Vec<u64> {
+    let mut out = Vec::new();
+    for fl in f {
+        match fl {
+            Field::Varint(n, v) if *n == num => out.push(*v),
+            Field::Bytes(n, b) if *n == num => {
+                let mut i = 0;
+                while let Some(v) = proto::get_varint(b, &mut i) {
+                    out.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_repeated_i32(f: &[Field], num: u32) -> Vec<i32> {
+    parse_repeated_u64(f, num).into_iter().map(|v| v as i32).collect()
+}
+
+fn put_item_id_count(out: &mut Vec<u8>, field: u32, list: &[(u32, u32)]) {
+    for &(id, cnt) in list {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id as u64);
+        put_varint_field(&mut e, 2, cnt as u64);
+        put_bytes_field_always(out, field, &e);
+    }
+}
+
+fn encode_i32(v: i32) -> u64 {
+    v as i64 as u64
+}
+
+fn pb_buff(b: &pg::Buff) -> Vec<u8> {
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, b.id as u64);
+    if b.attach_time != 0 {
+        put_varint_field(&mut e, 2, encode_i32(b.attach_time));
+    }
+    if b.left_time != 0 {
+        put_varint_field(&mut e, 3, encode_i32(b.left_time));
+    }
+    if b.left_battle != 0 {
+        put_varint_field(&mut e, 4, encode_i32(b.left_battle));
+    }
+    e
+}
+
+fn char_data(inst: u64, cid: u32, cs: &pg::CharState) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, inst);
+    put_varint_field(&mut b, 2, cid as u64);
+    put_varint_field(&mut b, 3, cs.level.max(1) as u64);
+    put_varint_field(&mut b, 4, cs.exp as u64);
+    if cs.break_level != 0 {
+        put_varint_field(&mut b, 5, cs.break_level as u64);
+    }
+    if cs.motive_uniq_id != 0 {
+        put_varint_field(&mut b, 6, cs.motive_uniq_id);
+    }
+    for &lv in &cs.claimed_break_lvs {
+        put_varint_field(&mut b, 7, lv as u64);
+    }
+    if cs.skin_id != 0 {
+        put_varint_field(&mut b, 8, cs.skin_id as u64);
+    }
+    b
+}
+
+fn current_char_data(ctx: &Ctx, inst: u64, cid: u32) -> Vec<u8> {
+    let cs = ctx.state.char_get(inst).cloned().unwrap_or_default();
+    char_data(inst, cid, &cs)
+}
+
+fn sc_character_level_up_reply(result: i32, data: &[u8], recycle: &[(u32, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, result.max(0) as u64);
+    if !data.is_empty() {
+        put_bytes_field_always(&mut b, 2, data);
+    }
+    put_item_id_count(&mut b, 3, recycle);
+    b
+}
+
+fn sc_character_list(ctx: &Ctx) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    for &cid in ctx.roster.iter() {
+        let inst = proto::owned_inst_id(cid);
+        let mut cs = ctx.state.char_get(inst).cloned().unwrap_or_default();
+        if cs.level == 0 {
+            cs.level = 1;
+        }
+        put_bytes_field_always(&mut b, 2, &char_data(inst, cid, &cs));
+    }
+    b
+}
+
+fn attrib_rows_bytes(rows: &[(u32, u64, u64, u64)]) -> Vec<u8> {
+    let mut d = Vec::new();
+    for &(ty, base, multi, add) in rows {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, ty as u64);
+        if base != 0 {
+            put_varint_field(&mut e, 2, base);
+        }
+        if multi != 0 {
+            put_varint_field(&mut e, 3, multi);
+        }
+        if add != 0 {
+            put_varint_field(&mut e, 4, add);
+        }
+        put_bytes_field_always(&mut d, 2, &e);
+    }
+    d
+}
+
+fn attrib_query(body: &[u8], ctx: &Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let mut ids: Vec<u64> = Vec::new();
+    for fl in &f {
+        match fl {
+            Field::Bytes(1, bytes) => {
+                let mut i = 0;
+                while let Some(v) = proto::get_varint(bytes, &mut i) {
+                    ids.push(v);
+                }
+            }
+            Field::Varint(1, v) => ids.push(*v),
+            _ => {}
+        }
+    }
+    if ids.is_empty() {
+        let cid = proto::main_character_id(ctx.role_gender);
+        ids.push(proto::owned_inst_id(cid));
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    if let Some(tb) = pg::tables() {
+        for id in ids {
+            let rows = pg::attrs_for_inst(tb, ctx.state, id);
+            let mut d = Vec::new();
+            put_varint_field(&mut d, 1, id);
+            let inner = attrib_rows_bytes(&rows);
+            // append inner field 2 entries inside d
+            for fl in parse_fields(&inner) {
+                if let Field::Bytes(2, bytes) = fl {
+                    put_bytes_field_always(&mut d, 2, bytes);
+                }
+            }
+            put_bytes_field_always(&mut b, 2, &d);
+        }
+    } else {
+        for id in ids {
+            let mut d = Vec::new();
+            put_varint_field(&mut d, 1, id);
+            for &(ty, base) in proto::base_attribute_rows().iter().map(|_| (0u32, 0u64)).collect::<Vec<_>>().iter().take(0) {
+                let _ = (ty, base);
+            }
+            put_bytes_field_always(&mut b, 2, &d);
+        }
+    }
+    b
+}
+
+pub fn attrib_ntf_for_state(st: &State, insts: &[u64]) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Some(tb) = pg::tables() {
+        for &inst in insts {
+            let mut d = Vec::new();
+            put_varint_field(&mut d, 1, inst);
+            for &(ty, base, multi, add) in pg::attrs_for_inst(tb, st, inst).iter() {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, ty as u64);
+                if base != 0 { put_varint_field(&mut e, 2, base); }
+                if multi != 0 { put_varint_field(&mut e, 3, multi); }
+                if add != 0 { put_varint_field(&mut e, 4, add); }
+                put_bytes_field_always(&mut d, 2, &e);
+            }
+            let mut b = Vec::new();
+            put_bytes_field_always(&mut b, 1, &d);
+            out.push((proto::CMD_SC_OUTSIDE_ATTRIB_NTF, b));
+        }
+    }
+    out
+}
+
+pub fn attrib_ntf_for(ctx: &Ctx, insts: &[u64]) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Some(tb) = pg::tables() {
+        for &inst in insts {
+            let mut d = Vec::new();
+            put_varint_field(&mut d, 1, inst);
+            for &(ty, base, multi, add) in pg::attrs_for_inst(tb, ctx.state, inst).iter() {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, ty as u64);
+                if base != 0 {
+                    put_varint_field(&mut e, 2, base);
+                }
+                if multi != 0 {
+                    put_varint_field(&mut e, 3, multi);
+                }
+                if add != 0 {
+                    put_varint_field(&mut e, 4, add);
+                }
+                put_bytes_field_always(&mut d, 2, &e);
+            }
+            let mut b = Vec::new();
+            put_bytes_field_always(&mut b, 1, &d);
+            out.push((proto::CMD_SC_OUTSIDE_ATTRIB_NTF, b));
+        }
+    }
+    out
+}
+
+fn push_char_update(ctx: &mut Vec<(u32, Vec<u8>)>, inst: u64, cid: u32, cs: &pg::CharState) {
+    ctx.push((proto::CMD_SC_CHARACTER_UPDATE_NTF, proto::sc_character_update_ntf(cid, inst, cs.level, cs.exp, cs.motive_uniq_id)));
+}
+
+fn push_money(frames: &mut Vec<(u32, Vec<u8>)>, st: &State, mt: u32) {
+    frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(mt), mt)));
+}
+
+fn bag_change_frame(reason: u32, changes: &[(u32, u32)]) -> (u32, Vec<u8>) {
+    (proto::CMD_SC_ITEM_BAG_CHANGE_NTF, proto::sc_item_bag_change_ntf(reason, changes))
+}
+
+fn commit(
+    ctx: &mut Ctx,
+    new_state: State,
+    new_items: Vec<(u32, u32)>,
+    new_roster: Vec<u32>,
+    mut frames: Vec<(u32, Vec<u8>)>,
+    bag_changed: bool,
+) -> bool {
+    let state_path = pg::state_file(ctx.data_dir, ctx.account);
+    let progress_path = ctx
+        .data_dir
+        .join(crate::progress::Progress::file_for(ctx.account));
+    let old_state_bytes = std::fs::read(&state_path).ok();
+    let old_progress_bytes = if bag_changed { std::fs::read(&progress_path).ok() } else { None };
+    let state_existed = state_path.exists();
+    let progress_existed = progress_path.exists();
+    if let Err(e) = new_state.save(ctx.data_dir, ctx.account) {
+        tracing::warn!("progression save failed: {e}");
+        return false;
+    }
+    if bag_changed {
+        if let Err(e) = pg::save_bag(ctx.data_dir, ctx.account, &new_items) {
+            tracing::warn!("bag save failed: {e}");
+            // roll back the state file so both files stay consistent
+            match old_state_bytes.as_ref() {
+                Some(bytes) => { let _ = pg::write_atomic(&state_path, bytes); }
+                None if !state_existed => { let _ = std::fs::remove_file(&state_path); }
+                _ => {}
+            }
+            if progress_existed {
+                if let Some(bytes) = old_progress_bytes.as_ref() {
+                    let _ = pg::write_atomic(&progress_path, bytes);
+                }
+            }
+            return false;
+        }
+    }
+    if let Err(e) = pg::save_roster_file(ctx.data_dir, ctx.account, &new_roster) {
+        tracing::warn!("roster save failed: {e}");
+        return false;
+    }
+    *ctx.state = new_state;
+    *ctx.items = new_items;
+    *ctx.roster = new_roster;
+    ctx.extra.append(&mut frames);
+    true
+}
+
+fn parse_inst_cid(inst: u64, ctx: &Ctx) -> Option<u32> {
+    let cid = proto::owned_character_id(inst)?;
+    if ctx.roster.contains(&cid) {
+        Some(cid)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Character progression
+// ---------------------------------------------------------------------------
+
+fn character_level_up(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(tb) = pg::tables() else {
+        return sc_character_level_up_reply(1, &[], &[]);
+    };
+    let f = parse_fields(body);
+    let inst = field_varint(&f, 1).unwrap_or(0);
+    let spend = parse_item_list(&f, 2);
+    let Some(cid) = parse_inst_cid(inst, ctx) else {
+        return sc_character_level_up_reply(1, &[], &[]);
+    };
+    if spend.is_empty() {
+        return sc_character_level_up_reply(1, &[], &[]);
+    }
+    let allowed: Vec<u32> = (1..=4)
+        .filter_map(|i| tb.config_str("character_const", &format!("LevelUpItemID{i}")).parse::<u32>().ok())
+        .collect();
+    let mut gained: u64 = 0;
+    for &(iid, cnt) in &spend {
+        if !allowed.contains(&iid) || pg::bag_count(ctx.items, iid) < cnt {
+            return sc_character_level_up_reply(1, &[], &[]);
+        }
+        let per = tb.item_param(iid).first().copied().unwrap_or(0) as u64;
+        gained += per * u64::from(cnt);
+    }
+    let cfg = tb.character(cid).unwrap();
+    let rare = json_u64(cfg.get("rare_type"), 4) as i32;
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let old = st.char_get(inst).cloned().unwrap_or_default();
+    let old_level = old.level.max(1);
+    let mut level = old_level;
+    let mut exp = old.exp.saturating_add(gained.min(u64::from(u32::MAX)) as u32);
+    let br = old.break_level;
+    let max_level = tb
+        .get("level_template", br)
+        .and_then(|m| m.as_object())
+        .and_then(|o| o.keys().filter_map(|k| k.parse::<u32>().ok()).max())
+        .unwrap_or(80);
+    let mut gold_cost: u64 = 0;
+    let mut passed_levels: Vec<(u32, u64)> = Vec::new();
+    loop {
+        if level >= max_level {
+            break;
+        }
+        let Some(cost) = tb.level_cost(rare, level) else { break };
+        let need = json_u64(cost.get("max_exp"), 0);
+        if need == 0 || u64::from(exp) < need {
+            break;
+        }
+        let money = json_u64(cost.get("money"), 0);
+        gold_cost += money;
+        exp -= need as u32;
+        passed_levels.push((level, money));
+        level += 1;
+    }
+    if passed_levels.is_empty() && level < old_level {
+        return sc_character_level_up_reply(1, &[], &[]);
+    }
+    // If nothing changed, still return success with current data (matches the
+    // live server echo shape when books are below the next threshold).
+    let currency_id = tb.config_str("character_const", "CurrencyID").parse::<u32>().unwrap_or(1);
+    if gold_cost > 0 && st.wallet(currency_id) < gold_cost {
+        return sc_character_level_up_reply(1, &[], &[]);
+    }
+    if gold_cost > 0 {
+        st.spend_money(currency_id, gold_cost);
+    }
+    let mut changes: Vec<(u32, u32)> = Vec::new();
+    for &(iid, cnt) in &spend {
+        let before = pg::bag_count(&items, iid);
+        if before < cnt {
+            return sc_character_level_up_reply(1, &[], &[]);
+        }
+        let left = before - cnt;
+        pg::bag_set_count(&mut items, iid, left);
+        changes.push((iid, left));
+    }
+    // Overflow exp at the break-level cap is converted back into exp books
+    // with a greedy reverse conversion when possible.
+    let mut recycle: Vec<(u32, u32)> = Vec::new();
+    if level >= max_level {
+        let mut over = u64::from(exp);
+        let mut sorted = allowed.clone();
+        sorted.sort_by_key(|id| std::cmp::Reverse(tb.item_param(*id).first().copied().unwrap_or(0)));
+        for id in sorted {
+            let per = tb.item_param(id).first().copied().unwrap_or(0) as u64;
+            if per == 0 {
+                continue;
+            }
+            let n = (over / per).min(u64::from(u32::MAX)) as u32;
+            if n > 0 {
+                over -= u64::from(n) * per;
+                recycle.push((id, n));
+            }
+        }
+        exp = 0;
+    }
+    {
+        let cs = st.char_mut(inst);
+        cs.level = level;
+        cs.exp = exp;
+    }
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if gold_cost > 0 {
+        push_money(&mut frames, &st, currency_id);
+    }
+    if !changes.is_empty() {
+        frames.push(bag_change_frame(4, &changes));
+    }
+    if !recycle.is_empty() {
+        pg::grant_items(tb, &mut st, &mut items, ctx.roster, &recycle, 4, 2, &mut frames);
+    }
+    let data = char_data(inst, cid, st.char_get(inst).unwrap());
+    frames.push((proto::CMD_SC_AWARD_SHOW_NTF, proto::sc_award_show_ntf(&spend, 2, 4)));
+    frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[inst]));
+    if !commit(ctx, st, items, ctx.roster.clone(), frames, true) {
+        return sc_character_level_up_reply(1, &[], &[]);
+    }
+    sc_character_level_up_reply(0, &data, &recycle)
+}
+
+fn attrib_ntf_for_ctx_state(ctx: &Ctx, st: &State, insts: &[u64]) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Some(tb) = pg::tables() {
+        for &inst in insts {
+            let mut d = Vec::new();
+            put_varint_field(&mut d, 1, inst);
+            for &(ty, base, multi, add) in pg::attrs_for_inst(tb, st, inst).iter() {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, ty as u64);
+                if base != 0 {
+                    put_varint_field(&mut e, 2, base);
+                }
+                if multi != 0 {
+                    put_varint_field(&mut e, 3, multi);
+                }
+                if add != 0 {
+                    put_varint_field(&mut e, 4, add);
+                }
+                put_bytes_field_always(&mut d, 2, &e);
+            }
+            let mut b = Vec::new();
+            put_bytes_field_always(&mut b, 1, &d);
+            out.push((proto::CMD_SC_OUTSIDE_ATTRIB_NTF, b));
+        }
+    }
+    out
+}
+
+fn character_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(tb) = pg::tables() else { return sc_break_reply(1, &[]) };
+    let f = parse_fields(body);
+    let inst = field_varint(&f, 1).unwrap_or(0);
+    let Some(cid) = parse_inst_cid(inst, ctx) else { return sc_break_reply(1, &[]) };
+    let cfg = tb.character(cid).unwrap();
+    let tmpl = json_u32(cfg.get("break_template"), 0);
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let cs = st.char_get(inst).cloned().unwrap_or_default();
+    let cur_break = cs.break_level;
+    let max_level = tb
+        .get("level_template", cur_break)
+        .and_then(|m| m.as_object())
+        .and_then(|o| o.keys().filter_map(|k| k.parse::<u32>().ok()).max())
+        .unwrap_or(80);
+    if cs.level < max_level {
+        return sc_break_reply(1, &[]);
+    }
+    let target_break = cur_break + 1;
+    let need_world = tb.break_limit(target_break);
+    if st.world_level < need_world {
+        return sc_break_reply(1, &[]);
+    }
+    let Some(row) = tb.break_template(tmpl, cur_break) else { return sc_break_reply(1, &[]) };
+    let currency_id = tb.config_str("character_const", "CurrencyID").parse::<u32>().unwrap_or(1);
+    let gold = json_u64(row.get("cost_currency"), 0);
+    if st.wallet(currency_id) < gold {
+        return sc_break_reply(1, &[]);
+    }
+    let mut cost_items: Vec<(u32, u32)> = Vec::new();
+    if let Some(arr) = row.get("cost_items").and_then(|x| x.as_array()) {
+        for pair in arr {
+            let id = json_u32(pair.get(0), 0);
+            let cnt = json_u32(pair.get(1), 0);
+            if id != 0 && cnt != 0 {
+                if pg::bag_count(&items, id) < cnt {
+                    return sc_break_reply(1, &[]);
+                }
+                cost_items.push((id, cnt));
+            }
+        }
+    }
+    if gold > 0 {
+        st.spend_money(currency_id, gold);
+    }
+    let mut changes = Vec::new();
+    for &(id, cnt) in &cost_items {
+        let left = pg::bag_count(&items, id) - cnt;
+        pg::bag_set_count(&mut items, id, left);
+        changes.push((id, left));
+    }
+    st.char_mut(inst).break_level = target_break;
+    let mut frames = Vec::new();
+    if gold > 0 { push_money(&mut frames, &st, currency_id); }
+    if !changes.is_empty() { frames.push(bag_change_frame(37, &changes)); }
+    frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[inst]));
+    let data = char_data(inst, cid, st.char_get(inst).unwrap());
+    if !commit(ctx, st, items, ctx.roster.clone(), frames, true) {
+        return sc_break_reply(1, &[]);
+    }
+    sc_break_reply(0, &data)
+}
+
+fn sc_break_reply(result: i32, data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, result.max(0) as u64);
+    if !data.is_empty() {
+        put_bytes_field_always(&mut b, 2, data);
+    }
+    b
+}
+
+fn character_break_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(tb) = pg::tables() else { return sc_break_reply(1, &[]) };
+    let f = parse_fields(body);
+    let inst = field_varint(&f, 1).unwrap_or(0);
+    let break_lv = field_varint(&f, 2).unwrap_or(999) as u32;
+    let Some(cid) = parse_inst_cid(inst, ctx) else { return sc_break_reply(1, &[]) };
+    let cfg = tb.character(cid).unwrap();
+    let tmpl = json_u32(cfg.get("break_template"), 0);
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let cs = st.char_get(inst).cloned().unwrap_or_default();
+    if break_lv > cs.break_level || cs.claimed_break_lvs.contains(&break_lv) {
+        return sc_break_reply(1, &[]);
+    }
+    let Some(row) = tb.break_template(tmpl, break_lv) else { return sc_break_reply(1, &[]) };
+    let mut awards: Vec<(u32, u32)> = Vec::new();
+    if let Some(arr) = row.get("award_items").and_then(|x| x.as_array()) {
+        for pair in arr {
+            let id = json_u32(pair.get(0), 0);
+            let cnt = json_u32(pair.get(1), 0);
+            if id != 0 && cnt != 0 {
+                awards.push((id, cnt));
+            }
+        }
+    }
+    st.char_mut(inst).claimed_break_lvs.push(break_lv);
+    let mut frames = Vec::new();
+    if !awards.is_empty() {
+        pg::grant_items(tb, &mut st, &mut items, &mut roster, &awards, 121, 1, &mut frames);
+    }
+    let data = char_data(inst, cid, st.char_get(inst).unwrap());
+    if !commit(ctx, st, items, roster, frames, !awards.is_empty()) {
+        return sc_break_reply(1, &[]);
+    }
+    sc_break_reply(0, &data)
+}
+
+// ---------------------------------------------------------------------------
+// Item use / buffs
+// ---------------------------------------------------------------------------
+
+fn item_use(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let iid = field_varint(&f, 1).unwrap_or(0) as u32;
+    let num = field_varint(&f, 2).unwrap_or(0) as u32;
+    let params = parse_repeated_u64(&f, 3);
+    let _expire = field_varint(&f, 4).unwrap_or(0);
+    let reply_err = |iid: u32, total: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        put_varint_field(&mut b, 2, iid as u64);
+        put_varint_field(&mut b, 3, 0);
+        put_varint_field(&mut b, 4, total as u64);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply_err(iid, num) };
+    if iid == 0 || num == 0 || pg::bag_count(ctx.items, iid) < num {
+        return reply_err(iid, num);
+    }
+    let Some(item) = tb.item(iid) else { return reply_err(iid, num) };
+    let use_type = json_i64(item.get("use_type"), 0) as i32;
+    let param = json_list(item.get("param"));
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut success = 0u32;
+    match use_type {
+        1 => {
+            // AddBuffEffect: Param[0] = P_ItemEffectTable.ID
+            let effect_id = param.first().copied().unwrap_or(0);
+            let Some(eff) = tb.buff_effect(effect_id) else { return reply_err(iid, num) };
+            let buffs = json_list(eff.get("buff_list"));
+            if buffs.is_empty() {
+                return reply_err(iid, num);
+            }
+            let left = pg::bag_count(&items, iid) - num;
+            pg::bag_set_count(&mut items, iid, left);
+            frames.push(bag_change_frame(3, &[(iid, left)]));
+            for _ in 0..num {
+                for &bid in &buffs {
+                    st.add_buff(bid);
+                    if let Some(b) = st.buffs.iter().find(|b| b.id == bid) {
+                        let mut bb = Vec::new();
+                        put_varint_field(&mut bb, 1, 0);
+                        put_bytes_field_always(&mut bb, 2, &pb_buff(b));
+                        frames.push((CMD_SC_BUFF_ADD, bb));
+                    }
+                }
+            }
+            success = num;
+        }
+        28 => {
+            // SelectAward: Param = [select_count, item_1, count_1? ...]; the
+            // client sends the selected item ids in params (one per choice for
+            // each used gift). Validate every requested id against the allowed
+            // candidate list in Param and grant one chosen item per use.
+            let select_count = param.first().copied().unwrap_or(0) as usize;
+            let candidates: Vec<u32> = param.iter().skip(1).copied().collect();
+            let selected: Vec<u32> = params.iter().map(|&v| v as u32).collect();
+            if select_count == 0 || selected.len() != select_count || candidates.is_empty() {
+                return reply_err(iid, num);
+            }
+            if selected.iter().any(|s| !candidates.contains(s)) {
+                return reply_err(iid, num);
+            }
+            let left = pg::bag_count(&items, iid) - num;
+            pg::bag_set_count(&mut items, iid, left);
+            frames.push(bag_change_frame(3, &[(iid, left)]));
+            let mut grants: Vec<(u32, u32)> = Vec::new();
+            for s in &selected {
+                grants.push((*s, num));
+            }
+            pg::grant_items(tb, &mut st, &mut items, &mut roster, &grants, 3, 2, &mut frames);
+            success = num;
+        }
+        _ => {
+            return reply_err(iid, num);
+        }
+    }
+    let mut reply = Vec::new();
+    put_varint_field(&mut reply, 1, 0);
+    put_varint_field(&mut reply, 2, iid as u64);
+    put_varint_field(&mut reply, 3, success as u64);
+    put_varint_field(&mut reply, 4, num as u64);
+    if !commit(ctx, st, items, roster, frames, true) {
+        return reply_err(iid, num);
+    }
+    reply
+}
+
+fn buff_sync(ctx: &mut Ctx) -> Vec<u8> {
+    let mut st = ctx.state.clone();
+    let removed = st.remove_expired_buffs();
+    if removed {
+        let _ = st.save(ctx.data_dir, ctx.account);
+        *ctx.state = st.clone();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    for buff in &ctx.state.buffs {
+        put_bytes_field_always(&mut b, 2, &pb_buff(buff));
+    }
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Shop
+// ---------------------------------------------------------------------------
+
+fn precond_for(tb: &pg::Tables, st: &State, task_state: &Option<crate::tasks::TaskState>, goods_id: u32, ctx: &Ctx) -> (bool, u32, u32, u32) {
+    let Some(p) = tb.shop_precond(goods_id) else { return (true, 0, 0, 0) };
+    let mut check = |ptype: u32, params: Vec<u32>| -> Option<(bool, u32, u32, u32)> {
+        if ptype == 0 {
+            return None;
+        }
+        let target = params.first().copied().unwrap_or(1);
+        let current = match ptype {
+            2 => 0, // IntelCenterLevel is not implemented in this slice
+            6 => st.team_level,
+            7 => {
+                let want = params.first().copied().unwrap_or(0);
+                let done = task_state.as_ref().map(|ts| {
+                    ts.finished.iter().any(|(id, _)| *id == want) || (ts.task_id > want && ts.task_id != 0)
+                }).unwrap_or(false) || (want == 0);
+                u32::from(done)
+            }
+            8 => 0,
+            9 => {
+                let _ = ctx;
+                0
+            }
+            _ => 0,
+        };
+        let met = match ptype {
+            7 => current >= 1,
+            _ => current >= target,
+        };
+        Some((met, ptype, target, current))
+    };
+    if let Some(r) = check(json_u32(p.get("type1"), 0), json_list(p.get("params1"))) {
+        if !r.0 || p.get("type2").is_some() {
+            if p.get("type2").and_then(|x| x.as_u64()).unwrap_or(0) != 0 {
+                if let Some(r2) = check(json_u32(p.get("type2"), 0), json_list(p.get("params2"))) {
+                    return (r.0 && r2.0, r.1, r.2, r.3);
+                }
+            }
+            return r;
+        }
+    }
+    if let Some(r) = check(json_u32(p.get("type2"), 0), json_list(p.get("params2"))) {
+        return r;
+    }
+    (true, 0, 0, 0)
+}
+
+fn goods_info(tb: &pg::Tables, st: &State, task_state: &Option<crate::tasks::TaskState>, ctx: &Ctx, gid: u32, g: &serde_json::Value) -> Vec<u8> {
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, gid as u64);
+    put_varint_field(&mut e, 2, json_u32(g.get("cost_id"), 0) as u64);
+    put_varint_field(&mut e, 3, json_u32(g.get("cost_num"), 0) as u64);
+    let lt = json_u32(g.get("limit_type"), 0);
+    put_varint_field(&mut e, 4, lt as u64);
+    let ln = json_u32(g.get("limit_num"), 0);
+    if ln != 0 {
+        put_varint_field(&mut e, 5, ln as u64);
+    }
+    let (met, ptype, target, current) = precond_for(tb, st, task_state, gid, ctx);
+    if ptype != 0 {
+        put_varint_field(&mut e, 8, u64::from(met));
+        put_varint_field(&mut e, 9, ptype as u64);
+        put_varint_field(&mut e, 10, target as u64);
+        put_varint_field(&mut e, 11, current as u64);
+    }
+    e
+}
+
+fn shop_goods_reply(tb: &pg::Tables, st: &State, task_state: &Option<crate::tasks::TaskState>, ctx: &Ctx, shop_id: i32) -> Vec<u8> {
+    let mut b = Vec::new();
+    if tb.shop(shop_id).is_none() {
+        put_varint_field(&mut b, 1, 1);
+        put_varint_field(&mut b, 2, shop_id as i64 as u64);
+        return b;
+    }
+    put_varint_field(&mut b, 2, shop_id as i64 as u64);
+    for (gid, g) in tb.goods_sorted(shop_id) {
+        let info = goods_info(tb, st, task_state, ctx, gid, &g);
+        put_bytes_field_always(&mut b, 3, &info);
+    }
+    b
+}
+
+fn shop_goods_single(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(tb) = pg::tables() else { return Vec::new() };
+    let f = parse_fields(body);
+    let shop_id = field_varint(&f, 1).unwrap_or(0) as i32;
+    shop_goods_reply(tb, ctx.state, ctx.task_state, ctx, shop_id)
+}
+
+fn shop_goods_multi(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(tb) = pg::tables() else { return Vec::new() };
+    let f = parse_fields(body);
+    let mut ids = parse_repeated_i32(&f, 1);
+    if ids.is_empty() {
+        for fl in &f {
+            if let Field::Varint(1, v) = fl {
+                ids.push(*v as i32);
+            }
+        }
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    for sid in ids {
+        let mut info = Vec::new();
+        put_varint_field(&mut info, 1, sid as i64 as u64);
+        if let Some(shop) = tb.shop(sid) {
+            let _ = shop;
+            for (gid, g) in tb.goods_sorted(sid) {
+                let gi = goods_info(tb, ctx.state, ctx.task_state, ctx, gid, &g);
+                put_bytes_field_always(&mut info, 2, &gi);
+            }
+        }
+        put_bytes_field_always(&mut b, 2, &info);
+    }
+    b
+}
+
+fn period_key(limit_type: u32) -> String {
+    let secs = pg::now_secs();
+    let day = secs / 86_400;
+    match limit_type {
+        1 => format!("d{day}"),
+        2 => format!("w{}", day / 7),
+        3 => format!("m{}", day / 30),
+        4 => "forever".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+fn shop_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let shop_id = field_varint(&f, 1).unwrap_or(0) as i32;
+    let mut req: Vec<(u32, u32)> = Vec::new();
+    for fl in &f {
+        if let Field::Bytes(2, bytes) = fl {
+            let e = parse_fields(bytes);
+            let id = field_varint(&e, 1).unwrap_or(0) as u32;
+            let num = field_varint(&e, 2).unwrap_or(0) as u32;
+            if id != 0 && num != 0 {
+                req.push((id, num));
+            }
+        }
+    }
+    let reply_err = |shop_id: i32, req: &[(u32, u32)]| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        put_varint_field(&mut b, 2, shop_id as i64 as u64);
+        for &(id, num) in req {
+            let mut d = Vec::new();
+            put_varint_field(&mut d, 1, id as u64);
+            put_varint_field(&mut d, 2, num as u64);
+            put_bytes_field_always(&mut b, 3, &d);
+        }
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply_err(shop_id, &req) };
+    if req.is_empty() || tb.shop(shop_id).is_none() {
+        return reply_err(shop_id, &req);
+    }
+    let groups = json_list(tb.shop(shop_id).and_then(|s| s.get("groups")));
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut totals: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut grants: Vec<(u32, u32)> = Vec::new();
+    let mut updates: Vec<(String, String, u32)> = Vec::new();
+    for &(gid, num) in &req {
+        let Some(g) = tb.shop_goods(gid) else { return reply_err(shop_id, &req) };
+        if !groups.contains(&json_u32(g.get("group"), 0)) {
+            return reply_err(shop_id, &req);
+        }
+        let (met, _, _, _) = precond_for(tb, &st, ctx.task_state, gid, ctx);
+        if !met {
+            return reply_err(shop_id, &req);
+        }
+        let lt = json_u32(g.get("limit_type"), 0);
+        let limit = json_u32(g.get("limit_num"), 0);
+        let period = period_key(lt);
+        let key = gid.to_string();
+        if lt != 0 && limit > 0 {
+            let rec = st.shop_counts.get(&key);
+            let cur = match rec {
+                Some(r) if r.period == period => r.count,
+                _ => 0,
+            };
+            if cur.saturating_add(num) > limit {
+                return reply_err(shop_id, &req);
+            }
+            updates.push((key, period, cur.saturating_add(num)));
+        }
+        let cost_id = json_u32(g.get("cost_id"), 0);
+        let Some(mt) = tb.money_type_for_item(cost_id) else { return reply_err(shop_id, &req) };
+        let unit = u64::from(json_u32(g.get("cost_num"), 0));
+        let add = unit.saturating_mul(u64::from(num));
+        *totals.entry(mt).or_insert(0) += add;
+        let item_id = json_u32(g.get("item_id"), 0);
+        let item_num = json_u32(g.get("item_num"), 1).saturating_mul(num);
+        if item_id != 0 && item_num != 0 {
+            grants.push((item_id, item_num));
+        }
+    }
+    for (&mt, &cost) in totals.iter() {
+        if st.wallet(mt) < cost {
+            return reply_err(shop_id, &req);
+        }
+    }
+    for (&mt, &cost) in totals.iter() {
+        st.spend_money(mt, cost);
+    }
+    for (key, period, count) in updates {
+        st.shop_counts.insert(key, pg::ShopCount { period, count });
+    }
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (&mt, _) in totals.iter() {
+        push_money(&mut frames, &st, mt);
+    }
+    pg::grant_items(tb, &mut st, &mut items, &mut roster, &grants, 1, 2, &mut frames);
+    if !commit(ctx, st, items, roster, frames, true) {
+        return reply_err(shop_id, &req);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, shop_id as i64 as u64);
+    for &(id, num) in &req {
+        let mut d = Vec::new();
+        put_varint_field(&mut d, 1, id as u64);
+        put_varint_field(&mut d, 2, num as u64);
+        put_bytes_field_always(&mut b, 3, &d);
+    }
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Motives
+// ---------------------------------------------------------------------------
+
+fn motive_query(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let page = field_varint(&f, 1).unwrap_or(1).max(1) as usize;
+    let mut all: Vec<&Motive> = ctx.state.motives.values().collect();
+    all.sort_by_key(|m| m.uniq_id);
+    let per_page = 20usize;
+    let page_max = ((all.len() + per_page - 1) / per_page).max(1);
+    let page = page.min(page_max);
+    let start = (page - 1) * per_page;
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, page as u64);
+    put_varint_field(&mut b, 3, page_max as u64);
+    for m in all.iter().skip(start).take(per_page) {
+        put_bytes_field_always(&mut b, 4, &proto::prog_motive_data(m));
+    }
+    b
+}
+
+fn motive_equip(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uniq = field_varint(&f, 1).unwrap_or(0);
+    let inst = field_varint(&f, 2).unwrap_or(0);
+    let reply = |result: u32, uniq: u64, inst: u64| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uniq);
+        put_varint_field(&mut b, 3, inst);
+        b
+    };
+    let Some(cid) = parse_inst_cid(inst, ctx) else { return reply(1, uniq, inst) };
+    let Some(tb) = pg::tables() else { return reply(1, uniq, inst) };
+    let Some(m) = ctx.state.motive_by_id(uniq).cloned() else { return reply(1, uniq, inst) };
+    if m.owner != 0 && m.owner != inst {
+        return reply(1, uniq, inst);
+    }
+    // identity check when the character table exposes it
+    if let Some(cfg) = tb.character(cid) {
+        if let Some(mcfg) = tb.motive(m.motive_id) {
+            let cident = json_u32(cfg.get("identity"), 0);
+            let mident = json_u32(mcfg.get("motive_type"), 0);
+            if cident != 0 && mident != 0 && cident != mident {
+                return reply(1, uniq, inst);
+            }
+        }
+    }
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    // clear previous owner of this motive and previous motive of this character
+    for cs in st.chars.values_mut() {
+        if cs.motive_uniq_id == uniq {
+            cs.motive_uniq_id = 0;
+        }
+    }
+    let old_uniq = st.char_get(inst).map(|c| c.motive_uniq_id).unwrap_or(0);
+    if old_uniq != 0 {
+        if let Some(old) = st.motive_by_id_mut(old_uniq) {
+            old.owner = 0;
+            let old_bytes = proto::prog_motive_data(old);
+            frames.push((20166, proto::sc_motive_add_ntf(19, &[old_bytes])));
+        }
+    }
+    {
+        let cs = st.char_mut(inst);
+        cs.motive_uniq_id = uniq;
+    }
+    if let Some(mm) = st.motive_by_id_mut(uniq) {
+        mm.owner = inst;
+        let bytes = proto::prog_motive_data(mm);
+        frames.push((20166, proto::sc_motive_add_ntf(19, &[bytes])));
+    }
+    let cs = st.char_get(inst).cloned().unwrap();
+    push_char_update(&mut frames, inst, cid, &cs);
+    frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[inst]));
+    if !commit(ctx, st, items, roster, frames, false) {
+        return reply(1, uniq, inst);
+    }
+    reply(0, uniq, inst)
+}
+
+fn motive_unequip(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uniq = field_varint(&f, 1).unwrap_or(0);
+    let inst = field_varint(&f, 2).unwrap_or(0);
+    let reply = |result: u32, uniq: u64, inst: u64| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uniq);
+        put_varint_field(&mut b, 3, inst);
+        b
+    };
+    let Some(cid) = parse_inst_cid(inst, ctx) else { return reply(1, uniq, inst) };
+    let Some(m) = ctx.state.motive_by_id(uniq).cloned() else { return reply(1, uniq, inst) };
+    if m.owner != inst || ctx.state.char_get(inst).map(|c| c.motive_uniq_id) != Some(uniq) {
+        return reply(1, uniq, inst);
+    }
+    let mut st = ctx.state.clone();
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    st.char_mut(inst).motive_uniq_id = 0;
+    if let Some(mm) = st.motive_by_id_mut(uniq) {
+        mm.owner = 0;
+        let bytes = proto::prog_motive_data(mm);
+        frames.push((20166, proto::sc_motive_add_ntf(19, &[bytes])));
+    }
+    let cs = st.char_get(inst).cloned().unwrap();
+    push_char_update(&mut frames, inst, cid, &cs);
+    frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[inst]));
+    if !commit(ctx, st, items, roster, frames, false) {
+        return reply(1, uniq, inst);
+    }
+    reply(0, uniq, inst)
+}
+
+fn motive_lock(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uniq = field_varint(&f, 1).unwrap_or(0);
+    let lock = field_varint(&f, 2).unwrap_or(0) != 0;
+    let reply = |result: u32, uniq: u64, lock: bool| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uniq);
+        put_varint_field(&mut b, 3, u64::from(lock));
+        b
+    };
+    if ctx.state.motive_by_id(uniq).is_none() {
+        return reply(1, uniq, lock);
+    }
+    let mut st = ctx.state.clone();
+    let mut frames = Vec::new();
+    if let Some(m) = st.motive_by_id_mut(uniq) {
+        m.lock_state = lock;
+        let bytes = proto::prog_motive_data(m);
+        frames.push((20166, proto::sc_motive_add_ntf(19, &[bytes])));
+    }
+    if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), frames, false) {
+        return reply(1, uniq, lock);
+    }
+    reply(0, uniq, lock)
+}
+
+fn motive_level_rare(tb: &pg::Tables, motive_id: u32) -> i32 {
+    tb.motive(motive_id).map(|m| json_u32(m.get("rare"), 4) as i32).unwrap_or(4)
+}
+
+fn motive_dup_exp(tb: &pg::Tables, rare: i32) -> u64 {
+    let key = match rare {
+        5 => "SSRExp",
+        4 => "SRExp",
+        _ => "RExp",
+    };
+    tb.config_str("motive_const", key).parse::<u64>().unwrap_or(0)
+}
+
+fn motive_save_fields(st: &State, frames: &mut Vec<(u32, Vec<u8>)>, uniq: u64, reason: u32) {
+    if let Some(m) = st.motive_by_id(uniq) {
+        frames.push((20166, proto::sc_motive_add_ntf(reason, &[proto::prog_motive_data(m)])));
+    }
+}
+
+fn motive_level_up(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uniq = field_varint(&f, 1).unwrap_or(0);
+    let spend = parse_item_list(&f, 2);
+    let cost_ids = parse_repeated_u64(&f, 3);
+    let reply_err = |uniq: u64, old: u32, exp: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        put_varint_field(&mut b, 2, uniq);
+        put_varint_field(&mut b, 3, old as u64);
+        put_varint_field(&mut b, 4, old as u64);
+        put_varint_field(&mut b, 6, exp as u64);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply_err(uniq, 1, 0) };
+    let Some(target) = ctx.state.motive_by_id(uniq).cloned() else { return reply_err(uniq, 1, 0) };
+    if spend.is_empty() && cost_ids.is_empty() {
+        return reply_err(uniq, target.level, target.exp);
+    }
+    let allowed: Vec<u32> = (1..=4)
+        .filter_map(|i| tb.config_str("motive_const", &format!("LevelUpItemID{i}")).parse::<u32>().ok())
+        .collect();
+    let mut gained: u64 = 0;
+    let mut cost_motives: Vec<u64> = Vec::new();
+    let mut seen_ids: Vec<u64> = Vec::new();
+    for &(iid, cnt) in &spend {
+        if !allowed.contains(&iid) || pg::bag_count(ctx.items, iid) < cnt {
+            return reply_err(uniq, target.level, target.exp);
+        }
+        gained += u64::from(tb.item_param(iid).first().copied().unwrap_or(0)) * u64::from(cnt);
+    }
+    for cid in cost_ids {
+        if cid == uniq || seen_ids.contains(&cid) {
+            return reply_err(uniq, target.level, target.exp);
+        }
+        let Some(cm) = ctx.state.motive_by_id(cid).cloned() else {
+            return reply_err(uniq, target.level, target.exp);
+        };
+        if cm.lock_state || cm.owner != 0 {
+            return reply_err(uniq, target.level, target.exp);
+        }
+        // Level-up material motives: any unlocked unowned motive of the same
+        // rare tier or lower is accepted, matching the client UI filters.
+        if motive_level_rare(tb, cm.motive_id) > motive_level_rare(tb, target.motive_id) {
+            return reply_err(uniq, target.level, target.exp);
+        }
+        seen_ids.push(cid);
+        cost_motives.push(cid);
+        gained += motive_dup_exp(tb, motive_level_rare(tb, cm.motive_id));
+    }
+    let rare = motive_level_rare(tb, target.motive_id);
+    let max_level = tb
+        .get("motive_level_template", target.break_level)
+        .and_then(|m| m.as_object())
+        .and_then(|o| o.keys().filter_map(|k| k.parse::<u32>().ok()).max())
+        .unwrap_or(1);
+    let mut level = target.level.max(1);
+    let mut exp = target.exp.saturating_add(gained.min(u64::from(u32::MAX)) as u32);
+    let mut gold: u64 = 0;
+    let mut levels_passed = 0u32;
+    loop {
+        if level >= max_level {
+            break;
+        }
+        let Some(cost) = tb.motive_level_cost(rare, level) else { break };
+        let need = json_u64(cost.get("max_exp"), 0);
+        if need == 0 || u64::from(exp) < need {
+            break;
+        }
+        exp -= need as u32;
+        gold += json_u64(cost.get("money"), 0);
+        level += 1;
+        levels_passed += 1;
+    }
+    let currency_id = tb.config_str("motive_const", "LevelUpCurrencyID").parse::<u32>().unwrap_or(1);
+    if gold > 0 && ctx.state.wallet(currency_id) < gold {
+        return reply_err(uniq, target.level, target.exp);
+    }
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if gold > 0 {
+        st.spend_money(currency_id, gold);
+        push_money(&mut frames, &st, currency_id);
+    }
+    let mut changes: Vec<(u32, u32)> = Vec::new();
+    for &(iid, cnt) in &spend {
+        let left = pg::bag_count(&items, iid) - cnt;
+        pg::bag_set_count(&mut items, iid, left);
+        changes.push((iid, left));
+    }
+    if !changes.is_empty() {
+        frames.push(bag_change_frame(19, &changes));
+    }
+    let mut removed: Vec<u64> = Vec::new();
+    for cid in cost_motives {
+        st.motives.remove(&cid.to_string());
+        removed.push(cid);
+    }
+    if !removed.is_empty() {
+        frames.push((CMD_SC_MOTIVE_REMOVE_NTF, proto::sc_motive_remove_ntf(19, &removed)));
+    }
+    let mut recycle: Vec<(u32, u32)> = Vec::new();
+    if level >= max_level && exp > 0 {
+        // ExpRecycleRate (basis points) is returned as exp books when capped.
+        let rate = tb.config_str("motive_const", "ExpRecycleRate").parse::<u64>().unwrap_or(0);
+        let mut over = (u64::from(exp) * rate / 10000).max(0);
+        let mut sorted = allowed.clone();
+        sorted.sort_by_key(|id| std::cmp::Reverse(tb.item_param(*id).first().copied().unwrap_or(0)));
+        for id in sorted {
+            let per = u64::from(tb.item_param(id).first().copied().unwrap_or(0));
+            if per == 0 { continue; }
+            let n = (over / per).min(u64::from(u32::MAX)) as u32;
+            if n > 0 {
+                over -= u64::from(n) * per;
+                recycle.push((id, n));
+            }
+        }
+        exp = 0;
+    }
+    {
+        let tm = st.motive_by_id_mut(uniq).unwrap();
+        tm.level = level;
+        tm.exp = exp;
+    }
+    if !recycle.is_empty() {
+        pg::grant_items(tb, &mut st, &mut items, &mut roster, &recycle, 19, 2, &mut frames);
+    }
+    motive_save_fields(&st, &mut frames, uniq, 19);
+    let owner = st.motive_by_id(uniq).map(|m| m.owner).unwrap_or(0);
+    if owner != 0 {
+        frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[owner]));
+    }
+    let _ = levels_passed;
+    if !commit(ctx, st, items, roster, frames, true) {
+        return reply_err(uniq, target.level, target.exp);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, uniq);
+    put_varint_field(&mut b, 3, target.level as u64);
+    put_varint_field(&mut b, 4, level as u64);
+    put_item_id_count(&mut b, 5, &recycle);
+    put_varint_field(&mut b, 6, exp as u64);
+    b
+}
+
+fn motive_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uniq = field_varint(&f, 1).unwrap_or(0);
+    let reply = |result: u32, uniq: u64, old: u32, new: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uniq);
+        put_varint_field(&mut b, 3, old as u64);
+        put_varint_field(&mut b, 4, new as u64);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply(1, uniq, 0, 0) };
+    let Some(target) = ctx.state.motive_by_id(uniq).cloned() else { return reply(1, uniq, 0, 0) };
+    let Some(mcfg) = tb.motive(target.motive_id) else { return reply(1, uniq, target.break_level, target.break_level) };
+    let cur_break = target.break_level;
+    let max_level = tb
+        .get("motive_level_template", cur_break)
+        .and_then(|m| m.as_object())
+        .and_then(|o| o.keys().filter_map(|k| k.parse::<u32>().ok()).max())
+        .unwrap_or(1);
+    if target.level < max_level {
+        return reply(1, uniq, cur_break, cur_break);
+    }
+    let next_break = cur_break + 1;
+    if ctx.state.world_level < tb.motive_break_limit(next_break) {
+        return reply(1, uniq, cur_break, cur_break);
+    }
+    let tmpl = json_u32(mcfg.get("break_template"), 0);
+    let Some(row) = tb.motive_break_template(tmpl, cur_break) else {
+        return reply(1, uniq, cur_break, cur_break);
+    };
+    let currency_id = tb.config_str("motive_const", "BreakUpCurrencyID").parse::<u32>().unwrap_or(1);
+    let gold = json_u64(row.get("cost_currency"), 0);
+    if ctx.state.wallet(currency_id) < gold {
+        return reply(1, uniq, cur_break, cur_break);
+    }
+    let mut cost_items: Vec<(u32, u32)> = Vec::new();
+    if let Some(arr) = row.get("cost_items").and_then(|x| x.as_array()) {
+        for pair in arr {
+            let id = json_u32(pair.get(0), 0);
+            let cnt = json_u32(pair.get(1), 0);
+            if id != 0 && cnt != 0 {
+                if pg::bag_count(ctx.items, id) < cnt {
+                    return reply(1, uniq, cur_break, cur_break);
+                }
+                cost_items.push((id, cnt));
+            }
+        }
+    }
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    if gold > 0 {
+        st.spend_money(currency_id, gold);
+        push_money(&mut frames, &st, currency_id);
+    }
+    let mut changes = Vec::new();
+    for &(id, cnt) in &cost_items {
+        let left = pg::bag_count(&items, id) - cnt;
+        pg::bag_set_count(&mut items, id, left);
+        changes.push((id, left));
+    }
+    if !changes.is_empty() {
+        frames.push(bag_change_frame(38, &changes));
+    }
+    {
+        let tm = st.motive_by_id_mut(uniq).unwrap();
+        tm.break_level = next_break;
+        let skin_break = tb.config_str("motive_const", "SkinRewardBreakLevel").parse::<u32>().ok();
+        if skin_break == Some(next_break) {
+            tm.skin_id = json_u32(mcfg.get("break_skin"), 0);
+        }
+    }
+    motive_save_fields(&st, &mut frames, uniq, 38);
+    let owner = st.motive_by_id(uniq).map(|m| m.owner).unwrap_or(0);
+    if owner != 0 {
+        frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[owner]));
+    }
+    if !commit(ctx, st, items, roster, frames, true) {
+        return reply(1, uniq, cur_break, cur_break);
+    }
+    reply(0, uniq, cur_break, next_break)
+}
+
+fn motive_refine(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uniq = field_varint(&f, 1).unwrap_or(0);
+    let cost_ids = parse_repeated_u64(&f, 2);
+    let reply = |result: u32, uniq: u64, old: u32, new: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uniq);
+        put_varint_field(&mut b, 3, old as u64);
+        put_varint_field(&mut b, 4, new as u64);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply(1, uniq, 1, 1) };
+    let Some(target) = ctx.state.motive_by_id(uniq).cloned() else { return reply(1, uniq, 1, 1) };
+    let Some(mcfg) = tb.motive(target.motive_id) else { return reply(1, uniq, target.refine, target.refine) };
+    let rt = json_u32(mcfg.get("refine_template"), 0);
+    let max_refine = tb.get("motive_refine_template", rt)
+        .and_then(|m| m.as_object())
+        .and_then(|o| o.keys().filter_map(|k| k.parse::<u32>().ok()).max())
+        .unwrap_or(5);
+    if target.refine >= max_refine || cost_ids.is_empty() {
+        return reply(1, uniq, target.refine, target.refine);
+    }
+    let mut seen: Vec<u64> = Vec::new();
+    for cid in cost_ids.iter().copied() {
+        if cid == uniq || seen.contains(&cid) {
+            return reply(1, uniq, target.refine, target.refine);
+        }
+        let Some(cm) = ctx.state.motive_by_id(cid) else { return reply(1, uniq, target.refine, target.refine) };
+        if cm.lock_state || cm.owner != 0 || cm.motive_id != target.motive_id || cm.refine != 1 {
+            return reply(1, uniq, target.refine, target.refine);
+        }
+        seen.push(cid);
+    }
+    let mut st = ctx.state.clone();
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    for cid in seen {
+        st.motives.remove(&cid.to_string());
+        frames.push((CMD_SC_MOTIVE_REMOVE_NTF, proto::sc_motive_remove_ntf(20, &[cid])));
+    }
+    let new_refine = target.refine + 1;
+    st.motive_by_id_mut(uniq).unwrap().refine = new_refine;
+    motive_save_fields(&st, &mut frames, uniq, 20);
+    if target.owner != 0 {
+        frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[target.owner]));
+    }
+    if !commit(ctx, st, items, roster, frames, false) {
+        return reply(1, uniq, target.refine, target.refine);
+    }
+    reply(0, uniq, target.refine, new_refine)
+}
+
+fn motive_decompose(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let ids = parse_repeated_u64(&f, 1);
+    let Some(tb) = pg::tables() else { return Vec::new() };
+    let reply_err = || -> Vec<u8> { let mut b = Vec::new(); put_varint_field(&mut b, 1, 1); b };
+    if ids.is_empty() {
+        return reply_err();
+    }
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut recycle: Vec<(u32, u32)> = Vec::new();
+    let rate = tb.config_str("motive_const", "ExpRecycleRate").parse::<u64>().unwrap_or(0);
+    let allowed: Vec<u32> = (1..=4)
+        .filter_map(|i| tb.config_str("motive_const", &format!("LevelUpItemID{i}")).parse::<u32>().ok())
+        .collect();
+    let mut over: u64 = 0;
+    for &cid in &ids {
+        let Some(m) = ctx.state.motive_by_id(cid) else { return reply_err() };
+        if m.owner != 0 || m.lock_state {
+            return reply_err();
+        }
+        let rare = motive_level_rare(tb, m.motive_id);
+        over += motive_dup_exp(tb, rare) * rate / 10000;
+        st.motives.remove(&cid.to_string());
+    }
+    let mut sorted = allowed.clone();
+    sorted.sort_by_key(|id| std::cmp::Reverse(tb.item_param(*id).first().copied().unwrap_or(0)));
+    for id in sorted {
+        let per = u64::from(tb.item_param(id).first().copied().unwrap_or(0));
+        if per == 0 { continue; }
+        let n = (over / per).min(u64::from(u32::MAX)) as u32;
+        if n > 0 {
+            over -= u64::from(n) * per;
+            recycle.push((id, n));
+        }
+    }
+    let mut frames = Vec::new();
+    frames.push((CMD_SC_MOTIVE_REMOVE_NTF, proto::sc_motive_remove_ntf(39, &ids)));
+    if !recycle.is_empty() {
+        pg::grant_items(tb, &mut st, &mut items, &mut roster, &recycle, 39, 2, &mut frames);
+    }
+    if !commit(ctx, st, items, roster, frames, true) {
+        return reply_err();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_item_id_count(&mut b, 2, &recycle);
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Equipment
+// ---------------------------------------------------------------------------
+
+fn equipment_data(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let page = field_varint(&f, 1).unwrap_or(1).max(1) as usize;
+    let mut all: Vec<&Equip> = ctx.state.equipment.values().collect();
+    all.sort_by_key(|e| e.uid);
+    let per = 20usize;
+    let page_max = ((all.len() + per - 1) / per).max(1);
+    let page = page.min(page_max);
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, page as u64);
+    put_varint_field(&mut b, 3, page_max as u64);
+    for e in all.iter().skip((page - 1) * per).take(per) {
+        put_bytes_field_always(&mut b, 4, &proto::prog_equipment_data(e));
+    }
+    b
+}
+
+fn equip_slot(tb: &pg::Tables, tid: u32) -> u32 {
+    if let Some(m) = tb.get("equipment_const", "MainEquipmentSlot") {
+        let main_slot = json_u32(Some(m), 5);
+        if tb.main_equipment(tid).is_some() {
+            return main_slot;
+        }
+    }
+    tb.sub_equipment(tid).map(|s| json_u32(s.get("slot"), 0)).unwrap_or(0)
+}
+
+fn equipment_wear(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let owner = field_varint(&f, 2).unwrap_or(0);
+    let reply = |result: u32, uid: u64, owner: u64, other: u64, other_owner: u64| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uid);
+        put_varint_field(&mut b, 3, owner);
+        if other != 0 {
+            put_varint_field(&mut b, 4, other);
+            put_varint_field(&mut b, 5, other_owner);
+        }
+        b
+    };
+    let Some(cid) = parse_inst_cid(owner, ctx) else { return reply(1, uid, owner, 0, 0) };
+    let Some(tb) = pg::tables() else { return reply(1, uid, owner, 0, 0) };
+    let Some(eq) = ctx.state.equip_by_uid(uid).cloned() else { return reply(1, uid, owner, 0, 0) };
+    let slot = equip_slot(tb, eq.tid);
+    if slot == 0 {
+        return reply(1, uid, owner, 0, 0);
+    }
+    let mut st = ctx.state.clone();
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let mut other_uid = 0u64;
+    let mut other_owner = 0u64;
+    for e in st.equipment.values_mut() {
+        if e.uid != uid && e.owner_uid == owner && equip_slot(tb, e.tid) == slot {
+            other_uid = e.uid;
+            other_owner = e.owner_uid;
+            e.owner_uid = 0;
+        }
+    }
+    let _ = cid;
+    st.equip_by_uid_mut(uid).unwrap().owner_uid = owner;
+    let mut frames = Vec::new();
+    if other_uid != 0 {
+        if let Some(o) = st.equip_by_uid(other_uid) {
+            frames.push((CMD_SC_EQUIPMENT_ADD_NTF, proto::sc_equipment_add_ntf(&[proto::prog_equipment_data(o)])));
+        }
+    }
+    if let Some(ne) = st.equip_by_uid(uid) {
+        frames.push((CMD_SC_EQUIPMENT_ADD_NTF, proto::sc_equipment_add_ntf(&[proto::prog_equipment_data(ne)])));
+    }
+    frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[owner]));
+    if !commit(ctx, st, items, roster, frames, false) {
+        return reply(1, uid, owner, 0, 0);
+    }
+    reply(0, uid, owner, other_uid, other_owner)
+}
+
+fn equipment_unwear(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let owner = field_varint(&f, 2).unwrap_or(0);
+    let reply = |result: u32, uid: u64, owner: u64| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uid);
+        put_varint_field(&mut b, 3, owner);
+        b
+    };
+    let Some(eq) = ctx.state.equip_by_uid(uid).cloned() else { return reply(1, uid, owner) };
+    if eq.owner_uid != owner {
+        return reply(1, uid, owner);
+    }
+    let mut st = ctx.state.clone();
+    st.equip_by_uid_mut(uid).unwrap().owner_uid = 0;
+    let mut frames = Vec::new();
+    if let Some(e) = st.equip_by_uid(uid) {
+        frames.push((CMD_SC_EQUIPMENT_ADD_NTF, proto::sc_equipment_add_ntf(&[proto::prog_equipment_data(e)])));
+    }
+    frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[owner]));
+    if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), frames, false) {
+        return reply(1, uid, owner);
+    }
+    reply(0, uid, owner)
+}
+
+fn equipment_lock(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let lock = field_varint(&f, 2).unwrap_or(0) != 0;
+    let reply = |result: u32, uid: u64, lock: bool| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uid);
+        put_varint_field(&mut b, 3, u64::from(lock));
+        b
+    };
+    if ctx.state.equip_by_uid(uid).is_none() {
+        return reply(1, uid, lock);
+    }
+    let mut st = ctx.state.clone();
+    let mut frames = Vec::new();
+    if let Some(e) = st.equip_by_uid_mut(uid) {
+        e.is_lock = lock;
+        let bytes = proto::prog_equipment_data(e);
+        frames.push((CMD_SC_EQUIPMENT_ADD_NTF, proto::sc_equipment_add_ntf(&[bytes])));
+    }
+    if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), frames, false) {
+        return reply(1, uid, lock);
+    }
+    reply(0, uid, lock)
+}
+
+fn equipment_refine(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let cost_uids = parse_repeated_u64(&f, 2);
+    let common_count = field_varint(&f, 3).unwrap_or(0) as u32;
+    let reply = |result: u32, uid: u64, refine: &[u32]| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, uid);
+        for &lv in refine {
+            put_varint_field(&mut b, 6, lv as u64);
+        }
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply(1, uid, &[0, 0, 0]) };
+    let Some(target) = ctx.state.equip_by_uid(uid).cloned() else { return reply(1, uid, &[0, 0, 0]) };
+    let is_main = tb.main_equipment(target.tid).is_some();
+    let is_sub = tb.sub_equipment(target.tid).is_some();
+    if !is_main && !is_sub {
+        return reply(1, uid, &target.refine);
+    }
+    let max_lv = if is_main {
+        tb.config_u64("equipment_const", "MainEquipmentRefineLevelMax", 5) as u32
+    } else {
+        tb.config_u64("equipment_const", "SubEquipmentRefineLevelMax", 5) as u32
+    };
+    let max_lv = if max_lv == 0 { 5 } else { max_lv };
+    let mut cur: Vec<u32> = (0..3).map(|i| target.refine.get(i).copied().unwrap_or(0)).collect();
+    if cur.iter().all(|&v| v >= max_lv) {
+        return reply(1, uid, &cur);
+    }
+    let money_type = if is_main {
+        tb.config_u64("equipment_const", "MainEquipmentRefineCostMoneyType", 1) as u32
+    } else {
+        tb.config_u64("equipment_const", "SubEquipmentRefineCostMoneyType", 1) as u32
+    };
+    let money_cost = if is_main {
+        tb.config_u64("equipment_const", "MainEquipmentRefineCostMoneyCount", 50000)
+    } else {
+        tb.config_u64("equipment_const", "SubEquipmentRefineCostMoneyCount", 10000)
+    };
+    let item_id = if is_main {
+        tb.config_u64("equipment_const", "MainEquipmentRefineCostItemID", 13000001) as u32
+    } else {
+        tb.config_u64("equipment_const", "SubEquipmentRefineCostItemID", 13000001) as u32
+    };
+    let count_max = if is_main {
+        tb.config_u64("equipment_const", "MainEquipmentRefineCostCountMax", 20) as u32
+    } else {
+        tb.config_u64("equipment_const", "SubEquipmentRefineCostCountMax", 20) as u32
+    };
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if st.wallet(money_type) < money_cost {
+        return reply(1, uid, &cur);
+    }
+    if cost_uids.is_empty() && common_count == 0 {
+        return reply(1, uid, &cur);
+    }
+    if common_count > count_max || pg::bag_count(&items, item_id) < common_count {
+        return reply(1, uid, &cur);
+    }
+    let mut consumed_equips: Vec<u64> = Vec::new();
+    for c in cost_uids.iter().copied() {
+        if c == uid || consumed_equips.contains(&c) {
+            return reply(1, uid, &cur);
+        }
+        let Some(ce) = st.equip_by_uid(c).cloned() else { return reply(1, uid, &cur) };
+        if ce.tid != target.tid || ce.owner_uid != 0 || ce.is_lock {
+            return reply(1, uid, &cur);
+        }
+        consumed_equips.push(c);
+    }
+    // Cost model: one duplicate or generic refine item fills the next refine
+    // level; both may be combined up to the table's cost ceiling.
+    let total_units = consumed_equips.len().saturating_add(common_count as usize);
+    if total_units == 0 {
+        return reply(1, uid, &cur);
+    }
+    st.spend_money(money_type, money_cost);
+    let mut frames = Vec::new();
+    push_money(&mut frames, &st, money_type);
+    let mut changes = Vec::new();
+    if common_count > 0 {
+        let left = pg::bag_count(&items, item_id) - common_count;
+        pg::bag_set_count(&mut items, item_id, left);
+        changes.push((item_id, left));
+    }
+    if !changes.is_empty() {
+        frames.push(bag_change_frame(59, &changes));
+    }
+    for c in &consumed_equips {
+        st.equipment.remove(&c.to_string());
+    }
+    if !consumed_equips.is_empty() {
+        frames.push((CMD_SC_EQUIPMENT_REMOVE_NTF, proto::sc_equipment_remove_ntf(&consumed_equips)));
+    }
+    // advance each not-yet-max refine level by up to `total_units` steps
+    for lv in cur.iter_mut() {
+        let inc = (total_units as u32).min(max_lv.saturating_sub(*lv));
+        *lv += inc;
+    }
+    st.equip_by_uid_mut(uid).unwrap().refine = cur.clone();
+    if target.owner_uid != 0 {
+        frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[target.owner_uid]));
+    }
+    if let Some(e) = st.equip_by_uid(uid) {
+        frames.push((CMD_SC_EQUIPMENT_ADD_NTF, proto::sc_equipment_add_ntf(&[proto::prog_equipment_data(e)])));
+    }
+    if !commit(ctx, st, items, roster, frames, true) {
+        return reply(1, uid, &target.refine);
+    }
+    reply(0, uid, &cur)
+}
+
+// ---------------------------------------------------------------------------
+// GM command (private-server testing / custom items)
+// ---------------------------------------------------------------------------
+
+fn gm_command(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let cmd = field_bytes(&f, 1).map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
+    let mut params: Vec<String> = Vec::new();
+    for fl in &f {
+        if let Field::Bytes(2, b) = fl {
+            params.push(String::from_utf8_lossy(b).to_string());
+        }
+    }
+    // also accept space-separated tokens in cmd
+    let mut toks: Vec<String> = cmd.split_whitespace().map(|s| s.to_string()).collect();
+    let name = if toks.is_empty() { cmd.trim().to_string() } else { toks.remove(0) };
+    toks.extend(params);
+    let p = toks;
+    let arg_u32 = |i: usize| -> u32 { p.get(i).and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) };
+    let arg_u64 = |i: usize| -> u64 { p.get(i).and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0) };
+    let text = |msg: String| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_bytes_field_always(&mut b, 1, msg.as_bytes());
+        b
+    };
+    let Some(tb) = pg::tables() else { return text("gm: progression tables missing".to_string()) };
+    let cmd_name = name.trim_start_matches('/').to_lowercase();
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut bag_changed = true;
+    let msg: String;
+    match cmd_name.as_str() {
+        "grant" | "additem" | "giveitem" => {
+            let id = arg_u32(0);
+            let cnt = arg_u32(1).max(1);
+            if id == 0 {
+                return text("usage: grant <item_id> <count>".to_string());
+            }
+            pg::grant_items(tb, &mut st, &mut items, &mut roster, &[(id, cnt)], 1, 2, &mut frames);
+            msg = format!("granted item {id} x{cnt}");
+        }
+        "addmoney" | "givegold" => {
+            let mt = arg_u32(0).max(1);
+            let cnt = arg_u64(1);
+            st.add_money(mt, cnt);
+            push_money(&mut frames, &st, mt);
+            bag_changed = false;
+            msg = format!("added {cnt} to money type {mt}");
+        }
+        "addequip" | "giveequip" => {
+            let tid = arg_u32(0);
+            let n = arg_u32(1).max(1);
+            let mut elems = Vec::new();
+            for _ in 0..n {
+                if let Some(uid) = pg::create_equipment(&mut st, tb, tid) {
+                    if let Some(e) = st.equip_by_uid(uid) {
+                        elems.push(proto::prog_equipment_data(e));
+                    }
+                }
+            }
+            if elems.is_empty() {
+                return text(format!("unknown equipment tid {tid}"));
+            }
+            frames.push((CMD_SC_EQUIPMENT_ADD_NTF, proto::sc_equipment_add_ntf(&elems)));
+            msg = format!("granted equipment {tid} x{}", elems.len());
+        }
+        "addmotive" | "givemotive" => {
+            let mid = arg_u32(0);
+            let n = arg_u32(1).max(1);
+            let mut elems = Vec::new();
+            for _ in 0..n {
+                if let Some(uniq) = pg::create_motive(&mut st, tb, mid) {
+                    if let Some(m) = st.motive_by_id(uniq) {
+                        elems.push(proto::prog_motive_data(m));
+                    }
+                }
+            }
+            if elems.is_empty() {
+                return text(format!("unknown motive id {mid}"));
+            }
+            frames.push((20166, proto::sc_motive_add_ntf(19, &elems)));
+            msg = format!("granted motive {mid} x{}", elems.len());
+        }
+        "setlevel" => {
+            let cid = arg_u32(0);
+            let lvl = arg_u32(1).max(1);
+            let inst = proto::owned_inst_id(cid);
+            st.ensure_char(inst);
+            st.char_mut(inst).level = lvl;
+            if roster.contains(&cid) {
+                frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[inst]));
+            }
+            msg = format!("set character {cid} level {lvl}");
+        }
+        "setbreak" => {
+            let cid = arg_u32(0);
+            let br = arg_u32(1);
+            let inst = proto::owned_inst_id(cid);
+            st.ensure_char(inst);
+            st.char_mut(inst).break_level = br;
+            frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[inst]));
+            msg = format!("set character {cid} break level {br}");
+        }
+        "setworld" => {
+            let lvl = arg_u32(0).clamp(1, tb.max_world_level());
+            st.world_level = lvl;
+            msg = format!("set world level {lvl}");
+        }
+        "setteam" => {
+            let lvl = arg_u32(0).max(1);
+            st.team_level = lvl;
+            msg = format!("set team level {lvl}");
+        }
+        _ => {
+            return text(format!("unknown gm command: {}", name));
+        }
+    }
+    if !commit(ctx, st, items, roster, frames, bag_changed) {
+        return text("gm command failed to persist".to_string());
+    }
+    text(format!("ok: {msg}"))
+}
