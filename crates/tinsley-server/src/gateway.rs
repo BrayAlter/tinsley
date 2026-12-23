@@ -1540,6 +1540,10 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     }
     let listener = TcpListener::bind((cfg.gate_host.as_str(), cfg.gate_port)).await?;
     info!("gateway listening on {}:{}", cfg.gate_host, cfg.gate_port);
+    info!(
+        "gateway advertising public port {} (listen port {})",
+        cfg.public_gate_port, cfg.gate_port
+    );
     let log_dir = Arc::new(log_dir);
     if cfg.gate_forward.is_some() {
         // Recording mode: the MITM terminates the client's UDP channel itself
@@ -2559,7 +2563,7 @@ async fn session(
                                                 }
                                                 proto::CMD_CS_ROLE_LOGIN => {
                                                     let host = std::env::var("TINSLEY_WORLD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-                                                    let port = std::env::var("TINSLEY_WORLD_PORT").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(cfg.gate_port as i32);
+                                                    let port = std::env::var("TINSLEY_WORLD_PORT").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(cfg.public_gate_port as i32);
                                                     let login_map = if role_named && current_map != 0 { current_map } else { proto::CREATE_ROLE_MAP_ID };
                                                     let body = proto::sc_role_login(host.as_bytes(), port, login_map, 28800, 1);
                                                     Some((proto::CMD_SC_ROLE_LOGIN, body))

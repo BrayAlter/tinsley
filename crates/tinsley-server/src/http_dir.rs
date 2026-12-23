@@ -111,13 +111,19 @@ fn recorded_directory(cfg: &Config, local: &Value) -> Option<Value> {
     Some(v)
 }
 
+/// Gate address placed in directory replies. The public port may differ from
+/// the listening port when a client-facing recorder fronts the PS server.
+fn local_gate_addr(cfg: &Config) -> Value {
+    json!({ "ip": cfg.public_host, "port": cfg.public_gate_port })
+}
+
 async fn server_info(
     State(st): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     info!("server_info {:?}", q);
     let cfg = &st.cfg;
-    let local = json!({ "ip": cfg.public_host, "port": cfg.gate_port });
+    let local = local_gate_addr(cfg);
     // Recording mode serves the directory answer captured from the live
     // service, with every gate address pointed at this host. The world id,
     // name, status and branch then match what the gate expects, so the client
@@ -311,4 +317,47 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     info!("http dir listening on http://{host}:{port}");
     axum::serve(listener, app).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn test_cfg(gate_port: u16, public_gate_port: u16) -> Config {
+        Config {
+            http_host: "127.0.0.1".into(),
+            http_port: 8080,
+            public_host: "127.0.0.1".into(),
+            gate_host: "127.0.0.1".into(),
+            gate_port,
+            public_gate_port,
+            world_id: 976,
+            world_name: "Tinsley".into(),
+            region: "ASIA".into(),
+            branch: "1.0".into(),
+            tag: "Release".into(),
+            data_dir: PathBuf::from("data"),
+            saved_dir: None,
+            probe_file: None,
+            gate_forward: None,
+            udp_relay_port: 30048,
+            udp_forward: None,
+        }
+    }
+
+    #[test]
+    fn directory_advertises_public_recorder_port() {
+        let cfg = test_cfg(41000, 40000);
+        let addr = local_gate_addr(&cfg);
+        assert_eq!(addr["ip"], "127.0.0.1");
+        assert_eq!(addr["port"], 40000, "fresh clients must discover the recorder port, not the internal PS port");
+    }
+
+    #[test]
+    fn directory_defaults_to_listen_port_when_public_not_set() {
+        let cfg = test_cfg(40000, 40000);
+        let addr = local_gate_addr(&cfg);
+        assert_eq!(addr["port"], 40000);
+    }
 }

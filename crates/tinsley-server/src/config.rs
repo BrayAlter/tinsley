@@ -10,6 +10,11 @@ pub struct Config {
     pub public_host: String,
     pub gate_host: String,
     pub gate_port: u16,
+    /// Port advertised to the client in HTTP directory / role-login replies.
+    /// Normally the same as gate_port; in the two-process recording setup the
+    /// PS server listens on an internal port while the client-facing recorder
+    /// owns this public port.
+    pub public_gate_port: u16,
     pub world_id: u32,
     pub world_name: String,
     pub region: String,
@@ -42,12 +47,17 @@ impl Config {
         } else {
             Some(PathBuf::from(saved))
         };
+        let gate_port: u16 = var("TINSLEY_GATE_PORT", "40000").parse().unwrap_or(40000);
+        let public_gate_port: u16 = var("TINSLEY_PUBLIC_GATE_PORT", &gate_port.to_string())
+            .parse()
+            .unwrap_or(gate_port);
         Self {
             http_host: var("TINSLEY_HTTP_HOST", "127.0.0.1"),
             http_port: var("TINSLEY_HTTP_PORT", "8080").parse().unwrap_or(8080),
             public_host: var("TINSLEY_PUBLIC_HOST", "127.0.0.1"),
             gate_host: var("TINSLEY_GATE_HOST", "127.0.0.1"),
-            gate_port: var("TINSLEY_GATE_PORT", "40000").parse().unwrap_or(40000),
+            gate_port,
+            public_gate_port,
             world_id: var("TINSLEY_WORLD_ID", "976").parse().unwrap_or(976),
             world_name: var("TINSLEY_WORLD_NAME", "Tinsley"),
             region: var("TINSLEY_REGION", "ASIA"),
