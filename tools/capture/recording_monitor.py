@@ -49,14 +49,14 @@ def enable_windows_console():
         return
     try:
         k32 = ctypes.windll.kernel32
+        k32.GetStdHandle.restype = ctypes.c_void_p
         h = k32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
         mode = ctypes.c_uint32()
-        if k32.GetConsoleMode(h, ctypes.byref(mode)):
-            k32.SetConsoleMode(h, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
-        try:
-            ctypes.windll.kernel32.SetConsoleTitleW("Tinsley - Live Recording Monitor")
-        except Exception:
-            pass
+        k32.GetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        k32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        if h and k32.GetConsoleMode(ctypes.c_void_p(h), ctypes.byref(mode)):
+            k32.SetConsoleMode(ctypes.c_void_p(h), mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+        set_title("Tinsley - Live Recording Monitor")
     except Exception:
         pass
 
@@ -210,7 +210,9 @@ class RecorderLogState:
         switched = False
         notes = []
         for raw in lines:
-            line = raw.rstrip("\r\n")
+            # recorder.log may contain ANSI colour escapes depending on the
+            # process stdout configuration; strip them before parsing/display.
+            line = ANSI_RE.sub("", raw.rstrip("\r\n"))
             if not line:
                 continue
             # Recorder startup port.
@@ -380,18 +382,14 @@ class CaptureStats:
     def recent_fps(self, window=5.0):
         if not self.frame_times:
             return 0.0
-        now = self.frame_times[-1]
+        now = time.time()
         cutoff = now - window
         n = 0
         for t in reversed(self.frame_times):
             if t < cutoff:
                 break
             n += 1
-        # Average over observed window up to 5 seconds.
-        span = max(0.5, min(window, max(0.5, now - (self.frame_times[0] if self.frame_times else now))))
-        if len(self.frame_times) >= 2:
-            span = min(window, max(0.5, now - self.frame_times[0]))
-        return n / span if n else 0.0
+        return n / window if window > 0 else 0.0
 
 
 class LiveModel:
@@ -401,22 +399,56 @@ class LiveModel:
         self.rec_state = RecorderLogState(args.recorder_log)
         self.capture = None
         self.path = None
+        self.start_epoch = 0
+        self.capture_source = ""
         self.last_new_entries = []
 
-    def poll(self):
-        new_path, switched, notes = self.rec_state.poll()
+    def _choose_capture(self):
+        """Pick the current capture path from recorder.log, with a recent-file
+        fallback for when recorder stdout is buffered or rotated."""
         rec = self.rec_state.recording
-        if switched or (rec and self.path != rec["path"]):
-            self.path = rec["path"]
-            self.capture = CaptureStats(self.path, self.cmd_names)
+        chosen_path = rec["path"] if rec else None
+        chosen_start = rec["start_epoch"] if rec else 0
+        source = "log" if rec else ""
+        try:
+            files = sorted(LOGS.glob("mitm-*.log"), key=lambda p: p.stat().st_mtime)
+            if files:
+                newest = files[-1]
+                st = newest.stat()
+                recent = (time.time() - st.st_mtime) <= 30.0
+                if recent:
+                    current_mtime = 0.0
+                    if chosen_path is not None and chosen_path.exists():
+                        current_mtime = chosen_path.stat().st_mtime
+                    if chosen_path is None or (newest != chosen_path and st.st_mtime > current_mtime + 0.5):
+                        chosen_path = newest
+                        chosen_start = st.st_ctime
+                        source = "file"
+        except Exception:
+            pass
+        return chosen_path, chosen_start, source
+
+    def poll(self):
+        _, _, _ = self.rec_state.poll()
+        rec = self.rec_state.recording
+        chosen_path, chosen_start, source = self._choose_capture()
+        if chosen_path != self.path:
+            self.path = chosen_path
+            self.start_epoch = chosen_start
+            self.capture_source = source
+            self.capture = CaptureStats(chosen_path, self.cmd_names) if chosen_path else None
             self.last_new_entries = []
-        if rec and self.capture is not None and self.path == rec["path"]:
-            entries = self.capture.poll(rec["start_epoch"])
+        else:
+            # Prefer the precise recorder.log start time once available.
+            if source == "log" and chosen_start:
+                self.start_epoch = chosen_start
+            self.capture_source = source or self.capture_source
+        if self.capture is not None and self.path is not None:
+            entries = self.capture.poll(self.start_epoch)
             if entries:
                 self.last_new_entries.extend(entries)
                 if len(self.last_new_entries) > 200:
                     self.last_new_entries = self.last_new_entries[-200:]
-        return notes
 
     def status(self):
         rec = self.rec_state.recording
@@ -435,12 +467,28 @@ class LiveModel:
             return "error", "ERROR: recorder process not running", rec_port, ps_port, rec_pid, ps_pid
         if ps_pid and not process_alive(ps_pid):
             return "error", "ERROR: PS server process not running", rec_port, ps_port, rec_pid, ps_pid
+
+        path_ok = bool(self.path and self.path.exists())
+        recent_file = False
+        if path_ok:
+            try:
+                recent_file = (time.time() - self.path.stat().st_mtime) <= 30.0
+            except Exception:
+                recent_file = False
+        # Active from recorder.log lifecycle.
+        if rec is not None and not self.rec_state.closed:
+            if path_ok:
+                return "active", "ACTIVE", rec_port, ps_port, rec_pid, ps_pid
+            return "waiting", "WAITING FOR CAPTURE FILE", rec_port, ps_port, rec_pid, ps_pid
+        # Active from recent-file fallback (buffered recorder.log / reconnection).
+        if path_ok and recent_file and (rec is None or self.path != rec["path"]):
+            return "active", "ACTIVE", rec_port, ps_port, rec_pid, ps_pid
         if rec is None:
+            if path_ok and recent_file:
+                return "active", "ACTIVE", rec_port, ps_port, rec_pid, ps_pid
             return "waiting", "WAITING FOR CONNECTION", rec_port, ps_port, rec_pid, ps_pid
         if self.rec_state.closed:
             return "disconnected", "DISCONNECTED", rec_port, ps_port, rec_pid, ps_pid
-        if not self.path or not self.path.exists():
-            return "waiting", "WAITING FOR CAPTURE FILE", rec_port, ps_port, rec_pid, ps_pid
         return "active", "ACTIVE", rec_port, ps_port, rec_pid, ps_pid
 
 
@@ -462,13 +510,14 @@ def render_plain(model, status_code, status_text, rec_port, ps_port, rec_pid, ps
     rec = model.rec_state.recording
     cap = model.capture
     now = time.time()
-    start_epoch = rec["start_epoch"] if rec else 0
+    active_path = model.path if model.path and model.path.exists() else None
+    start_epoch = model.start_epoch if model.start_epoch else (rec["start_epoch"] if rec else 0)
     elapsed = (now - start_epoch) if start_epoch else 0
-    if rec and model.rec_state.closed and cap and cap.last_frame_epoch:
+    if rec and model.rec_state.closed and cap and cap.last_frame_epoch and model.path == rec.get("path"):
         elapsed = max(0, cap.last_frame_epoch - start_epoch)
     duration = fmt_duration(elapsed)
     path_txt = str(model.path) if model.path else "(no active capture yet)"
-    file_size = model.path.stat().st_size if model.path and model.path.exists() else 0
+    file_size = active_path.stat().st_size if active_path else 0
     c2s = cap.c2s if cap else 0
     s2c = cap.s2c if cap else 0
     payload = cap.payload_bytes if cap else 0
@@ -480,7 +529,7 @@ def render_plain(model, status_code, status_text, rec_port, ps_port, rec_pid, ps
     warns = model.rec_state.warn_count + (cap.warn_count if cap else 0)
     errs = model.rec_state.err_count + (cap.err_count if cap else 0)
     target = rec["target"] if rec else f"127.0.0.1:{ps_port}"
-    peer = rec["peer"] if rec else "waiting"
+    peer = rec["peer"] if rec else ("connected" if status_code == "active" else "waiting")
     path_line = f"Client ({peer}) -> Recorder 127.0.0.1:{rec_port}"
     if rec_pid:
         path_line += f" [PID {rec_pid}]"
@@ -533,7 +582,7 @@ def colorize(lines, status_code):
             out.append(WHITE + line + RESET)
         elif line.startswith(("STATS:", "CMDS:")):
             out.append(GRAY + line + RESET)
-        elif set(line) <= {"-"}:
+        elif line and set(line) <= {"-"}:
             out.append(DIM + line + RESET)
         elif line.startswith(("TIME", "Waiting")):
             out.append(GRAY + line + RESET)
@@ -563,41 +612,201 @@ def pad_line(line, width):
     return line + " " * (width - len(visible))
 
 
+def get_console_size(fallback=(140, 40)):
+    if os.name != "nt":
+        try:
+            s = os.get_terminal_size()
+            return s.columns, s.lines
+        except Exception:
+            return fallback
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetConsoleWindow.restype = ctypes.c_void_p
+        hwnd = k32.GetConsoleWindow()
+        h = ctypes.c_void_p()
+        # If stdout is redirected (e.g. launched from a script harness), ask
+        # the process console window directly.
+        if hwnd:
+            # CONOUT$ handle obtained through CreateFileW.
+            CreateFileW = k32.CreateFileW
+            CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                    ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                    ctypes.c_void_p]
+            CreateFileW.restype = ctypes.c_void_p
+            h2 = CreateFileW("CONOUT$", 0x80000000 | 0x40000000, 0x00000003, None, 3, 0, None)
+            if h2 and h2 != ctypes.c_void_p(-1).value:
+                h = ctypes.c_void_p(h2)
+        if not h.value:
+            k32.GetStdHandle.restype = ctypes.c_void_p
+            h = ctypes.c_void_p(k32.GetStdHandle(-11))
+        class COORD(ctypes.Structure):
+            _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+        class SMALL_RECT(ctypes.Structure):
+            _fields_ = [("Left", ctypes.c_short), ("Top", ctypes.c_short),
+                        ("Right", ctypes.c_short), ("Bottom", ctypes.c_short)]
+        class CSBI(ctypes.Structure):
+            _fields_ = [("dwSize", COORD), ("dwCursorPosition", COORD),
+                        ("wAttributes", ctypes.c_ushort), ("srWindow", SMALL_RECT),
+                        ("dwMaximumWindowSize", COORD)]
+        info = CSBI()
+        k32.GetConsoleScreenBufferInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(CSBI)]
+        if k32.GetConsoleScreenBufferInfo(h, ctypes.byref(info)):
+            cols = info.srWindow.Right - info.srWindow.Left + 1
+            rows = info.srWindow.Bottom - info.srWindow.Top + 1
+            if cols > 20 and rows > 10:
+                return cols, rows
+    except Exception:
+        pass
+    try:
+        s = os.get_terminal_size()
+        return s.columns, s.lines
+    except Exception:
+        return fallback
+
+
+def open_console_output():
+    """Return a binary output object attached to the real Windows console.
+
+    A child created with CREATE_NEW_CONSOLE can still inherit redirected
+    stdout/stderr handles from a script harness (or be started with stdout as
+    a pipe). In that case sys.stdout.buffer points at the dead pipe and the
+    new console window stays black. Opening CONOUT$ writes directly to the
+    console that owns the window.
+    """
+    if os.name == "nt":
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.GetConsoleWindow.restype = ctypes.c_void_p
+            if not k32.GetConsoleWindow():
+                k32.AllocConsole()
+            # Enable VT processing and UTF-8 on the console output handle.
+            try:
+                CreateFileW = k32.CreateFileW
+                CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                        ctypes.c_void_p]
+                CreateFileW.restype = ctypes.c_void_p
+                h = CreateFileW("CONOUT$", 0x40000000, 0x00000003, None, 3, 0, None)
+                if h and h != ctypes.c_void_p(-1).value:
+                    k32.GetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+                    k32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                    mode = ctypes.c_uint32()
+                    if k32.GetConsoleMode(ctypes.c_void_p(h), ctypes.byref(mode)):
+                        k32.SetConsoleMode(ctypes.c_void_p(h), mode.value | 0x0004)
+            except Exception:
+                pass
+            f = open("CONOUT$", "wb", buffering=0)
+            return f, True
+        except Exception:
+            pass
+    return sys.stdout.buffer, False
+
+
+def maximize_console_window(title):
+    """Maximize the visible console/terminal window hosting this monitor.
+
+    In Windows Terminal GetConsoleWindow() is the hidden pseudoconsole window,
+    not the visible top-level CASCADIA window, so locate the visible window by
+    its unique title. Also maximize the classic console window when present.
+    """
+    if os.name != "nt":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        found = []
+
+        def cb(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            tb = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, tb, 512)
+            if tb.value == title:
+                cb_buf = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, cb_buf, 256)
+                cls = cb_buf.value
+                if "CASCADIA" in cls or cls == "ConsoleWindowClass":
+                    found.append(hwnd)
+                    return False
+            return True
+
+        for _ in range(30):
+            found.clear()
+            user32.EnumWindows(EnumProc(cb), 0)
+            if found:
+                user32.ShowWindow(found[0], 3)  # SW_MAXIMIZE
+                user32.SetForegroundWindow(found[0])
+                return
+            time.sleep(0.05)
+        k32 = ctypes.windll.kernel32
+        k32.GetConsoleWindow.restype = ctypes.c_void_p
+        h = k32.GetConsoleWindow()
+        if h:
+            user32.ShowWindow(h, 3)
+    except Exception:
+        pass
+
+
 def run_dashboard(args):
     enable_windows_console()
-    set_title("Tinsley - Live Recording Monitor")
+    title = "Tinsley - Live Recording Monitor"
+    # Use a unique temporary title to identify THIS console window even if
+    # another monitor window is already open, maximize it, then restore the
+    # user-facing title.
+    unique = f"{title} [{os.getpid()}]"
+    set_title(unique)
+    time.sleep(0.15)
+    maximize_console_window(unique)
+    time.sleep(0.25)
+    set_title(title)
     model = LiveModel(args)
     model.poll()
-    try:
-        size = os.get_terminal_size()
-        width, rows = size.columns, size.lines
-    except Exception:
-        width, rows = 140, 40
+    width, rows = get_console_size((140, 40))
     fixed_lines = 10  # header through separator/column header; feed starts at line 10
-    feed_rows = max(5, rows - fixed_lines - 1)
-    out = sys.stdout.buffer
-    out.write(b"\x1b[?25l\x1b[2J\x1b[H")
+    feed_rows = max(5, rows - fixed_lines - 2)
+    out, is_console = open_console_output()
+    dbg = os.environ.get("TINSLEY_MONITOR_DEBUG", "")
+    def _dbg(msg):
+        if dbg:
+            try:
+                with open(dbg, "a", encoding="utf-8") as fh:
+                    fh.write(msg + "\n")
+            except Exception:
+                pass
+    _dbg(f"start console={is_console} width={width} rows={rows} feed_rows={feed_rows} out={out!r}")
+    out.write(b"\x1b[?25l\x1b[2J\x1b[3J\x1b[H")
     out.flush()
+    _dbg("initial clear written")
     try:
+        iter_n = 0
         while True:
             t0 = time.time()
+            width, rows = get_console_size((width, rows))
+            feed_rows = max(5, rows - fixed_lines - 2)
+            max_lines = max(10, rows - 1)
             model.poll()
             status_code, status_text, rec_port, ps_port, rec_pid, ps_pid = model.status()
             lines = render_plain(model, status_code, status_text, rec_port, ps_port,
                                  rec_pid, ps_pid, show_feed=feed_rows, width=width)
-            # Keep exactly rows lines so the frame never scrolls.
-            if len(lines) < rows:
-                lines += [""] * (rows - len(lines))
-            else:
-                lines = lines[:rows]
+            if len(lines) > max_lines:
+                lines = lines[:max_lines]
             colored = colorize(lines, status_code)
-            # Never end the frame with a newline on the last console row: doing
-            # so scrolls CMD up one line every refresh. Pad to width-1 to avoid
-            # auto-wrap at the right edge as well.
-            draw_w = max(20, width - 1)
+            # Use one clear-to-EOL per line and avoid padding to the full
+            # terminal width/height (which could wrap or scroll a small CMD
+            # window and push the whole dashboard into scrollback/black).
+            draw_w = max(20, width - 2)
             padded = [pad_line(line, draw_w) for line in colored]
-            out.write(("\x1b[H" + "\r\n".join(padded) + "\x1b[J").encode("utf-8", errors="replace"))
+            payload = "\x1b[H" + "\r\n".join(padded) + "\x1b[J"
+            out.write(payload.encode("utf-8", errors="replace"))
             out.flush()
+            if iter_n < 3:
+                _dbg(f"frame {iter_n} lines={len(lines)} bytes={len(payload)} width={width} rows={rows} first={padded[0][:40]!r}")
+            iter_n += 1
             time.sleep(max(0.05, args.refresh - (time.time() - t0)))
     except KeyboardInterrupt:
         pass
