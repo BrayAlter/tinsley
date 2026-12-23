@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::progression::{self as pg, json_list, json_str, json_u32, json_u64, json_i64, Equip, Motive, State};
 use crate::proto::{self, field_bytes, field_varint, parse_fields, put_bytes_field, put_bytes_field_always, put_varint, put_varint_field, Field};
+use crate::tasks::TaskState;
 
 pub const CMD_REQ_GM: u32 = 104;
 pub const CMD_NTF_GM_TEXT: u32 = 105;
@@ -64,6 +65,7 @@ pub struct Ctx<'a> {
     pub roster: &'a mut Vec<u32>,
     pub role_gender: u64,
     pub task_state: &'a Option<crate::tasks::TaskState>,
+    pub engine: Option<&'a crate::tasks::TaskEngine>,
     pub extra: &'a mut Vec<(u32, Vec<u8>)>,
 }
 
@@ -78,6 +80,12 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         10400 => Some((proto::CMD_SC_10401, shop_goods_single(body, ctx))),
         10402 => Some((CMD_SC_SHOP_BUY, shop_buy(body, ctx))),
         10405 => Some((CMD_SC_MULTI_SHOP_GOODS, shop_goods_multi(body, ctx))),
+        10118 => Some((10119, change_world_level(body, ctx))),
+        10311 => Some((10312, task_accept_req(body, ctx))),
+        10313 => Some((10314, task_accept_info(ctx))),
+        10316 => Some((10317, task_accept_cond_update(body, ctx))),
+        20202 => Some((20203, dungeon_enter(body, ctx))),
+        20204 => Some((20205, dungeon_finish(body, ctx))),
         10600 => Some((CMD_SC_BUFF_SYNC, buff_sync(ctx))),
         104 => Some((CMD_NTF_GM_TEXT, gm_command(body, ctx))),
         20150 => Some((CMD_SC_MOTIVE_EQUIP, motive_equip(body, ctx))),
@@ -578,7 +586,7 @@ fn character_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     }
     let target_break = cur_break + 1;
     let need_world = tb.break_limit(target_break);
-    if st.world_level < need_world {
+    if st.world_level_max < need_world {
         return sc_break_reply(1, &[]);
     }
     let Some(row) = tb.break_template(tmpl, cur_break) else { return sc_break_reply(1, &[]) };
@@ -775,6 +783,354 @@ fn buff_sync(ctx: &mut Ctx) -> Vec<u8> {
         put_bytes_field_always(&mut b, 2, &pb_buff(buff));
     }
     b
+}
+
+// ---------------------------------------------------------------------------
+// World level and task accept
+// ---------------------------------------------------------------------------
+
+fn main_finished_ids(ctx: &Ctx) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    if let Some(ts) = ctx.task_state {
+        for (tid, _) in &ts.finished {
+            if !out.contains(tid) {
+                out.push(*tid);
+            }
+        }
+    }
+    for tid in &ctx.state.completed_tasks {
+        if !out.contains(tid) {
+            out.push(*tid);
+        }
+    }
+    out
+}
+
+fn change_world_level(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let wl = field_varint(&f, 1).unwrap_or(0) as u32;
+    let reply = |result: u32, wl: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, wl as u64);
+        b
+    };
+    let mut st = ctx.state.clone();
+    if wl == 0 || wl > st.world_level_max.max(1) {
+        return reply(1, st.world_level);
+    }
+    let before = (st.world_level_max, st.world_level, st.team_level, st.team_exp);
+    st.world_level = wl;
+    let after = (st.world_level_max, st.world_level, st.team_level, st.team_exp);
+    let mut frames = Vec::new();
+    if before != after {
+        frames.push((proto::CMD_SC_PLAYER_LEVEL_DATA, proto::sc_player_level_data(before, after)));
+    }
+    if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), frames, false) {
+        return reply(1, ctx.state.world_level);
+    }
+    reply(0, wl)
+}
+
+fn accept_info_bytes(tid: u32, ttype: u32, done: &[u32]) -> Vec<u8> {
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, tid as u64);
+    put_varint_field(&mut e, 2, ttype as u64);
+    for c in done {
+        put_varint_field(&mut e, 3, *c as u64);
+    }
+    e
+}
+
+fn task_accept_info_reply(infos: &[(u32, u32, Vec<u32>)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    for (tid, ttype, done) in infos {
+        put_bytes_field_always(&mut b, 2, &accept_info_bytes(*tid, *ttype, done));
+    }
+    b
+}
+
+/// 10315 SC_Task_Accept_Info_Ntf: msg_type 1 unlock, 2 cond update, 3 remove,
+/// 4 accept success.
+pub fn sc_task_accept_ntf_raw(
+    msg_type: u32,
+    infos: &[(u32, u32, Vec<u32>)],
+    removed: &[(u32, u32)],
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, msg_type as u64);
+    for (tid, ttype, done) in infos {
+        put_bytes_field_always(&mut b, 2, &accept_info_bytes(*tid, *ttype, done));
+    }
+    for (tid, ttype) in removed {
+        let mut r = Vec::new();
+        put_varint_field(&mut r, 1, *tid as u64);
+        put_varint_field(&mut r, 2, *ttype as u64);
+        put_bytes_field_always(&mut b, 3, &r);
+    }
+    b
+}
+
+pub fn task_accept_unlock_frames(ctx: &Ctx) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    let Some(tb) = pg::tables() else { return out };
+    let finished = main_finished_ids(ctx);
+    let avail = pg::available_accept_tasks(tb, ctx.state, &finished);
+    let mut fresh = Vec::new();
+    for (tid, ttype, _unlock, done) in avail {
+        if !ctx.state.unlock_notified.contains(&tid) {
+            fresh.push((tid, ttype, done));
+        }
+    }
+    if !fresh.is_empty() {
+        out.push((10315, sc_task_accept_ntf_raw(1, &fresh, &[])));
+    }
+    out
+}
+
+fn task_accept_info(ctx: &mut Ctx) -> Vec<u8> {
+    let Some(tb) = pg::tables() else { return Vec::new() };
+    let finished = main_finished_ids(ctx);
+    let avail = pg::available_accept_tasks(tb, ctx.state, &finished);
+    let infos: Vec<(u32, u32, Vec<u32>)> = avail
+        .into_iter()
+        .map(|(tid, ttype, _u, done)| (tid, ttype, done))
+        .collect();
+    task_accept_info_reply(&infos)
+}
+
+fn task_accept_cond_update(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let cond_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let reply = |result: u32, cid: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, cid as u64);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply(1, cond_id) };
+    let Some(cond) = tb.accept_cond(cond_id) else { return reply(1, cond_id) };
+    if !(1..=3).contains(&cond.cond_type) {
+        return reply(1, cond_id);
+    }
+    let mut st = ctx.state.clone();
+    if !st.client_accept_conds.contains(&cond_id) {
+        st.client_accept_conds.push(cond_id);
+    }
+    if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), Vec::new(), false) {
+        return reply(1, cond_id);
+    }
+    reply(0, cond_id)
+}
+
+fn task_accept_req(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let tid = field_varint(&f, 1).unwrap_or(0) as u32;
+    let ttype = field_varint(&f, 2).unwrap_or(0) as u32;
+    let reply = |result: u32, tid: u32, ttype: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, tid as u64);
+        put_varint_field(&mut b, 3, ttype as u64);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply(1, tid, ttype) };
+    let finished = main_finished_ids(ctx);
+    let Some(def) = tb.accept_defs().into_iter().find(|d| d.task_id == tid && (ttype == 0 || d.task_type == ttype)) else {
+        return reply(1, tid, ttype);
+    };
+    if ctx.state.accepted_tasks.contains(&tid)
+        || ctx.state.completed_tasks.contains(&tid)
+        || ctx.state.side_tasks.contains_key(&tid.to_string())
+        || finished.contains(&tid)
+    {
+        return reply(1, tid, ttype);
+    }
+    if !pg::accept_unlocked(tb, ctx.state, &def, &finished) || !pg::accept_ready(tb, ctx.state, &def, &finished) {
+        return reply(1, tid, ttype);
+    }
+    let mut st = ctx.state.clone();
+    st.accepted_tasks.push(tid);
+    if !st.unlock_notified.contains(&tid) {
+        st.unlock_notified.push(tid);
+    }
+    st.side_tasks.insert(
+        tid.to_string(),
+        pg::SideTask {
+            task_id: tid,
+            task_type: def.task_type,
+            step_idx: 0,
+            progress: Vec::new(),
+            finished: Vec::new(),
+        },
+    );
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    frames.push((10315, sc_task_accept_ntf_raw(4, &[], &[(tid, def.task_type)])));
+    // Push the new task's TaskData so the client starts tracking it.
+    if let Some(engine) = ctx.engine {
+        if let Some(ts) = TaskState::start(&engine.tables, tid) {
+            let data = ts.encode_task_data(&engine.tables);
+            frames.push((crate::tasks::CMD_SC_TASK_PROGRESS_NTF, crate::tasks::sc_task_progress_ntf(&data, crate::tasks::UPDATE_NEW)));
+        }
+    }
+    if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), frames, false) {
+        return reply(1, tid, ttype);
+    }
+    reply(0, tid, def.task_type)
+}
+
+// ---------------------------------------------------------------------------
+// Repeatable dungeons (world level breakthrough)
+// ---------------------------------------------------------------------------
+
+fn load_drop_fixed(data_dir: &std::path::Path, drop_id: u32) -> Vec<(u32, u32)> {
+    let Ok(raw) = std::fs::read(data_dir.join("drops.json")) else { return Vec::new() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else { return Vec::new() };
+    let Some(fx) = v.get(drop_id.to_string()).and_then(|d| d.get("fixed")).and_then(|a| a.as_array()) else {
+        return Vec::new();
+    };
+    fx.iter()
+        .filter_map(|e| {
+            let id = e.get(0).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let cnt = e.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            if id != 0 && cnt != 0 { Some((id, cnt)) } else { None }
+        })
+        .collect()
+}
+
+fn dungeon_enter(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let did = field_varint(&f, 1).unwrap_or(0);
+    let cont = field_varint(&f, 3).unwrap_or(1).max(1) as u32;
+    let reply = |result: u32, did: u64, cont: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_varint_field(&mut b, 2, did);
+        put_varint_field(&mut b, 3, cont as u64);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply(1, did, cont) };
+    if tb.dungeon(did).is_none() {
+        return reply(1, did, cont);
+    }
+    reply(0, did, cont)
+}
+
+fn dungeon_finish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let did = field_varint(&f, 1).unwrap_or(0);
+    let victory = field_varint(&f, 2).unwrap_or(0) != 0;
+    let reply = |result: u32, rewards: &[(u32, u32)], before_lv: u32, after_lv: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, result as u64);
+        put_item_id_count(&mut b, 2, rewards);
+        put_varint_field(&mut b, 4, before_lv as u64);
+        put_varint_field(&mut b, 5, after_lv as u64);
+        put_varint_field(&mut b, 6, 1);
+        b
+    };
+    let Some(tb) = pg::tables() else { return reply(1, &[], ctx.state.team_level, ctx.state.team_level) };
+    if tb.dungeon(did).is_none() {
+        return reply(1, &[], ctx.state.team_level, ctx.state.team_level);
+    }
+    if !victory {
+        return reply(0, &[], ctx.state.team_level, ctx.state.team_level);
+    }
+    let before_lv = ctx.state.team_level;
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    // 1. Complete server-tracked task actions for this dungeon (world
+    // breakthrough steps use server_target_type 28 with dungeon id).
+    let mut side_ids: Vec<u32> = st.side_tasks.keys().filter_map(|k| k.parse::<u32>().ok()).collect();
+    side_ids.sort();
+    let mut completed_tasks: Vec<u32> = Vec::new();
+    if let Some(engine) = ctx.engine {
+        let did_s = did.to_string();
+        for tid in side_ids {
+            let Some(side) = st.side_tasks.get(&tid.to_string()).cloned() else { continue };
+            let mut ts = side.to_state();
+            let prev_finished = ts.finished.len();
+            let mut changed = false;
+            let mut step_actions: Vec<u64> = Vec::new();
+            if let Some(task_def) = engine.tables.task(ts.task_id) {
+                if let Some(sid_s) = task_def.steps.get(ts.step_idx) {
+                    if let Ok(sid) = sid_s.parse::<u64>() {
+                        if let Some(step_def) = engine.tables.step(sid) {
+                            step_actions = step_def.actions.iter().filter_map(|a| a.parse::<u64>().ok()).collect();
+                        }
+                    }
+                }
+            }
+            for aid in step_actions {
+                let Some(ad) = engine.tables.action(aid) else { continue };
+                if ad.server_target_type != 28 || ad.server_param1.trim() != did_s {
+                    continue;
+                }
+                let need = ad.server_param2.trim().parse::<u32>().unwrap_or(1).max(1);
+                let cur = *ts.progress.get(&aid).unwrap_or(&0);
+                if cur < need {
+                    let tt = ts.task_type;
+                    let out = engine.on_action_update(&mut ts, aid, tt, need);
+                    frames.extend(out);
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
+                continue;
+            }
+            if ts.finished.len() > prev_finished {
+                completed_tasks.push(tid);
+                st.side_tasks.remove(&tid.to_string());
+                if !st.completed_tasks.contains(&tid) {
+                    st.completed_tasks.push(tid);
+                }
+                st.accepted_tasks.retain(|x| *x != tid);
+            } else {
+                st.side_tasks.insert(tid.to_string(), pg::SideTask::from_state(&ts));
+            }
+        }
+    }
+    // 2. World level breakthrough when the breakthrough task is complete.
+    if !completed_tasks.is_empty() {
+        let before_w = (st.world_level_max, st.world_level, st.team_level, st.team_exp);
+        if pg::recompute_world_level(tb, &mut st, &[]) {
+            let after_w = (st.world_level_max, st.world_level, st.team_level, st.team_exp);
+            frames.push((proto::CMD_SC_PLAYER_LEVEL_DATA, proto::sc_player_level_data(before_w, after_w)));
+        }
+        // Newly unlocked breakthrough tasks (next world tier).
+        let unlock = pg::newly_unlocked_accept_tasks(tb, &mut st, &[]);
+        if !unlock.is_empty() {
+            let infos: Vec<(u32, u32, Vec<u32>)> = unlock.into_iter().map(|(tid, tt, done)| (tid, tt, done)).collect();
+            frames.push((10315, sc_task_accept_ntf_raw(1, &infos, &[])));
+        }
+    }
+    // 3. Dungeon clear reward via the normal reward service.
+    let mut rewards: Vec<(u32, u32)> = Vec::new();
+    if let Some(dcfg) = tb.dungeon(did) {
+        if let Some(arr) = dcfg.get("reward_drop").and_then(|x| x.as_array()) {
+            for drop_v in arr {
+                let drop_id = drop_v.as_u64().unwrap_or(0) as u32;
+                if drop_id != 0 {
+                    let list = load_drop_fixed(ctx.data_dir, drop_id);
+                    for &(iid, cnt) in &list {
+                        rewards.push((iid, cnt));
+                    }
+                    if !list.is_empty() {
+                        pg::grant_items(tb, &mut st, &mut items, &mut roster, &list, 13, 1, &mut frames);
+                    }
+                }
+            }
+        }
+    }
+    let after_lv = st.team_level;
+    if !commit(ctx, st, items, roster, frames, !rewards.is_empty()) {
+        return reply(1, &[], before_lv, before_lv);
+    }
+    reply(0, &rewards, before_lv, after_lv)
 }
 
 // ---------------------------------------------------------------------------
@@ -1352,7 +1708,7 @@ fn motive_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         return reply(1, uniq, cur_break, cur_break);
     }
     let next_break = cur_break + 1;
-    if ctx.state.world_level < tb.motive_break_limit(next_break) {
+    if ctx.state.world_level_max < tb.motive_break_limit(next_break) {
         return reply(1, uniq, cur_break, cur_break);
     }
     let tmpl = json_u32(mcfg.get("break_template"), 0);
@@ -1880,8 +2236,11 @@ fn gm_command(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         }
         "setworld" => {
             let lvl = arg_u32(0).clamp(1, tb.max_world_level());
-            st.world_level = lvl;
-            msg = format!("set world level {lvl}");
+            if lvl > st.world_level_max {
+                st.world_level_max = lvl;
+            }
+            st.world_level = lvl.min(st.world_level_max);
+            msg = format!("set world level {lvl} (max {})", st.world_level_max);
         }
         "setteam" => {
             let lvl = arg_u32(0).max(1);

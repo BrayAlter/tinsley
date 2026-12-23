@@ -277,6 +277,7 @@ impl TaskEngine {
                 .task(st.task_id)
                 .map(|t| t.next.clone())
                 .unwrap_or_default();
+            let mut next_started = false;
             for nid in next {
                 if let Some(def) = self.tables.task(nid) {
                     if def.task_type != QUEST_MAIN || def.steps.is_empty() {
@@ -287,8 +288,12 @@ impl TaskEngine {
                     st.step_idx = 0;
                     st.progress.clear();
                     out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NEW));
+                    next_started = true;
                     break;
                 }
+            }
+            if !next_started {
+                break;
             }
             if self.step_done(st) {
                 continue;

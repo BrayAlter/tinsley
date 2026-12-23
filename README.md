@@ -136,8 +136,9 @@ the repository.
 Work on the first complete gameplay slice lives on `feature/progression-economy-slice`. It adds
 table-driven rewards, multi-currency wallet, bag item use and buffs, character level up and
 breakthrough with calculated attributes, motive growth, equipment wear and refine, shops with
-persistent quotas, atomic per-account state with migration from older saves, and a GM command
-for isolated testing.
+persistent quotas, team EXP and world level progression through the task accept and dungeon
+flow, atomic per-account state with migration from older saves, and a GM command for isolated
+testing.
 
 Generate the slice tables from the merged client table dumps with:
 
@@ -148,6 +149,15 @@ python tools/capture/gen_progression_tables.py
 Send a private-server GM command with `tinsley-tools gm --account <name> "grant 11201003 5"`
 (see [docs/PROGRESSION-SLICE.md](docs/PROGRESSION-SLICE.md) for the full command list, expected
 numbers and the in-game test checklist).
+
+To review a recorded play session without labelling packets by hand, run:
+
+```sh
+python tools/capture/gameplay_report.py data/logs/mitm-<stamp>-<n>.log --out captures/play-report.md
+```
+
+The report groups each gameplay action with its response, resource changes, rewards, level
+changes and automatic findings. It works on private-server and official recordings alike.
 
 ## Keeping Up With Updates
 

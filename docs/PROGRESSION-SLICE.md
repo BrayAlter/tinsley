@@ -35,15 +35,22 @@ The server loads `data/progression.json` at startup. If the file is absent, the 
 ### Reward routing and currency
 
 - `P_MoneyTable` drives item id to money type mapping. UseType 9 currency items become `10404` updates for the correct type, not bag items.
-- UseType 10 (team exp items) are consumed and banked in `pending_team_exp`. Team level/exp from the recorded `10117` frames still does not reconcile with the large `770004` counts in task rewards, so team level remains the story-derived value and no gate is driven from pending exp. This is intentionally isolated instead of guessing a formula.
+- UseType 10 (team exp items, `770004`) are consumed and applied to team level and exp through `P_TeamLevelTable.require_exp` in field 1, capped at the current world level's `max_team_level`. Each change emits `10117` with before and after `PlayerLevelData`. Story checkpoints observed in official map-enter snapshots (team level 3 / exp 275 after the prologue quest, team level 6 / exp 100 at chapter 1) are applied as a floor only when natural team exp has not already moved the account higher.
 - UseType 6 grants a roster character (`10107`), UseType 7 creates a motive instance (`20166`), UseType 13 creates an equipment instance (`22008`), and normal items go to the bag (`10212`, `10217`).
 - Task rewards (including drop-based rewards), mail attachments, newbie claims and activity claims use this service. Collection and level-reward money paths also update the new wallet.
+
+### Team level, world level and task accept (`10117`, `10118`/`10119`, `10311` to `10317`, `20202` to `20205`)
+
+- `P_WorldLevelTable` drives world level maximum and current level. A world level unlocks when `team_level >= require_team_level` and `request_task_id` is completed. Unlocking raises `world_level_max`, `world_level_cur` and the team level cap together, pushes `10117`, and makes the next breakthrough task available. `10118` changes the selected world level inside `1..world_level_max`; out-of-range requests are rejected without changing state.
+- `P_TaskAcceptTable` and `P_TaskAcceptCond` drive offered tasks (`10313`/`10314`, unlock push `10315` type 1), accept requests (`10311`/`10312`), and client condition reports (`10316`/`10317`). Server condition types 4 (team level), 5 (finished tasks) and 7 (time window) are evaluated from live state; client condition types 1 to 3 are evaluated only after the client reports them through `10316`.
+- Accepted side tasks are tracked in the same persisted account file. Task action updates (`10303`) route to the side task when the action belongs to it, and `10304`/`10302`/`10315` are returned with the same result codes as main tasks.
+- Repeatable dungeons (`207004` world level breakthrough dungeon) are enterable through `20202`/`20203`. On a victorious finish (`20204`), server-target task actions (server target type 28, `server_param1 = dungeon id`) complete, the world level breakthrough task `31100` finishes, world level 2 unlocks, and the dungeon reward drop (`606001`: 770004 x200, 11201003, 12240001, and sub equipment 71201111 to 71201114) is granted through the normal reward service. This also gives chapter 1 players a natural equipment source instead of GM-only acquisition.
 
 ### Characters (`10101` to `10106`, `10143`/`10144`, `20801`/`20802`)
 
 - `10102` returns full `CharacterData` (inst, character id, level, exp, break level, motive id, claimed break levels, skin).
 - `10103` validates the four exp book item ids from `P_CharacterConstConfig`, uses exp from `P_ItemParam`, levels against `P_LevelUpCostTable` for the character's rarity, charges gold per passed level, enforces the break-level max level from `P_LevelUpTemplateTable`, and recycles overflow exp into exp books at the cap. The recorded official case (one 11201003 book from level 1) produces level 6, exp 1000, gold cost 2160.
-- `10105` breaks at the max level for the current break tier, checks world level from `P_BreakLimitTable`, deducts item and currency costs from `P_BreakTemplateTable`, and updates the break level. `10143` marks a reached break level as claimed and grants `AwardItemID/Count` rows when present.
+- `10105` breaks at the max level for the current break tier, checks the unlocked world level (`world_level_max`) from `P_BreakLimitTable`, deducts item and currency costs from `P_BreakTemplateTable`, and updates the break level. `10143` marks a reached break level as claimed and grants `AwardItemID/Count` rows when present.
 - Attribute rows reproduce the recorded official level 6 values exactly: MAXHP 8,798,832, ATK 621,884, DEF 607,250, with MAXHP mirrored to HP and the same 12-row ordering. Motive and worn equipment contribute on top.
 - The temporary story character profiles remain in `attributes::temp_attributes` and are returned unchanged for temporary instance ids.
 
@@ -69,7 +76,7 @@ The server loads `data/progression.json` at startup. If the file is absent, the 
 - UseType 7 items or GM commands create persisted motive instances with durable 64-bit ids outside the captured official range, claim time in milliseconds, level, exp, refine, break level, lock and owner.
 - `20162` pages through instances (20 per page). `20150` equips with ownership and identity checks, clears the old owner/motive, persists the character's motive id, pushes `20166`, `10114` and dynamic attributes. `20160` unequips with the same persistence.
 - `20152` levels using the four configured motive exp items and duplicate motives (rarity exp from the latest const config: SSR 30000, SR 12000, R 1600), charges gold per level from `P_MotiveLevelCostTable`, respects the break-tier max level from `P_MotiveLevelTemplateTable`, and returns overflow items using `ExpRecycleRate`.
-- `20164` breaks at max level, checks world level from `P_MotiveBreakLimitTable`, charges `P_MotiveBreakTemplateTable` items and currency, unlocks the configured skin at the skin break level, and updates attributes if worn.
+- `20164` breaks at max level, checks unlocked world level (`world_level_max`) from `P_MotiveBreakLimitTable`, charges `P_MotiveBreakTemplateTable` items and currency, unlocks the configured skin at the skin break level, and updates attributes if worn.
 - `20154` refines by consuming duplicate same-id unowned unlocked motives, up to the template max; `20156` decomposes unowned unlocked motives into exp books; `20158` locks/unlocks. `20166`/`20167` carry updates and removals.
 
 ### Equipment (`22000` to `22013`)
@@ -82,21 +89,24 @@ The server loads `data/progression.json` at startup. If the file is absent, the 
 
 ## Known limitations
 
-- Team exp items (`770004`) bank into `pending_team_exp` until the recorded `10117` mismatch is resolved. No team-level gate uses them yet.
-- World level stays at 1 in normal play. Character break tier 1 needs world level 2 and motive break tier 1 needs world level 2, so those actions are honestly blocked until world level progression exists or the GM `setworld` command is used for testing.
+- World level 3 and above use the same generic unlock check (`require_team_level` plus `request_task_id`) and repeatable dungeon reward path, but only the world level 2 breakthrough task (`31100`, dungeon `207004`) has been replayed end to end. Higher breakthrough tasks (`31101` and above) still need in-game or official confirmation of their dungeon and task steps.
+- Character and motive break tier checks use the maximum unlocked world level, so selecting a lower current world level does not re-lock break tiers. This matches the usual unlocked-progress model but still needs an official capture to confirm whether the client checks current or maximum world level.
+- The client-side `20704` full dungeon data response currently lists no groups; if the breakthrough dungeon entry requires a group row for `20700`, the client UI may need that list filled from the group table in a later pass. The direct enter/finish flow works at the protocol level.
 - Talents, constellations, enchant, decompose, compose, premium store/charge and gacha remain later slices.
-- Equipment has no early natural acquisition source in the client tables. It is implemented and testable through the GM command; it is not claimed as naturally obtainable in chapter 1.
 - Timed item batches (`expire_time` field in `CS_Item_Use_Count`) are not split into separate stack buckets; normal items and the slice consumables have no expiry.
 - SelectAward `Param` interpretation and some wire response details for break, motive upgrades and equipment are derived from protos and Lua, not yet confirmed by an official capture.
 - In-game UI verification and relog acceptance by the player are still pending. The flows below are verified with Rust tests and synthetic gate replays so far.
+- The formal gameplay analysis tool (`tools/capture/gameplay_report.py`) recognizes actions from command names and decoded notifications, so a player recording can be reviewed without manually listing packets. It still needs a real private-server recording and an official recording of the missing mechanics to calibrate its findings further.
 
 ## Automated verification so far
 
-- `cargo test --release`: 10 tests pass, including recorded character level 6 attributes, recorded level-up cost curve, and UseType reward routing.
+- `cargo test --release -p tinsley-server`: 11 tests pass, including recorded character level 6 attributes, recorded level-up cost curve, UseType reward routing, and team exp capping plus world level 2 unlock by task `31100`.
 - Synthetic replay `data/eco_flow_a.jsonl` on a fresh account: GM grant, `10101`, level up with 11201003 to level 6 / exp 1000 / gold -2160, shop 198 and 102 purchases, bag list, 21206001 buff use, motive creation/equip/level up to 20, equipment creation/wear/refine, and `20801` attribute query.
 - Replay `data/eco_flow_b.jsonl` and `eco_flow_c.jsonl` on the same account: relog state persisted, character break and break reward claim, motive break, motive refine, equipment unwear and duplicate-based refine, weekly purchase limit enforcement across relog, invalid/over-limit requests rejected.
 - Migration replay on a copied legacy save: wallet and non-bag items migrated once, bag cleaned, second login did not duplicate currency.
-- Existing prologue capture replay (770 requests) completed without server errors; the recorded official character instance id is not remapped, so the recorded `10103` request itself answers an error in that harness while real clients use the instance ids sent by this server.
+- Existing prologue capture replay completed without server errors; the recorded official character instance id is not remapped, so the recorded `10103` request itself answers an error in that harness while real clients use the instance ids sent by this server.
+- World breakthrough replay `data/world_flow_b.jsonl` on a fresh account: GM grants moved team level to 7 then capped at 20 with `10117` pushes, `10313` offered task `31100`, `10311` accepted it, six `10303` action updates advanced its steps, `20204` finished dungeon `207004` and completed `31100`, world level max became 2, drop `606001` granted four sub equipment instances, `10118` switched world level 1 and 2, and character break at level 20 succeeded at world level 2 without any `setworld` command.
+- `tools/capture/gameplay_report.py` was run against an official capture and recognized shops, motive equip, buff sync, roster, equipment, task accept list and team level frames without manual packet labels.
 
 ## GM commands for isolated testing
 
@@ -119,6 +129,10 @@ The same command is accepted in protocol `CS_REQ_GM` (104) with the command text
 
 Use an account you can log in with and keep note of its existing saves; nothing in this branch resets account data. A fresh account or an existing chapter 1 account both work.
 
+0. **Natural team and world level progression.**
+   - Play main story tasks until you receive team exp rewards (tasks after the prologue give 770004 team exp items). Expected: the team level and exp change, `10117` pushes arrive, and the team level stops at the world level cap (20 at world level 1).
+   - At team level 20, a world breakthrough task (`31100`) should appear in the task accept list. Accept it, follow its steps, and clear dungeon `207004`. Expected: the task completes, world level max becomes 2, the team level cap rises to 30, and the dungeon reward gives 770004 x200, 11201003, 12240001 and four sub equipment items (71201111 to 71201114) through the normal reward path.
+   - Change world level from the world level UI if available. Expected: `10118` succeeds with `10119`, `10117` reports the new current level, and invalid values above 2 are rejected.
 1. **Login and baseline persistence.**
    - Log in, open the character screen and bag.
    - Expected: character list loads without hanging, bag shows only ordinary items (no currency, motives or equipment as bag entries), and your old gold balance is intact.
@@ -127,7 +141,7 @@ Use an account you can log in with and keep note of its existing saves; nothing 
 2. **Rewards and currency split.**
    - Complete a task with a drop reward (for example a main task that awards free crystals 770002, gold item 1 and exp books), and check newbie or mail rewards.
    - Expected: gold and crystal counters update directly with no currency item in the bag; exp books and materials appear in the bag with an award popup; motive items from tasks (for example task 11002 grants 12031001) create a motive, not a bag item.
-   - Relog. Expected: same balances and items. Team exp from 770004 is banked internally and is not expected to move the team level yet (known limitation).
+   - Relog. Expected: same balances and items. Any 770004 team exp from task rewards should have raised team level and exp according to the table curve, persisted across relog.
 
 3. **Shop goods and purchase.**
    - Open shop 198 (gold shop) and shop 102 (consumables). Expected: real goods from the tables with costs; no empty list.
@@ -144,7 +158,7 @@ Use an account you can log in with and keep note of its existing saves; nothing 
 5. **Character level up, break and attributes.**
    - With 11201003 exp books and at least 2160 gold, level character 1001 (or 1002) once from level 1. Expected: 1 book consumed, gold minus 2160, character becomes level 6 with exp 1000, attribute panel updates and matches the known level 6 values (MAXHP 8,798,832, ATK 621,884, DEF 607,250 before motive/equipment bonuses).
    - Spend books to reach level 20. Expected: further books stop at level 20 (break tier 0 cap) and overflow is recycled into books when applicable.
-   - Character break (`10105`) at level 20 needs world level 2 and the break materials plus 6000 gold. At normal world level 1 the request must fail with no deduction. After GM `setworld 2` and granting the break materials (11740004 x1, 41030001 x3, 14020001 x3), breaking should set break level 1 and raise the level cap to 30.
+   - Character break (`10105`) at level 20 needs world level 2 and the break materials plus 6000 gold. At normal world level 1 the request must fail with no deduction. After finishing the world level 2 breakthrough dungeon (see step 0) and having the break materials (11740004 x1, 41030001 x3, 14020001 x3), breaking should set break level 1 and raise the level cap to 30. GM `setworld 2` is only a fallback for isolated testing.
    - Claim the break reward for the reached break level. Expected: claim succeeds once, is marked claimed, and a second claim is rejected. Relog and verify break level and claimed state persist.
 
 6. **Motive equip, level up, break and refine.**
@@ -154,16 +168,26 @@ Use an account you can log in with and keep note of its existing saves; nothing 
    - At world level 2 with 11401001 x4 and 2000 gold, break it. Expected: break level becomes 1 and costs are deducted. (Without the materials or world level it must fail cleanly.)
    - With a second copy of 12031001, refine the first. Expected: second copy is consumed, refine increases, attribute bonus grows. Attempting to refine with a locked or equipped copy is rejected.
 
-7. **Equipment (GM-assisted testing).**
-   - Run `tinsley-tools gm --account <account> "addequip 71201011 1"` (or another sub equipment id). Open equipment data (`22000`). Expected: the item appears with a durable uid.
-   - Wear it on the character. Expected: slot ownership set, attribute values change, relog retains wear state.
-   - Grant a duplicate and refine the worn item with either the duplicate or `13000001`. Expected: configured money is deducted, refine levels increase, consumed duplicate disappears, and attributes update. Unwear and relog to verify state.
-   - This is GM-assisted testing; no early natural equipment source exists yet, so equipment is not claimed as naturally obtainable in chapter 1.
+7. **Equipment (natural breakthrough reward plus refinement).**
+   - Clear the world level 2 breakthrough dungeon (step 0). Open equipment data (`22000`). Expected: the four sub equipment items (71201111 to 71201114) from drop `606001` appear with durable uids and are not bag entries.
+   - Wear one on the character. Expected: slot ownership set, attribute values change, relog retains wear state.
+   - Refine the worn item with a duplicate or `13000001`. Expected: configured money is deducted, refine levels increase, consumed duplicate disappears, and attributes update. Unwear and relog to verify state.
+   - If you want to test before reaching the breakthrough dungeon, GM `addequip 71201011 1` still works for isolated testing, but the natural source is the dungeon reward.
 
 8. **Final integrity check.**
    - After all steps, log out, restart or keep the server running, and log back in.
    - Expected: wallet balances, bag items, character levels/exp/break/claimed rewards, equipped motive, motive levels/refine/break, equipment ownership/refine, active buffs and shop limit counters all match the pre-logout state.
    - Check `data/prog_<account>.json` only for debugging; no account data should be deleted or reset during testing.
+
+## Gameplay recording analysis
+
+Play normally with the recorder running, then generate a report with:
+
+```bash
+python tools/capture/gameplay_report.py data/logs/mitm-<stamp>-<n>.log --out captures/play-report.md --json captures/play-report.json
+```
+
+Set `TINSLEY_PROTOS_DIR` and `TINSLEY_MSGID_FILE` to the local extraction so bodies decode to field names. The report lists each recognized action (shops, item use, character level/break/reward, motive operations, equipment operations, world level change, task accept, dungeon enter/finish, GM commands), the server result, side effects such as bag/money/attribute/team level notifications, item and currency deltas, team/world level timeline, relog counts, and heuristic findings for rejections with side effects, missing responses, missing observable effects, and broken `10117` before/after chains. The same command works on private-server and official recordings.
 
 ## Recordings still needed
 
@@ -174,5 +198,6 @@ These flows are implemented from protos and Lua and pass local replay tests, but
 3. Character break and break reward claim at level 20 (captures `10105/10106/10143/10144`).
 4. Motive level up, break and refine once with a duplicate (captures `20152-20165`, `20166`, `20802`).
 5. Equipment screen, wear one item, refine once, unwear (captures `22000`, `22002`, `22012`, `22004`, `22008`, `20802`).
+6. World level breakthrough: accept task `31100`, clear dungeon `207004`, check the world level switch (`10118/10119`), and see which frames announce the world level unlock and dungeon reward (`10117`, `10315`, `20205`, `20704`).
 
 Recordings of talents, constellations and store/charge belong to the next slices rather than this one.

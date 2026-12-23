@@ -196,6 +196,8 @@ def main():
         "p_mainequipmentrefinetable", "p_equipmentconstconfig",
         "p_shoptable", "p_shopgoodstable", "p_shopgoodspreconditiontable",
         "p_itemeffecttable", "p_outsidebufftable",
+        "p_taskaccepttable", "p_taskacceptcond",
+        "p_repeatabledungeonstable", "p_dungeonstypetable",
     ]
     missing = [n for n in required if not os.path.exists(os.path.join(tdir, n + ".data"))]
     if missing:
@@ -470,6 +472,61 @@ def main():
             "show_lock": bool(int_val(r.get("ShowLockGoods"))),
         }
 
+    task_accept = {}
+    for aid, r in T.get("p_taskaccepttable", {}).items():
+        task_accept[str(aid)] = {
+            "id": aid,
+            "task_type": int_val(r.get("TaskType")),
+            "task_id": int_val(r.get("TaskID")),
+            "show_map": int_val(r.get("ShowMap")),
+            "unlock_condition": int_val(r.get("UnlockConditionID")),
+            "accept_conds": int_list(r.get("AcceptConditionIDList")),
+        }
+    task_accept_cond = {}
+    for cid, r in T.get("p_taskacceptcond", {}).items():
+        params = r.get("ConditionParams", [])
+        if isinstance(params, (str, bytes)):
+            params = [params]
+        norm = []
+        for v in params:
+            if isinstance(v, bytes):
+                try:
+                    norm.append(v.decode("utf-8"))
+                except Exception:
+                    norm.append(v.hex())
+            else:
+                norm.append(v)
+        task_accept_cond[str(cid)] = {
+            "id": cid,
+            "type": int_val(r.get("ConditionType")),
+            "params": norm,
+        }
+    repeatable_dungeons = {}
+    for did, r in T.get("p_repeatabledungeonstable", {}).items():
+        repeatable_dungeons[str(did)] = {
+            "id": did,
+            "dungeon_type_id": int_val(r.get("DungeonTypeID")),
+            "dungeon_group_id": int_val(r.get("DungeonGroupID")),
+            "battle_ids": int_list(r.get("BattleID")),
+            "map_id": int_val(r.get("MapID")),
+            "tmp_team_id": int_val(r.get("TmpTeamID")),
+            "monster_level": int_val(r.get("MonsterLevel")),
+            "reward_drop": int_list(r.get("RewardDrop")),
+            "first_pass_reward_drop": int_val(r.get("FirstPassRewardDrop")),
+            "unlock_condition": int_val(r.get("UnlockCondition")),
+        }
+    dungeon_types = {}
+    for tid, r in T.get("p_dungeonstypetable", {}).items():
+        dungeon_types[str(tid)] = {
+            "id": tid,
+            "type": int_val(r.get("Type")),
+            "limit_type": int_val(r.get("LimitType")),
+            "limit_param": int_val(r.get("LimitParam")),
+            "vitality_cost": int_val(r.get("VitalityCost")),
+            "unlock_condition": int_val(r.get("UnlockCondition")),
+            "min_pass_time": int_val(r.get("MinPassTime")),
+        }
+
     # Optional store table when present.
     store_items = {}
     if "p_storetable_item" in T:
@@ -518,6 +575,10 @@ def main():
         "shop_goods": shop_goods,
         "shop_precond": shop_precond,
         "store_items": store_items,
+        "task_accept": task_accept,
+        "task_accept_cond": task_accept_cond,
+        "repeatable_dungeons": repeatable_dungeons,
+        "dungeon_types": dungeon_types,
     }
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:

@@ -1173,11 +1173,12 @@ fn ach_reconcile(
     ach: &mut crate::achievements::State,
     char_state: &HashMap<u64, (u32, u32)>,
     task_state: &Option<TaskState>,
+    team_level: u32,
+    world_level: u32,
 ) -> Vec<u32> {
+    let _ = task_state;
     let mut done = Vec::new();
     let Some(ae) = ACH_ENGINE.get() else { return done };
-    let team_level = account_level(task_state);
-    let world_level = 1u32;
     let chars: Vec<u32> = char_state.values().map(|x| x.0).collect();
     for d in ae.defs.iter() {
         let target: Option<u32> = match d.subtype {
@@ -1888,6 +1889,10 @@ async fn session(
                                                         }
                                                         current_map = map_id;
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
+                                                        {
+                                                            let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[]);
+                                                            frames.extend(sync);
+                                                        }
                                                         if task_list_sent {
                                                             for (rcmd, rbody) in frames {
                                                                 let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -1910,6 +1915,73 @@ async fn session(
                                                 let task_type = proto::field_varint(&f, 2).unwrap_or(0) as u32;
                                                 let progress = proto::field_varint(&f, 3).unwrap_or(0) as u32;
                                                 let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+
+                                                let mut side_tid: Option<u32> = None;
+                                                if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                    if let Some(ad) = engine.tables.action(action_id) {
+                                                        if let Ok(sid) = ad.step_id.parse::<u64>() {
+                                                            if let Some(sd) = engine.tables.step(sid) {
+                                                                if pstate.side_tasks.contains_key(&sd.task_id.to_string())
+                                                                    && (task_type == 0 || ad.task_type == task_type || sd.task_type == task_type)
+                                                                {
+                                                                    side_tid = Some(sd.task_id);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if let Some(tid) = side_tid {
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        if let Some(saved) = pstate.side_tasks.get(&tid.to_string()).cloned() {
+                                                            let mut ts = saved.to_state();
+                                                            let prev_fin = ts.finished.len();
+                                                            let eff_type = if task_type == 0 { ts.task_type } else { task_type };
+                                                            let mut sframes = engine.on_action_update(&mut ts, action_id, eff_type, progress);
+                                                            let passed: Vec<String> = ts.steps_passed.drain(..).collect();
+                                                            ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
+                                                            let finished = ts.finished.len() > prev_fin
+                                                                && ts.finished.iter().any(|(t, _)| *t == tid);
+                                                            let mut pst = pstate.clone();
+                                                            if finished {
+                                                                pst.side_tasks.remove(&tid.to_string());
+                                                                pst.accepted_tasks.retain(|x| *x != tid);
+                                                                if !pst.completed_tasks.contains(&tid) {
+                                                                    pst.completed_tasks.push(tid);
+                                                                }
+                                                            } else {
+                                                                pst.side_tasks.insert(tid.to_string(), crate::progression::SideTask::from_state(&ts));
+                                                            }
+                                                            let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pst, &task_state, &[]);
+                                                            sframes.extend(sync);
+                                                            if finished {
+                                                                sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
+                                                                info!("#{n} side task {tid} finished");
+                                                            }
+                                                            if let Err(e) = pst.save(&cfg.data_dir, &account) {
+                                                                warn!("#{n} side task {tid} save failed: {e}");
+                                                            } else {
+                                                                pstate = pst;
+                                                            }
+                                                            if !sframes.iter().any(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE) {
+                                                                sframes.push((
+                                                                    tasks::CMD_SC_TASK_ACTION_UPDATE,
+                                                                    tasks::sc_task_action_update(action_id, task_type, progress, 1),
+                                                                ));
+                                                            }
+                                                            for (rcmd, rbody) in sframes {
+                                                                let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                                if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                                    tx_seq += 1;
+                                                                    match socket.write_all(&fr).await {
+                                                                        Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
+                                                                        Err(e) => warn!("#{n} side task write failed: {e}"),
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    continue;
+                                                }
 
                                                 if map_task.is_some() && (9_100_000_000u64..9_200_000_000u64).contains(&action_id) {
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
@@ -1982,19 +2054,20 @@ async fn session(
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
                                                     }
                                                 }
-                                                if let Some(st) = task_state.as_ref() {
-                                                    let lvl_now = account_level(&task_state);
-                                                    if lvl_now != pushed_level {
-                                                        let before = pushed_level;
-                                                        pushed_level = lvl_now;
-                                                        frames.push(player_level_frame(
-                                                            lvl_now,
-                                                            before,
-                                                            account_exp(lvl_now),
-                                                            account_exp(before),
-                                                        ));
-                                                        info!("#{n} team level {} -> {lvl_now}", before);
+                                                if task_state.is_some() {
+                                                    let sync = sync_team_world_frames(
+                                                        &cfg.data_dir,
+                                                        &account,
+                                                        &mut pstate,
+                                                        &task_state,
+                                                        &[],
+                                                    );
+                                                    if !sync.is_empty() {
+                                                        info!("#{n} team/world sync pushed {} frames (level={} exp={} world={}/{})", sync.len(), pstate.team_level, pstate.team_exp, pstate.world_level, pstate.world_level_max);
                                                     }
+                                                    frames.extend(sync);
+                                                }
+                                                if let Some(st) = task_state.as_ref() {
                                                     if st.task_id == 11_001 && !chapter_unlocked {
                                                         chapter_unlocked = true;
                                                         frames.push((
@@ -2038,7 +2111,7 @@ async fn session(
                                                 }
                                                 // state-based achievement events follow team level and roster changes
                                                 {
-                                                    let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                                                    let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
                                                     if !done.is_empty() {
                                                         let now_ms = std::time::SystemTime::now()
                                                             .duration_since(std::time::UNIX_EPOCH)
@@ -2134,11 +2207,16 @@ async fn session(
                                                 let rid = if role_id != 0 { role_id } else if req_role != 0 { req_role } else { ROLE_ID };
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let ws = load_world_state(&cfg.data_dir, &account);
+                                                let sync_frames = if task_state.is_some() {
+                                                    sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[])
+                                                } else {
+                                                    Vec::new()
+                                                };
                                                 let td_now = match (
                                                     TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                     task_state.as_ref(),
                                                 ) {
-                                                    (Some(engine), Some(st)) => st.encode_player_task_data(&engine.tables),
+                                                    (Some(engine), Some(st)) => encode_player_task_data_with_side(st, &pstate, &engine.tables),
                                                     _ => Vec::new(),
                                                 };
                                                 let mut replies: Vec<(u32, Vec<u8>)> = vec![
@@ -2159,11 +2237,11 @@ async fn session(
                                                     ),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
                                                     {
-                                                        let lvl = account_level(&task_state);
-                                                        let exp = account_exp(lvl);
-                                                        player_level_frame(lvl, lvl, exp, exp)
+                                                        let cur = (pstate.world_level_max, pstate.world_level, pstate.team_level, pstate.team_exp);
+                                                        (proto::CMD_SC_PLAYER_LEVEL_DATA, proto::sc_player_level_data(cur, cur))
                                                     },
                                                 ];
+                                                replies.extend(sync_frames);
         touch_login_days(&cfg.data_dir, &account);
         {
             let mut mst = load_mail_state(&cfg.data_dir, &account);
@@ -2282,6 +2360,10 @@ async fn session(
                                                         }
                                                         current_map = map_id;
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
+                                                        {
+                                                            let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[]);
+                                                            frames.extend(sync);
+                                                        }
                                                         if task_list_sent {
                                                             for (rcmd, rbody) in frames {
                                                                 let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -2310,6 +2392,7 @@ async fn session(
                                                     roster: &mut roster,
                                                     role_gender,
                                                     task_state: &task_state,
+                                                    engine: TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                     extra: &mut extra,
                                                 };
                                                 prog_reply = crate::progression_net::handle(env.cmd, env.body, &mut pctx);
@@ -2321,7 +2404,7 @@ async fn session(
                                                     .iter()
                                                     .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
                                                     .collect();
-                                                let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                                                let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
                                                 if !done.is_empty() {
                                                     let now_ms = std::time::SystemTime::now()
                                                         .duration_since(std::time::UNIX_EPOCH)
@@ -2400,9 +2483,17 @@ async fn session(
                                                         .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
                                                         .collect();
                                                     info!("#{n} account '{account}' progression loaded: wallet1={} chars={} motives={} equipment={} roster={roster:?}", pstate.wallet(1), pstate.chars.len(), pstate.motives.len(), pstate.equipment.len());
+                                                    {
+                                                        let fins: Vec<u32> = task_state
+                                                            .as_ref()
+                                                            .map(|ts| ts.finished.iter().map(|(t, _)| *t).collect())
+                                                            .unwrap_or_default();
+                                                        let _ = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &fins);
+                                                        wallet = pstate.wallet(1);
+                                                    }
 
                         {
-                            let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                            let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
                             if !done.is_empty() {
                                 let now_ms = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
@@ -2748,7 +2839,7 @@ async fn session(
                                                     st.1 = exp;
                                                     save_chars(&cfg.data_dir, &account, &char_state);
                                                     {
-                                                        let done = ach_reconcile(&mut ach, &char_state, &task_state);
+                                                        let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
                                                         if !done.is_empty() {
                                                             let now_ms = std::time::SystemTime::now()
                                                                 .duration_since(std::time::UNIX_EPOCH)
@@ -4103,8 +4194,11 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
                                                         }
                                                         if let Some(st) = task_state.as_ref() {
-                                                            body = st.encode_task_list(&engine.tables);
-                                                            info!("#{n} task list: task={} step={:?} finished={}", st.task_id, st.step_id(&engine.tables), st.finished.len());
+                                                            let pd = encode_player_task_data_with_side(st, &pstate, &engine.tables);
+                                                            let mut b = Vec::new();
+                                                            proto::put_bytes_field(&mut b, 4, &pd);
+                                                            body = b;
+                                                            info!("#{n} task list: task={} step={:?} finished={} side={}", st.task_id, st.step_id(&engine.tables), st.finished.len(), pstate.side_tasks.len());
                                                         }
                                                     }
                                                     task_list_sent = true;
@@ -4501,6 +4595,88 @@ async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Re
 /// The player level the live service reports. A new account is level 1 during
 /// the prologue and level 3 by the time the first chapter opens, and the live
 /// server sends no level-up notification, so it is derived from story progress.
+fn encode_player_task_data_with_side(
+    main: &TaskState,
+    pstate: &crate::progression::State,
+    tables: &tasks::Tables,
+) -> Vec<u8> {
+    let mut pd = Vec::new();
+    proto::put_bytes_field(&mut pd, 2, &main.encode_task_data(tables));
+    for side in pstate.side_tasks.values() {
+        let ts = side.to_state();
+        proto::put_bytes_field(&mut pd, 2, &ts.encode_task_data(tables));
+    }
+    let mut finished = main.finished.clone();
+    for tid in &pstate.completed_tasks {
+        if !finished.iter().any(|(t, _)| t == tid) {
+            finished.push((*tid, 1));
+        }
+    }
+    for (tid, ttype) in finished {
+        let mut f = Vec::new();
+        proto::put_varint_field(&mut f, 1, tid as u64);
+        proto::put_varint_field(&mut f, 2, ttype as u64);
+        proto::put_bytes_field(&mut pd, 3, &f);
+    }
+    pd
+}
+
+/// Keep team level/exp, world level breakthrough and task-accept unlock state
+/// in sync with story/task progress. Returns the 10117/10315 frames to push.
+fn sync_team_world_frames(
+    data_dir: &std::path::Path,
+    account: &str,
+    pstate: &mut crate::progression::State,
+    task_state: &Option<TaskState>,
+    extra_finished: &[u32],
+) -> Vec<(u32, Vec<u8>)> {
+    let Some(tb) = crate::progression::tables() else { return Vec::new() };
+    let before = (pstate.world_level_max, pstate.world_level, pstate.team_level, pstate.team_exp);
+    let (fl, fe) = crate::progression::story_floor(task_state);
+    let mut changed = crate::progression::apply_story_floor(pstate, fl, fe);
+    let mut finished: Vec<u32> = extra_finished.to_vec();
+    if let Some(ts) = task_state {
+        for (tid, _) in &ts.finished {
+            if !finished.contains(tid) {
+                finished.push(*tid);
+            }
+        }
+    }
+    for tid in &pstate.completed_tasks {
+        if !finished.contains(tid) {
+            finished.push(*tid);
+        }
+    }
+    changed |= crate::progression::recompute_world_level(tb, pstate, &finished);
+    let _ = crate::progression::add_team_exp(tb, pstate, 0);
+    let after = (pstate.world_level_max, pstate.world_level, pstate.team_level, pstate.team_exp);
+    let mut frames = Vec::new();
+    if before != after {
+        changed = true;
+        frames.push((
+            proto::CMD_SC_PLAYER_LEVEL_DATA,
+            proto::sc_player_level_data(before, after),
+        ));
+    }
+    let unlock = crate::progression::newly_unlocked_accept_tasks(tb, pstate, &finished);
+    if !unlock.is_empty() {
+        let infos: Vec<(u32, u32, Vec<u32>)> = unlock
+            .into_iter()
+            .map(|(tid, tt, done)| (tid, tt, done))
+            .collect();
+        frames.push((
+            10315,
+            crate::progression_net::sc_task_accept_ntf_raw(1, &infos, &[]),
+        ));
+    }
+    if changed || !frames.is_empty() {
+        if let Err(e) = pstate.save(data_dir, account) {
+            tracing::warn!("team/world sync save failed: {e}");
+        }
+    }
+    frames
+}
+
 fn account_level(task_state: &Option<TaskState>) -> u32 {
     let Some(st) = task_state.as_ref() else { return 1 };
     let done = |id: u32| st.finished.iter().any(|(tid, _)| *tid == id);

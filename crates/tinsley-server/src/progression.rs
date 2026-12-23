@@ -263,6 +263,70 @@ impl Tables {
             .map(|m| m.keys().filter_map(|k| k.parse::<u32>().ok()).max().unwrap_or(1))
             .unwrap_or(1)
     }
+    pub fn require_team_exp(&self, level: u32) -> u64 {
+        json_u64(self.team_level(level).and_then(|r| r.get("require_exp")), 0)
+    }
+    pub fn world_team_cap(&self, world_max: u32) -> u32 {
+        let v = json_u32(self.world_level(world_max).and_then(|r| r.get("max_team_level")), 0);
+        if v == 0 { 80 } else { v }
+    }
+    pub fn world_char_cap(&self, world_max: u32) -> u32 {
+        let v = json_u32(self.world_level(world_max).and_then(|r| r.get("max_character_level")), 0);
+        if v == 0 { 80 } else { v }
+    }
+    pub fn accept_cond(&self, id: u32) -> Option<AcceptCond> {
+        let v = self.get("task_accept_cond", id)?;
+        let typ = json_i32(v.get("type"), 0);
+        let params = v
+            .get("params")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|x| match x {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        _ => String::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(AcceptCond { id, cond_type: typ, params })
+    }
+    pub fn accept_defs(&self) -> Vec<AcceptDef> {
+        let mut out = Vec::new();
+        if let Some(m) = self.map("task_accept") {
+            for (_k, v) in m {
+                out.push(AcceptDef {
+                    id: json_u32(v.get("id"), 0),
+                    task_type: json_u32(v.get("task_type"), 1),
+                    task_id: json_u32(v.get("task_id"), 0),
+                    unlock_condition: json_u32(v.get("unlock_condition"), 0),
+                    accept_conds: json_list(v.get("accept_conds")),
+                });
+            }
+        }
+        out.sort_by_key(|d| d.id);
+        out
+    }
+    pub fn dungeon(&self, id: u64) -> Option<&Value> {
+        self.get("repeatable_dungeons", id)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AcceptDef {
+    pub id: u32,
+    pub task_type: u32,
+    pub task_id: u32,
+    pub unlock_condition: u32,
+    pub accept_conds: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AcceptCond {
+    pub id: u32,
+    pub cond_type: i32,
+    pub params: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +409,18 @@ pub struct ShopCount {
     pub count: u32,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SideTask {
+    pub task_id: u32,
+    pub task_type: u32,
+    #[serde(default)]
+    pub step_idx: usize,
+    #[serde(default)]
+    pub progress: Vec<(u64, u32)>,
+    #[serde(default)]
+    pub finished: Vec<(u32, u32)>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct State {
     #[serde(default)]
@@ -359,6 +435,18 @@ pub struct State {
     pub pending_team_exp: u64,
     #[serde(default = "one")]
     pub world_level: u32,
+    #[serde(default = "one")]
+    pub world_level_max: u32,
+    #[serde(default)]
+    pub accepted_tasks: Vec<u32>,
+    #[serde(default)]
+    pub completed_tasks: Vec<u32>,
+    #[serde(default)]
+    pub client_accept_conds: Vec<u32>,
+    #[serde(default)]
+    pub unlock_notified: Vec<u32>,
+    #[serde(default)]
+    pub side_tasks: BTreeMap<String, SideTask>,
     #[serde(default)]
     pub chars: BTreeMap<String, CharState>,
     #[serde(default)]
@@ -389,6 +477,12 @@ impl Default for State {
             team_exp: 0,
             pending_team_exp: 0,
             world_level: 1,
+            world_level_max: 1,
+            accepted_tasks: Vec::new(),
+            completed_tasks: Vec::new(),
+            client_accept_conds: Vec::new(),
+            unlock_notified: Vec::new(),
+            side_tasks: BTreeMap::new(),
             chars: BTreeMap::new(),
             motives: BTreeMap::new(),
             next_motive_id: motive_id_base(),
@@ -455,6 +549,12 @@ impl State {
         }
         if st.world_level == 0 {
             st.world_level = 1;
+        }
+        if st.world_level_max == 0 {
+            st.world_level_max = st.world_level.max(1);
+        }
+        if st.world_level > st.world_level_max {
+            st.world_level = st.world_level_max;
         }
         if st.next_motive_id < motive_id_base() {
             st.next_motive_id = motive_id_base();
@@ -565,6 +665,7 @@ pub fn load_or_migrate(
         s.team_level = legacy_team_level.max(1);
         s.team_exp = if s.team_level >= 6 { 100 } else { 0 };
         s.world_level = 1;
+        s.world_level_max = 1;
         // legacy wallet (money type 1)
         let safe: String = account.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
         if let Ok(raw) = std::fs::read(data_dir.join(format!("wallet_{safe}.json"))) {
@@ -793,7 +894,12 @@ pub fn grant_items(
             }
             10 => {
                 let p = tb.item_param(iid).first().copied().unwrap_or(1);
-                st.pending_team_exp = st.pending_team_exp.saturating_add(u64::from(cnt) * u64::from(p));
+                let amount = u64::from(cnt) * u64::from(p);
+                let before = (st.world_level_max, st.world_level, st.team_level, st.team_exp);
+                if add_team_exp(tb, st, amount) {
+                    let after = (st.world_level_max, st.world_level, st.team_level, st.team_exp);
+                    frames.push((CMD_SC_PLAYER_LEVEL_DATA, sc_player_level_data(before, after)));
+                }
             }
             6 => {
                 let cid = tb.item_param(iid).first().copied().unwrap_or(0);
@@ -848,6 +954,238 @@ pub fn grant_items(
     if !award.is_empty() {
         frames.push((CMD_SC_AWARD_SHOW_NTF, sc_award_show_ntf(&award, show_type, reason)));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Team EXP and world level progression
+// ---------------------------------------------------------------------------
+
+/// Apply team exp and roll levels using P_TeamLevelTable.require_team_exp,
+/// capped by the current world level's max_team_level. Returns true when the
+/// visible level/exp changed. A zero amount normalizes stored exp after a cap
+/// increase (world level breakthrough).
+pub fn add_team_exp(tb: &Tables, st: &mut State, amount: u64) -> bool {
+    let before = (st.team_level, st.team_exp);
+    let cap = tb.world_team_cap(st.world_level_max).max(1);
+    let mut level = st.team_level.max(1);
+    let mut exp = u64::from(st.team_exp).saturating_add(amount);
+    loop {
+        if level >= cap {
+            break;
+        }
+        let need = tb.require_team_exp(level);
+        if need == 0 {
+            break;
+        }
+        if exp < need {
+            break;
+        }
+        exp -= need;
+        level += 1;
+    }
+    if level >= cap {
+        let need = tb.require_team_exp(level);
+        if need > 0 {
+            exp = exp.min(need);
+        }
+    }
+    st.team_level = level;
+    st.team_exp = exp.min(u64::from(u32::MAX)) as u32;
+    (st.team_level, st.team_exp) != before
+}
+
+impl SideTask {
+    pub fn from_state(ts: &crate::tasks::TaskState) -> SideTask {
+        SideTask {
+            task_id: ts.task_id,
+            task_type: ts.task_type,
+            step_idx: ts.step_idx,
+            progress: ts.progress.iter().map(|(k, v)| (*k, *v)).collect(),
+            finished: ts.finished.clone(),
+        }
+    }
+    pub fn to_state(&self) -> crate::tasks::TaskState {
+        crate::tasks::TaskState {
+            task_id: self.task_id,
+            task_type: self.task_type,
+            step_idx: self.step_idx,
+            progress: self.progress.iter().cloned().collect(),
+            finished: self.finished.clone(),
+            steps_passed: Vec::new(),
+        }
+    }
+}
+
+/// Story checkpoints observed in the official map-enter snapshots: team level
+/// 3 / exp 275 after the prologue quest, team level 6 / exp 100 at chapter 1.
+pub fn story_floor(task_state: &Option<crate::tasks::TaskState>) -> (u32, u32) {
+    let Some(st) = task_state.as_ref() else { return (1, 0) };
+    let done = |id: u32| st.finished.iter().any(|(tid, _)| *tid == id);
+    if done(11_001) || st.task_id > 11_001 {
+        (6, 100)
+    } else if done(crate::tasks::FIRST_TASK_ID) || st.step_idx >= 66 || st.task_id == 11_001 {
+        (3, 275)
+    } else {
+        (1, 0)
+    }
+}
+
+/// Raise team level/exp to a story checkpoint without lowering progress that
+/// came from real team exp items.
+pub fn apply_story_floor(st: &mut State, floor_level: u32, floor_exp: u32) -> bool {
+    let cur = (st.team_level.max(1), st.team_exp);
+    let target = (floor_level.max(1), floor_exp);
+    if target > cur {
+        let cap = tables().map(|tb| tb.world_team_cap(st.world_level_max)).unwrap_or(80);
+        st.team_level = target.0.min(cap);
+        st.team_exp = target.1;
+        true
+    } else {
+        false
+    }
+}
+
+/// Unlock world level max rows whose team level and breakthrough task are done.
+/// P_WorldLevelTable: require_team_level + request_task_id. World level cur
+/// follows a new max unlock; the client can switch it inside [1, max] later.
+pub fn recompute_world_level(tb: &Tables, st: &mut State, extra_finished: &[u32]) -> bool {
+    let old_max = st.world_level_max.max(1);
+    let mut max_w = old_max;
+    let limit = tb.max_world_level();
+    loop {
+        let next = max_w + 1;
+        if next > limit {
+            break;
+        }
+        let Some(row) = tb.world_level(next) else { break };
+        let req = json_u32(row.get("require_team_level"), 0);
+        let task = json_u32(row.get("request_task_id"), 0);
+        let task_done = task == 0
+            || st.completed_tasks.contains(&task)
+            || extra_finished.contains(&task);
+        if st.team_level >= req && task_done {
+            max_w = next;
+        } else {
+            break;
+        }
+    }
+    if max_w != old_max {
+        st.world_level_max = max_w;
+        if st.world_level < st.world_level_max {
+            st.world_level = st.world_level_max;
+        }
+        // The new world row raises the team level cap; normalize stored exp.
+        add_team_exp(tb, st, 0);
+        true
+    } else {
+        false
+    }
+}
+
+/// Evaluate one task accept condition (server types; client types 1-3 must be
+/// reported through CS_Task_Accept_Cond_Update_Req first).
+pub fn accept_cond_met(tb: &Tables, st: &State, cond_id: u32, extra_finished: &[u32]) -> bool {
+    let Some(cond) = tb.accept_cond(cond_id) else { return false };
+    let p0 = cond.params.first().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
+    match cond.cond_type {
+        1..=3 => st.client_accept_conds.contains(&cond_id),
+        4 => i64::from(st.team_level) >= p0,
+        5 => {
+            let mut ok = true;
+            if cond.params.is_empty() {
+                return false;
+            }
+            for s in &cond.params {
+                let tid = s.trim().parse::<u32>().unwrap_or(0);
+                if tid != 0 && !st.completed_tasks.contains(&tid) && !extra_finished.contains(&tid) {
+                    ok = false;
+                }
+            }
+            ok
+        }
+        6 => {
+            // UnlockConditionID referenced from another table; without its
+            // event graph satisfied we conservatively report not met.
+            false
+        }
+        7 => {
+            // ServerTime: params are a start/end timestamp window.
+            if cond.params.is_empty() {
+                true
+            } else {
+                let now = now_secs() as i64;
+                let start = p0;
+                let end = cond.params.get(1).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(i64::MAX);
+                now >= start && now <= end
+            }
+        }
+        _ => false,
+    }
+}
+
+pub fn accept_unlocked(tb: &Tables, st: &State, def: &AcceptDef, extra_finished: &[u32]) -> bool {
+    if def.unlock_condition == 0 {
+        return true;
+    }
+    accept_cond_met(tb, st, def.unlock_condition, extra_finished)
+}
+
+pub fn accept_ready(tb: &Tables, st: &State, def: &AcceptDef, extra_finished: &[u32]) -> bool {
+    let mut ok = true;
+    for cid in &def.accept_conds {
+        if !accept_cond_met(tb, st, *cid, extra_finished) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Tasks currently offered in the task-accept list (unlocked, not accepted,
+/// not finished), with their finished condition ids for the client.
+pub fn available_accept_tasks(
+    tb: &Tables,
+    st: &State,
+    extra_finished: &[u32],
+) -> Vec<(u32, u32, u32, Vec<u32>)> {
+    let mut out = Vec::new();
+    for def in tb.accept_defs() {
+        if def.task_id == 0
+            || st.accepted_tasks.contains(&def.task_id)
+            || st.completed_tasks.contains(&def.task_id)
+            || extra_finished.contains(&def.task_id)
+            || st.side_tasks.contains_key(&def.task_id.to_string())
+        {
+            continue;
+        }
+        if !accept_unlocked(tb, st, &def, extra_finished) {
+            continue;
+        }
+        let mut done = Vec::new();
+        for cid in &def.accept_conds {
+            if accept_cond_met(tb, st, *cid, extra_finished) {
+                done.push(*cid);
+            }
+        }
+        out.push((def.task_id, def.task_type, def.unlock_condition, done));
+    }
+    out
+}
+
+/// Notify-once helper: tasks newly unlocked since the last call.
+pub fn newly_unlocked_accept_tasks(
+    tb: &Tables,
+    st: &mut State,
+    extra_finished: &[u32],
+) -> Vec<(u32, u32, Vec<u32>)> {
+    let avail = available_accept_tasks(tb, st, extra_finished);
+    let mut out = Vec::new();
+    for (tid, ttype, _unlock, done) in avail {
+        if !st.unlock_notified.contains(&tid) {
+            st.unlock_notified.push(tid);
+            out.push((tid, ttype, done));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,12 +1392,33 @@ mod tests {
         grant_items(tb, &mut st, &mut items, &mut roster, &[(11201003, 2), (770004, 2250), (12031001, 1), (71201011, 1)], 9, 2, &mut frames);
         assert_eq!(bag_count(&items, 11201003), 2);
         assert_eq!(bag_count(&items, 770004), 0);
-        assert_eq!(st.pending_team_exp, 2250);
+        // TeamExp is applied through P_TeamLevelTable: level 1 -> 7 with 375 exp left.
+        assert_eq!((st.team_level, st.team_exp), (7, 375));
+        assert!(frames.iter().any(|(c, _)| *c == proto::CMD_SC_PLAYER_LEVEL_DATA));
         assert_eq!(st.motives.len(), 1);
         assert_eq!(st.equipment.len(), 1);
         assert_eq!(st.motives.values().next().unwrap().motive_id, 12031001);
         assert_eq!(st.equipment.values().next().unwrap().tid, 71201011);
         assert_eq!(st.next_motive_id, motive_id_base() + 1);
+    }
+
+    #[test]
+    fn team_exp_levels_caps_and_unlocks_world() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        let mut st = State::default();
+        assert!(add_team_exp(&tb, &mut st, 2250));
+        assert_eq!((st.team_level, st.team_exp), (7, 375));
+        add_team_exp(&tb, &mut st, 50_000);
+        assert_eq!(st.team_level, 20);
+        assert_eq!(st.world_level_max, 1);
+        assert!(!recompute_world_level(&tb, &mut st, &[]));
+        // 31100 is the breakthrough task for world level 2 (team level 20).
+        assert!(available_accept_tasks(&tb, &st, &[]).iter().any(|(tid, ..)| *tid == 31100));
+        st.completed_tasks.push(31100);
+        assert!(!available_accept_tasks(&tb, &st, &[]).iter().any(|(tid, ..)| *tid == 31100));
+        assert!(recompute_world_level(&tb, &mut st, &[]));
+        assert_eq!((st.world_level_max, st.world_level), (2, 2));
+        assert_eq!((st.team_level, st.team_exp), (21, 0));
     }
 
     #[test]
