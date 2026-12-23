@@ -259,7 +259,7 @@ pub fn build_envelope(cmd: u32, body: &[u8]) -> Vec<u8> {
 }
 
 /// SC_Account_Login (10002).
-pub fn sc_account_login(userid: &[u8], world_id: u32, timestamp: i64) -> Vec<u8> {
+pub fn sc_account_login(userid: &[u8], world_id: u32, timestamp: i64, role_id: u64) -> Vec<u8> {
     let mut b = Vec::new();
     // 1 result = 0 (success, omitted)
     put_varint_field(&mut b, 2, 0); // connect_identify_id
@@ -268,6 +268,11 @@ pub fn sc_account_login(userid: &[u8], world_id: u32, timestamp: i64) -> Vec<u8>
         put_tag(&mut b, 5, 0);
         put_varint(&mut b, timestamp as u64);
     }
+    // brief_role { role_id }: the client uses this as the current role id
+    // from login onwards (official captures always carry it).
+    let mut br = Vec::new();
+    put_varint_field(&mut br, 1, role_id);
+    put_bytes_field(&mut b, 6, &br);
     put_bytes_field(&mut b, 8, userid);
     b
 }
@@ -799,19 +804,64 @@ fn attrib_data_for(id: u64) -> Vec<u8> {
     d
 }
 
+/// PBCharacterAttribData for a temporary character instance: the instance id
+/// is the unique team member inst id, the attribute rows come from the
+/// P_TmpCharacterTable profile keyed by tmp_character_id (not inst id).
+fn temp_attrib_data(inst_id: u64, tmp_character_id: u32) -> Vec<u8> {
+    let mut d = Vec::new();
+    put_varint_field(&mut d, 1, inst_id);
+    match crate::attributes::temp_attributes(tmp_character_id) {
+        Some(rows) => {
+            for a in rows {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, a.attrib_type as u64);
+                put_varint_field(&mut e, 2, a.total_base.max(0) as u64);
+                put_varint_field(&mut e, 3, a.total_multi.max(0) as u64);
+                put_varint_field(&mut e, 4, a.total_add.max(0) as u64);
+                put_bytes_field(&mut d, 2, &e);
+            }
+        }
+        None => {
+            for &(ty, base) in BASE_ATTRIBUTES {
+                let mut e = Vec::new();
+                put_varint_field(&mut e, 1, ty as u64);
+                put_varint_field(&mut e, 2, base);
+                put_bytes_field(&mut d, 2, &e);
+            }
+        }
+    }
+    d
+}
+
+/// SC_Outside_Attrib_Ntf (20802) row for a temporary character.
+pub fn sc_tmp_outside_attrib_ntf(inst_id: u64, tmp_character_id: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 1, &temp_attrib_data(inst_id, tmp_character_id));
+    b
+}
+
 /// CurTeamData with an explicit team_type / team_src and attributes.
-fn cur_team_data_full(team_type: u64, src: u64, src_ext: u64, members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+fn cur_team_data_full(
+    team_type: u64,
+    src: u64,
+    src_ext: u64,
+    team_id: u32,
+    members: &[(u64, u32)],
+    tmp_ids: &[u32],
+    slot: u32,
+) -> Vec<u8> {
     let mut b = Vec::new();
     if team_type != 0 {
         put_varint_field(&mut b, 1, team_type);
     }
     put_bytes_field(&mut b, 2, &team_src(src, src_ext));
     put_varint_field(&mut b, 3, slot as u64); // using_member_slot
-    // Temp team containers are indexed by TEMP_TEAM_INDEX (0) on the client;
-    // the slot -> index mapping is keyed by the current team id.
-    put_bytes_field(&mut b, 4, &team_data_pairs(0, members));
-    for &(inst, _) in members {
-        put_bytes_field(&mut b, 6, &attrib_data_for(inst));
+    // Official team_data carries the P_TmpTeamTable team id (12, 13, ...),
+    // not 0; the client's team container keys temp teams by that id.
+    put_bytes_field(&mut b, 4, &team_data_pairs(team_id, members));
+    for (i, &(inst, _)) in members.iter().enumerate() {
+        let tid = tmp_ids.get(i).copied().unwrap_or(inst as u32);
+        put_bytes_field(&mut b, 6, &temp_attrib_data(inst, tid));
     }
     // CharacterTemporaryLiquid: per character switch-skill energy, value is
     // in 1e-4 units (10000 = full).
@@ -825,7 +875,15 @@ fn cur_team_data_full(team_type: u64, src: u64, src_ext: u64, members: &[(u64, u
 
 /// SC_Set_Tmp_Team_Rsp (10133): result 0, team_type, team_src, cur_team.
 /// `team_type == 0` clears the temp team back to the normal team.
-pub fn sc_set_tmp_team_rsp(team_type: u64, src: u64, src_ext: u64, members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+pub fn sc_set_tmp_team_rsp(
+    team_type: u64,
+    src: u64,
+    src_ext: u64,
+    team_id: u32,
+    members: &[(u64, u32)],
+    tmp_ids: &[u32],
+    slot: u32,
+) -> Vec<u8> {
     let mut b = Vec::new();
     if team_type != 0 {
         put_varint_field(&mut b, 2, team_type);
@@ -837,10 +895,21 @@ pub fn sc_set_tmp_team_rsp(team_type: u64, src: u64, src_ext: u64, members: &[(u
         let ids: Vec<u32> = members.iter().map(|&(_, cid)| cid).collect();
         cur_team_data(&ids)
     } else {
-        cur_team_data_full(team_type, src, src_ext, members, slot)
+        cur_team_data_full(team_type, src, src_ext, team_id, members, tmp_ids, slot)
     };
     put_bytes_field(&mut b, 4, &cur);
     b
+}
+
+/// Unique temp character instance id for a team slot. Official ids are
+/// opaque 64-bit values distinct from both owned character inst ids and the
+/// P_TmpCharacterTable template id. Keep it deterministic per role/team/slot
+/// and in the same ~7.4e16 range as the official server.
+pub fn temp_character_inst_id(role_id: u64, team_id: u32, index: u32) -> u64 {
+    74_000_000_000_000_000u64
+        + (role_id % 1_000_000_000).wrapping_mul(10_000)
+        + (u64::from(team_id) % 100).wrapping_mul(100)
+        + u64::from(index % 100)
 }
 
 // ---------------------------------------------------------------------------
@@ -852,6 +921,10 @@ fn tmp_character_data(inst_id: u64, tmp_character_id: u32) -> Vec<u8> {
     let mut d = Vec::new();
     put_varint_field(&mut d, 1, inst_id);
     put_varint_field(&mut d, 2, tmp_character_id as u64);
+    // EnmTmpCharacterSource: 1 = temporary story team character (official
+    // captures always carry source=1). 0 is the GM/debug source and makes the
+    // client build only a preview shell for the actor.
+    put_varint_field(&mut d, 3, 1);
     // Temporary characters use their training-group profile (level, gear,
     // motive, talent) when known; otherwise the develop base attributes.
     // Every PBAttribDataElem carries total_base (2), total_multi (3) and
@@ -897,12 +970,17 @@ pub fn sc_tmp_character_add_ntf(chars: &[(u64, u32)]) -> Vec<u8> {
     b
 }
 
-/// SC_TmpCharacter_Del_Ntf (23303): repeated uint64 inst ids.
+/// SC_TmpCharacter_Del_Ntf (23303): packed repeated uint64 inst ids.
 pub fn sc_tmp_character_del_ntf(insts: &[u64]) -> Vec<u8> {
     let mut b = Vec::new();
-    for &i in insts {
-        put_varint_field(&mut b, 1, i);
+    if insts.is_empty() {
+        return b;
     }
+    let mut packed = Vec::new();
+    for &i in insts {
+        put_varint(&mut packed, i);
+    }
+    put_bytes_field_always(&mut b, 1, &packed);
     b
 }
 
@@ -2209,5 +2287,137 @@ mod attr_zero_tests {
             }
         }
         assert!(saw_type2 && saw_type4);
+    }
+}
+
+
+
+#[cfg(test)]
+mod temp_team_proto_tests {
+    use super::*;
+
+    fn ensure_temp_profiles() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        crate::attributes::init(&dir);
+    }
+
+    fn bytes_field(msg: &[u8], num: u32) -> Vec<Vec<u8>> {
+        parse_fields(msg)
+            .into_iter()
+            .filter_map(|f| match f {
+                Field::Bytes(n, b) if n == num => Some(b.to_vec()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn temp_inst_ids_are_unique_and_not_template_ids() {
+        let a = temp_character_inst_id(3648667684, 13, 0);
+        let b = temp_character_inst_id(3648667684, 13, 1);
+        assert_ne!(a, b);
+        assert!(a >= 74_000_000_000_000_000);
+        assert_ne!(a, 1_011_001);
+        assert_ne!(b, 1_011_002);
+        assert_eq!(a, temp_character_inst_id(3648667684, 13, 0));
+        assert_ne!(a, temp_character_inst_id(3648667684, 12, 0));
+        assert_ne!(a, temp_character_inst_id(3648667685, 13, 0));
+        assert_ne!(a, owned_inst_id(1002));
+        assert_ne!(a, owned_inst_id(1001));
+    }
+
+    #[test]
+    fn temp_character_add_carries_source_and_profile_attrs() {
+        ensure_temp_profiles();
+        let inst = 74_000_000_000_000_000u64;
+        let body = sc_tmp_character_add_ntf(&[(inst, 1011001)]);
+        let outer = parse_fields(&body);
+        let td_bytes = bytes_field(&body, 1).into_iter().next().expect("23302 list#1");
+        let td = parse_fields(&td_bytes);
+        assert_eq!(field_varint(&td, 1), Some(inst));
+        assert_eq!(field_varint(&td, 2), Some(1011001));
+        assert_eq!(field_varint(&td, 3), Some(1), "source must be TMP_TEAM (1)");
+        let attrs = bytes_field(&td_bytes, 4);
+        assert_eq!(attrs.len(), 13, "P_TmpCharacterTable profile has 13 rows");
+        let a0 = parse_fields(&attrs[0]);
+        assert_eq!(field_varint(&a0, 1), Some(101));
+        assert_eq!(field_varint(&a0, 2), Some(43_524_744));
+        let _ = outer;
+    }
+
+    #[test]
+    fn set_tmp_team_rsp_matches_official_shape() {
+        ensure_temp_profiles();
+        let r = 3_648_667_684u64;
+        let i0 = temp_character_inst_id(r, 13, 0);
+        let i1 = temp_character_inst_id(r, 13, 1);
+        let members = [(i0, 1002u32), (i1, 1001u32)];
+        let body = sc_set_tmp_team_rsp(6, 100010135, 1, 13, &members, &[1011001, 1011002], 1);
+        let outer = parse_fields(&body);
+        assert_eq!(field_varint(&outer, 2), Some(6));
+        let ts_b = bytes_field(&body, 3).into_iter().next().expect("team_src");
+        let ts = parse_fields(&ts_b);
+        assert_eq!(field_varint(&ts, 1), Some(100010135));
+        assert_eq!(field_varint(&ts, 2), Some(1));
+        let cur_b = bytes_field(&body, 4).into_iter().next().expect("cur_team");
+        let cur = parse_fields(&cur_b);
+        assert_eq!(field_varint(&cur, 1), Some(6));
+        assert_eq!(field_varint(&cur, 3), Some(1), "using_member_slot");
+        let td_b = bytes_field(&cur_b, 4).into_iter().next().expect("team_data");
+        let td = parse_fields(&td_b);
+        assert_eq!(field_varint(&td, 1), Some(13), "team_id must be the P_TmpTeamTable id");
+        let members_b = bytes_field(&td_b, 3);
+        assert_eq!(members_b.len(), 2);
+        let m0 = parse_fields(&members_b[0]);
+        assert_eq!(field_varint(&m0, 1), Some(1));
+        assert_eq!(field_varint(&m0, 2), Some(i0));
+        assert_eq!(field_varint(&m0, 3), Some(1002), "slot1 is selected main Hugin");
+        let m1 = parse_fields(&members_b[1]);
+        assert_eq!(field_varint(&m1, 1), Some(2));
+        assert_eq!(field_varint(&m1, 2), Some(i1));
+        assert_eq!(field_varint(&m1, 3), Some(1001), "slot2 is sibling Munin");
+
+        let ad = bytes_field(&cur_b, 6);
+        assert_eq!(ad.len(), 2);
+        let p0 = parse_fields(&ad[0]);
+        assert_eq!(field_varint(&p0, 1), Some(i0));
+        assert_eq!(bytes_field(&ad[0], 2).len(), 13);
+        let p1 = parse_fields(&ad[1]);
+        assert_eq!(field_varint(&p1, 1), Some(i1));
+        assert_eq!(bytes_field(&ad[1], 2).len(), 13, "each member gets its own tmp profile");
+        assert_eq!(bytes_field(&cur_b, 7).len(), 2);
+    }
+
+    #[test]
+    fn tmp_del_is_packed_varints() {
+        let a = 74_000_000_000_000_123u64;
+        let b = 74_000_000_000_000_456u64;
+        let body = sc_tmp_character_del_ntf(&[a, b]);
+        let outer = parse_fields(&body);
+        assert_eq!(outer.len(), 1, "one packed field, not one field per id");
+        let packed = bytes_field(&body, 1).into_iter().next().expect("packed list#1");
+        let mut i = 0usize;
+        assert_eq!(get_varint(&packed, &mut i), Some(a));
+        assert_eq!(get_varint(&packed, &mut i), Some(b));
+        assert_eq!(i, packed.len());
+    }
+
+    #[test]
+    fn account_login_carries_brief_role_id() {
+        let body = sc_account_login(b"acct", 976, 0, 3_648_667_684);
+        let br_b = bytes_field(&body, 6).into_iter().next().expect("brief_role");
+        let br = parse_fields(&br_b);
+        assert_eq!(field_varint(&br, 1), Some(3_648_667_684));
+    }
+
+    #[test]
+    fn outside_attrib_ntf_carries_temp_inst_and_rows() {
+        ensure_temp_profiles();
+        let inst = 74_000_000_000_000_000u64;
+        let body = sc_tmp_outside_attrib_ntf(inst, 1011001);
+        let data_b = bytes_field(&body, 1).into_iter().next().expect("data#1");
+        let data = parse_fields(&data_b);
+        assert_eq!(field_varint(&data, 1), Some(inst));
+        assert_eq!(bytes_field(&data_b, 2).len(), 13);
     }
 }

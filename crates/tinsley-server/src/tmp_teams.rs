@@ -72,12 +72,15 @@ impl TmpTeams {
         self.teams.get(&src).map(|t| t.step_end)
     }
 
-    /// Resolve the story source to (members, using slot). Each member is
-    /// (inst_id, character_id); the inst id is the P_TmpCharacterTable id,
-    /// which is also the tmp_character_id the client keys temp characters by.
-    pub fn resolve(&self, src: u64, gender: u64) -> Option<(Vec<(u64, u32)>, u32)> {
+    /// Resolve the story source to (team_id, members, using slot). Each member
+    /// is (tmp_char_id, character_id). The temp character instance id is
+    /// allocated per role and team by the caller, separate from the
+    /// P_TmpCharacterTable id: the official server uses a unique instance id
+    /// for every pushed temp character while the client still keys the
+    /// template by tmp_character_id.
+    pub fn resolve(&self, src: u64, gender: u64) -> Option<(u32, Vec<(u32, u32)>, u32)> {
         let team = self.teams.get(&src)?;
-        let members: Vec<(u64, u32)> = team
+        let members: Vec<(u32, u32)> = team
             .members
             .iter()
             .map(|m| {
@@ -86,13 +89,64 @@ impl TmpTeams {
                     2 => proto::sibling_character_id(gender),
                     _ => m.character_id,
                 };
-                (m.tmp_char_id as u64, cid)
+                (m.tmp_char_id, cid)
             })
             .collect();
         if members.is_empty() {
             return None;
         }
         let slot = if team.select_main == 0 { 1 } else { team.select_main };
-        Some((members, slot))
+        Some((team.team_id, members, slot))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load() -> Option<TmpTeams> {
+        TmpTeams::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+    }
+
+    #[test]
+    fn prologue_team_resolves_selected_main_for_both_genders() {
+        let Some(t) = load() else {
+            eprintln!("skipping: data/tmp_teams.json not present");
+            return;
+        };
+        // Male account selected Hugin (1002): team 13 slot 1 must be Hugin,
+        // slot 2 the sibling Munin; both temp ids come from P_TmpCharacterTable.
+        let (team_id, members, slot) = t.resolve(100010135, 1).expect("team 13");
+        assert_eq!(team_id, 13);
+        assert_eq!(slot, 1);
+        assert_eq!(members, vec![(1011001, 1002), (1011002, 1001)]);
+
+        // Female account selected Munin (1001): same team swaps the
+        // gender-adaptive roles, slot 1 is Munin and slot 2 Hugin.
+        let (team_id, members, slot) = t.resolve(100010135, 2).expect("team 13");
+        assert_eq!(team_id, 13);
+        assert_eq!(slot, 1);
+        assert_eq!(members, vec![(1011001, 1001), (1011002, 1002)]);
+
+        // Opening team 12: partner only, still the opposite of the selection.
+        let (team_id, members, slot) = t.resolve(100010146, 1).expect("team 12");
+        assert_eq!(team_id, 12);
+        assert_eq!(slot, 1);
+        assert_eq!(members, vec![(1009001, 1001)]);
+        let (_, members, _) = t.resolve(100010146, 2).expect("team 12 female");
+        assert_eq!(members, vec![(1009001, 1002)]);
+    }
+
+    #[test]
+    fn resolved_team_never_uses_template_id_as_instance_id() {
+        let Some(t) = load() else { return };
+        let (team_id, members, _) = t.resolve(100010135, 1).unwrap();
+        for (idx, (tmp_id, cid)) in members.iter().enumerate() {
+            let inst = proto::temp_character_inst_id(3_648_667_684, team_id, idx as u32);
+            assert_ne!(inst, *tmp_id as u64);
+            assert!(inst > 74_000_000_000_000_000);
+            assert_ne!(inst, proto::owned_inst_id(*cid));
+        }
     }
 }

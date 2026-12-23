@@ -2196,7 +2196,7 @@ async fn session(
                                                         }
                                                         pushes.push((
                                                             proto::CMD_SC_SET_TMP_TEAM_RSP,
-                                                            proto::sc_set_tmp_team_rsp(0, 0, 0, &[(cid as u64, cid)], 1),
+                                                            proto::sc_set_tmp_team_rsp(0, 0, 0, 1, &[(cid as u64, cid)], &[], 1),
                                                         ));
                                                         active_tmp_src = 0;
                                                         info!("#{n} temp team source removed (action {action_id}), restored main team {cid}");
@@ -2551,7 +2551,7 @@ async fn session(
                                                     }
                                                     role_id = role_id_for(&account);
                                                     info!("#{n} account '{account}' role_id={role_id}");
-                                                    let body = proto::sc_account_login(&userid, proto::WORLD_ID, now_secs());
+                                                    let body = proto::sc_account_login(&userid, proto::WORLD_ID, now_secs(), if role_id != 0 { role_id } else { role_id_for(&account) });
                                                     Some((proto::CMD_SC_ACCOUNT_LOGIN, body))
                                                 }
                                                 proto::CMD_CS_CREATE_ROLE => {
@@ -2688,30 +2688,50 @@ async fn session(
                                                         info!("#{n} tmp team src={src} is stale for the current step, restoring main team");
                                                     }
                                                     let team_type = if stale { 0 } else { team_type };
-                                                    let (members, slot): (Vec<(u64, u32)>, u32) = if team_type == 0 {
+                                                    let mut team_id = 1u32;
+                                                    let mut members: Vec<(u64, u32)> = Vec::new();
+                                                    let mut tmp_ids: Vec<u32> = Vec::new();
+                                                    let slot: u32;
+                                                    if team_type == 0 {
                                                         let cid = proto::main_character_id(role_gender);
-                                                        (vec![(cid as u64, cid)], 1u32)
+                                                        members.push((cid as u64, cid));
+                                                        slot = 1;
                                                     } else {
                                                         let resolved = TMP_TEAMS
                                                             .get()
                                                             .and_then(|o| o.as_ref())
                                                             .and_then(|t| t.resolve(src, role_gender));
                                                         match resolved {
-                                                            Some((m, slot)) => (m, slot),
+                                                            Some((rid_team, list, s)) => {
+                                                                team_id = rid_team;
+                                                                slot = s;
+                                                                for (idx, &(tmp_id, cid)) in list.iter().enumerate() {
+                                                                    // Instance ids are allocated per role/team/slot,
+                                                                    // never the P_TmpCharacterTable template id.
+                                                                    let inst = proto::temp_character_inst_id(role_id, team_id, idx as u32);
+                                                                    members.push((inst, cid));
+                                                                    tmp_ids.push(tmp_id);
+                                                                }
+                                                            }
                                                             None => {
                                                                 warn!("#{n} tmp team src={src} not in tmp_teams.json, falling back to main");
                                                                 let cid = proto::main_character_id(role_gender);
-                                                                (vec![(cid as u64, cid)], 1)
+                                                                members.push((cid as u64, cid));
+                                                                slot = 1;
                                                             }
                                                         }
-                                                    };
-                                                    if team_type != 0 {
+                                                    }
+                                                    if team_type != 0 && !tmp_ids.is_empty() {
                                                         // Replace any previously pushed temp characters.
                                                         if !tmp_chars.is_empty() {
                                                             let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
                                                             extra.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
                                                         }
-                                                        tmp_chars = members.iter().map(|&(inst, _)| (inst, inst as u32)).collect();
+                                                        tmp_chars = members
+                                                            .iter()
+                                                            .zip(tmp_ids.iter())
+                                                            .map(|(&(inst, _), &tid)| (inst, tid))
+                                                            .collect();
                                                         active_tmp_src = src;
                                                         for &(inst, tid) in &tmp_chars {
                                                             let maxhp = crate::attributes::temp_attributes(tid)
@@ -2723,15 +2743,37 @@ async fn session(
                                                                 ),
                                                             }
                                                         }
-                                                        extra.push((proto::CMD_SC_TMP_CHARACTER_ADD_NTF, proto::sc_tmp_character_add_ntf(&tmp_chars)));
-                                                    } else if !tmp_chars.is_empty() {
+                                                        // Official sends one SC_TmpCharacter_Add_Ntf per temp
+                                                        // character (each carrying a single list entry).
+                                                        for &(inst, tid) in &tmp_chars {
+                                                            extra.push((
+                                                                proto::CMD_SC_TMP_CHARACTER_ADD_NTF,
+                                                                proto::sc_tmp_character_add_ntf(&[(inst, tid)]),
+                                                            ));
+                                                        }
+                                                        // Official order: 23302 list(s), 10133 response, then
+                                                        // 20802 outside attribute refresh for each temp member
+                                                        // followed by the main character.
+                                                        for &(inst, tid) in &tmp_chars {
+                                                            post_reply.push((
+                                                                proto::CMD_SC_OUTSIDE_ATTRIB_NTF,
+                                                                proto::sc_tmp_outside_attrib_ntf(inst, tid),
+                                                            ));
+                                                        }
+                                                        let main_cid = proto::main_character_id(role_gender);
+                                                        let main_inst = proto::owned_inst_id(main_cid);
+                                                        post_reply.extend(crate::progression_net::attrib_ntf_for_state(
+                                                            &pstate,
+                                                            &[main_inst],
+                                                        ));
+                                                    } else if team_type == 0 && !tmp_chars.is_empty() {
                                                         let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
                                                         extra.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
                                                         tmp_chars.clear();
                                                         active_tmp_src = 0;
                                                     }
-                                                    info!("#{n} tmp team req type={team_type} src={src} ext={src_ext} -> members={members:?} slot={slot}");
-                                                    Some((proto::CMD_SC_SET_TMP_TEAM_RSP, proto::sc_set_tmp_team_rsp(team_type, src, src_ext, &members, slot)))
+                                                    info!("#{n} tmp team req type={team_type} src={src} ext={src_ext} team_id={team_id} -> members={members:?} tmp_ids={tmp_ids:?} slot={slot}");
+                                                    Some((proto::CMD_SC_SET_TMP_TEAM_RSP, proto::sc_set_tmp_team_rsp(team_type, src, src_ext, team_id, &members, &tmp_ids, slot)))
                                                 }
                                                 proto::CMD_CS_TMP_CHARACTER_LIST_REQ => {
                                                     info!("#{n} tmp character list req -> {} chars", tmp_chars.len());
