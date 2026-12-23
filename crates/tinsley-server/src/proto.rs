@@ -345,6 +345,9 @@ pub fn sc_fin_enter_map(
     current_savepoint: u64,
     teleports: &[u64],
     task_data: &[u8],
+    level: (u32, u32, u32, u32),
+    money: &[(u32, u64)],
+    name_code: i32,
 ) -> Vec<u8> {
     let mut base = Vec::new();
     put_varint_field(&mut base, 1, role_id);
@@ -362,16 +365,37 @@ pub fn sc_fin_enter_map(
     if !second_role_name.is_empty() {
         put_bytes_field(&mut base, 12, second_role_name);
     }
-    put_varint_field(&mut base, 13, 1001); // name_code
+    put_varint_field(&mut base, 13, name_code as u64);
+    // 5 player_attr: account stamina/other summary shown in the map enter UI.
+    for (ty, val, is64) in [(2u32, 0u64, false), (3u32, 240u64, false), (4u32, 0u64, true)] {
+        let mut a = Vec::new();
+        put_varint_field(&mut a, 1, ty as u64);
+        if is64 {
+            put_varint_field(&mut a, 4, val);
+        } else {
+            put_varint_field(&mut a, 3, val);
+        }
+        put_bytes_field_always(&mut base, 5, &a);
+    }
     // 10 level_data (PlayerLevelData): team_level/team_exp are the reputation
     // (adventure) level shown on the main menu. The client looks the level up
     // in P_TeamLevelTable and the menu init fails when level_data is missing.
     let mut ld = Vec::new();
-    put_varint_field(&mut ld, 1, 1); // world_level_max
-    put_varint_field(&mut ld, 2, 1); // world_level_cur
-    put_varint_field(&mut ld, 3, 1); // team_level
-    put_varint_field(&mut ld, 4, 0); // team_exp
+    put_varint_field(&mut ld, 1, level.0 as u64); // world_level_max
+    put_varint_field(&mut ld, 2, level.1 as u64); // world_level_cur
+    put_varint_field(&mut ld, 3, level.2 as u64); // team_level
+    put_varint_field(&mut ld, 4, level.3 as u64); // team_exp
     put_bytes_field(&mut base, 10, &ld);
+    // 11 money list, matching the live map-enter snapshot.
+    for &(mt, amount) in money {
+        if amount == 0 {
+            continue;
+        }
+        let mut m = Vec::new();
+        put_varint_field(&mut m, 1, mt as u64);
+        put_varint_field(&mut m, 2, amount);
+        put_bytes_field_always(&mut base, 11, &m);
+    }
     let mut ri = Vec::new();
     put_bytes_field(&mut ri, 1, &base);
     let mut b = Vec::new();

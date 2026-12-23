@@ -126,6 +126,16 @@ impl Tables {
         }
         1
     }
+    pub fn columns(&self, key: &str) -> Vec<(String, &Value)> {
+        self.map(key)
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v)).collect())
+            .unwrap_or_default()
+    }
+    pub fn max_team_level(&self) -> u32 {
+        self.map("team_level")
+            .map(|m| m.keys().filter_map(|k| k.parse::<u32>().ok()).max().unwrap_or(1))
+            .unwrap_or(1)
+    }
     pub fn config(&self, key: &str, name: &str) -> Option<&Value> {
         self.get(key, name)
     }
@@ -241,7 +251,7 @@ impl Tables {
                 }
             }
         }
-        out.sort_by_key(|(id, v)| (json_u32(v.get("priority"), 0), *id));
+        out.sort_by_key(|(id, _)| *id);
         out
     }
     pub fn group_goods(&self, group: u32) -> Vec<(u32, Value)> {
@@ -421,6 +431,224 @@ pub struct SideTask {
     pub finished: Vec<(u32, u32)>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ProfileState {
+    #[serde(default)]
+    pub head_icon_id: i32,
+    #[serde(default)]
+    pub head_frame_id: i32,
+    #[serde(default)]
+    pub title_id: i32,
+    #[serde(default)]
+    pub decoration_id: i32,
+    #[serde(default)]
+    pub introduction: String,
+    #[serde(default)]
+    pub display_chars: Vec<u64>,
+    #[serde(default)]
+    pub show_progress: bool,
+    #[serde(default)]
+    pub unlocked_heads: Vec<i32>,
+    #[serde(default)]
+    pub unlocked_frames: Vec<i32>,
+    #[serde(default)]
+    pub unlocked_titles: Vec<i32>,
+    #[serde(default)]
+    pub unlocked_decos: Vec<i32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SigninState {
+    #[serde(default)]
+    pub activity_id: u32,
+    #[serde(default)]
+    pub signed_day: u32,
+    #[serde(default)]
+    pub claimed_days: Vec<u32>,
+    #[serde(default)]
+    pub last_sign_day: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SignGiftState {
+    #[serde(default)]
+    pub purchased: bool,
+    #[serde(default)]
+    pub purchase_time: u64,
+    #[serde(default)]
+    pub total_days: u32,
+    #[serde(default)]
+    pub claimed_days: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct GachaPoolState {
+    #[serde(default)]
+    pub total_draws: u32,
+    #[serde(default)]
+    pub daily_draws: u32,
+    #[serde(default)]
+    pub daily_key: String,
+    #[serde(default)]
+    pub ssr_left: u32,
+    #[serde(default)]
+    pub ssrup_left: u32,
+    #[serde(default)]
+    pub take_rebate_max_draws: u32,
+    #[serde(default)]
+    pub self_select_claimed: bool,
+    #[serde(default)]
+    pub self_select_item_id: u32,
+    #[serde(default)]
+    pub first_single_done: bool,
+    #[serde(default)]
+    pub first_mult_done: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct DailyState {
+    #[serde(default)]
+    pub day_key: String,
+    #[serde(default)]
+    pub progress: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub claimed_missions: Vec<u32>,
+    #[serde(default)]
+    pub claimed_rewards: Vec<u32>,
+    #[serde(default)]
+    pub active_point: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ActivityTaskState {
+    #[serde(default)]
+    pub progress: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub claimed: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct HouseState {
+    #[serde(default)]
+    pub level: u32,
+    #[serde(default)]
+    pub owned: Vec<u32>,
+    #[serde(default)]
+    pub house_levels: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub dispatched: Vec<(u32, u64)>,
+    #[serde(default)]
+    pub claimed_targets: Vec<u32>,
+    #[serde(default)]
+    pub intel_level: u32,
+    #[serde(default)]
+    pub intel_coin_earned: u64,
+    #[serde(default)]
+    pub butler_skills: Vec<(u32, u32)>,
+    #[serde(default)]
+    pub interior_chapters: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AffinityState {
+    #[serde(default)]
+    pub levels: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub exps: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub assistants: Vec<(u32, u64, u32)>,
+    #[serde(default)]
+    pub gifts_today: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub gift_day_key: String,
+    #[serde(default)]
+    pub memos: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    pub companion_days: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub total_gifts: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub read_memoirs: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ConstellationState {
+    #[serde(default)]
+    pub activated: BTreeMap<String, Vec<u32>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct WorldSkillState {
+    #[serde(default)]
+    pub node_levels: BTreeMap<String, u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct IntelState {
+    #[serde(default)]
+    pub level: u32,
+    #[serde(default)]
+    pub total_coin_earned: u64,
+    #[serde(default)]
+    pub timed_pending: Vec<(u32, u32)>,
+    #[serde(default)]
+    pub timed_outputs: Vec<(u32, u64)>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct CaseState {
+    #[serde(default)]
+    pub evidence: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    pub stages: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub played_videos: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ActivityState {
+    #[serde(default)]
+    pub signed_in: BTreeMap<String, SigninState>,
+    #[serde(default)]
+    pub sign_gifts: BTreeMap<String, SignGiftState>,
+    #[serde(default)]
+    pub tasks: BTreeMap<String, ActivityTaskState>,
+    #[serde(default)]
+    pub daily: DailyState,
+    #[serde(default)]
+    pub claimed: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct StoreState {
+    #[serde(default)]
+    pub bought_counts: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub period_key: String,
+    #[serde(default)]
+    pub first_charge_done: Vec<u32>,
+    #[serde(default)]
+    pub month_cards: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub big_month_card: u32,
+    #[serde(default)]
+    pub big_month_exp: u32,
+    #[serde(default)]
+    pub big_month_claimed_free: Vec<u32>,
+    #[serde(default)]
+    pub big_month_claimed_paid: Vec<u32>,
+    #[serde(default)]
+    pub big_month_period: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RedPointState {
+    #[serde(default)]
+    pub read: Vec<u32>,
+    #[serde(default)]
+    pub static_read: Vec<u32>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct State {
     #[serde(default)]
@@ -462,6 +690,36 @@ pub struct State {
     #[serde(default)]
     pub shop_counts: BTreeMap<String, ShopCount>,
     #[serde(default)]
+    pub claimed_levels: Vec<u32>,
+    #[serde(default)]
+    pub profile: ProfileState,
+    #[serde(default)]
+    pub activity: ActivityState,
+    #[serde(default)]
+    pub gacha: BTreeMap<String, GachaPoolState>,
+    #[serde(default)]
+    pub store: StoreState,
+    #[serde(default)]
+    pub house: HouseState,
+    #[serde(default)]
+    pub affinity: AffinityState,
+    #[serde(default)]
+    pub constellation: ConstellationState,
+    #[serde(default)]
+    pub world_skill: WorldSkillState,
+    #[serde(default)]
+    pub intel: IntelState,
+    #[serde(default)]
+    pub case: CaseState,
+    #[serde(default)]
+    pub red_points: RedPointState,
+    #[serde(default)]
+    pub tracked_tasks: Vec<(u32, u32, u64)>,
+    #[serde(default)]
+    pub guide_reads: Vec<u32>,
+    #[serde(default)]
+    pub recovered_creation_reward: bool,
+    #[serde(default)]
     pub migrated: u32,
     #[serde(default)]
     pub gm_seq: u64,
@@ -490,6 +748,21 @@ impl Default for State {
             next_equip_id: equip_id_base(),
             buffs: Vec::new(),
             shop_counts: BTreeMap::new(),
+            claimed_levels: Vec::new(),
+            profile: ProfileState::default(),
+            activity: ActivityState::default(),
+            gacha: BTreeMap::new(),
+            store: StoreState::default(),
+            house: HouseState::default(),
+            affinity: AffinityState::default(),
+            constellation: ConstellationState::default(),
+            world_skill: WorldSkillState::default(),
+            intel: IntelState::default(),
+            case: CaseState::default(),
+            red_points: RedPointState::default(),
+            tracked_tasks: Vec::new(),
+            guide_reads: Vec::new(),
+            recovered_creation_reward: false,
             migrated: 0,
             gm_seq: 0,
         }

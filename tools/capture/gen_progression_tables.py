@@ -462,6 +462,43 @@ def main():
             "start_time": r.get("StartTime") if isinstance(r.get("StartTime"), str) else "",
             "end_time": r.get("EndTime") if isinstance(r.get("EndTime"), str) else "",
         }
+    # Live balance reconciliation for shop 202.
+    # The client's 1.0.0.17 shoptable still lists groups [1, 4] while its
+    # goods rows use groups 20100/20200, and the live service returns a newer
+    # six-row set: 20100001..003 and 20200001..003 at gold prices
+    # 1000/1800/3000 and 1000/2000/3500. The official capture confirmed the
+    # granted items for 20200003 (21207001) and 20100001 (21207012); the four
+    # sibling item ids are inferred from the same 212070xx family and are
+    # marked inferred_balance until a newer table or recording confirms them.
+    if "202" in shops:
+        shops["202"]["groups"] = [20100, 20200]
+        live_202 = {
+            20100001: (21207012, 1000, False),
+            20100002: (21207013, 1800, True),
+            20100003: (21207014, 3000, True),
+            20200001: (21207002, 1000, True),
+            20200002: (21207003, 2000, True),
+            20200003: (21207001, 3500, False),
+        }
+        for gid in (20100004, 20100005, 20100006):
+            shop_goods.pop(str(gid), None)
+        for gid, (item_id, cost_num, inferred) in live_202.items():
+            old = shop_goods.get(str(gid), {})
+            shop_goods[str(gid)] = {
+                "id": gid,
+                "group": 20100 if gid < 20200000 else 20200,
+                "item_id": item_id,
+                "item_num": 1,
+                "limit_type": old.get("limit_type", 0),
+                "limit_num": old.get("limit_num", 0),
+                "cost_id": 1,
+                "cost_num": cost_num,
+                "priority": gid % 100,
+                "time_type": 0,
+                "start_time": "",
+                "end_time": "",
+                "inferred_balance": inferred,
+            }
     shop_precond = {}
     for gid, r in T.get("p_shopgoodspreconditiontable", {}).items():
         shop_precond[str(gid)] = {

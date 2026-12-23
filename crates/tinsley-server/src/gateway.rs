@@ -2219,6 +2219,13 @@ async fn session(
                                                     (Some(engine), Some(st)) => encode_player_task_data_with_side(st, &pstate, &engine.tables),
                                                     _ => Vec::new(),
                                                 };
+                                                let level_snap = (pstate.world_level_max, pstate.world_level, pstate.team_level, pstate.team_exp);
+                                                let money_snap: Vec<(u32, u64)> = pstate
+                                                    .wallet
+                                                    .iter()
+                                                    .filter_map(|(k, v)| k.parse::<u32>().ok().map(|mt| (mt, *v)))
+                                                    .filter(|(_, v)| *v != 0)
+                                                    .collect();
                                                 let mut replies: Vec<(u32, Vec<u8>)> = vec![
                                                     (
                                                         proto::CMD_SC_FIN_ENTER_MAP,
@@ -2233,6 +2240,9 @@ async fn session(
                                                             ws.current_savepoint,
                                                             &ws.teleports,
                                                             &td_now,
+                                                            level_snap,
+                                                            &money_snap,
+                                                            34407,
                                                         ),
                                                     ),
                                                     (proto::CMD_SC_MAP_READY_NTF, proto::sc_map_ready_ntf(map_id)),
@@ -2391,6 +2401,9 @@ async fn session(
                                                     items: &mut items,
                                                     roster: &mut roster,
                                                     role_gender,
+                                                    role_id,
+                                                    role_name: role_name.clone(),
+                                                    role_named,
                                                     task_state: &task_state,
                                                     engine: TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                     extra: &mut extra,
@@ -2594,14 +2607,6 @@ async fn session(
                                                     if !members.is_empty() {
                                                         team = members;
                                                         save_team(&cfg.data_dir, &account, &team, team_slot);
-                                                        // Creation reward the live server shows right after naming
-                                                        // (10217 source 119: 22210001 x1 and 22210012 x1).
-                                                        items.push((22_210_001, 1));
-                                                        items.push((22_210_012, 1));
-                                                        extra.push((
-                                                            proto::CMD_SC_AWARD_SHOW_NTF,
-                                                            proto::sc_award_show_ntf(&[(22_210_001, 1), (22_210_012, 1)], 1, 119),
-                                                        ));
                                                         info!("#{n} team updated: {:?}", team);
                                                     }
                                                     let insts: Vec<u64> = team.iter().map(|(i, _)| *i).collect();
@@ -4161,8 +4166,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let world_map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                     if env.cmd == proto::CMD_CS_TASK_TRACK_REQ && task_id != 0 {
                                                         tracked = Some((task_id, task_type, world_map_id));
+                                                        if !pstate.tracked_tasks.iter().any(|t| t.0 == task_id && t.1 == task_type) {
+                                                            pstate.tracked_tasks.push((task_id, task_type, world_map_id));
+                                                        }
+                                                        let _ = pstate.save(&cfg.data_dir, &account);
                                                     } else if env.cmd == proto::CMD_CS_TASK_CANCEL_TRACK_REQ {
-                                                        tracked = None;
+                                                        if task_id == 0 {
+                                                            tracked = None;
+                                                            pstate.tracked_tasks.clear();
+                                                        } else {
+                                                            pstate.tracked_tasks.retain(|t| t.0 != task_id);
+                                                            tracked = None;
+                                                        }
+                                                        let _ = pstate.save(&cfg.data_dir, &account);
                                                     }
                                                     info!("#{n} task track cmd={} task={task_id}/{task_type} map={world_map_id}", env.cmd);
                                                     Some((env.cmd + 1, proto::sc_task_track_rsp(task_id, task_type, world_map_id)))
@@ -4230,6 +4246,29 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         proto::CMD_SC_CHARACTER_NEWCOMER,
                                                         proto::sc_character_newcomer(cid, inst, 1),
                                                     ));
+                                                    // The creation gift belongs to the one-time naming
+                                                    // flow, not to every later team edit.
+                                                    if !pstate.recovered_creation_reward {
+                                                        pstate.recovered_creation_reward = true;
+                                                        let gift = [(22_210_001u32, 1u32), (22_210_012u32, 1u32)];
+                                                        for &(iid, cnt) in &gift {
+                                                            if let Some(slot) = items.iter_mut().find(|(i, _)| *i == iid) {
+                                                                slot.1 = slot.1.saturating_add(cnt);
+                                                            } else {
+                                                                items.push((iid, cnt));
+                                                            }
+                                                        }
+                                                        extra.push((
+                                                            proto::CMD_SC_ITEM_BAG_CHANGE_NTF,
+                                                            proto::sc_item_bag_change_ntf(119, &gift),
+                                                        ));
+                                                        extra.push((
+                                                            proto::CMD_SC_AWARD_SHOW_NTF,
+                                                            proto::sc_award_show_ntf(&gift, 1, 119),
+                                                        ));
+                                                        save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &task_state, &items);
+                                                        let _ = pstate.save(&cfg.data_dir, &account);
+                                                    }
                                                     Some((
                                                         proto::CMD_SC_INIT_ROLE_GENDER_AND_NAME,
                                                         proto::sc_init_role_gender_and_name(gender, &name, &second_name),
@@ -4239,11 +4278,11 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_ITEM_BAG_GET_LIST, proto::sc_item_bag_get_list(&items)))
                                                 }
                                                 proto::CMD_CS_TASK_TRACK_DATA_REQ => {
-                                                    let mut list: Vec<(u32, u32, u64)> = Vec::new();
-                                                    if let Some(t) = tracked {
-                                                        list.push(t);
-                                                    } else if let Some(st) = task_state.as_ref() {
-                                                        list.push((st.task_id, st.task_type, proto::WORLD_MAP_ID));
+                                                    let mut list: Vec<(u32, u32, u64)> = pstate.tracked_tasks.clone();
+                                                    if list.is_empty() {
+                                                        if let Some(st) = task_state.as_ref() {
+                                                            list.push((st.task_id, st.task_type, proto::WORLD_MAP_ID));
+                                                        }
                                                     }
                                                     info!("#{n} task track data: {} tracked", list.len());
                                                     Some((proto::CMD_SC_TASK_TRACK_DATA_RSP, proto::sc_task_track_data_rsp(&list)))

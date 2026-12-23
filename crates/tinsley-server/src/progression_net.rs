@@ -64,12 +64,18 @@ pub struct Ctx<'a> {
     pub items: &'a mut Vec<(u32, u32)>,
     pub roster: &'a mut Vec<u32>,
     pub role_gender: u64,
+    pub role_id: u64,
+    pub role_name: Vec<u8>,
+    pub role_named: bool,
     pub task_state: &'a Option<crate::tasks::TaskState>,
     pub engine: Option<&'a crate::tasks::TaskEngine>,
     pub extra: &'a mut Vec<(u32, Vec<u8>)>,
 }
 
 pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
+    if let Some(r) = crate::systems_net::handle(cmd, body, ctx) {
+        return Some(r);
+    }
     match cmd {
         10101 => Some((10102, sc_character_list(ctx))),
         10103 => Some((proto::CMD_SC_CHARACTER_LEVEL_UP, character_level_up(body, ctx))),
@@ -355,7 +361,7 @@ fn bag_change_frame(reason: u32, changes: &[(u32, u32)]) -> (u32, Vec<u8>) {
     (proto::CMD_SC_ITEM_BAG_CHANGE_NTF, proto::sc_item_bag_change_ntf(reason, changes))
 }
 
-fn commit(
+pub(crate) fn commit(
     ctx: &mut Ctx,
     new_state: State,
     new_items: Vec<(u32, u32)>,
@@ -529,7 +535,6 @@ fn character_level_up(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         pg::grant_items(tb, &mut st, &mut items, ctx.roster, &recycle, 4, 2, &mut frames);
     }
     let data = char_data(inst, cid, st.char_get(inst).unwrap());
-    frames.push((proto::CMD_SC_AWARD_SHOW_NTF, proto::sc_award_show_ntf(&spend, 2, 4)));
     frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[inst]));
     if !commit(ctx, st, items, ctx.roster.clone(), frames, true) {
         return sc_character_level_up_reply(1, &[], &[]);
@@ -1807,13 +1812,15 @@ fn motive_refine(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
     let mut frames = Vec::new();
+    let new_refine = (target.refine + seen.len() as u32).min(max_refine);
+    st.motive_by_id_mut(uniq).unwrap().refine = new_refine;
+    // Official order: one 20166 update for the refined motive, then a single
+    // 20167 removal carrying every consumed duplicate.
+    motive_save_fields(&st, &mut frames, uniq, 20);
     for cid in seen {
         st.motives.remove(&cid.to_string());
-        frames.push((CMD_SC_MOTIVE_REMOVE_NTF, proto::sc_motive_remove_ntf(20, &[cid])));
     }
-    let new_refine = target.refine + 1;
-    st.motive_by_id_mut(uniq).unwrap().refine = new_refine;
-    motive_save_fields(&st, &mut frames, uniq, 20);
+    frames.push((CMD_SC_MOTIVE_REMOVE_NTF, proto::sc_motive_remove_ntf(20, &cost_ids)));
     if target.owner != 0 {
         frames.extend(attrib_ntf_for_ctx_state(ctx, &st, &[target.owner]));
     }

@@ -12,6 +12,9 @@ mod progress;
 mod progression;
 mod progression_net;
 mod proto;
+mod systems;
+mod systems_extras;
+mod systems_net;
 mod tasks;
 mod tmp_teams;
 mod unlock;
@@ -57,6 +60,7 @@ async fn main() {
         return;
     }
     progression::init(&cfg.data_dir);
+    systems::init(&cfg.data_dir);
     let http_cfg = cfg.clone();
     let gate_cfg = cfg;
 
