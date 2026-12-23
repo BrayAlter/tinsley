@@ -468,7 +468,7 @@ actually reached; packet replies alone do not promote a system.
 | Task action validation and tracking | Implemented | Invalid action returns 1202, past-step action returns 1203, accepted side tasks still progress normally; tracking persisted | Fresh-account replay of a late-game recording naturally rejects late actions; real in-game validation pending |
 | Map entry synchronization | Implemented | `SC_Fin_Enter_Map` now fills level/exp, money and name code from persisted state | Full subregion/exploration snapshot still partial |
 | NPC query data | Under investigation | Official `24460 -> 24461` returns `npcs#2`; private response is still effectively empty | Needs NPC table/pak source identification |
-| Full achievement list | Under investigation | Private server returns 3 entries vs 236 live | Achievement table coverage and condition hooks still incomplete |
+| Full achievement list and claim validation | Automatically tested | Full `p_achievementtable` data (233 live-equivalent entries: visible plus progressed hidden entries), 21 groups, persisted progress/finish times, validated claims with table rewards; selftest and unit tests pass | Group reward tables and remaining condition hooks still being reviewed |
 
 Automated verification: `tools/capture/test_gameplay_systems.py` drives a synthetic
 `tinsley-tools replay` session against a local gate and asserts state and response behaviour
@@ -481,7 +481,7 @@ Additional recording requirements / unresolved mechanics:
 - Dungeon repeatable group table (`p_repeatabledungeonsgrouptable`) and unlock conditions for
   groups never reached in the recording.
 - NPC roster query contents and dynamic mail sources.
-- Full achievement list and remaining state-derived condition classes.
+- Group reward tables and remaining state-derived achievement condition classes.
 - Housing dispatch rewards, butler skills and time-based income after elapsed play.
 - Case endings, all blind box series, exchange catalog edge cases and exploration queries not
   yet exercised.
@@ -501,6 +501,7 @@ Additional recording requirements / unresolved mechanics:
   fields; recovered battle rows 30001/30003 and others from recordings; verified buff sync
   (official reply is empty, tinsley matches); mail basic claim verified; newbie system and
   activity task data identified as next gaps.
+- 2026-12-23: full achievement list from the client table, persisted finish times and validated claims; repeatable dungeon group table added to gameplay tables.
 - 2026-12-23: official gameplay systems phase: gacha engine with local policy rules, table-driven
   sign-in/sign gifts, profile persistence, activities/dailies, premium store and month card,
   housing, affinity, constellation, world skill tree, intel, letters, blind box, exchange,

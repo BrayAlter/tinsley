@@ -114,6 +114,10 @@ TABLES = [
     "p_tmptalenttable",
     "p_tmpsubequipmenttable",
     "p_tmpmainequipmenttable",
+    "p_repeatabledungeonsgrouptable",
+    "p_repeatabledungeonstable",
+    "c_repeatabledungeonstabtable",
+    "c_repeatabledungeonsclienttable",
 ]
 
 

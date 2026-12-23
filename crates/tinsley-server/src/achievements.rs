@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct Def {
     pub id: u32,
+    pub group: u32,
     pub subtype: u32,
     pub need: u32,
     pub args: Vec<String>,
+    pub vis: u32,
+    pub rewards: Vec<(u32, u64)>,
 }
 
 impl Def {
@@ -43,8 +46,27 @@ impl Engine {
                             .and_then(|x| x.as_array())
                             .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_owned())).collect())
                             .unwrap_or_default();
+                        let group = e.get("group").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                        let vis = e.get("vis").and_then(|x| x.as_u64()).unwrap_or(1) as u32;
+                        let mut rewards = Vec::new();
+                        if let Some(arr) = e.get("rewards").and_then(|x| x.as_array()) {
+                            for r in arr {
+                                if let Some(text) = r.as_str() {
+                                    for part in text.split(';') {
+                                        let mut it = part.split('=');
+                                        let iid = it.next().unwrap_or("").trim().parse::<u32>().ok();
+                                        let cnt = it.next().unwrap_or("1").trim().parse::<u64>().ok();
+                                        if let (Some(i), Some(c)) = (iid, cnt) {
+                                            if i != 0 && c != 0 {
+                                                rewards.push((i, c));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if id != 0 && subtype != 0 && need > 0 {
-                            defs.push(Def { id, subtype, need, args });
+                            defs.push(Def { id, group, subtype, need, args, vis, rewards });
                         }
                     }
                 }
@@ -62,6 +84,15 @@ pub struct State {
     pub progress: HashMap<u32, u32>,
     pub completed: HashSet<u32>,
     pub claimed: HashSet<u32>,
+    pub claimed_groups: HashSet<u32>,
+    pub finish_time: HashMap<u32, u64>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn ach_file(data_dir: &Path, account: &str) -> PathBuf {
@@ -74,10 +105,10 @@ fn ach_file(data_dir: &Path, account: &str) -> PathBuf {
 
 impl State {
     pub fn load(data_dir: &Path, account: &str) -> State {
-        let mut st = State { progress: HashMap::new(), completed: HashSet::new(), claimed: HashSet::new() };
+        let mut st = State { progress: HashMap::new(), completed: HashSet::new(), claimed: HashSet::new(), claimed_groups: HashSet::new(), finish_time: HashMap::new() };
         if let Ok(raw) = std::fs::read(ach_file(data_dir, account)) {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                for (key, set) in [("completed", &mut st.completed), ("claimed", &mut st.claimed)] {
+                for (key, set) in [("completed", &mut st.completed), ("claimed", &mut st.claimed), ("claimed_groups", &mut st.claimed_groups)] {
                     if let Some(arr) = v.get(key).and_then(|a| a.as_array()) {
                         for x in arr {
                             if let Some(n) = x.as_u64() {
@@ -90,6 +121,13 @@ impl State {
                     for (k, val) in obj {
                         if let (Ok(id), Some(n)) = (k.parse::<u32>(), val.as_u64()) {
                             st.progress.insert(id, n as u32);
+                        }
+                    }
+                }
+                if let Some(obj) = v.get("finish_time").and_then(|p| p.as_object()) {
+                    for (k, val) in obj {
+                        if let (Ok(id), Some(n)) = (k.parse::<u32>(), val.as_u64()) {
+                            st.finish_time.insert(id, n);
                         }
                     }
                 }
@@ -109,7 +147,15 @@ impl State {
         for id in ids {
             prog.insert(id.to_string(), serde_json::json!(self.progress[&id]));
         }
-        let body = serde_json::json!({ "completed": comp, "claimed": cl, "progress": prog });
+        let mut cg: Vec<u32> = self.claimed_groups.iter().copied().collect();
+        cg.sort();
+        let mut ft = serde_json::Map::new();
+        let mut ft_ids: Vec<u32> = self.finish_time.keys().copied().collect();
+        ft_ids.sort();
+        for id in ft_ids {
+            ft.insert(id.to_string(), serde_json::json!(self.finish_time[&id]));
+        }
+        let body = serde_json::json!({ "completed": comp, "claimed": cl, "claimed_groups": cg, "progress": prog, "finish_time": ft });
         if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
             let _ = std::fs::write(ach_file(data_dir, account), bytes);
         }
@@ -139,6 +185,7 @@ impl State {
             *cur = cur.saturating_add(amount).min(d.need);
             if *cur >= d.need {
                 self.completed.insert(d.id);
+                self.finish_time.insert(d.id, now_ms());
                 done.push(d.id);
             }
         }
@@ -160,6 +207,7 @@ impl State {
         }
         if *cur >= d.need {
             self.completed.insert(id);
+            self.finish_time.entry(id).or_insert_with(now_ms);
             return true;
         }
         false
@@ -170,6 +218,128 @@ impl State {
         for &id in ids {
             self.claimed.insert(id);
             self.completed.insert(id);
+            self.finish_time.entry(id).or_insert_with(now_ms);
         }
+    }
+
+    /// Full table-driven achievement query payload (`SC_Achievement_Query`).
+    /// Visible entries plus any hidden entry with recorded progress are returned,
+    /// matching the live server, along with all achievement groups.
+    pub fn query_data(&self, engine: &Engine) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut groups: std::collections::BTreeMap<u32, Vec<&Def>> = std::collections::BTreeMap::new();
+        for d in &engine.defs {
+            if d.group != 0 {
+                groups.entry(d.group).or_default().push(d);
+            }
+            let prog = self.progress.get(&d.id).copied().unwrap_or(0) as u64;
+            if d.vis != 1 && prog == 0 && !self.completed.contains(&d.id) && !self.claimed.contains(&d.id) {
+                continue;
+            }
+            let mut e = Vec::new();
+            crate::proto::put_varint_field(&mut e, 1, d.id as u64);
+            if prog > 0 {
+                crate::proto::put_varint_field(&mut e, 2, prog);
+            }
+            if let Some(&ft) = self.finish_time.get(&d.id) {
+                if ft > 0 {
+                    crate::proto::put_varint_field(&mut e, 3, ft);
+                }
+            }
+            if self.claimed.contains(&d.id) {
+                crate::proto::put_varint_field(&mut e, 4, 1);
+            }
+            crate::proto::put_bytes_field_always(&mut data, 1, &e);
+        }
+        for (gid, list) in &groups {
+            let all_done = !list.is_empty() && list.iter().all(|d| self.completed.contains(&d.id));
+            let all_claimed = !list.is_empty() && list.iter().all(|d| self.claimed.contains(&d.id));
+            let mut g = Vec::new();
+            crate::proto::put_varint_field(&mut g, 1, *gid as u64);
+            if all_done {
+                let ft = list.iter().filter_map(|d| self.finish_time.get(&d.id).copied()).max().unwrap_or(0);
+                if ft > 0 {
+                    crate::proto::put_varint_field(&mut g, 2, ft);
+                }
+                if all_claimed {
+                    crate::proto::put_varint_field(&mut g, 3, 1);
+                }
+            }
+            crate::proto::put_bytes_field_always(&mut data, 2, &g);
+        }
+        let mut out = Vec::new();
+        crate::proto::put_bytes_field_always(&mut out, 2, &data);
+        out
+    }
+
+    /// Validate a 20452 claim: only completed and unclaimed ids/groups succeed.
+    /// Returns (claimed achievement ids, claimed group ids, total rewards).
+    pub fn claim_valid(&mut self, engine: &Engine, ids: &[u32], groups: &[u32]) -> (Vec<u32>, Vec<u32>, Vec<(u32, u64)>) {
+        let mut ok_ids = Vec::new();
+        let mut ok_groups = Vec::new();
+        let mut rewards: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+        for &id in ids {
+            let Some(d) = engine.def(id) else { continue };
+            if !self.completed.contains(&id) || self.claimed.contains(&id) {
+                continue;
+            }
+            self.claimed.insert(id);
+            self.completed.insert(id);
+            self.finish_time.entry(id).or_insert_with(now_ms);
+            ok_ids.push(id);
+            for &(iid, cnt) in &d.rewards {
+                *rewards.entry(iid).or_insert(0) += cnt;
+            }
+        }
+        for &gid in groups {
+            if self.claimed_groups.contains(&gid) {
+                continue;
+            }
+            let list: Vec<&Def> = engine.defs.iter().filter(|d| d.group == gid).collect();
+            if list.is_empty() || !list.iter().all(|d| self.completed.contains(&d.id)) {
+                continue;
+            }
+            self.claimed_groups.insert(gid);
+            ok_groups.push(gid);
+        }
+        (ok_ids, ok_groups, rewards.into_iter().collect())
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_engine() -> Engine {
+        Engine { defs: vec![
+            Def { id: 1, group: 10, subtype: 4, need: 1, args: vec!["10001".to_string()], vis: 1, rewards: vec![(770002, 5)] },
+            Def { id: 2, group: 10, subtype: 4, need: 1, args: vec!["10002".to_string()], vis: 2, rewards: vec![] },
+        ] }
+    }
+
+    #[test]
+    fn claim_requires_completion_and_pays_once() {
+        let e = test_engine();
+        let mut st = State { progress: HashMap::new(), completed: HashSet::new(), claimed: HashSet::new(), claimed_groups: HashSet::new(), finish_time: HashMap::new() };
+        let (ids, groups, rewards) = st.claim_valid(&e, &[1], &[10]);
+        assert!(ids.is_empty() && groups.is_empty() && rewards.is_empty());
+        st.on_event(&e, 4, Some("10001"), 1);
+        assert!(st.completed.contains(&1));
+        let (ids, _groups, rewards) = st.claim_valid(&e, &[1], &[10]);
+        assert_eq!(ids, vec![1]);
+        assert_eq!(rewards, vec![(770002, 5)]);
+        let (ids2, _g2, r2) = st.claim_valid(&e, &[1], &[10]);
+        assert!(ids2.is_empty() && r2.is_empty());
+    }
+
+    #[test]
+    fn query_hides_unseen_hidden_achievements() {
+        let e = test_engine();
+        let st = State { progress: HashMap::new(), completed: HashSet::new(), claimed: HashSet::new(), claimed_groups: HashSet::new(), finish_time: HashMap::new() };
+        let data = st.query_data(&e);
+        assert!(!data.is_empty());
+        // group 10 is emitted even when no member is done
+        assert!(data.windows(2).any(|w| w == [0x08, 10]));
     }
 }

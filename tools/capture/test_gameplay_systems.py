@@ -132,6 +132,7 @@ def build_requests(account):
     add(21700)
     add(21150)
     add(22800)
+    add(20450)
     return reqs
 
 
@@ -292,6 +293,13 @@ def main():
     full = nth_reply(20704, 0).get("data#2", {})
     gs = full.get("group_state_data#4", {}).get("list#1", [])
     check(any(g.get("dungeons_group_id#1") == 20101 for g in gs), "dungeon group state missing")
+
+    # Full table-driven achievement list and groups.
+    aq = nth_reply(20451, 0).get("data#2", {})
+    achs = aq.get("achievement_list#1", [])
+    agroups = aq.get("achievement_group_list#2", [])
+    check(len(achs) >= 230, f"achievement list too small: {len(achs)}")
+    check(len(agroups) == 21, f"achievement groups wrong: {len(agroups)}")
 
     if failures:
         print("FAILURES:")

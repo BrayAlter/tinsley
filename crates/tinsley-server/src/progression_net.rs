@@ -1146,14 +1146,21 @@ fn dungeon_full_data(ctx: &mut Ctx) -> Vec<u8> {
     put_bytes_field_always(&mut data, 2, &[]);
     put_bytes_field_always(&mut data, 3, &[]);
     let mut gs = Vec::new();
-    let mut groups: BTreeMap<String, i32> = ctx.state.dungeon.groups.clone();
-    if let Some(tb) = pg::tables() {
-        for v in tb.column_values("repeatable_dungeons", "dungeon_group_id") {
-            let gid = pg::json_u32(Some(&v), 0);
-            if gid != 0 {
-                groups.entry(gid.to_string()).or_insert(2);
+    let mut groups: BTreeMap<String, i32> = BTreeMap::new();
+    let unlocked: BTreeMap<String, i32> = ctx.state.dungeon.groups.clone();
+    if let Some(gpt) = crate::systems::tables() {
+        for (_, row) in gpt.rows("p_repeatabledungeonsgrouptable") {
+            let gid = crate::systems::u32v(&row, "ID");
+            if gid == 0 {
+                continue;
             }
+            let auto = row.get("bAutoUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+            let state = if unlocked.contains_key(&gid.to_string()) || auto { 2 } else { 1 };
+            groups.insert(gid.to_string(), state);
         }
+    }
+    for (k, v) in unlocked {
+        groups.insert(k, v);
     }
     groups.entry("20700".to_string()).or_insert(2);
     groups.entry("20100".to_string()).or_insert(2);

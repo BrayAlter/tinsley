@@ -1104,11 +1104,56 @@ pub fn sc_achievement_query(achievements: &[u32], groups: &[u32]) -> Vec<u8> {
     out
 }
 
+/// 20451: table-driven achievement query payload built by the achievement engine.
+pub fn sc_achievement_query_data(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_bytes_field_always(&mut out, 2, data);
+    out
+}
+
 /// 20453: echoes the raw id bytes the client claimed with.
 pub fn sc_achievement_claim(ids: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
     for id in ids {
         put_bytes_field_always(&mut out, 2, id);
+    }
+    out
+}
+
+/// 20453 with packed uint32 id lists (the wire shape from the live server).
+pub fn sc_achievement_claim_result(ids: &[u32], groups: &[u32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    if !ids.is_empty() {
+        let mut packed = Vec::new();
+        for &id in ids {
+            put_varint(&mut packed, id as u64);
+        }
+        put_bytes_field_always(&mut out, 2, &packed);
+    }
+    if !groups.is_empty() {
+        let mut packed = Vec::new();
+        for &g in groups {
+            put_varint(&mut packed, g as u64);
+        }
+        put_bytes_field_always(&mut out, 3, &packed);
+    }
+    out
+}
+
+/// Read a repeated uint32 field whether the client sent packed bytes or repeated varints.
+pub fn repeated_u32(fields: &[Field], num: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    for fl in fields {
+        match fl {
+            Field::Varint(n, v) if *n == num => out.push(*v as u32),
+            Field::Bytes(n, b) if *n == num => {
+                let mut i = 0;
+                while let Some(v) = get_varint(b, &mut i) {
+                    out.push(v as u32);
+                }
+            }
+            _ => {}
+        }
     }
     out
 }

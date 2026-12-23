@@ -4023,54 +4023,60 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         proto::sc_battle_log_report(uid, segment),
                                                     ))
                                                 }
-                                                proto::CMD_CS_ACHIEVEMENT_QUERY => Some((
-                                                    proto::CMD_SC_ACHIEVEMENT_QUERY,
-                                                    proto::sc_achievement_query(
-                                                        &proto::PROLOGUE_ACHIEVEMENTS,
-                                                        &proto::ACHIEVEMENT_GROUPS,
-                                                    ),
-                                                )),
+                                                proto::CMD_CS_ACHIEVEMENT_QUERY => {
+                                                    if let Some(ae) = ACH_ENGINE.get() {
+                                                        Some((proto::CMD_SC_ACHIEVEMENT_QUERY, ach.query_data(ae)))
+                                                    } else {
+                                                        Some((proto::CMD_SC_ACHIEVEMENT_QUERY, proto::sc_achievement_query(&proto::PROLOGUE_ACHIEVEMENTS, &proto::ACHIEVEMENT_GROUPS)))
+                                                    }
+                                                }
                                                 proto::CMD_CS_ACHIEVEMENT_CLAIM => {
                                                     let f = proto::parse_fields(env.body);
-                                                    let mut ids: Vec<Vec<u8>> = Vec::new();
-                                                    for fl in &f {
-                                                        if let proto::Field::Bytes(1, b) = fl {
-                                                            ids.push(b.to_vec());
-                                                        }
-                                                    }
-                                                    let n = ids.len().max(1) as u32;
-                                                    info!("#{n} achievement claim, {} ids", ids.len());
-                                                    let mut claimed_ids: Vec<u32> = Vec::new();
-                                                    for id in &ids {
-                                                        let mut val: u32 = 0;
-                                                        let mut shift: u32 = 0;
-                                                        for b in id.iter() {
-                                                            val |= u32::from(b & 0x7f) << shift;
-                                                            if b & 0x80 == 0 {
-                                                                break;
+                                                    let ids = proto::repeated_u32(&f, 1);
+                                                    let groups = proto::repeated_u32(&f, 2);
+                                                    let mut ok_ids = Vec::new();
+                                                    let mut ok_groups = Vec::new();
+                                                    if let Some(ae) = ACH_ENGINE.get() {
+                                                        let (a, g, rewards) = ach.claim_valid(ae, &ids, &groups);
+                                                        ok_ids = a;
+                                                        ok_groups = g;
+                                                        if !rewards.is_empty() {
+                                                            if let Some(pt) = crate::progression::tables() {
+                                                                let list: Vec<(u32, u32)> = rewards
+                                                                    .into_iter()
+                                                                    .map(|(i, c)| (i, c.min(u64::from(u32::MAX)) as u32))
+                                                                    .collect();
+                                                                crate::progression::grant_items(
+                                                                    &pt,
+                                                                    &mut pstate,
+                                                                    &mut items,
+                                                                    &mut roster,
+                                                                    &list,
+                                                                    16,
+                                                                    1,
+                                                                    &mut extra,
+                                                                );
+                                                                let _ = pstate.save(&cfg.data_dir, &account);
+                                                                save_progress(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    role_id,
+                                                                    role_gender,
+                                                                    &role_name,
+                                                                    &second_role_name,
+                                                                    role_named,
+                                                                    current_map,
+                                                                    &task_state,
+                                                                    &items,
+                                                                );
                                                             }
-                                                            shift += 7;
-                                                            if shift > 28 {
-                                                                break;
-                                                            }
                                                         }
-                                                        if val != 0 {
-                                                            claimed_ids.push(val);
-                                                        }
+                                                        ach.save(&cfg.data_dir, &account);
                                                     }
-                                                    ach.claim(&claimed_ids);
-                                                    ach.save(&cfg.data_dir, &account);
-                                                    extra.push((
-                                                        proto::CMD_SC_MONEY_UPDATE,
-                                                        proto::sc_money_update(u64::from(5 * n), 3),
-                                                    ));
-                                                    extra.push((
-                                                        proto::CMD_SC_AWARD_SHOW_NTF,
-                                                        proto::sc_award_show_ntf(&[(770_002, 5 * n)], 1, 16),
-                                                    ));
+                                                    info!("#{n} achievement claim: {} ids, {} groups accepted", ok_ids.len(), ok_groups.len());
                                                     Some((
                                                         proto::CMD_SC_ACHIEVEMENT_CLAIM,
-                                                        proto::sc_achievement_claim(&ids),
+                                                        proto::sc_achievement_claim_result(&ok_ids, &ok_groups),
                                                     ))
                                                 }
                                                 proto::CMD_CS_PROFILE_FULL | proto::CMD_CS_PROFILE_QUERY => {
