@@ -126,6 +126,11 @@ impl Tables {
         }
         1
     }
+    pub fn column_values(&self, key: &str, field: &str) -> Vec<Value> {
+        self.map(key)
+            .map(|m| m.values().filter_map(|v| v.get(field).cloned()).collect())
+            .unwrap_or_default()
+    }
     pub fn columns(&self, key: &str) -> Vec<(String, &Value)> {
         self.map(key)
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v)).collect())
@@ -490,6 +495,8 @@ pub struct GachaPoolState {
     #[serde(default)]
     pub daily_key: String,
     #[serde(default)]
+    pub sr_left: u32,
+    #[serde(default)]
     pub ssr_left: u32,
     #[serde(default)]
     pub ssrup_left: u32,
@@ -547,6 +554,14 @@ pub struct HouseState {
     pub butler_skills: Vec<(u32, u32)>,
     #[serde(default)]
     pub interior_chapters: Vec<u32>,
+    #[serde(default)]
+    pub house_exp: u64,
+    #[serde(default)]
+    pub target_group: u32,
+    #[serde(default)]
+    pub last_settle: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub dispatch_at: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -569,6 +584,16 @@ pub struct AffinityState {
     pub total_gifts: BTreeMap<String, u32>,
     #[serde(default)]
     pub read_memoirs: Vec<u32>,
+    #[serde(default)]
+    pub read_stage: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub read_intel: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    pub read_voices: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    pub read_photos: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    pub cover_photos: BTreeMap<String, u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -639,6 +664,26 @@ pub struct StoreState {
     pub big_month_claimed_paid: Vec<u32>,
     #[serde(default)]
     pub big_month_period: u32,
+    #[serde(default)]
+    pub big_month_claimed_events: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct DungeonActive {
+    #[serde(default)]
+    pub dungeons_id: u64,
+    #[serde(default)]
+    pub play_id: u64,
+    #[serde(default)]
+    pub continuous: u32,
+    #[serde(default)]
+    pub battle_id: u32,
+    #[serde(default)]
+    pub groups: BTreeMap<String, i32>,
+    #[serde(default)]
+    pub finish_counts: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub next_play_id: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -714,11 +759,23 @@ pub struct State {
     #[serde(default)]
     pub red_points: RedPointState,
     #[serde(default)]
+    pub dungeon: DungeonActive,
+    #[serde(default)]
     pub tracked_tasks: Vec<(u32, u32, u64)>,
     #[serde(default)]
     pub guide_reads: Vec<u32>,
     #[serde(default)]
     pub recovered_creation_reward: bool,
+    #[serde(default)]
+    pub letters_read: Vec<u32>,
+    #[serde(default)]
+    pub letters_replied: Vec<(u32, u32)>,
+    #[serde(default)]
+    pub letters_rewarded: Vec<u32>,
+    #[serde(default)]
+    pub blind_draws: Vec<(u32, u32)>,
+    #[serde(default)]
+    pub exchanges_done: Vec<u32>,
     #[serde(default)]
     pub migrated: u32,
     #[serde(default)]
@@ -760,9 +817,15 @@ impl Default for State {
             intel: IntelState::default(),
             case: CaseState::default(),
             red_points: RedPointState::default(),
+            dungeon: DungeonActive::default(),
             tracked_tasks: Vec::new(),
             guide_reads: Vec::new(),
             recovered_creation_reward: false,
+            letters_read: Vec::new(),
+            letters_replied: Vec::new(),
+            letters_rewarded: Vec::new(),
+            blind_draws: Vec::new(),
+            exchanges_done: Vec::new(),
             migrated: 0,
             gm_seq: 0,
         }

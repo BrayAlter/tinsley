@@ -2016,7 +2016,20 @@ async fn session(
                                                     }
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
-                                                        frames = engine.on_action_update(st, action_id, task_type, progress);
+                                                        let pos = engine.action_step_index_pub(st, action_id);
+                                                        let valid = task_type == st.task_type && pos.map(|p| p >= st.step_idx).unwrap_or(false);
+                                                        let late = pos.map(|p| p < st.step_idx).unwrap_or(false);
+                                                        let already_done = st.progress.get(&action_id).copied().unwrap_or(0) >= progress.max(1);
+                                                        if late {
+                                                            frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
+                                                        } else if !valid {
+                                                            // 1202 invalid action for the active task/step.
+                                                            frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
+                                                        } else if already_done {
+                                                            frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
+                                                        } else {
+                                                            frames = engine.on_action_update(st, action_id, task_type, progress);
+                                                        }
 
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
@@ -4292,13 +4305,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 }
                                                 proto::CMD_CS_NPC_POS_REQ => {
                                                     let f = proto::parse_fields(env.body);
-                                                    let maps: Vec<u64> = f
-                                                        .iter()
-                                                        .filter_map(|x| match x {
-                                                            proto::Field::Varint(1, v) => Some(*v),
-                                                            _ => None,
-                                                        })
-                                                        .collect();
+                                                    let mut maps: Vec<u64> = Vec::new();
+                                                    for x in &f {
+                                                        match x {
+                                                            proto::Field::Varint(1, v) => maps.push(*v),
+                                                            proto::Field::Bytes(1, b) => {
+                                                                let mut i = 0;
+                                                                while let Some(v) = proto::get_varint(b, &mut i) {
+                                                                    maps.push(v);
+                                                                }
+                                                            }
+                                                            _ => {}
+                                                        }
+                                                    }
                                                     let mut list: Vec<(u64, [i32; 3], [i32; 3])> = Vec::new();
                                                     if let Some(all) = NPCS.get() {
                                                         for (id, map_id, pos, rot) in all {

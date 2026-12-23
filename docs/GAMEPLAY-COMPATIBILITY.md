@@ -441,6 +441,52 @@ Honest limitations at this point:
   it is not used at runtime.
 - The recorder (`mitm.rs`), its log format and the guard/backup flows are unchanged.
 
+## Official gameplay systems phase (2026-12-23)
+
+Branch `feature/official-gameplay-systems` turns the 2026-12-23 official recording and the
+extracted client tables into playable systems. Status words below follow the requested
+scale: Not implemented, Under investigation, Implemented, Automatically tested,
+In-game verified, Naturally playable. A system is listed at the highest state it has
+actually reached; packet replies alone do not promote a system.
+
+| System | Highest status | What is confirmed by evidence | Limits / what is inferred |
+| --- | --- | --- | --- |
+| Level reward persistence and claim safety | Automatically tested | Client `P_PlayerLevelRewardTable` nodes; claim state persisted as `claimed_levels`; selftest verifies state 3 and duplicate safety | In-game UI acceptance pending |
+| Sign-in and cumulative sign gifts | Automatically tested | Activity tables drive day rewards and character unlock; duplicate claim returns result 4; selftest verifies | Long multi-day schedules not played in game yet |
+| Shop 202 reconciliation and purchases | Automatically tested | Live rows `20100001..3`, `20200001..3`; confirmed `20100001 -> 21207012@1000` and `20200003 -> 21207001@3500`; other four row prices are marked `inferred_balance` in generator | Two prices are inferred balance from live ordering |
+| Gacha pools, pulls, pity and duplicates | Automatically tested | Seven pools from `p_gachatable`; costs, currencies, limits and item lists from tables; pull and state persistence verified by selftest | Probabilities, SSR/SR pity and featured rules have no table source; `data/gacha_rules.json` is an explicit local policy |
+| Activities, daily missions, activity tasks | Automatically tested | Nine activities from client tables; daily claim and activity list verified by selftest | Some activity task progress types still state-derived only |
+| Premium store, charge catalog, month card | Automatically tested | Store/charge/gift tables; purchases deduct listed currency; charge catalog entries granted by local policy | No payment processing by design; month-card event schedule is local policy |
+| Housing, upgrade, targets and income | Automatically tested | `p_housetable` states, level/global effect tables; buy, upgrade, target group advance verified by selftest | Dispatch/butler refinements still partial |
+| Affinity, gifts and assistants | Automatically tested | `p_affinity*` tables; gift consumption, daily count, exp and assistant position verified by selftest | Memoir/read/couple stages implemented from tables, not yet in selftest |
+| Constellation activation | Automatically tested | Item family `11801xxx` (character id minus 1000) consumed, points persisted, attribute notification sent; selftest verifies activation | Affix/blackboard values follow extracted tables; long-term stat scaling not yet in-game verified |
+| World skill tree | Automatically tested | Node table, node level table, item cost; upgrade and node level persistence verified by selftest | Higher node prerequisites still need table detail review |
+| Intel center progression | Automatically tested | Config/level tables, coin earning and upgrades persisted; selftest verifies level 2 after upgrade | Full idle-income model is inferred from table fields |
+| Letters, blind box, exchange, case file | Implemented | Commands `23000/23003/23005`, `24480/24482`, `22500`, `10700/10702/10717` decode with expected state changes in synthetic replay | Not covered by selftest assertions yet; case endings and all blind box series remain open |
+| Profile edits and display state | Automatically tested | Head icon, introduction and profile query persisted; selftest verifies after edits | Display character slot edits and friends settings still partial |
+| Dungeon state, temp characters, finish and group data | Automatically tested | `20202` pushes `23302` temporary characters from `p_tmpteamtable`/`p_tmpcharactertable`; `20207 -> 20210`, `20208 -> 20209`, `20204 -> 20205`, `20212 -> 20213`, `20703 -> 20704` group state verified | `p_repeatabledungeonsgrouptable` is still missing; group unlock states beyond recorded groups need confirmation |
+| Task action validation and tracking | Implemented | Invalid action returns 1202, past-step action returns 1203, accepted side tasks still progress normally; tracking persisted | Fresh-account replay of a late-game recording naturally rejects late actions; real in-game validation pending |
+| Map entry synchronization | Implemented | `SC_Fin_Enter_Map` now fills level/exp, money and name code from persisted state | Full subregion/exploration snapshot still partial |
+| NPC query data | Under investigation | Official `24460 -> 24461` returns `npcs#2`; private response is still effectively empty | Needs NPC table/pak source identification |
+| Full achievement list | Under investigation | Private server returns 3 entries vs 236 live | Achievement table coverage and condition hooks still incomplete |
+
+Automated verification: `tools/capture/test_gameplay_systems.py` drives a synthetic
+`tinsley-tools replay` session against a local gate and asserts state and response behaviour
+for level rewards, sign-in duplicate safety, profile edits, gacha pulls and persisted counters,
+shops, housing, affinity, constellation, world tree, intel and the dungeon loop. Rust unit
+tests cover the table value helpers.
+
+Additional recording requirements / unresolved mechanics:
+- Official gacha probability weights, pity counters and featured guarantee rules.
+- Dungeon repeatable group table (`p_repeatabledungeonsgrouptable`) and unlock conditions for
+  groups never reached in the recording.
+- NPC roster query contents and dynamic mail sources.
+- Full achievement list and remaining state-derived condition classes.
+- Housing dispatch rewards, butler skills and time-based income after elapsed play.
+- Case endings, all blind box series, exchange catalog edge cases and exploration queries not
+  yet exercised.
+- Map entry snapshots beyond level/money/name code.
+
 ## Change log
 
 - 2026-12-23: Progression and Economy slice implemented on `feature/progression-economy-slice`
@@ -455,3 +501,8 @@ Honest limitations at this point:
   fields; recovered battle rows 30001/30003 and others from recordings; verified buff sync
   (official reply is empty, tinsley matches); mail basic claim verified; newbie system and
   activity task data identified as next gaps.
+- 2026-12-23: official gameplay systems phase: gacha engine with local policy rules, table-driven
+  sign-in/sign gifts, profile persistence, activities/dailies, premium store and month card,
+  housing, affinity, constellation, world skill tree, intel, letters, blind box, exchange,
+  case handling, dungeon state and temporary characters, task action validation, shop 202
+  reconciliation, motive refine and team-edit reward fixes, plus synthetic gameplay selftest.

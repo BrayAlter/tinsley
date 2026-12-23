@@ -183,7 +183,14 @@ impl TaskState {
 
 /// SC_Task_ActionUpdate (10304): result 0, echo the action progress.
 pub fn sc_task_action_update(action_id: u64, task_type: u32, progress: u32, max_progress: u32) -> Vec<u8> {
+    sc_task_action_update_result(0, action_id, task_type, progress, max_progress)
+}
+
+pub fn sc_task_action_update_result(result: u32, action_id: u64, task_type: u32, progress: u32, max_progress: u32) -> Vec<u8> {
     let mut b = Vec::new();
+    if result != 0 {
+        proto::put_varint_field(&mut b, 1, result as u64);
+    }
     proto::put_varint_field(&mut b, 2, action_id);
     proto::put_varint_field(&mut b, 3, task_type as u64);
     proto::put_varint_field(&mut b, 4, progress as u64);
@@ -301,6 +308,10 @@ impl TaskEngine {
             return out;
         }
         out
+    }
+
+    pub fn action_step_index_pub(&self, st: &TaskState, action_id: u64) -> Option<usize> {
+        self.action_step_index(st, action_id)
     }
 
     /// Step index of the step an action belongs to inside the current task.

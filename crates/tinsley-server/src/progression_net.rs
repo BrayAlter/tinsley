@@ -92,6 +92,10 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         10316 => Some((10317, task_accept_cond_update(body, ctx))),
         20202 => Some((20203, dungeon_enter(body, ctx))),
         20204 => Some((20205, dungeon_finish(body, ctx))),
+        20207 => Some((20210, dungeon_enter_already(ctx))),
+        20208 => Some((20209, dungeon_current_data(body, ctx))),
+        20212 => Some((20213, dungeon_group_unlock(body, ctx))),
+        20703 => Some((20704, dungeon_full_data(ctx))),
         10600 => Some((CMD_SC_BUFF_SYNC, buff_sync(ctx))),
         104 => Some((CMD_NTF_GM_TEXT, gm_command(body, ctx))),
         20150 => Some((CMD_SC_MOTIVE_EQUIP, motive_equip(body, ctx))),
@@ -357,7 +361,7 @@ fn push_money(frames: &mut Vec<(u32, Vec<u8>)>, st: &State, mt: u32) {
     frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(mt), mt)));
 }
 
-fn bag_change_frame(reason: u32, changes: &[(u32, u32)]) -> (u32, Vec<u8>) {
+pub(crate) fn bag_change_frame(reason: u32, changes: &[(u32, u32)]) -> (u32, Vec<u8>) {
     (proto::CMD_SC_ITEM_BAG_CHANGE_NTF, proto::sc_item_bag_change_ntf(reason, changes))
 }
 
@@ -1019,20 +1023,166 @@ fn dungeon_enter(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     if tb.dungeon(did).is_none() {
         return reply(1, did, cont);
     }
+    let mut st = ctx.state.clone();
+    let now = pg::now_secs();
+    let mut play_id = st.dungeon.next_play_id;
+    if play_id == 0 {
+        play_id = (ctx.role_id.max(1) << 20) | (now & 0xfffff);
+    }
+    st.dungeon.next_play_id = play_id + 1;
+    st.dungeon.dungeons_id = did;
+    st.dungeon.play_id = play_id;
+    st.dungeon.continuous = cont;
+    st.dungeon.battle_id = 0;
+    if let Some(dcfg) = tb.dungeon(did) {
+        if let Some(tid) = dcfg.get("tmp_team_id").and_then(|x| x.as_u64()) {
+            if tid != 0 {
+                if let Some(gpt) = crate::systems::tables() {
+                    if let Some(team) = gpt.row("p_tmpteamtable", tid) {
+                        let mut members: Vec<(u64, u32)> = Vec::new();
+                        let ids = crate::systems::listv(team, "TmpCharacters");
+                        for tc in ids {
+                            if let Some(tr) = gpt.row("p_tmpcharactertable", tc) {
+                                let cid = match crate::systems::u32v(tr, "GenderAdaptiveType") {
+                                    1 => proto::main_character_id(ctx.role_gender),
+                                    2 => proto::sibling_character_id(ctx.role_gender),
+                                    _ => crate::systems::u32v(tr, "CharacterID"),
+                                };
+                                if cid != 0 {
+                                    members.push((u64::from(tc), cid));
+                                }
+                            }
+                        }
+                        if !members.is_empty() {
+                            ctx.extra.push((proto::CMD_SC_TMP_CHARACTER_ADD_NTF, proto::sc_tmp_character_add_ntf(&members)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    st.dungeon.groups.entry("20700".to_string()).or_insert(2);
+    if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), Vec::new(), false) {
+        return reply(1, did, cont);
+    }
     reply(0, did, cont)
+}
+
+fn dungeon_enter_already(ctx: &mut Ctx) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, 1);
+    let d = &ctx.state.dungeon;
+    if d.dungeons_id != 0 {
+        let mut info = Vec::new();
+        put_varint_field(&mut info, 1, d.dungeons_id);
+        put_varint_field(&mut info, 3, d.play_id);
+        put_varint_field(&mut info, 4, d.continuous.max(1) as u64);
+        put_bytes_field_always(&mut b, 3, &info);
+    }
+    b
+}
+
+fn dungeon_current_data(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let mut did = ctx.state.dungeon.dungeons_id;
+    let mut battle_id = ctx.state.dungeon.battle_id;
+    if let Some(info) = field_bytes(&f, 1) {
+        let inf = parse_fields(info);
+        if let Some(v) = field_varint(&inf, 1) { did = v; }
+        if let Some(v) = field_varint(&inf, 2) { battle_id = v as u32; }
+    }
+    if did == 0 {
+        did = 310001;
+    }
+    let mut st = ctx.state.clone();
+    st.dungeon.dungeons_id = did;
+    st.dungeon.battle_id = battle_id;
+    if let Err(_) = st.save(ctx.data_dir, ctx.account) {
+        return Vec::new();
+    }
+    *ctx.state = st;
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    let mut info = Vec::new();
+    put_varint_field(&mut info, 1, did);
+    if battle_id != 0 {
+        put_varint_field(&mut info, 2, battle_id as u64);
+    }
+    put_varint_field(&mut info, 3, ctx.state.dungeon.play_id);
+    put_varint_field(&mut info, 4, ctx.state.dungeon.continuous.max(1) as u64);
+    put_bytes_field_always(&mut out, 2, &info);
+    out
+}
+
+fn dungeon_group_unlock(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let group = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut st = ctx.state.clone();
+    if group != 0 {
+        st.dungeon.groups.insert(group.to_string(), 2);
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if group != 0 {
+        let mut n = Vec::new();
+        put_varint_field(&mut n, 1, group as u64);
+        frames.push((20211, n));
+    }
+    let ok = commit(ctx, st, items, roster, frames, false);
+    let mut b = Vec::new();
+    if !ok {
+        put_varint_field(&mut b, 1, 1);
+    }
+    if group != 0 {
+        put_varint_field(&mut b, 2, group as u64);
+    }
+    b
+}
+
+fn dungeon_full_data(ctx: &mut Ctx) -> Vec<u8> {
+    let mut data = Vec::new();
+    put_bytes_field_always(&mut data, 1, &[]);
+    put_bytes_field_always(&mut data, 2, &[]);
+    put_bytes_field_always(&mut data, 3, &[]);
+    let mut gs = Vec::new();
+    let mut groups: BTreeMap<String, i32> = ctx.state.dungeon.groups.clone();
+    if let Some(tb) = pg::tables() {
+        for v in tb.column_values("repeatable_dungeons", "dungeon_group_id") {
+            let gid = pg::json_u32(Some(&v), 0);
+            if gid != 0 {
+                groups.entry(gid.to_string()).or_insert(2);
+            }
+        }
+    }
+    groups.entry("20700".to_string()).or_insert(2);
+    groups.entry("20100".to_string()).or_insert(2);
+    for (gid, state) in groups {
+        if let Ok(id) = gid.parse::<u32>() {
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, id as u64);
+            put_varint_field(&mut e, 2, state as u64);
+            put_bytes_field_always(&mut gs, 1, &e);
+        }
+    }
+    put_bytes_field_always(&mut data, 4, &gs);
+    put_bytes_field_always(&mut data, 5, &[]);
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 2, &data);
+    b
 }
 
 fn dungeon_finish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let did = field_varint(&f, 1).unwrap_or(0);
     let victory = field_varint(&f, 2).unwrap_or(0) != 0;
-    let reply = |result: u32, rewards: &[(u32, u32)], before_lv: u32, after_lv: u32| -> Vec<u8> {
+    let cont_now = ctx.state.dungeon.continuous.max(1);
+    let reply = move |result: u32, _rewards: &[(u32, u32)], before_lv: u32, after_lv: u32| -> Vec<u8> {
         let mut b = Vec::new();
         put_varint_field(&mut b, 1, result as u64);
-        put_item_id_count(&mut b, 2, rewards);
         put_varint_field(&mut b, 4, before_lv as u64);
         put_varint_field(&mut b, 5, after_lv as u64);
-        put_varint_field(&mut b, 6, 1);
+        put_varint_field(&mut b, 6, cont_now as u64);
         b
     };
     let Some(tb) = pg::tables() else { return reply(1, &[], ctx.state.team_level, ctx.state.team_level) };
@@ -1042,7 +1192,8 @@ fn dungeon_finish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     if !victory {
         return reply(0, &[], ctx.state.team_level, ctx.state.team_level);
     }
-    let before_lv = ctx.state.team_level;
+    let tmp_dungeon = tb.dungeon(did).and_then(|d| d.get("tmp_team_id")).and_then(|x| x.as_u64()).unwrap_or(0) != 0;
+    let before_lv = if tmp_dungeon { 1 } else { ctx.state.team_level };
     let mut st = ctx.state.clone();
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
@@ -1131,7 +1282,10 @@ fn dungeon_finish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             }
         }
     }
-    let after_lv = st.team_level;
+    let after_lv = if tmp_dungeon { 1 } else { st.team_level };
+    st.dungeon.finish_counts.insert(did.to_string(), st.dungeon.finish_counts.get(&did.to_string()).copied().unwrap_or(0) + 1);
+    st.dungeon.battle_id = 0;
+    frames.push((20206, Vec::new()));
     if !commit(ctx, st, items, roster, frames, !rewards.is_empty()) {
         return reply(1, &[], before_lv, before_lv);
     }

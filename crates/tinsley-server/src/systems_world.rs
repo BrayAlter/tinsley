@@ -1,0 +1,1965 @@
+//! World and character-development systems: housing, affinity, constellations,
+//! world skill tree, intel center, letters, blind box and item exchange.
+
+use crate::progression::{self as pg, State};
+use crate::progression_net::{self as pn, Ctx};
+use crate::proto::{self, field_varint, parse_fields, put_bytes_field_always, put_varint, put_varint_field, Field};
+use crate::systems::{self as gp, row_items, u32v};
+use crate::systems_extras::{event_add, put_item_id_count, put_packed_u32};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
+    match cmd {
+        20500 => Some((20501, house_info(ctx))),
+        20502 => Some((20503, house_buy(body, ctx))),
+        20506 => Some((20507, house_upgrade(body, ctx))),
+        20509 => Some((20510, house_claim_income(ctx))),
+        20511 => Some((20512, house_dispatch(body, ctx))),
+        20513 => Some((20514, house_exit(body, ctx))),
+        20515 => Some((20516, house_claim_dispatch(ctx))),
+        20521 => Some((20522, house_claim_target(ctx))),
+        20523 => Some((20524, house_upgrade_sys(ctx))),
+        20532 => Some((20533, house_batch_dispatch(body, ctx))),
+        20534 => Some((20535, house_batch_claim(ctx))),
+        24420 => Some((24421, house_butler_info(ctx))),
+        22300 => Some((22301, affinity_info(ctx))),
+        22304 => Some((22305, affinity_assistant(body, ctx))),
+        22306 => Some((22307, affinity_gift(body, ctx))),
+        22308 => Some((22309, affinity_reward(body, ctx))),
+        22310 => Some((22311, affinity_event(body, ctx))),
+        22312 => Some((22313, affinity_couple(body, ctx))),
+        22316 => Some((22317, affinity_read_stage(body, ctx))),
+        22318 => Some((22319, affinity_read_intel(body, ctx))),
+        22320 => Some((22321, affinity_read_voice(body, ctx))),
+        22322 => Some((22323, affinity_read_photo(body, ctx))),
+        22324 => Some((22325, affinity_cover(body, ctx))),
+        22326 => Some((22327, affinity_read_memoir(body, ctx))),
+        22328 => Some((22329, affinity_memoir_list(q_body(body), ctx))),
+        22331 => Some((22332, affinity_favorite(body, ctx))),
+        22333 => Some((22334, affinity_invite(body, ctx))),
+        22335 => Some((22336, affinity_rollback(body, ctx))),
+        22800 => Some((22801, constellation_query(ctx))),
+        22802 => Some((22803, constellation_active(body, ctx))),
+        23970 => Some((23971, world_tree_data(ctx))),
+        23972 => Some((23973, world_tree_upgrade(body, ctx))),
+        23408 => Some((23408, intel_info_payload(&ctx.state))),
+        23410 => Some((23411, intel_claim(ctx))),
+        23412 => Some((23413, intel_upgrade(ctx))),
+        23000 => Some((23001, letters_list(ctx))),
+        23003 => Some((23004, letter_read(body, ctx))),
+        23005 => Some((23006, letter_reply(body, ctx))),
+        23007 => Some((23008, letter_get_reward(body, ctx))),
+        23009 => Some((23010, letter_mark_opened(body, ctx))),
+        22500 => Some((22501, mini_exchange(body, ctx))),
+        22510 => Some((22511, mini_multi_exchange(body, ctx))),
+        24480 => Some((24481, blindbox_data())),
+        24482 => Some((24483, blindbox_draw(body, ctx))),
+        10700 => Some((10701, case_data(body, ctx))),
+        10702 => Some((10703, case_clue_put(body, ctx))),
+        10717 => Some((10718, case_mark_video(body, ctx))),
+        _ => None,
+    }
+}
+
+fn q_body(_b: &[u8]) -> &[u8] {
+    &[]
+}
+
+// ---------------------------------------------------------------------------
+// House / manor
+// ---------------------------------------------------------------------------
+
+fn house_level_row(group: u32, level: u32) -> Option<Value> {
+    gp::tables().and_then(|g| {
+        g.rows("p_houseleveltable")
+            .into_iter()
+            .find(|(_, r)| u32v(r, "GroupID") == group && u32v(r, "Level") == level)
+            .map(|(_, r)| r.clone())
+    })
+}
+
+fn house_rate(row: &Value, level: u32) -> u32 {
+    let group = u32v(row, "LevelGroup");
+    if let Some(lv) = house_level_row(group, level) {
+        let b = u32v(&lv, "BaseIncome");
+        if b != 0 {
+            return b;
+        }
+    }
+    u32v(row, "BaseIncome")
+}
+
+fn house_ids(ctx: &Ctx) -> Vec<u32> {
+    let mut out = Vec::new();
+    if let Some(g) = gp::tables() {
+        for (_k, r) in g.rows("p_housetable") {
+            let id = u32v(&r, "ID");
+            let default_unlock = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+            if default_unlock || ctx.state.house.owned.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn house_completed_targets(st: &State, group: u32) -> Vec<u32> {
+    let mut done = Vec::new();
+    if let Some(g) = gp::tables() {
+        for (_k, r) in g.rows("p_housetargettable") {
+            if u32v(&r, "GroupID") != group {
+                continue;
+            }
+            let id = u32v(&r, "ID");
+            let ttype = u32v(&r, "TargetType");
+            let param = u32v(&r, "TargetParam");
+            let cond = u32v(&r, "CondParam");
+            let cmp = u32v(&r, "CompareType");
+            let ok = match ttype {
+                14 => st.house.owned.contains(&param),
+                15 => {
+                    let lv = st.house.house_levels.get(&cond.to_string()).copied().unwrap_or(1);
+                    lv >= param
+                }
+                _ => false,
+            };
+            let ok = if cmp == 2 { !ok } else { ok };
+            if ok {
+                done.push(id);
+            }
+        }
+    }
+    done.sort();
+    done
+}
+
+fn house_target_group(st: &State) -> u32 {
+    // The current group is the lowest unclaimed group whose targets are not
+    // all complete, matching the live group 1 -> 3 progression.
+    let Some(g) = gp::tables() else { return 1 };
+    let mut groups: Vec<u32> = g
+        .rows("p_housetargettable")
+        .into_iter()
+        .map(|(_, r)| u32v(&r, "GroupID"))
+        .filter(|&x| x != 0)
+        .collect();
+    groups.sort();
+    groups.dedup();
+    for grp in groups.iter().copied() {
+        if st.house.claimed_targets.contains(&grp) {
+            continue;
+        }
+        let targets: Vec<u32> = g
+            .rows("p_housetargettable")
+            .into_iter()
+            .filter(|(_, r)| u32v(r, "GroupID") == grp)
+            .map(|(_, r)| u32v(&r, "ID"))
+            .collect();
+        let done = house_completed_targets(st, grp);
+        if targets.iter().any(|t| !done.contains(t)) {
+            return grp;
+        }
+        // Complete but unclaimed still belongs to this group.
+        return grp;
+    }
+    groups.last().copied().unwrap_or(1)
+}
+
+fn encode_house_sys(st: &State) -> Vec<u8> {
+    let g = st.house.target_group.max(1);
+    let group = if g == 1 { house_target_group(st) } else { g };
+    let mut sys = Vec::new();
+    put_varint_field(&mut sys, 1, st.house.level.max(1) as u64);
+    if st.house.house_exp != 0 {
+        put_varint_field(&mut sys, 2, st.house.house_exp);
+    }
+    put_varint_field(&mut sys, 6, group as u64);
+    let done = house_completed_targets(st, group);
+    put_packed_u32(&mut sys, 7, &done);
+    if st.house.last_settle.get("sys").copied().unwrap_or(0) != 0 {
+        put_varint_field(&mut sys, 8, st.house.last_settle.get("sys").copied().unwrap_or(0));
+    }
+    sys
+}
+
+fn encode_house(row: &Value, st: &State, now: u64) -> Vec<u8> {
+    let id = u32v(row, "ID");
+    let owned = st.house.owned.contains(&id);
+    let level = st.house.house_levels.get(&id.to_string()).copied().unwrap_or(1);
+    let rate = house_rate(row, level);
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, id as u64);
+    put_varint_field(&mut b, 2, if owned { 3 } else { 1 });
+    if owned {
+        put_varint_field(&mut b, 3, level as u64);
+        if let Some(&t) = st.house.last_settle.get(&id.to_string()) {
+            let elapsed_min = now.saturating_sub(t) / 60;
+            let income = rate.saturating_mul(elapsed_min as u32).min(1_000_000);
+            if income > 0 {
+                put_varint_field(&mut b, 7, income as u64);
+            }
+            put_varint_field(&mut b, 10, t);
+        }
+        if rate != 0 {
+            put_varint_field(&mut b, 11, rate as u64);
+        }
+        for &(hid, uid) in &st.house.dispatched {
+            if hid == id && uid != 0 {
+                put_varint_field(&mut b, 8, uid);
+            }
+        }
+        if let Some(&d) = st.house.dispatch_at.get(&id.to_string()) {
+            if d != 0 {
+                put_varint_field(&mut b, 9, d);
+            }
+        }
+        if let Some(&d) = st.house.last_settle.get(&id.to_string()) {
+            if d != 0 {
+                put_varint_field(&mut b, 14, d);
+            }
+        }
+    }
+    b
+}
+
+fn house_info(ctx: &mut Ctx) -> Vec<u8> {
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let now = pg::now_secs();
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    for id in house_ids(ctx) {
+        if let Some(row) = g.row("p_housetable", id) {
+            put_bytes_field_always(&mut out, 2, &encode_house(row, &ctx.state, now));
+        }
+    }
+    put_bytes_field_always(&mut out, 3, &encode_house_sys(&ctx.state));
+    out
+}
+
+fn house_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let hid = field_varint(&f, 1).unwrap_or(0) as u32;
+    let err = |code: u32, ctx: &Ctx| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, code as u64);
+        if let Some(g) = gp::tables() {
+            if let Some(row) = g.row("p_housetable", hid) {
+                put_bytes_field_always(&mut b, 2, &encode_house(row, &ctx.state, pg::now_secs()));
+            }
+        }
+        b
+    };
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(row) = g.row("p_housetable", hid).cloned() else { return err(1, ctx) };
+    if ctx.state.house.owned.contains(&hid) {
+        return err(2, ctx);
+    }
+    let price = u32v(&row, "Price");
+    let mt = u32v(&row, "PriceMoneyType");
+    let Some(pt) = pg::tables() else { return err(1, ctx) };
+    let mut st = ctx.state.clone();
+    if mt != 0 && price != 0 && st.wallet(mt) < u64::from(price) {
+        return err(3, ctx);
+    }
+    if mt == 0 {
+        let fallback = pt.money_type_for_item(u32v(&row, "PriceMoneyType")).unwrap_or(1);
+        if price != 0 && st.wallet(fallback) < u64::from(price) {
+            return err(3, ctx);
+        }
+    }
+    let mut frames = Vec::new();
+    if price != 0 {
+        let mtype = if mt != 0 { mt } else { 1 };
+        st.spend_money(mtype, u64::from(price));
+        frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(mtype), mtype)));
+    }
+    st.house.owned.push(hid);
+    st.house.house_levels.insert(hid.to_string(), 1);
+    st.house.last_settle.insert(hid.to_string(), pg::now_secs());
+    st.house.house_exp = st.house.house_exp.saturating_add(100);
+    st.house.target_group = house_target_group(&st);
+    event_add(&mut st, 9, 1);
+    frames.push((20519, encode_house_sys(&st)));
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let sys = encode_house_sys(&st);
+    let info = encode_house(&row, &st, pg::now_secs());
+    if !pn::commit(ctx, st, items, roster, frames, false) {
+        return err(4, ctx);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &info);
+    put_bytes_field_always(&mut b, 3, &sys);
+    b
+}
+
+fn house_upgrade(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let hid = field_varint(&f, 1).unwrap_or(0) as u32;
+    let err = |code: u32, ctx: &Ctx| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, code as u64);
+        if let Some(g) = gp::tables() {
+            if let Some(row) = g.row("p_housetable", hid) {
+                put_bytes_field_always(&mut b, 2, &encode_house(row, &ctx.state, pg::now_secs()));
+            }
+        }
+        b
+    };
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(row) = g.row("p_housetable", hid).cloned() else { return err(1, ctx) };
+    if !ctx.state.house.owned.contains(&hid) {
+        return err(2, ctx);
+    }
+    let cur = ctx.state.house.house_levels.get(&hid.to_string()).copied().unwrap_or(1);
+    let group = u32v(&row, "LevelGroup");
+    let Some(next_lv) = house_level_row(group, cur + 1) else { return err(3, ctx) };
+    let cost = u32v(&next_lv, "UpgradeCost");
+    let Some(pt) = pg::tables() else { return err(1, ctx) };
+    let mut st = ctx.state.clone();
+    if cost != 0 && st.wallet(1) < u64::from(cost) {
+        return err(4, ctx);
+    }
+    let mut frames = Vec::new();
+    if cost != 0 {
+        st.spend_money(1, u64::from(cost));
+        frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(1), 1)));
+    }
+    st.house.house_levels.insert(hid.to_string(), cur + 1);
+    st.house.last_settle.insert(hid.to_string(), pg::now_secs());
+    st.house.house_exp = st.house.house_exp.saturating_add(100);
+    st.house.target_group = house_target_group(&st);
+    frames.push((20519, encode_house_sys(&st)));
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let sys = encode_house_sys(&st);
+    let info = encode_house(&row, &st, pg::now_secs());
+    if !pn::commit(ctx, st, items, roster, frames, false) {
+        return err(5, ctx);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &info);
+    put_bytes_field_always(&mut b, 3, &sys);
+    b
+}
+
+fn house_claim_income(ctx: &mut Ctx) -> Vec<u8> {
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let now = pg::now_secs();
+    let mut st = ctx.state.clone();
+    let mut frames = Vec::new();
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut total_money: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut changed: Vec<Vec<u8>> = Vec::new();
+    for &hid in &st.house.owned {
+        let Some(row) = g.row("p_housetable", hid) else { continue };
+        let level = st.house.house_levels.get(&hid.to_string()).copied().unwrap_or(1);
+        let rate = u64::from(house_rate(row, level));
+        let last = st.house.last_settle.get(&hid.to_string()).copied().unwrap_or(now);
+        let minutes = now.saturating_sub(last) / 60;
+        let income = rate.saturating_mul(minutes).min(1_000_000);
+        if income > 0 {
+            let mt = u32v(row, "PriceMoneyType").max(1);
+            *total_money.entry(mt).or_insert(0) += income;
+            st.house.last_settle.insert(hid.to_string(), now);
+            changed.push(encode_house(row, &st, now));
+        }
+    }
+    for (mt, amt) in &total_money {
+        st.add_money(*mt, *amt);
+        frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(*mt), *mt)));
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let sys = encode_house_sys(&st);
+    if !pn::commit(ctx, st, items, roster, frames, false) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    for c in changed {
+        put_bytes_field_always(&mut b, 2, &c);
+    }
+    put_bytes_field_always(&mut b, 3, &sys);
+    let _ = (pt, total_money);
+    b
+}
+
+fn house_dispatch(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let hid = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut uids = Vec::new();
+    for fl in &f {
+        match fl {
+            Field::Varint(2, v) => uids.push(*v),
+            Field::Bytes(2, b) => {
+                let mut i = 0;
+                while let Some(v) = proto::get_varint(b, &mut i) {
+                    uids.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut reply = Vec::new();
+    put_varint_field(&mut reply, 1, 0);
+    if hid == 0 || uids.is_empty() || !ctx.state.house.owned.contains(&hid) {
+        put_varint_field(&mut reply, 1, 1);
+        return reply;
+    }
+    for u in &uids {
+        let cid = proto::owned_character_id(*u).unwrap_or(0);
+        if cid == 0 || !ctx.roster.contains(&cid) {
+            put_varint_field(&mut reply, 1, 2);
+            return reply;
+        }
+    }
+    let mut st = ctx.state.clone();
+    st.house.dispatched.retain(|(h, _)| *h != hid);
+    for u in &uids {
+        st.house.dispatched.push((hid, *u));
+    }
+    st.house.dispatch_at.insert(hid.to_string(), pg::now_secs());
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let sys = encode_house_sys(&st);
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut infos = Vec::new();
+    if let Some(g) = gp::tables() {
+        if let Some(row) = g.row("p_housetable", hid) {
+            infos.push(encode_house(row, &ctx.state, pg::now_secs()));
+        }
+    }
+    for i in infos {
+        put_bytes_field_always(&mut reply, 2, &i);
+    }
+    put_bytes_field_always(&mut reply, 3, &sys);
+    reply
+}
+
+fn house_exit(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let hid = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut st = ctx.state.clone();
+    st.house.dispatched.retain(|(h, _)| *h != hid);
+    st.house.dispatch_at.remove(&hid.to_string());
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &encode_house_sys(&ctx.state));
+    b
+}
+
+fn house_claim_dispatch(ctx: &mut Ctx) -> Vec<u8> {
+    let mut st = ctx.state.clone();
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let g = gp::tables();
+    let mut rewards: Vec<(u32, u32)> = Vec::new();
+    for &(hid, uid) in &st.house.dispatched {
+        let cid = proto::owned_character_id(uid).unwrap_or(0);
+        if cid == 0 {
+            continue;
+        }
+        let lv = st.char_get(proto::owned_inst_id(cid)).map(|c| c.level).unwrap_or(1);
+        if let Some(gt) = g {
+            // Use the first matching dispatch effect condition at character level.
+            for (_k, r) in gt.rows("p_housedispatcheffecttable") {
+                let conds = gp::listv(&r, "Condition");
+                if conds.first().copied().unwrap_or(0) <= lv {
+                    for (iid, cnt) in row_items(&r, &["Rewards"], &[]) {
+                        if let Some(slot) = rewards.iter_mut().find(|(i, _)| *i == iid) {
+                            slot.1 = slot.1.saturating_add(cnt);
+                        } else {
+                            rewards.push((iid, cnt));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        let _ = hid;
+    }
+    if rewards.is_empty() {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 0);
+        return b;
+    }
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &encode_house_sys(&ctx.state));
+    b
+}
+
+fn house_batch_dispatch(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let mut results = Vec::new();
+    for fl in &f {
+        if let Field::Bytes(1, b) = fl {
+            let e = parse_fields(b);
+            let hid = field_varint(&e, 1).unwrap_or(0) as u32;
+            let mut uids = Vec::new();
+            for x in &e {
+                if let Field::Varint(2, v) = x {
+                    uids.push(*v);
+                } else if let Field::Bytes(2, bytes) = x {
+                    let mut i = 0;
+                    while let Some(v) = proto::get_varint(bytes, &mut i) {
+                        uids.push(v);
+                    }
+                }
+            }
+            let mut st = ctx.state.clone();
+            let mut code = 0u32;
+            if !st.house.owned.contains(&hid) || uids.is_empty() {
+                code = 1;
+            } else {
+                st.house.dispatched.retain(|(h, _)| *h != hid);
+                for u in uids {
+                    st.house.dispatched.push((hid, u));
+                }
+                st.house.dispatch_at.insert(hid.to_string(), pg::now_secs());
+                let items = ctx.items.clone();
+                let roster = ctx.roster.clone();
+                if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+                    code = 2;
+                }
+            }
+            let mut r = Vec::new();
+            put_varint_field(&mut r, 1, hid as u64);
+            put_varint_field(&mut r, 2, code as u64);
+            results.push(r);
+        }
+    }
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    for r in results {
+        put_bytes_field_always(&mut out, 2, &r);
+    }
+    out
+}
+
+fn house_batch_claim(ctx: &mut Ctx) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    b
+}
+
+fn house_claim_target(ctx: &mut Ctx) -> Vec<u8> {
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let group = house_target_group(&ctx.state);
+    let targets: Vec<u32> = g
+        .rows("p_housetargettable")
+        .into_iter()
+        .filter(|(_, r)| u32v(r, "GroupID") == group)
+        .map(|(_, r)| u32v(&r, "ID"))
+        .collect();
+    let done = house_completed_targets(&ctx.state, group);
+    if targets.is_empty() || targets.iter().any(|t| !done.contains(t)) || ctx.state.house.claimed_targets.contains(&group) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        put_varint_field(&mut b, 2, group as u64);
+        return b;
+    }
+    let rewards = g
+        .row("p_housegrouptable", group)
+        .map(|r| row_items(r, &[], &[]))
+        .unwrap_or_default();
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    st.house.claimed_targets.push(group);
+    st.house.house_exp = st.house.house_exp.saturating_add(100);
+    st.house.last_settle.insert("sys".to_string(), pg::now_secs());
+    st.house.target_group = house_target_group(&st);
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    if !rewards.is_empty() {
+        pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+    }
+    frames.push((20519, encode_house_sys(&st)));
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, group as u64);
+    put_item_id_count(&mut b, 3, &rewards);
+    b
+}
+
+fn house_upgrade_sys(ctx: &mut Ctx) -> Vec<u8> {
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let cur = ctx.state.house.level.max(1);
+    let max_level = g
+        .rows("p_housegradetable")
+        .into_iter()
+        .filter_map(|(k, _)| k.parse::<u32>().ok())
+        .max()
+        .unwrap_or(1);
+    if cur >= max_level {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        put_bytes_field_always(&mut b, 2, &encode_house_sys(&ctx.state));
+        return b;
+    }
+    // Require at least one claimed target group, matching the live flow.
+    if ctx.state.house.claimed_targets.is_empty() {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 5);
+        put_bytes_field_always(&mut b, 2, &encode_house_sys(&ctx.state));
+        return b;
+    }
+    let mut st = ctx.state.clone();
+    st.house.level = cur + 1;
+    st.house.target_group = house_target_group(&st);
+    let sys = encode_house_sys(&st);
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, vec![(20519, sys.clone())], false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &sys);
+    b
+}
+
+fn house_butler_info(ctx: &mut Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    if let Some(g) = gp::tables() {
+        for (_k, r) in g.rows("p_houseinteriorbutlerskilltable") {
+            let group = u32v(&r, "SkillGroup");
+            let lv = u32v(&r, "SkillLevel");
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, u32v(&r, "ID") as u64);
+            put_varint_field(&mut e, 2, group as u64);
+            put_varint_field(&mut e, 3, lv as u64);
+            let unlocked = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false)
+                || ctx.state.house.butler_skills.contains(&(group, lv));
+            if unlocked {
+                put_varint_field(&mut e, 4, 1);
+            }
+            put_bytes_field_always(&mut out, 2, &e);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Affinity
+// ---------------------------------------------------------------------------
+
+fn affinity_level_for(cid: u32, exp: u32) -> u32 {
+    let Some(g) = gp::tables() else { return 1 };
+    let mut thresholds: Vec<u32> = g
+        .rows("p_affinitylevel")
+        .into_iter()
+        .filter(|(_, r)| u32v(r, "CharacterID") == cid)
+        .map(|(_, r)| u32v(r, "Exp"))
+        .collect();
+    thresholds.sort();
+    let passed = thresholds.iter().filter(|&&t| t <= exp.max(1)).count() as u32;
+    (passed + 1).max(1)
+}
+
+fn affinity_entry(ctx: &Ctx, cid: u32) -> Vec<u8> {
+    affinity_entry_state(&ctx.state, cid)
+}
+
+fn affinity_entry_state(st: &State, cid: u32) -> Vec<u8> {
+    let inst = proto::owned_inst_id(cid);
+    let key = cid.to_string();
+    let exp = st.affinity.exps.get(&key).copied().unwrap_or(0);
+    let level = st.affinity.levels.get(&key).copied().unwrap_or_else(|| affinity_level_for(cid, exp)).max(1);
+    let today = gp::day_key();
+    let used = if st.affinity.gift_day_key == today {
+        st.affinity.gifts_today.get(&key).copied().unwrap_or(0)
+    } else {
+        0
+    };
+    let remaining = 3u32.saturating_sub(used);
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, inst);
+    put_varint_field(&mut b, 2, level as u64);
+    if exp != 0 {
+        put_varint_field(&mut b, 3, exp as u64);
+    }
+    if let Some(&(_, _, pos)) = st.affinity.assistants.iter().find(|(c, _, _)| *c == cid) {
+        if pos != 0 {
+            put_varint_field(&mut b, 4, pos as u64);
+        }
+    }
+    put_varint_field(&mut b, 5, remaining as u64);
+    put_varint_field(&mut b, 8, st.affinity.companion_days.get(&key).copied().unwrap_or(1).max(1) as u64);
+    if let Some(&n) = st.affinity.total_gifts.get(&key) {
+        if n > 0 {
+            put_varint_field(&mut b, 9, n as u64);
+        }
+    }
+    let mut rp = Vec::new();
+    if let Some(&rs) = st.affinity.read_stage.get(&key) {
+        if rs > 0 {
+            put_varint_field(&mut rp, 1, rs as u64);
+        }
+    }
+    put_bytes_field_always(&mut b, 12, &rp);
+    b
+}
+
+fn affinity_total_remaining(ctx: &Ctx) -> u32 {
+    affinity_total_remaining_state(&ctx.state, &ctx.roster)
+}
+
+fn affinity_total_remaining_state(st: &State, roster: &[u32]) -> u32 {
+    let today = gp::day_key();
+    roster
+        .iter()
+        .map(|cid| {
+            let used = if st.affinity.gift_day_key == today {
+                st.affinity.gifts_today.get(&cid.to_string()).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            3u32.saturating_sub(used)
+        })
+        .sum()
+}
+
+fn affinity_info(ctx: &mut Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    let mut roster: Vec<u32> = ctx.roster.clone();
+    roster.sort();
+    for cid in roster {
+        put_bytes_field_always(&mut out, 2, &affinity_entry(ctx, cid));
+    }
+    put_varint_field(&mut out, 3, affinity_total_remaining(ctx) as u64);
+    put_varint_field(&mut out, 5, 2);
+    out
+}
+
+fn affinity_upsert(st: &mut State, cid: u32, exp: u32, gifts: u32, companion: bool) {
+    let key = cid.to_string();
+    let e = st.affinity.exps.entry(key.clone()).or_insert(0);
+    *e = e.saturating_add(exp);
+    let lvl = affinity_level_for(cid, *e);
+    st.affinity.levels.insert(key.clone(), lvl);
+    if gifts > 0 {
+        *st.affinity.total_gifts.entry(key).or_insert(0) += gifts;
+    }
+    if companion {
+        *st.affinity.companion_days.entry(cid.to_string()).or_insert(0) += 1;
+    }
+}
+
+fn affinity_assistant(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let pos = field_varint(&f, 2).unwrap_or(0) as u32;
+    let Some(cid) = proto::owned_character_id(uid) else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
+    if !ctx.roster.contains(&cid) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 2);
+        return b;
+    }
+    let mut st = ctx.state.clone();
+    st.affinity.assistants.retain(|(c, _, _)| *c != cid);
+    if pos != 0 {
+        st.affinity.assistants.retain(|(_, _, p)| *p != pos);
+        st.affinity.assistants.push((cid, uid, pos));
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    // Live response carries only changed entry; include all for robustness.
+    for c in ctx.roster.clone() {
+        put_bytes_field_always(&mut b, 2, &affinity_entry(ctx, c));
+    }
+    b
+}
+
+fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let mut gift_items: Vec<(u32, u32)> = Vec::new();
+    for fl in &f {
+        if let Field::Bytes(2, b) = fl {
+            let e = parse_fields(b);
+            let id = field_varint(&e, 1).unwrap_or(0) as u32;
+            let cnt = field_varint(&e, 2).unwrap_or(0) as u32;
+            if id != 0 && cnt != 0 {
+                gift_items.push((id, cnt));
+            }
+        }
+    }
+    let reply_err = |code: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, code as u64);
+        b
+    };
+    let Some(cid) = proto::owned_character_id(uid) else { return reply_err(1) };
+    if !ctx.roster.contains(&cid) || gift_items.is_empty() {
+        return reply_err(2);
+    }
+    let Some(pt) = pg::tables() else { return reply_err(3) };
+    let Some(g) = gp::tables() else { return reply_err(3) };
+    let today = gp::day_key();
+    let key = cid.to_string();
+    let mut st = ctx.state.clone();
+    let used = if st.affinity.gift_day_key == today {
+        st.affinity.gifts_today.get(&key).copied().unwrap_or(0)
+    } else {
+        0
+    };
+    let count: u32 = gift_items.iter().map(|(_, c)| *c).sum();
+    if used.saturating_add(count) > 3 {
+        return reply_err(4);
+    }
+    for &(id, cnt) in &gift_items {
+        if pg::bag_count(ctx.items, id) < cnt {
+            return reply_err(5);
+        }
+    }
+    let mut items = ctx.items.clone();
+    let mut frames = Vec::new();
+    let mut exp_gain = 0u32;
+    for &(id, cnt) in &gift_items {
+        let row = g.row("p_affinitygift", id);
+        let (basic, extra, prefer) = match row {
+            Some(r) => {
+                let b = u32v(r, "BasicValue");
+                let e = u32v(r, "ExtraValue");
+                let prefer = gp::listv(r, "PreferCharacters").contains(&cid);
+                (b, if prefer { e } else { 0 }, prefer)
+            }
+            None => (0, 0, false),
+        };
+        let _ = prefer;
+        exp_gain = exp_gain.saturating_add(basic.saturating_add(extra).saturating_mul(cnt));
+        let left = pg::bag_count(&items, id) - cnt;
+        pg::bag_set_count(&mut items, id, left);
+        frames.push(pn::bag_change_frame(31, &[(id, left)]));
+    }
+    if st.affinity.gift_day_key != today {
+        st.affinity.gift_day_key = today.clone();
+        st.affinity.gifts_today.clear();
+    }
+    *st.affinity.gifts_today.entry(key.clone()).or_insert(0) += count;
+    affinity_upsert(&mut st, cid, exp_gain, count, false);
+    // Push update notification before response.
+    let mut ntf = Vec::new();
+    put_bytes_field_always(&mut ntf, 1, &affinity_entry_state(&st, cid));
+    put_varint_field(&mut ntf, 2, 4);
+    put_varint_field(&mut ntf, 3, exp_gain as u64);
+    frames.push((22303, ntf));
+    let total_remaining = affinity_total_remaining_state(&st, &ctx.roster);
+    if !pn::commit(ctx, st, items, ctx.roster.clone(), frames, true) {
+        return reply_err(6);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &affinity_entry(ctx, cid));
+    put_varint_field(&mut b, 3, total_remaining as u64);
+    let _ = pt;
+    b
+}
+
+fn affinity_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let Some(cid) = proto::owned_character_id(uid) else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let key = cid.to_string();
+    let level = ctx.state.affinity.levels.get(&key).copied().unwrap_or(1);
+    let claimed = ctx.state.affinity.read_stage.get(&format!("reward_{key}")).copied().unwrap_or(0);
+    let mut rewards: Vec<(u32, u32)> = Vec::new();
+    let mut new_claimed = claimed;
+    for (_k, r) in g.rows("p_affinitylevel") {
+        if u32v(&r, "CharacterID") != cid {
+            continue;
+        }
+        let lv = u32v(&r, "Level");
+        if lv > claimed && lv < level {
+            for (iid, cnt) in row_items(&r, &["Reward"], &[]) {
+                if let Some(slot) = rewards.iter_mut().find(|(i, _)| *i == iid) {
+                    slot.1 = slot.1.saturating_add(cnt);
+                } else {
+                    rewards.push((iid, cnt));
+                }
+            }
+            new_claimed = new_claimed.max(lv);
+        }
+    }
+    if rewards.is_empty() {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 0);
+        put_bytes_field_always(&mut b, 2, &affinity_entry(ctx, cid));
+        return b;
+    }
+    let mut st = ctx.state.clone();
+    st.affinity.read_stage.insert(format!("reward_{key}"), new_claimed);
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &affinity_entry(ctx, cid));
+    put_item_id_count(&mut b, 3, &rewards);
+    b
+}
+
+fn affinity_event(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let etype = field_varint(&f, 1).unwrap_or(0) as u32;
+    let uid = field_varint(&f, 2).unwrap_or(0);
+    let count = field_varint(&f, 3).unwrap_or(1).max(1) as u32;
+    let mut st = ctx.state.clone();
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let value = g
+        .rows("p_affinityevent")
+        .into_iter()
+        .find(|(_, r)| u32v(r, "Event") == etype)
+        .map(|(_, r)| u32v(&r, "AffinityValue"))
+        .unwrap_or(0);
+    let cid = proto::owned_character_id(uid)
+        .filter(|c| st_cid_present(&st, ctx, *c))
+        .unwrap_or_else(|| ctx.roster.first().copied().unwrap_or(1001));
+    if value > 0 {
+        affinity_upsert(&mut st, cid, value.saturating_mul(count), 0, false);
+    }
+    if uid != 0 && value == 0 {
+        // Triggering an interaction counts the companion day once.
+        let key = cid.to_string();
+        let day_marker = format!("companion_{}", gp::day_key());
+        if !st.guide_reads.contains(&st_string_hash(&day_marker, cid)) {
+            st.guide_reads.push(st_string_hash(&day_marker, cid));
+            *st.affinity.companion_days.entry(key).or_insert(0) += 1;
+        }
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    b
+}
+
+fn st_cid_present(st: &State, ctx: &Ctx, cid: u32) -> bool {
+    let _ = st;
+    ctx.roster.contains(&cid)
+}
+
+fn st_string_hash(s: &str, cid: u32) -> u32 {
+    let mut h: u32 = 2_166_136_261;
+    for b in s.bytes().chain(cid.to_le_bytes()) {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(16_777_619);
+    }
+    (h & 0x7fff_ffff).max(1)
+}
+
+fn affinity_couple(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let action = field_varint(&f, 2).unwrap_or(0) as u32;
+    let mut st = ctx.state.clone();
+    let mut key = uid;
+    if let Some(cid) = proto::owned_character_id(uid) {
+        key = cid as u64;
+        if action != 0 {
+            let p = format!("couple_{}_{}", gp::day_key(), action);
+            let h = st_string_hash(&p, 1);
+            if !st.guide_reads.contains(&h) {
+                st.guide_reads.push(h);
+                if let Some(v) = st.affinity.memos.entry(cid.to_string()).or_insert_with(Vec::new).iter().max().copied() {
+                    let _ = v;
+                }
+            }
+        }
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, key);
+    if action != 0 {
+        put_varint_field(&mut b, 3, action as u64);
+    }
+    b
+}
+
+fn affinity_read_stage(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let stage = field_varint(&f, 2).unwrap_or(0) as u32;
+    let Some(cid) = proto::owned_character_id(uid) else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    let key = cid.to_string();
+    let cur = st.affinity.read_stage.get(&key).copied().unwrap_or(0);
+    st.affinity.read_stage.insert(key, cur.max(stage));
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, uid);
+    put_varint_field(&mut b, 3, ctx.state.affinity.read_stage.get(&cid.to_string()).copied().unwrap_or(0) as u64);
+    b
+}
+
+fn parse_u64_list(f: &[Field], num: u32) -> Vec<u64> {
+    let mut out = Vec::new();
+    for fl in f {
+        match fl {
+            Field::Varint(n, v) if *n == num => out.push(*v),
+            Field::Bytes(n, b) if *n == num => {
+                let mut i = 0;
+                while let Some(v) = proto::get_varint(b, &mut i) {
+                    out.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn affinity_read_list(body: &[u8], ctx: &mut Ctx, kind: u8) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let vals: Vec<u32> = parse_u64_list(&f, 2).into_iter().map(|v| v as u32).collect();
+    let Some(cid) = proto::owned_character_id(uid) else { return Vec::new() };
+    let key = cid.to_string();
+    let mut st = ctx.state.clone();
+    let target: &mut Vec<u32> = match kind {
+        1 => st.affinity.read_intel.entry(key).or_insert_with(Vec::new),
+        2 => st.affinity.read_voices.entry(key).or_insert_with(Vec::new),
+        _ => st.affinity.read_photos.entry(key).or_insert_with(Vec::new),
+    };
+    for v in &vals {
+        if !target.contains(v) {
+            target.push(*v);
+        }
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, uid);
+    put_packed_u32(&mut b, 3, &vals);
+    b
+}
+
+fn affinity_read_intel(body: &[u8], ctx: &mut Ctx) -> Vec<u8> { affinity_read_list(body, ctx, 1) }
+fn affinity_read_voice(body: &[u8], ctx: &mut Ctx) -> Vec<u8> { affinity_read_list(body, ctx, 2) }
+fn affinity_read_photo(body: &[u8], ctx: &mut Ctx) -> Vec<u8> { affinity_read_list(body, ctx, 3) }
+
+fn affinity_cover(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let photo = field_varint(&f, 2).unwrap_or(0) as u32;
+    let Some(cid) = proto::owned_character_id(uid) else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    st.affinity.cover_photos.insert(cid.to_string(), photo);
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, uid);
+    put_varint_field(&mut b, 3, photo as u64);
+    b
+}
+
+fn affinity_read_memoir(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let ids = parse_u64_list(&f, 2);
+    let Some(cid) = proto::owned_character_id(uid) else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    for id in &ids {
+        let v = *id as u32;
+        if !st.affinity.read_memoirs.contains(&v) {
+            st.affinity.read_memoirs.push(v);
+        }
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, uid);
+    put_packed_u32(&mut b, 3, &ids.into_iter().map(|v| v as u32).collect::<Vec<_>>());
+    let _ = cid;
+    b
+}
+
+fn affinity_memoir_list(_body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    for &cid in ctx.roster.iter().take(4) {
+        let inst = proto::owned_inst_id(cid);
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, inst);
+        put_varint_field(&mut e, 2, 1);
+        put_varint_field(&mut e, 3, 20);
+        put_varint_field(&mut e, 5, ctx.state.affinity.companion_days.get(&cid.to_string()).copied().unwrap_or(1) as u64);
+        put_varint_field(&mut e, 6, 1);
+        put_bytes_field_always(&mut out, 2, &e);
+    }
+    out
+}
+
+fn affinity_favorite(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let ev = field_varint(&f, 2).unwrap_or(0) as u32;
+    let fav = field_varint(&f, 3).unwrap_or(0) != 0;
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, uid);
+    put_varint_field(&mut b, 3, ev as u64);
+    if fav {
+        put_varint_field(&mut b, 4, 1);
+    }
+    let _ = ctx;
+    b
+}
+
+fn affinity_invite(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let loc = field_varint(&f, 2).unwrap_or(0) as u32;
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, uid);
+    put_varint_field(&mut b, 3, loc as u64);
+    let _ = ctx;
+    b
+}
+
+fn affinity_rollback(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, id as u64);
+    let _ = ctx;
+    b
+}
+
+fn affinity_memoir_list_dummy() {}
+
+// ---------------------------------------------------------------------------
+// Constellation
+// ---------------------------------------------------------------------------
+
+fn constellation_points(st: &State, cid: u32) -> Vec<u32> {
+    let mut p = st.constellation.activated.get(&cid.to_string()).cloned().unwrap_or_default();
+    p.sort();
+    p.dedup();
+    p
+}
+
+fn constellation_elem(st: &State, cid: u32) -> Vec<u8> {
+    let inst = proto::owned_inst_id(cid);
+    let pts = constellation_points(st, cid);
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, inst);
+    put_packed_u32(&mut e, 2, &pts);
+    e
+}
+
+fn constellation_query(ctx: &mut Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    let mut roster = ctx.roster.clone();
+    roster.sort();
+    for cid in roster {
+        let pts = constellation_points(&ctx.state, cid);
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, proto::owned_inst_id(cid));
+        put_packed_u32(&mut e, 2, &pts);
+        put_bytes_field_always(&mut out, 2, &e);
+    }
+    out
+}
+
+fn constellation_active(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let uid = field_varint(&f, 1).unwrap_or(0);
+    let point = field_varint(&f, 2).unwrap_or(0) as u32;
+    let err = |code: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, code as u64);
+        b
+    };
+    let Some(cid) = proto::owned_character_id(uid) else { return err(1) };
+    if !ctx.roster.contains(&cid) || point == 0 || point > 6 {
+        return err(2);
+    }
+    let pts = constellation_points(&ctx.state, cid);
+    if pts.contains(&point) || point > pts.len() as u32 + 1 {
+        return err(3);
+    }
+    let item = 11_801_000u32.saturating_add(cid.saturating_sub(1000));
+    if pg::bag_count(ctx.items, item) < 1 {
+        return err(4);
+    }
+    let Some(pt) = pg::tables() else { return err(5) };
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut frames = Vec::new();
+    let left = pg::bag_count(&items, item) - 1;
+    pg::bag_set_count(&mut items, item, left);
+    frames.push(pn::bag_change_frame(76, &[(item, left)]));
+    let entry = st.constellation.activated.entry(cid.to_string()).or_default();
+    if !entry.contains(&point) {
+        entry.push(point);
+    }
+    entry.sort();
+    frames.extend(pn::attrib_ntf_for_state(&st, &[uid]));
+    let elem = constellation_elem(&st, cid);
+    if !pn::commit(ctx, st, items, ctx.roster.clone(), frames, true) {
+        return err(6);
+    }
+    let _ = pt;
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &elem);
+    b
+}
+
+// ---------------------------------------------------------------------------
+// World skill tree
+// ---------------------------------------------------------------------------
+
+fn world_tree_nodes_for(tree: u32, st: &State) -> Vec<Vec<u8>> {
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let mut ids: Vec<u32> = g
+        .rows("p_worldskilltreenodetable")
+        .into_iter()
+        .filter(|(_, r)| u32v(r, "TreeType") == tree)
+        .map(|(_, r)| u32v(&r, "ID"))
+        .collect();
+    ids.sort();
+    let mut out = Vec::new();
+    for id in ids {
+        let lv = st.world_skill.node_levels.get(&id.to_string()).copied().unwrap_or(0);
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id as u64);
+        if lv > 0 {
+            put_varint_field(&mut e, 2, lv as u64);
+        }
+        out.push(e);
+    }
+    out
+}
+
+fn world_tree_info(tree: u32, st: &State) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, tree as u64);
+    for n in world_tree_nodes_for(tree, st) {
+        put_bytes_field_always(&mut b, 3, &n);
+    }
+    b
+}
+
+fn world_tree_data(ctx: &mut Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    let mut trees: Vec<u32> = gp::tables()
+        .map(|g| g.rows("p_worldskilltreenodetable").into_iter().map(|(_, r)| u32v(&r, "TreeType")).filter(|&t| t != 0).collect())
+        .unwrap_or_default();
+    trees.sort();
+    trees.dedup();
+    for t in trees {
+        put_bytes_field_always(&mut out, 2, &world_tree_info(t, &ctx.state));
+    }
+    out
+}
+
+fn world_tree_upgrade(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let node_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let tree = field_varint(&f, 2).unwrap_or(0) as u32;
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(node) = g.row("p_worldskilltreenodetable", node_id).cloned() else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
+    let tree = if tree != 0 { tree } else { u32v(&node, "TreeType") };
+    let cur = ctx.state.world_skill.node_levels.get(&node_id.to_string()).copied().unwrap_or(0);
+    let next = cur + 1;
+    let Some(lvrow) = g
+        .rows("p_worldskilltreenodeleveltable")
+        .into_iter()
+        .find(|(_, r)| u32v(r, "NodeID") == node_id && u32v(r, "Level") == next)
+        .map(|(_, r)| r.clone())
+    else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 2);
+        return b;
+    };
+    // Check prerequisites configured on the node.
+    let pre_ids = gp::listv(&node, "PrerequisiteIDs");
+    let pre_lvs = gp::listv(&node, "PrerequisiteLevels");
+    for (i, pid) in pre_ids.iter().enumerate() {
+        let need = pre_lvs.get(i).copied().unwrap_or(1);
+        let got = ctx.state.world_skill.node_levels.get(&pid.to_string()).copied().unwrap_or(0);
+        if got < need {
+            let mut b = Vec::new();
+            put_varint_field(&mut b, 1, 3);
+            return b;
+        }
+    }
+    // CostItems use "id:count" syntax.
+    let mut costs: Vec<(u32, u32)> = Vec::new();
+    for s in gp::listv_str(&lvrow, "CostItems") {
+        if let Some((a, b)) = s.split_once('=').or_else(|| s.split_once(':')) {
+            if let (Ok(id), Ok(cnt)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+                costs.push((id, cnt));
+            }
+        }
+    }
+    for &(id, cnt) in &costs {
+        if pg::bag_count(ctx.items, id) < cnt {
+            let mut b = Vec::new();
+            put_varint_field(&mut b, 1, 4);
+            return b;
+        }
+    }
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut frames = Vec::new();
+    let changes: Vec<(u32, u32)> = costs
+        .iter()
+        .map(|&(id, cnt)| {
+            let left = pg::bag_count(&items, id) - cnt;
+            pg::bag_set_count(&mut items, id, left);
+            (id, left)
+        })
+        .collect();
+    if !changes.is_empty() {
+        frames.push(pn::bag_change_frame(1, &changes));
+    }
+    st.world_skill.node_levels.insert(node_id.to_string(), next);
+    event_add(&mut st, 1, 1);
+    let info = world_tree_info(tree, &st);
+    if !pn::commit(ctx, st, items, ctx.roster.clone(), frames, true) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 5);
+        return b;
+    }
+    let _ = pt;
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &info);
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Intel center
+// ---------------------------------------------------------------------------
+
+fn intel_total(st: &State) -> u64 {
+    if st.intel.total_coin_earned == 0 {
+        10_000
+    } else {
+        st.intel.total_coin_earned
+    }
+}
+
+fn intel_info_payload(st: &State) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, st.intel.level.max(1) as u64);
+    put_varint_field(&mut b, 4, intel_total(st));
+    b
+}
+
+fn intel_claim(ctx: &mut Ctx) -> Vec<u8> {
+    let mut st = ctx.state.clone();
+    // Accrue a conservative building income (one intel level's base rate per
+    // claim) so upgrades can be reached naturally.
+    let gain = 5_000u64 * u64::from(st.intel.level.max(1));
+    st.intel.total_coin_earned = intel_total(&st).saturating_add(gain);
+    let total = st.intel.total_coin_earned;
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let frames = vec![(23409, {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, total);
+        b
+    })];
+    if !pn::commit(ctx, st, items, roster, frames, false) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, gain);
+    b
+}
+
+fn intel_upgrade(ctx: &mut Ctx) -> Vec<u8> {
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let cur = ctx.state.intel.level.max(1);
+    let max_level = g.rows("p_intellevel").into_iter().map(|(_, r)| u32v(&r, "IntelLevel")).max().unwrap_or(1);
+    let Some(next) = g
+        .rows("p_intellevel")
+        .into_iter()
+        .find(|(_, r)| u32v(r, "IntelLevel") == cur + 1)
+        .map(|(_, r)| r.clone())
+    else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        return b;
+    };
+    let _ = max_level;
+    let cost = u32v(&next, "UpgradeCost");
+    let cur_total = intel_total(&ctx.state);
+    if cur < 1 || (cur_total < u64::from(cost) && cur != 1) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 5);
+        return b;
+    }
+    let rewards = row_items(&next, &["Reward"], &[]);
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    // The live upgrade moves the cumulative metric up by the upgrade cost
+    // (10k -> 30k at level 2). This keeps progression monotonic locally.
+    st.intel.total_coin_earned = cur_total.saturating_add(u64::from(cost)).max(cur_total);
+    st.intel.level = cur + 1;
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    if !rewards.is_empty() {
+        pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+    }
+    frames.push((23409, {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, st.intel.total_coin_earned);
+        b
+    }));
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, (cur + 1) as u64);
+    put_item_id_count(&mut b, 3, &rewards);
+    put_varint_field(&mut b, 4, ctx.state.intel.total_coin_earned);
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Letters
+// ---------------------------------------------------------------------------
+
+fn letters_list(ctx: &mut Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    // Show letters whose replies/ids are relevant; keep the list bounded to
+    // progressed letters plus the first few authored letters.
+    let mut ids: Vec<u32> = ctx.state.letters_read.iter().copied().collect();
+    for &(id, _) in &ctx.state.letters_replied {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        if let Some(g) = gp::tables() {
+            ids = g
+                .rows("p_letters")
+                .into_iter()
+                .filter_map(|(k, _)| k.parse::<u32>().ok())
+                .take(3)
+                .collect();
+        }
+    }
+    ids.sort();
+    for id in ids {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id as u64);
+        let replied = ctx.state.letters_replied.iter().find(|(x, _)| *x == id).map(|(_, o)| *o);
+        let state = if replied.is_some() { 3 } else if ctx.state.letters_read.contains(&id) { 2 } else { 1 };
+        put_varint_field(&mut e, 2, state as u64);
+        let now = pg::now_secs();
+        put_varint_field(&mut e, 3, now);
+        if state >= 2 {
+            put_varint_field(&mut e, 4, now);
+        }
+        if let Some(opt) = replied {
+            put_varint_field(&mut e, 5, now);
+            put_varint_field(&mut e, 6, opt as u64);
+        }
+        put_bytes_field_always(&mut out, 2, &e);
+    }
+    put_varint_field(&mut out, 3, 1);
+    out
+}
+
+fn letter_read(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut st = ctx.state.clone();
+    if id != 0 && !st.letters_read.contains(&id) {
+        st.letters_read.push(id);
+        let items = ctx.items.clone();
+        let roster = ctx.roster.clone();
+        let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, id as u64);
+    b
+}
+
+fn letter_reply(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let option = field_varint(&f, 2).unwrap_or(0) as u32;
+    let mut st = ctx.state.clone();
+    if id == 0 || option == 0 {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    }
+    // Validate the option against the letter's ReplyTemp if available.
+    if let Some(g) = gp::tables() {
+        if let Some(letter) = g.row("p_letters", id) {
+            let temp = u32v(letter, "ReplyTemp");
+            if temp != 0 {
+                let ok = g
+                    .rows("p_letter_replycontent")
+                    .into_iter()
+                    .any(|(_, r)| u32v(r, "TempId") == temp && u32v(r, "OptionId") == option);
+                if !ok {
+                    let mut b = Vec::new();
+                    put_varint_field(&mut b, 1, 2);
+                    return b;
+                }
+            }
+        }
+    }
+    if !st.letters_read.contains(&id) {
+        st.letters_read.push(id);
+    }
+    st.letters_replied.retain(|(x, _)| *x != id);
+    st.letters_replied.push((id, option));
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, id as u64);
+    let mut ld = Vec::new();
+    put_varint_field(&mut ld, 1, id as u64);
+    put_varint_field(&mut ld, 2, 3);
+    put_varint_field(&mut ld, 6, option as u64);
+    put_bytes_field_always(&mut b, 3, &ld);
+    b
+}
+
+fn letter_get_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(row) = g.row("p_letters", id).cloned() else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
+    if ctx.state.letters_rewarded.contains(&id) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        return b;
+    }
+    let rewards = row_items(&row, &["Reward"], &[]);
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    st.letters_rewarded.push(id);
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    if !rewards.is_empty() {
+        pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+    }
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, id as u64);
+    put_item_id_count(&mut b, 3, &rewards);
+    b
+}
+
+fn letter_mark_opened(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let page = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    if page != 0 {
+        put_varint_field(&mut b, 2, page as u64);
+    }
+    let _ = ctx;
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Item exchange and blind box
+// ---------------------------------------------------------------------------
+
+fn mini_exchange(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let src = field_varint(&f, 1).unwrap_or(0) as u32;
+    let count = field_varint(&f, 2).unwrap_or(0) as u32;
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let row = g
+        .rows("p_exchangechargetable")
+        .into_iter()
+        .find(|(_, r)| u32v(r, "NeedItemID") == src)
+        .map(|(_, r)| r.clone());
+    let Some(row) = row else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        return b;
+    };
+    let need_unit = u32v(&row, "NeedItemCount").max(1);
+    let dest = u32v(&row, "DestItemID");
+    let dest_unit = u32v(&row, "DestItemCount").max(1);
+    if count == 0 || count % need_unit != 0 {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        return b;
+    }
+    let units = count / need_unit;
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    let use_type = pt.item_use_type(src);
+    let ok = if use_type == 9 {
+        let mt = pt
+            .money_type_for_item(src)
+            .or_else(|| pt.item_param(src).first().copied())
+            .unwrap_or(0);
+        if mt != 0 && st.wallet(mt) >= u64::from(count) {
+            st.spend_money(mt, u64::from(count));
+            frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(mt), mt)));
+            true
+        } else {
+            false
+        }
+    } else if pg::bag_count(&items, src) >= count {
+        let left = pg::bag_count(&items, src) - count;
+        pg::bag_set_count(&mut items, src, left);
+        frames.push(pn::bag_change_frame(1, &[(src, left)]));
+        true
+    } else {
+        false
+    };
+    if !ok {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 5);
+        return b;
+    }
+    pg::grant_items(pt, &mut st, &mut items, &mut roster, &[(dest, dest_unit.saturating_mul(units))], 1, 1, &mut frames);
+    let _ = st;
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 6);
+        return b;
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, src as u64);
+    put_varint_field(&mut b, 3, count as u64);
+    put_varint_field(&mut b, 4, dest as u64);
+    put_varint_field(&mut b, 5, dest_unit.saturating_mul(units) as u64);
+    b
+}
+
+fn mini_multi_exchange(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(row) = g
+        .rows("p_exchangetable")
+        .into_iter()
+        .find(|(_, r)| {
+            let rid = u32v(r, "ID")
+                .max(r.get("ID").and_then(|v| v.as_u64()).unwrap_or(0) as u32);
+            rid == id || u32v(r, "DestItemID") == id
+        })
+        .map(|(_, r)| r.clone())
+    else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        return b;
+    };
+    let need = u32v(&row, "NeedItemID");
+    let need_cnt = u32v(&row, "NeedItemCount").max(1);
+    let dest = u32v(&row, "DestItemID");
+    let dest_cnt = u32v(&row, "DestItemCount").max(1);
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    let ok = if pt.item_use_type(need) == 9 {
+        let mt = pt.money_type_for_item(need).or_else(|| pt.item_param(need).first().copied()).unwrap_or(0);
+        if mt != 0 && st.wallet(mt) >= u64::from(need_cnt) {
+            st.spend_money(mt, u64::from(need_cnt));
+            frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(mt), mt)));
+            true
+        } else {
+            false
+        }
+    } else if pg::bag_count(&items, need) >= need_cnt {
+        let left = pg::bag_count(&items, need) - need_cnt;
+        pg::bag_set_count(&mut items, need, left);
+        frames.push(pn::bag_change_frame(1, &[(need, left)]));
+        true
+    } else {
+        false
+    };
+    if !ok {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 5);
+        return b;
+    }
+    pg::grant_items(pt, &mut st, &mut items, &mut roster, &[(dest, dest_cnt)], 1, 1, &mut frames);
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, id as u64);
+    b
+}
+
+fn blindbox_data() -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    if let Some(g) = gp::tables() {
+        if let Some(r) = g.row("p_blindboxtable", 1) {
+            let aid = u32v(r, "Activity_ID");
+            let mut info = Vec::new();
+            put_varint_field(&mut info, 1, aid as u64);
+            put_bytes_field_always(&mut out, 4, &info);
+        }
+    }
+    out
+}
+
+fn blindbox_draw(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let activity = field_varint(&f, 1).unwrap_or(0) as u32;
+    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(table) = g.row("p_blindboxtable", 1).cloned() else { return Vec::new() };
+    let aid = u32v(&table, "Activity_ID");
+    let aid = if activity != 0 { activity } else { aid };
+    let pull_count = u32v(&table, "Pull_Count").max(1);
+    let mut draws = ctx.state.blind_draws.iter().filter(|(a, _)| *a == aid).count() as u32;
+    if draws >= pull_count {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        return b;
+    }
+    let cost_list = gp::listv(&table, "Coin_Costs");
+    let cost = cost_list.get(draws as usize).copied().unwrap_or(0);
+    let Some(pt) = pg::tables() else { return Vec::new() };
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames = Vec::new();
+    if cost != 0 {
+        // Blindbox coins use the same ticket currency observed in the table.
+        let coin = 21_100_001u32;
+        if pg::bag_count(&items, coin) < cost {
+            let mut b = Vec::new();
+            put_varint_field(&mut b, 1, 5);
+            return b;
+        }
+        let left = pg::bag_count(&items, coin) - cost;
+        pg::bag_set_count(&mut items, coin, left);
+        frames.push(pn::bag_change_frame(1, &[(coin, left)]));
+    }
+    // Weighted drop selection from p_blindboxdroptable for slot `draws`.
+    let mut choices: Vec<(u32, u32)> = Vec::new();
+    for (_k, r) in g.rows("p_blindboxdroptable") {
+        if u32v(&r, "Blind_Box_ID") != u32v(&table, "Blind_Box_ID") {
+            continue;
+        }
+        let weights = gp::listv(&r, "Pull_Weights");
+        let w = weights.get(draws as usize).copied().unwrap_or(0);
+        if w > 0 {
+            choices.push((u32v(&r, "ID"), w));
+        }
+    }
+    if choices.is_empty() {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 6);
+        return b;
+    }
+    let total: u32 = choices.iter().map(|(_, w)| *w).sum();
+    let mut seed = pg::now_millis() ^ u64::from(draws) ^ (u64::from(ctx.role_id) << 7);
+    seed ^= seed >> 30;
+    seed = seed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mut n = (seed % u64::from(total)) as u32;
+    let mut chosen_id = choices[0].0;
+    for (id, w) in choices {
+        if n < w {
+            chosen_id = id;
+            break;
+        }
+        n -= w;
+    }
+    let Some(drop) = g.row("p_blindboxdroptable", chosen_id).cloned() else { return Vec::new() };
+    let item_id = u32v(&drop, "Item_ID");
+    let item_count = u32v(&drop, "Item_Count").max(1);
+    let mut st = ctx.state.clone();
+    st.blind_draws.push((aid, chosen_id));
+    pg::grant_items(pt, &mut st, &mut items, &mut roster, &[(item_id, item_count)], 1, 1, &mut frames);
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return Vec::new();
+    }
+    let _ = draws;
+    draws = ctx.state.blind_draws.iter().filter(|(a, _)| *a == aid).count() as u32;
+    let mut recs = Vec::new();
+    for (a, id) in ctx.state.blind_draws.iter().filter(|(a, _)| *a == aid) {
+        let mut r = Vec::new();
+        put_varint_field(&mut r, 1, *id as u64);
+        put_varint_field(&mut r, 2, pg::now_secs());
+        recs.push(r);
+        let _ = a;
+    }
+    let last = recs.last().cloned().unwrap_or_default();
+    let mut info = Vec::new();
+    put_varint_field(&mut info, 1, aid as u64);
+    for r in recs {
+        put_bytes_field_always(&mut info, 2, &r);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_bytes_field_always(&mut b, 2, &last);
+    put_bytes_field_always(&mut b, 4, &info);
+    let _ = draws;
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Case basic tracking
+// ---------------------------------------------------------------------------
+
+fn case_data(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let case_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    put_varint_field(&mut out, 2, case_id as u64);
+    let mut cd = Vec::new();
+    put_varint_field(&mut cd, 1, case_id as u64);
+    let solved = ctx.state.case.stages.get(&case_id.to_string()).copied().unwrap_or(0);
+    if solved != 0 {
+        put_varint_field(&mut cd, 2, solved as u64);
+    }
+    put_bytes_field_always(&mut out, 3, &cd);
+    out
+}
+
+fn case_clue_put(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let case_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let clue_id = field_varint(&f, 2).unwrap_or(0) as u32;
+    let mut st = ctx.state.clone();
+    if case_id != 0 && clue_id != 0 {
+        let e = st.case.evidence.entry(case_id.to_string()).or_default();
+        if !e.contains(&clue_id) {
+            e.push(clue_id);
+        }
+    }
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, case_id as u64);
+    put_varint_field(&mut b, 3, clue_id as u64);
+    b
+}
+
+fn case_mark_video(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let video = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut st = ctx.state.clone();
+    if video != 0 && !st.case.played_videos.contains(&video) {
+        st.case.played_videos.push(video);
+        let items = ctx.items.clone();
+        let roster = ctx.roster.clone();
+        let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, video as u64);
+    b
+}

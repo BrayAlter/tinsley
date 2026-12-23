@@ -108,7 +108,12 @@ TABLES = [
     "p_observecollectiontable",
     "p_limitgrouptable",
     "p_serverglobalconfig",
-    "p_teamexp",  # may not exist; skipped when missing
+    "p_tmpteamtable",
+    "p_tmpcharactertable",
+    "p_tmpmotivetable",
+    "p_tmptalenttable",
+    "p_tmpsubequipmenttable",
+    "p_tmpmainequipmenttable",
 ]
 
 

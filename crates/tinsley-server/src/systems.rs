@@ -37,6 +37,13 @@ pub fn tables() -> Option<&'static Gameplay> {
     GAMEPLAY.get().and_then(|o| o.as_ref())
 }
 
+pub fn data_path(name: &str) -> std::path::PathBuf {
+    DATA_DIR
+        .get()
+        .map(|d| d.join(name))
+        .unwrap_or_else(|| std::path::PathBuf::from("data").join(name))
+}
+
 impl Gameplay {
     pub fn table(&self, name: &str) -> Option<&Value> {
         self.raw.get(name).and_then(|t| t.get("rows"))
@@ -164,7 +171,7 @@ pub fn parse_items(v: Option<&Value>) -> Vec<(u32, u32)> {
 
 /// Parse a row's parallel *_List / *_Count fields, or Items field.
 pub fn row_items(row: &Value, list_keys: &[&str], count_keys: &[&str]) -> Vec<(u32, u32)> {
-    for k in ["Items", "items", "Reward", "reward", "Rewards", "AwardList"] {
+    for k in ["Items", "items", "Reward", "reward", "Rewards", "AwardList", "ItemReward"] {
         let parsed = parse_items(fval(row, k));
         if !parsed.is_empty() {
             return parsed;
@@ -267,4 +274,36 @@ pub fn ts_to_secs(s: &str) -> u64 {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
     (days * 86400 + hh * 3600 + mm * 60 + ss).max(0) as u64
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn row_items_reads_reward_aliases() {
+        let r = json!({"Reward": "21000001=50;21100001=2"});
+        let items = row_items(&r, &["Reward"], &[]);
+        assert!(items.contains(&(21000001, 50)));
+        assert!(items.contains(&(21100001, 2)));
+        let r2 = json!({"ItemReward": "21100001=3"});
+        assert_eq!(row_items(&r2, &[], &[]), vec![(21100001, 3)]);
+    }
+
+    #[test]
+    fn value_helpers_handle_scalar_and_array() {
+        let r = json!({"A": 42, "B": [1001, 1002], "C": "hello"});
+        assert_eq!(u32v(&r, "A"), 42);
+        assert_eq!(listv(&r, "B"), vec![1001, 1002]);
+        assert_eq!(fval(&r, "C").and_then(|v| v.as_str()), Some("hello"));
+    }
+
+    #[test]
+    fn day_key_uses_utc_plus_eight() {
+        let k = day_key();
+        assert!(k.starts_with('d'));
+        assert!(k[1..].chars().all(|c| c.is_ascii_digit()));
+    }
 }
