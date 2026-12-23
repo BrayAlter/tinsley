@@ -775,11 +775,17 @@ fn friend_update_setting(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let id = field_varint(&f, 1).unwrap_or(0) as u32;
     let val = field_varint(&f, 2).unwrap_or(0);
+    // SC_Friend_Update_Setting_Rsp.setting_data is a FriendSettingData
+    // submessage. Writing the type as a bare varint made the client's
+    // OnBroadCastMsg decode return nil (Lua error at every map enter).
+    let mut inner = Vec::new();
+    put_varint_field(&mut inner, 1, id as u64);
+    if val != 0 {
+        put_varint_field(&mut inner, 2, val);
+    }
     let mut out = Vec::new();
-    put_varint_field(&mut out, 1, 0);
     if id != 0 {
-        put_varint_field(&mut out, 2, id as u64);
-        put_varint_field(&mut out, 3, val);
+        put_bytes_field_always(&mut out, 2, &inner);
     }
     let _ = ctx;
     out

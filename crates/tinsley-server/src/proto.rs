@@ -130,6 +130,20 @@ pub fn put_bytes_field(out: &mut Vec<u8>, field: u32, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
+/// Write a packed repeated varint field (proto3 default for repeated scalars).
+pub fn put_packed_varints(out: &mut Vec<u8>, field: u32, values: &[u64]) {
+    if values.is_empty() {
+        return;
+    }
+    let mut data = Vec::new();
+    for &v in values {
+        put_varint(&mut data, v);
+    }
+    put_tag(out, field, 2);
+    put_varint(out, data.len() as u64);
+    out.extend_from_slice(&data);
+}
+
 /// Like `put_bytes_field` but keeps an empty submessage on the wire. Some
 /// client readers index fields of embedded messages directly and crash with
 /// "attempt to index a nil value" when the message was omitted.
@@ -338,7 +352,7 @@ pub fn sc_schema_info_sync(login_id: u64) -> Vec<u8> {
 pub fn sc_enter_map(role_id: u64, map_id: u64) -> Vec<u8> {
     let mut mi = Vec::new();
     put_varint_field(&mut mi, 1, 480); // current_gametime (minutes)
-    put_varint_field(&mut mi, 2, 0); // weather
+    put_varint_field(&mut mi, 2, 3); // weather (official daytime clear)
     let mut b = Vec::new();
     put_varint_field(&mut b, 2, role_id);
     put_varint_field(&mut b, 3, map_id);
@@ -360,6 +374,7 @@ pub fn sc_fin_enter_map(
     task_data: &[u8],
     level: (u32, u32, u32, u32),
     money: &[(u32, u64)],
+    born_pos_type: u32,
     name_code: i32,
 ) -> Vec<u8> {
     let mut base = Vec::new();
@@ -430,6 +445,9 @@ pub fn sc_fin_enter_map(
     if current_savepoint != 0 {
         put_varint_field(&mut b, 7, current_savepoint);
     }
+    if born_pos_type != 0 {
+        put_varint_field(&mut b, 8, born_pos_type as u64);
+    }
     if !task_data.is_empty() {
         put_bytes_field(&mut b, 9, task_data);
     }
@@ -442,11 +460,39 @@ pub fn sc_fin_enter_map(
     b
 }
 
-/// SC_Map_Ready_Ntf (10017).
-pub fn sc_map_ready_ntf(map_id: u64) -> Vec<u8> {
+/// SC_Map_Ready_Ntf (10017). The client's s_CSM_WR_EnterMapCore / SavePoint
+/// handlers read the unlocked savepoints, teleports and born position from this
+/// notification. Without them the first map enter and every return from an
+/// instance spawn the player at (0,0,0) and leave the city unloaded.
+pub fn sc_map_ready_ntf(
+    map_id: u64,
+    last_location: Option<[i32; 3]>,
+    current_savepoint: u64,
+    born_pos_type: u32,
+    savepoints: &[u64],
+    teleports: &[u64],
+    rotation_y: Option<i32>,
+) -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, map_id);
-    put_bytes_field_always(&mut b, 3, &[]);
+    if let Some(loc) = last_location {
+        put_vec3_int(&mut b, 3, loc);
+    }
+    if current_savepoint != 0 {
+        put_varint_field(&mut b, 4, current_savepoint);
+    }
+    if born_pos_type != 0 {
+        put_varint_field(&mut b, 5, born_pos_type as u64);
+    }
+    let sp: Vec<u64> = savepoints.iter().copied().filter(|x| *x != 0).collect();
+    put_packed_varints(&mut b, 6, &sp);
+    let tp: Vec<u64> = teleports.iter().copied().filter(|x| *x != 0).collect();
+    put_packed_varints(&mut b, 7, &tp);
+    if let Some(y) = rotation_y {
+        let mut rot = Vec::new();
+        put_varint_field(&mut rot, 2, y as i64 as u64);
+        put_bytes_field(&mut b, 9, &rot);
+    }
     b
 }
 
@@ -487,9 +533,8 @@ pub fn sc_daily_mission_query() -> Vec<u8> {
 /// (UnlockFeatureData { feature_id, is_read }).
 pub fn sc_unlock_data_get(conditions: &[u32], features: &[(u32, bool)]) -> Vec<u8> {
     let mut b = Vec::new();
-    for &c in conditions {
-        put_varint_field(&mut b, 2, c as u64);
-    }
+    let conds: Vec<u64> = conditions.iter().map(|&c| c as u64).collect();
+    put_packed_varints(&mut b, 2, &conds);
     for &(fid, is_read) in features {
         let mut e = Vec::new();
         put_varint_field(&mut e, 1, fid as u64);
@@ -498,6 +543,15 @@ pub fn sc_unlock_data_get(conditions: &[u32], features: &[(u32, bool)]) -> Vec<u
         }
         put_bytes_field(&mut b, 3, &e);
     }
+    b
+}
+
+/// 10912: newly satisfied unlock conditions. Official encodes the repeated
+/// uint32 field 1 as packed varints.
+pub fn sc_unlock_condition_update(conditions: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    let vals: Vec<u64> = conditions.iter().map(|&c| c as u64).collect();
+    put_packed_varints(&mut b, 1, &vals);
     b
 }
 
@@ -1301,6 +1355,8 @@ pub fn sc_level_reward_claim(levels: &[u32]) -> Vec<u8> {
 }
 pub const CMD_CS_SAVEPOINT_UNLOCK: u32 = 20000;
 pub const CMD_SC_SAVEPOINT_UNLOCK: u32 = 20001;
+pub const CMD_CS_UNLOCK_TELEPORT: u32 = 20010;
+pub const CMD_SC_UNLOCK_TELEPORT: u32 = 20011;
 
 /// 20001: the live server echoes the savepoint the client reports, which is
 /// what makes it permanent on the client side.
@@ -1431,12 +1487,85 @@ pub fn sc_clear_battle_data_rsp(remaining: u32) -> Vec<u8> {
     b
 }
 
+fn collection_item_msg(
+    uniq: u64,
+    cfg: u32,
+    status: u32,
+    time: u64,
+    block: u64,
+    loc: (u64, u64, u64),
+    rotation: Option<(u64, u64, u64)>,
+    from_id: u64,
+    from_loc: Option<(u64, u64, u64)>,
+) -> Vec<u8> {
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, uniq);
+    put_varint_field(&mut e, 2, cfg as u64);
+    put_varint_field(&mut e, 3, status as u64);
+    put_varint_field(&mut e, 4, time);
+    put_varint_field(&mut e, 5, block);
+    let mut l = Vec::new();
+    put_varint_field(&mut l, 1, loc.0);
+    put_varint_field(&mut l, 2, loc.1);
+    put_varint_field(&mut l, 3, loc.2);
+    put_bytes_field(&mut e, 6, &l);
+    if let Some(r) = rotation {
+        let mut rv = Vec::new();
+        put_varint_field(&mut rv, 1, r.0);
+        put_varint_field(&mut rv, 2, r.1);
+        put_varint_field(&mut rv, 3, r.2);
+        put_bytes_field(&mut e, 7, &rv);
+    }
+    if from_id != 0 {
+        put_varint_field(&mut e, 8, 2);
+        put_varint_field(&mut e, 9, from_id);
+    }
+    if let Some(fl) = from_loc {
+        let mut l = Vec::new();
+        put_varint_field(&mut l, 1, fl.0);
+        put_varint_field(&mut l, 2, fl.1);
+        put_varint_field(&mut l, 3, fl.2);
+        put_bytes_field(&mut e, 10, &l);
+    }
+    e
+}
+
 pub fn sc_collection_operate(uniq_id: u64, status: u32) -> Vec<u8> {
     let mut c = Vec::new();
     put_varint_field(&mut c, 1, uniq_id);
     put_varint_field(&mut c, 3, status as u64);
     let mut b = Vec::new();
     put_bytes_field(&mut b, 2, &c);
+    b
+}
+
+/// 20103 with the full post-operation item (official sends the complete item
+/// for spawned/collected child objects so the client can update its marker).
+pub fn sc_collection_operate_item(
+    uniq: u64,
+    cfg: u32,
+    status: u32,
+    time: u64,
+    block: u64,
+    loc: (u64, u64, u64),
+    from_id: u64,
+    from_loc: Option<(u64, u64, u64)>,
+) -> Vec<u8> {
+    let c = collection_item_msg(uniq, cfg, status, time, block, loc, None, from_id, from_loc);
+    let mut b = Vec::new();
+    put_bytes_field(&mut b, 2, &c);
+    b
+}
+
+/// 20101: collection list response with saved active/collected items.
+pub fn sc_collection_get_list(
+    items: &[(u64, u32, u32, u64, u64, (u64, u64, u64), u64, Option<(u64, u64, u64)>)],
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(uniq, cfg, status, time, block, loc, from_id, from_loc) in items {
+        let e = collection_item_msg(uniq, cfg, status, time, block, loc, None, from_id, from_loc);
+        put_bytes_field_always(&mut b, 2, &e);
+    }
     b
 }
 
@@ -2007,6 +2136,7 @@ pub fn sc_collection_data_ntf(
     block: u64,
     loc: (u64, u64, u64),
     from_id: u64,
+    from_loc: Option<(u64, u64, u64)>,
 ) -> Vec<u8> {
     let mut l = Vec::new();
     put_varint_field(&mut l, 1, loc.0);
@@ -2021,6 +2151,13 @@ pub fn sc_collection_data_ntf(
     put_bytes_field(&mut e, 6, &l);
     put_varint_field(&mut e, 8, 2);
     put_varint_field(&mut e, 9, from_id);
+    if let Some(fl) = from_loc {
+        let mut l = Vec::new();
+        put_varint_field(&mut l, 1, fl.0);
+        put_varint_field(&mut l, 2, fl.1);
+        put_varint_field(&mut l, 3, fl.2);
+        put_bytes_field(&mut e, 10, &l);
+    }
     let mut b = Vec::new();
     put_bytes_field(&mut b, 2, &e);
     b
@@ -2262,7 +2399,7 @@ mod attr_zero_tests {
 
     #[test]
     fn fin_enter_map_keeps_zero_player_attr_values_on_wire() {
-        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 1001);
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 0, 1001);
         let outer = parse_fields(&b);
         let role_info = field_bytes(&outer, 4).expect("role_info");
         let ri = parse_fields(role_info);
@@ -2419,5 +2556,89 @@ mod temp_team_proto_tests {
         let data = parse_fields(&data_b);
         assert_eq!(field_varint(&data, 1), Some(inst));
         assert_eq!(bytes_field(&data_b, 2).len(), 13);
+    }
+}
+
+#[cfg(test)]
+mod map_ready_tests {
+    use super::*;
+
+    fn bytes_field(msg: &[u8], num: u32) -> Vec<Vec<u8>> {
+        parse_fields(msg)
+            .into_iter()
+            .filter_map(|f| match f {
+                Field::Bytes(n, b) if n == num => Some(b.to_vec()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn unpack_u64s(data: &[u8]) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while i < data.len() {
+            out.push(get_varint(data, &mut i).unwrap_or(0));
+        }
+        out
+    }
+
+    #[test]
+    fn map_ready_ntf_carries_savepoints_born_type_and_location() {
+        let body = sc_map_ready_ntf(
+            101_001_001_001,
+            Some([137_642, 31_512, 32_145]),
+            1101,
+            2,
+            &[1101, 1202_0003],
+            &[1001, 1002],
+            Some(4500),
+        );
+        let f = parse_fields(&body);
+        assert_eq!(field_varint(&f, 1), Some(101_001_001_001));
+        let loc_b = bytes_field(&body, 3);
+        let loc = parse_fields(&loc_b[0]);
+        assert_eq!(field_varint(&loc, 1), Some(137_642));
+        assert_eq!(field_varint(&loc, 2), Some(31_512));
+        assert_eq!(field_varint(&loc, 3), Some(32_145));
+        assert_eq!(field_varint(&f, 4), Some(1101));
+        assert_eq!(field_varint(&f, 5), Some(2));
+        let sp = bytes_field(&body, 6);
+        assert_eq!(unpack_u64s(&sp[0]), vec![1101, 1202_0003]);
+        let tp = bytes_field(&body, 7);
+        assert_eq!(unpack_u64s(&tp[0]), vec![1001, 1002]);
+        let rot_b = bytes_field(&body, 9);
+        let rot = parse_fields(&rot_b[0]);
+        assert_eq!(field_varint(&rot, 2), Some(4500));
+    }
+
+    #[test]
+    fn packed_unlock_condition_update_parses_as_varints() {
+        let body = sc_unlock_condition_update(&[415_003_101, 42]);
+        let c = bytes_field(&body, 1);
+        assert_eq!(unpack_u64s(&c[0]), vec![415_003_101, 42]);
+    }
+
+    #[test]
+    fn collection_operate_full_carries_from_location() {
+        let body = sc_collection_operate_item(
+            1_000_000_014,
+            12010,
+            3,
+            1_797_931_000,
+            1_000_010_010_01,
+            (137_642, 31_512, 32_145),
+            303_004,
+            Some((137_707, 31_513, 32_145)),
+        );
+        let item_b = bytes_field(&body, 2);
+        let item = parse_fields(&item_b[0]);
+        assert_eq!(field_varint(&item, 1), Some(1_000_000_014));
+        assert_eq!(field_varint(&item, 2), Some(12010));
+        assert_eq!(field_varint(&item, 3), Some(3));
+        assert_eq!(field_varint(&item, 8), Some(2));
+        assert_eq!(field_varint(&item, 9), Some(303_004));
+        let fl_b = bytes_field(&item_b[0], 10);
+        let fl = parse_fields(&fl_b[0]);
+        assert_eq!(field_varint(&fl, 1), Some(137_707));
     }
 }

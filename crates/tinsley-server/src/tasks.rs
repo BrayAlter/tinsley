@@ -379,6 +379,46 @@ impl TaskEngine {
         false
     }
 
+    /// If the current step only waits on a server task (e.g. a map task that
+    /// is not running because the player left the instance or relogged),
+    /// rewind to the most recent earlier step that entered that map so the
+    /// client shows the entry objective again. Progress already finished is
+    /// kept; only the active step pointer moves back.
+    pub fn rewind_to_map_wait_step(&self, st: &mut TaskState) -> bool {
+        let Some(task) = self.tables.task(st.task_id) else { return false };
+        let acts = st.actions(&self.tables);
+        let waits_only = !acts.is_empty()
+            && acts.iter().all(|&aid| {
+                self.tables
+                    .action(aid)
+                    .map(|a| a.server_target_type == 20)
+                    .unwrap_or(false)
+            });
+        if !waits_only {
+            return false;
+        }
+        for (i, sid) in task.steps.iter().enumerate().take(st.step_idx).rev() {
+            let Ok(step_id) = sid.parse::<u64>() else { continue };
+            let Some(step) = self.tables.step(step_id) else { continue };
+            let enters_map = step
+                .actions
+                .iter()
+                .filter_map(|a| a.parse::<u64>().ok())
+                .any(|aid| {
+                    self.tables
+                        .action(aid)
+                        .map(|a| a.server_target_type == 46)
+                        .unwrap_or(false)
+                });
+            if enters_map {
+                st.step_idx = i;
+                st.progress.clear();
+                return true;
+            }
+        }
+        false
+    }
+
     /// Re-sync a saved task state: when the saved progress contains actions of
     /// steps later than the saved step (the client kept playing while the
     /// server step lagged behind), move the step to the latest one reported.
@@ -453,6 +493,76 @@ impl TaskEngine {
         }
         out
     }
+
+    /// Completes the current step's server-target "exit instance / return to
+    /// main world" actions when the player leaves an instance. The client's
+    /// Leave menu sends a raw CS_Enter_Map back to the host world without a
+    /// matching 10303 action report, so the server has to close these actions
+    /// itself or the map task (and any main quest waiting on it) stays stuck.
+    pub fn on_exit_instance_map(&self, st: &mut TaskState) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        for _ in 0..8 {
+            let mut did = false;
+            for aid in st.actions(&self.tables) {
+                let def = match self.tables.action(aid) {
+                    Some(d) => d,
+                    None => continue,
+                };
+                if def.server_target_type != 44 && def.server_target_type != 46 {
+                    continue;
+                }
+                if *st.progress.get(&aid).unwrap_or(&0) >= 1 {
+                    continue;
+                }
+                st.progress.insert(aid, 1);
+                out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(aid, st.task_type, 1, 1)));
+                did = true;
+            }
+            if !did {
+                break;
+            }
+            if self.step_done(st) {
+                for ntf in self.advance(st) {
+                    out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+                }
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Completes a main/current-task action whose server_target_type 20 waits
+    /// for another task (typically a map task) to finish. server_param1 is the
+    /// finished task id and server_param2 the needed progress.
+    pub fn on_server_task_finished(&self, st: &mut TaskState, finished_tid: u32) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let tid_str = finished_tid.to_string();
+        for aid in st.actions(&self.tables) {
+            let def = match self.tables.action(aid) {
+                Some(d) => d,
+                None => continue,
+            };
+            if def.server_target_type != 20 {
+                continue;
+            }
+            if def.server_param1.trim() != tid_str {
+                continue;
+            }
+            let need = def.server_param2.trim().parse::<u32>().unwrap_or(1).max(1);
+            if *st.progress.get(&aid).unwrap_or(&0) >= need {
+                continue;
+            }
+            st.progress.insert(aid, need);
+            out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(aid, st.task_type, need, need)));
+        }
+        if !out.is_empty() && self.step_done(st) {
+            for ntf in self.advance(st) {
+                out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -474,4 +584,65 @@ mod tests {
         assert!(ok, "should rewind");
         assert_eq!(st.step_idx, 63);
     }
+    #[test]
+    fn map_task_91001_auto_completes_map_enter_step() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 91_001).expect("task 91001");
+        let frames = engine.on_enter_map(&mut st, 212_001_001_001);
+        assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_ACTION_UPDATE));
+        assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_PROGRESS_NTF));
+        assert!(st.finished.is_empty());
+        assert_eq!(st.step_idx, 1);
+    }
+
+    #[test]
+    fn exit_instance_closes_exit_and_return_steps_and_finishes_map_task() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 91_001).expect("task 91001");
+        st.step_idx = 9; // 91001009 (exit instance)
+        let frames = engine.on_exit_instance_map(&mut st);
+        assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_ACTION_UPDATE));
+        assert!(st.finished.iter().any(|(t, _)| *t == 91_001));
+    }
+
+    #[test]
+    fn main_task_11002_advances_when_map_task_91001_finishes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        st.step_idx = 8; // 11002009 waits for task 91001
+        let frames = engine.on_server_task_finished(&mut st, 91_001);
+        assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_ACTION_UPDATE));
+        assert_eq!(st.step_idx, 9);
+        assert_eq!(st.step_id(&engine.tables), Some(11002027));
+    }
+
+    #[test]
+    fn map_wait_step_rewinds_to_previous_map_entry_step() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        st.step_idx = 8; // 11002009 waits for 91001, no map action of its own
+        assert!(engine.rewind_to_map_wait_step(&mut st));
+        assert_eq!(st.step_id(&engine.tables), Some(11002008));
+    }
+
 }

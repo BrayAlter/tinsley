@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""Integrated gameplay regression tests for the official-gameplay-systems slice.
+
+These tests run synthetic client sessions through tinsley-tools' replay harness
+against the running private server (default 127.0.0.1:41000) and verify the
+actual server responses and persisted account state for:
+
+  * guide completion rewards (10217 source 34 / 1 Reactor Crystal) and dedupe
+  * achievement claim rewards (10217 source 16) and duplicate claim rejection
+  * feature unlock notifications (10913) at the Lorin step, plus newcomer 10206
+  * map ready notifications (10017) savepoints / born type on map transitions
+  * Lost-in-Thoughts map task 91001: auto map-enter step, actions, exit,
+    main task 11002 action 1100200900 and advancement to step 11002027
+  * collection containers (templates 200/201/301): spawn 4 group children,
+    world persistence, child reward once, chest rewards, duplicate prevention
+  * friend setting response 24035 is a valid submessage (no Lua decode error)
+
+Usage:
+  python tools/capture/test_integrated_gameplay.py [--port 41000]
+Env: server must be running with TINSLEY_DATA_DIR=<repo>/data.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def vi(n):
+    out = bytearray()
+    n = int(n) & ((1 << 64) - 1)
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def fv(num, val):
+    return vi(num << 3) + vi(val)
+
+
+def fb(num, b):
+    if isinstance(b, str):
+        b = b.encode()
+    return vi((num << 3) | 2) + vi(len(b)) + b
+
+
+def role_id_for(account: str) -> int:
+    h = 0xCBF29CE484222325
+    for b in account.encode():
+        h ^= b
+        h = (h * 0x100000001B3) & ((1 << 64) - 1)
+    return 1_000_000_000 + (h % 3_000_000_000)
+
+
+def parse_fields(b):
+    """Minimal protobuf field parser -> list of (field, wire, value)."""
+    out = []
+    i = 0
+    while i < len(b):
+        tag = 0
+        shift = 0
+        while True:
+            x = b[i]
+            i += 1
+            tag |= (x & 0x7F) << shift
+            shift += 7
+            if not (x & 0x80):
+                break
+        f, wt = tag >> 3, tag & 7
+        if wt == 0:
+            v = 0
+            shift = 0
+            while True:
+                x = b[i]
+                i += 1
+                v |= (x & 0x7F) << shift
+                shift += 7
+                if not (x & 0x80):
+                    break
+            out.append((f, 0, v))
+        elif wt == 2:
+            ln = 0
+            shift = 0
+            while True:
+                x = b[i]
+                i += 1
+                ln |= (x & 0x7F) << shift
+                shift += 7
+                if not (x & 0x80):
+                    break
+            out.append((f, 2, b[i:i + ln]))
+            i += ln
+        elif wt == 1:
+            out.append((f, 1, b[i:i + 8]))
+            i += 8
+        elif wt == 5:
+            out.append((f, 5, b[i:i + 4]))
+            i += 4
+        else:
+            break
+    return out
+
+
+def get_var(b, num, default=None):
+    for f, wt, v in parse_fields(b):
+        if f == num and wt == 0:
+            return v
+    return default
+
+
+def get_bytes(b, num):
+    return [v for f, wt, v in parse_fields(b) if f == num and wt == 2]
+
+
+def unpack_varints(b):
+    out = []
+    i = 0
+    while i < len(b):
+        v = 0
+        shift = 0
+        while True:
+            x = b[i]
+            i += 1
+            v |= (x & 0x7F) << shift
+            shift += 7
+            if not (x & 0x80):
+                break
+        out.append(v)
+    return out
+
+
+class Replay:
+    def __init__(self, port):
+        self.port = port
+        self.exe = ROOT / "target" / "release" / "tinsley-tools.exe"
+
+    def run(self, account, reqs):
+        work = ROOT / "data"
+        req_path = work / f"itest_{account}.jsonl"
+        out_path = work / f"itest_{account}_out.jsonl"
+        with open(req_path, "w") as f:
+            for cmd, body in reqs:
+                f.write(json.dumps({"kind": "app", "dir": "c2s", "cmd": cmd, "body": body.hex()}) + "\n")
+        proc = subprocess.run(
+            [
+                str(self.exe), "replay", "--capture", str(req_path),
+                "--out", str(out_path), "--account", account,
+                "--host", "127.0.0.1", "--port", str(self.port), "--wait-ms", "60",
+            ],
+            cwd=str(ROOT), capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            print(proc.stdout)
+            print(proc.stderr, file=sys.stderr)
+            raise SystemExit(f"replay failed for {account}")
+        rows = [json.loads(line) for line in open(out_path)]
+        for r in rows:
+            r["decoded"] = [(x["cmd"], bytes.fromhex(x["body"])) for x in r["replies"]]
+        return rows
+
+
+def login(account):
+    rid = role_id_for(account)
+    return [
+        (10001, fb(1, account)),
+        (10007, fv(1, rid)),
+        (10101, b""),
+        (10300, b""),
+        (10910, b""),
+    ]
+
+
+def replies_of(row, cmd):
+    return [b for c, b in row["decoded"] if c == cmd]
+
+
+def seed_progress(data_dir, account, **overrides):
+    rid = role_id_for(account)
+    p = {
+        "role_id": rid,
+        "gender": 1,
+        "role_name": "Tester",
+        "second_role_name": "Partner",
+        "named": True,
+        "map_id": 101001001001,
+        "task": {
+            "task_id": 11002,
+            "task_type": 1,
+            "step_idx": 7,
+            "progress": [],
+            "finished": [[10001, 1], [11001, 1]],
+        },
+        "items": [],
+    }
+    p.update(overrides)
+    (data_dir / f"progress_{account}.json").write_text(json.dumps(p))
+
+
+def seed_world(data_dir, account, savepoints, current, teleports):
+    (data_dir / f"world_{account}.json").write_text(
+        json.dumps({"savepoints": savepoints, "current_savepoint": current, "teleports": teleports})
+    )
+
+
+def cleanup(data_dir, account):
+    for pat in [
+        f"progress_{account}.json", f"prog_{account}.json", f"roster_{account}.json",
+        f"guide_{account}.json", f"ach_{account}.json", f"world_{account}.json",
+        f"collect_{account}.json", f"itest_{account}.jsonl", f"itest_{account}_out.jsonl",
+        f"wallet_{account}.json", f"unlock_read_{account}.json",
+    ]:
+        try:
+            (data_dir / pat).unlink()
+        except FileNotFoundError:
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=41000)
+    args = ap.parse_args()
+    data_dir = ROOT / "data"
+    stamp = str(int(time.time()))[-6:]
+    rp = Replay(args.port)
+    failures = []
+
+    def check(cond, msg):
+        if not cond:
+            failures.append(msg)
+
+    accounts = []
+
+    # --- 1. guide reward + dedupe + relog ---------------------------------
+    acct = f"itestguide{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 11002, "task_type": 1, "step_idx": 8,
+                                       "progress": [], "finished": [[10001, 1], [11001, 1]]})
+    reqs = login(acct) + [
+        (22404, b""),
+        (22402, fv(1, 1002)),
+        (22402, fv(1, 1002)),
+        (22402, fv(1, 1001)),
+    ]
+    rows = rp.run(acct, reqs)
+    first = rows[6]
+    second = rows[7]
+    third = rows[8]
+    rewards = []
+    for b in replies_of(first, 10217):
+        if get_var(b, 3) == 34:
+            for xb in get_bytes(b, 1):
+                x = parse_fields(xb)
+                rewards.append([(get_var_from(x, 1), get_var_from(x, 2))])
+    check(any((770002, 1) in r for r in rewards), f"guide 1002 missing crystal reward: {rewards}")
+    money = [(get_var(b, 2), get_var(b, 3)) for b in replies_of(first, 10404)]
+    check(any(t == 3 and amt and amt >= 1 for t, amt in money), f"guide reward money update missing: {money}")
+    check(not any(get_var(b, 3) == 34 for b in replies_of(second, 10217)), "guide 1002 rewarded twice")
+    check(not any(get_var(b, 3) == 34 for b in replies_of(third, 10217)), "guide 1001 wrongly rewarded")
+    # relog: guide remains rewarded
+    rows = rp.run(acct, login(acct) + [(22402, fv(1, 1002))])
+    last = rows[-1]
+    check(not any(get_var(b, 3) == 34 for b in replies_of(last, 10217)), "guide reward not persisted across relog")
+
+    # --- 2. achievement claim + duplicate rejection ----------------------
+    acct = f"itestach{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    (data_dir / f"ach_{acct}.json").write_text(json.dumps({
+        "claimed": [], "claimed_groups": [], "completed": [10101],
+        "finish_time": {"10101": int(time.time() * 1000)}, "progress": {"10101": 1},
+    }))
+    claim_req = fb(1, vi(10101))
+    rows = rp.run(acct, login(acct) + [(20450, b""), (20452, claim_req), (20452, claim_req)])
+    first_claim = rows[len(rows) - 2]
+    second_claim = rows[len(rows) - 1]
+    aq = replies_of(rows[len(rows) - 3], 20451)
+    check(bool(aq), "achievement query response missing")
+    claim_rewards = []
+    for b in replies_of(first_claim, 10217):
+        if get_var(b, 3) == 16:
+            for xb in get_bytes(b, 1):
+                x = parse_fields(xb)
+                claim_rewards.append([(get_var_from(x, 1), get_var_from(x, 2))])
+    check(any((770002, 5) in r for r in claim_rewards), f"achievement 10101 reward not granted: {claim_rewards}")
+    check(not any(get_var(b, 3) == 16 for b in replies_of(second_claim, 10217)), "achievement reward granted twice")
+
+    # --- 3. feature unlock + Lorin newcomer at step 11001001 -------------
+    acct = f"itestunlock{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 11001, "task_type": 1, "step_idx": 21,
+                                       "progress": [], "finished": [[10001, 1]]})
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 1100100100) + fv(2, 1) + fv(3, 1))])
+    act = rows[-1]
+    bytes_10913 = replies_of(act, 10913)
+    feats = []
+    for b in bytes_10913:
+        for e in get_bytes(b, 1):
+            feats.append(get_var(e, 1))
+    check(4 in feats, f"feature 4 (Partners/menus) not unlocked at step 11001001: {feats}")
+    check(44 not in feats, f"feature 44 must wait for step 1100106, not unlock at 11001001: {feats}")
+    newcome = replies_of(act, 10107)
+    check(bool(newcome), "newcomer 10107 for Lorin (and/or Munin) missing after step 11001001")
+    nc_ids = []
+    for b in newcome:
+        for sub in get_bytes(b, 1):
+            nc_ids.append(get_var(sub, 2))
+    check(1006 in nc_ids, f"Lorin 1006 newcomer missing: {nc_ids}")
+
+    # Feature 44 (team formation) unlocks at step 1100106 instead.
+    acct = f"itestunlock44{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 11001, "task_type": 1, "step_idx": 6,
+                                       "progress": [], "finished": [[10001, 1]]})
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 110010600) + fv(2, 1) + fv(3, 1))])
+    act = rows[-1]
+    feats44 = []
+    for b in replies_of(act, 10913):
+        for e in get_bytes(b, 1):
+            feats44.append(get_var(e, 1))
+    check(44 in feats44, f"feature 44 not unlocked at step 1100106: {feats44}")
+
+    # --- 4. map task 91001, map ready fields, main task completion ------
+    acct = f"itestmap{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    seed_world(data_dir, acct, [1101, 12020003], 1101, [1001])
+    reqs = login(acct)
+    reqs += [
+        (10013, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2) + fv(6, 1)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2)),
+    ]
+    for action in [
+        9100100200, 9100100300, 9100100400, 9100100500,
+        9100100600, 9100100601, 9100100602, 9100100700,
+        9100101100, 9100100800,
+    ]:
+        reqs.append((10303, fv(1, action) + fv(2, 1) + fv(3, 1)))
+    # Leave the instance to the host city (10015 only, like the Leave menu).
+    reqs.append((10015, fv(1, role_id_for(acct)) + fv(2, 100001001001) + fv(3, 0)))
+    rows = rp.run(acct, reqs)
+    enter13 = rows[5]
+    enter15 = rows[6]
+    # 10017 after 10013 for the instance: born type 2, savepoints present.
+    ready = replies_of(enter13, 10017)
+    check(bool(ready), "10013 did not send 10017")
+    if ready:
+        b = ready[0]
+        check(get_var(b, 5) == 2, f"instance 10017 born_pos_type expected 2, got {get_var(b, 5)}")
+        sp = get_bytes(b, 6)
+        check(bool(sp) and unpack_varints(sp[0]) == [1101, 12020003], f"10017 savepoints missing: {sp}")
+    # 10015 map 212 activates 91001 and auto-completes step 91001001.
+    mt_tasks = []
+    mt_steps = []
+    for b in replies_of(enter15, 10302):
+        td = parse_fields(get_bytes(b, 1)[0])
+        st = parse_fields(get_bytes_from(td, 3))
+        mt_tasks.append(get_var_from(td, 1))
+        mt_steps.append(get_var_from(st, 1))
+    check(91001 in mt_tasks, f"map task 91001 not pushed on map enter: {mt_tasks}")
+    act_ids = [get_var(b, 2) for b in replies_of(enter15, 10304)]
+    check(9100100100 in act_ids, f"map task 91001 step 1 not auto-completed: {act_ids}")
+    check(91001002 in mt_steps, f"map task step 2 update missing: {mt_steps}")
+    leave = rows[-1]
+    leave_cmds = [(c, parse_fields(b)) for c, b in leave["decoded"]]
+    leave_act = [get_var(b, 2) for c, b in leave["decoded"] if c == 10304]
+    check(9100100900 in leave_act, f"exit instance action 9100100900 not closed: {leave_act}")
+    check(9100101001 in leave_act, f"return-city map action 9100101001 not closed: {leave_act}")
+    check(1100200900 in leave_act, f"main task action 1100200900 not completed by 91001: {leave_act}")
+    final_task_steps = []
+    for c, b in leave["decoded"]:
+        if c == 10302:
+            td = parse_fields(get_bytes(b, 1)[0])
+            st = parse_fields(get_bytes_from(td, 3))
+            final_task_steps.append(get_var_from(st, 1))
+    check(11002027 in final_task_steps, f"main task did not advance to 11002027: {final_task_steps}")
+    # City 10017 carries savepoint + born type 0.
+    city_ready = [b for c, b in leave["decoded"] if c == 10017]
+    check(bool(city_ready), "city return 10017 missing")
+    if city_ready:
+        b = city_ready[0]
+        check(get_var(b, 4) == 1101, f"city 10017 current_savepoint missing: {get_var(b, 4)}")
+        check(get_var(b, 5) in (None, 0), f"city 10017 born_pos_type should default 0, got {get_var(b, 5)}")
+        sp = get_bytes(b, 6)
+        check(bool(sp) and set(unpack_varints(sp[0])) >= {1101, 12020003}, f"city 10017 savepoints wrong: {sp}")
+        tp = get_bytes(b, 7)
+        check(bool(tp) and 1001 in unpack_varints(tp[0]), f"city 10017 teleports wrong: {tp}")
+
+    # --- 4b. early instance abandon rewinds main task to map entry ------
+    acct = f"itestabandon{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    reqs = login(acct) + [
+        (10013, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2) + fv(6, 1)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 101001001001) + fv(3, 0)),
+    ]
+    rows = rp.run(acct, reqs)
+    leave = rows[-1]
+    rewound = []
+    for c, b in leave["decoded"]:
+        if c == 10302:
+            td = parse_fields(get_bytes(b, 1)[0])
+            st = parse_fields(get_bytes_from(td, 3))
+            rewound.append((get_var_from(td, 1), get_var_from(st, 1)))
+    check((11002, 11002008) in rewound, f"early leave did not rewind to 11002008: {rewound}")
+
+    # --- 4c. no spurious reputation push on map enter + no duplicate 20454
+    acct = f"itestreput{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 10001, "task_type": 1, "step_idx": 3,
+                                       "progress": [], "finished": []})
+    (data_dir / f"ach_{acct}.json").write_text(json.dumps({
+        "claimed": [], "claimed_groups": [], "completed": [40102, 40108],
+        "finish_time": {"40102": int(time.time() * 1000), "40108": int(time.time() * 1000)},
+        "progress": {"40102": 1, "40108": 1},
+    }))
+    reqs = login(acct) + [
+        (10013, fv(1, role_id_for(acct)) + fv(2, 101001001001) + fv(3, 0)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 101001001001) + fv(3, 0)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 101001001001) + fv(3, 0)),
+    ]
+    rows = rp.run(acct, reqs)
+    for idx in (5, 6, 7):
+        check(not replies_of(rows[idx], 10117), f"spurious 10117 reputation push on map enter request #{idx}")
+        for b in replies_of(rows[idx], 20454):
+            check(get_var(b, 1) not in (40102, 40108), "already-completed achievement popup repeated on map enter")
+
+    # --- 4d. teleport unlock 20010 -> 20011 echoes id and persists ------
+    acct = f"itesttp{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    rows = rp.run(acct, login(acct) + [
+        (20010, fv(1, 11112401)),
+        (10013, fv(1, role_id_for(acct)) + fv(2, 101001001001) + fv(3, 0)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 101001001001) + fv(3, 0)),
+    ])
+    tp_rsp = replies_of(rows[-3], 20011)
+    check(bool(tp_rsp) and get_var(tp_rsp[0], 1) == 11112401, "20011 teleport_id echo missing")
+    ready = replies_of(rows[-1], 10017)
+    if ready:
+        tp = get_bytes(ready[0], 7)
+        check(bool(tp) and 11112401 in unpack_varints(tp[0]), f"unlocked teleport not in 10017: {tp}")
+
+    # --- 5. friend setting response is a submessage ----------------------
+    acct = f"itestfriend{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    rows = rp.run(acct, login(acct) + [(24034, fv(1, 8))])
+    b24035 = replies_of(rows[-1], 24035)
+    check(bool(b24035), "24035 response missing")
+    if b24035:
+        sub = get_bytes(b24035[0], 2)
+        check(bool(sub) and get_var(sub[0], 1) == 8,
+              f"24035 setting_data field 2 must be a submessage with setting_type 8: {b24035[0].hex()}")
+
+    # --- 6. collection containers, maze children, chests, persistence ----
+    acct = f"itestcoll{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    reqs = login(acct) + [
+        (20102, fv(1, 204004) + fv(3, 1)),   # template 301 container, group 9000
+        (20100, b""),
+        (20102, fv(1, 204004) + fv(3, 1)),   # re-open container: no new spawns
+        (20102, fv(1, 1104045) + fv(3, 1)),  # regular fixed-drop chest
+        (20102, fv(1, 1104045) + fv(3, 1)),  # re-open chest: no duplicate reward
+    ]
+    rows = rp.run(acct, reqs)
+    init_rows = rows
+    open_row = init_rows[5]
+    data_ntfs = []
+    for c, b in open_row["decoded"]:
+        if c == 20104:
+            for e in get_bytes(b, 2):
+                data_ntfs.append(e)
+    check(len(data_ntfs) == 4, f"container 204004 should spawn 4 children, got {len(data_ntfs)}")
+    cfgs = [get_var(e, 2) for e in data_ntfs]
+    check(set(cfgs) == {11010, 11020, 11030, 11040}, f"container 9000 child cfgs wrong: {cfgs}")
+    locs = []
+    for e in data_ntfs:
+        lb = parse_fields(get_bytes(e, 6)[0])
+        flb = parse_fields(get_bytes(e, 10)[0])
+        locs.append((get_var_from(lb, 1), get_var_from(lb, 2), get_var_from(lb, 3)))
+        check(get_var(e, 5) == 100001001002, "container child block wrong")
+        check(get_var(e, 9) == 204004, "container child from_id wrong")
+        check((get_var_from(flb, 1), get_var_from(flb, 2), get_var_from(flb, 3)) == (132353, 51592, 32127),
+              "container child from_location wrong")
+    check(locs[0] != locs[1] or locs[1] != locs[2], "container children share identical positions")
+    parent = replies_of(open_row, 20103)
+    parent_b = get_bytes(parent[0], 2)[0] if parent else b""
+    check(bool(parent) and get_var(parent_b, 3) == 2, "template 301 parent status should be 2")
+    # Re-open produced no 20104.
+    reopen_ntfs = [b for c, b in init_rows[7]["decoded"] if c == 20104]
+    check(not reopen_ntfs, "re-opened container spawned duplicates")
+    # 20101 list returns parent + 4 children.
+    list_rsp = replies_of(init_rows[6], 20101)
+    check(bool(list_rsp), "20101 list missing")
+    items = get_bytes(list_rsp[0], 2) if list_rsp else []
+    check(len(items) == 5, f"20101 expected 5 items, got {len(items)}")
+    # Collect the reward child (cfg 11010) -> fixed drop 500004 and duplicate safety.
+    child = None
+    for it in items:
+        if get_var(it, 2) == 11010:
+            child = get_var(it, 1)
+    check(child is not None, "cfg 11010 child not present in 20101")
+    if child:
+        rows = rp.run(acct, login(acct) + [
+            (20102, fv(1, child) + fv(3, 1)),
+            (20102, fv(1, child) + fv(3, 1)),
+        ])
+        c1 = rows[-2]
+        c2 = rows[-1]
+        got_items = []
+        for b in replies_of(c1, 10217):
+            if get_var(b, 3) == 12:
+                for x in get_bytes(b, 1):
+                    got_items.append((get_var(x, 1), get_var(x, 2)))
+        check((770002, 5) in got_items, f"child 11010 reward 500004 not granted: {got_items}")
+        check(not any(get_var(b, 3) == 12 for b in replies_of(c2, 10217)), "child reward granted twice")
+    # Chest 1104045 fixed drop 94100001 -> 41030001 x1 (opened in initial run).
+    chest_items = []
+    for b in replies_of(init_rows[8], 10217):
+        if get_var(b, 3) == 12:
+            for x in get_bytes(b, 1):
+                chest_items.append((get_var(x, 1), get_var(x, 2)))
+    check((41030001, 1) in chest_items, f"chest 1104045 reward missing: {chest_items}")
+    check(not any(get_var(b, 3) == 12 for b in replies_of(init_rows[9], 10217)), "chest reward granted twice")
+    # Template 200 container and template 201 board spawn 4 children each.
+    for wid, expected in [(106030, {11010, 11020, 11030, 11040}), (104039, {12010, 12020, 12031, 12032, 12041, 12042})]:
+        r = rp.run(acct, login(acct) + [(20102, fv(1, wid) + fv(3, 1))])
+        ntf = []
+        for c, b in r[-1]["decoded"]:
+            if c == 20104:
+                for e in get_bytes(b, 2):
+                    ntf.append(get_var(e, 2))
+        check(len(ntf) == 4 and set(ntf) <= expected, f"container {wid} children wrong: {ntf}")
+        if wid == 104039:
+            p = replies_of(r[-1], 20103)
+            if p:
+                item_b = get_bytes(p[0], 2)[0]
+                check(get_var(item_b, 3) == 3, "template 201 parent status should be 3")
+    # Persistence: relog and 20101 still contains the collected child.
+    rows = rp.run(acct, login(acct) + [(20100, b"")])
+    list_rsp = replies_of(rows[-1], 20101)
+    if list_rsp and child:
+        uniqs = [get_var(it, 1) for it in get_bytes(list_rsp[0], 2)]
+        check(child in uniqs, "collection state not restored after relog")
+
+    # cleanup test accounts (never touches tester1/tester2)
+    for a in accounts:
+        cleanup(data_dir, a)
+
+    if failures:
+        print("FAILURES:")
+        for f in failures:
+            print(" -", f)
+        raise SystemExit(1)
+    print(
+        f"PASS: integrated gameplay regressions across {len(accounts)} synthetic accounts "
+        "(guide reward, achievement claim, unlock, map task, map ready, friend setting, collection)"
+    )
+
+
+def get_bytes_from(fields, num):
+    for f, wt, v in fields:
+        if f == num and wt == 2:
+            return v
+    return b""
+
+
+def get_var_from(fields, num):
+    for f, wt, v in fields:
+        if f == num and wt == 0:
+            return v
+    return None
+
+
+if __name__ == "__main__":
+    main()

@@ -32,23 +32,23 @@ whenever a system moves to a new status or a new difference is found.
 | --- | --- | --- |
 | Authentication and account management | Functionally Working | Login, fresh account, prologue gate flow verified in game |
 | Character data and progression | Partially Working | Real level up, break, break reward, dynamic attributes, team level/exp and world level breakthrough implemented and replay-verified; talents/constellations missing; in-game acceptance pending |
-| Quests and missions | Partially Working | Main story verified in game; side task accept conditions and tasks from the accept table implemented for condition types 1 to 7; other side task types not implemented |
+| Quests and missions | Partially Working | Main story verified in game; Lost in Thoughts map task 91001 auto map-enter/exit/main-task linkage implemented and replay-tested; side task accept conditions for types 1 to 7 implemented; other side task types not implemented |
 | Inventory and items | Partially Working | UseType reward routing, bag separation, team exp use, item use (buff and select award) and buff sync implemented and replay-verified; in-game acceptance pending |
 | Equipment and upgrades | Partially Working | Motive equip/level/break/refine and main/sub equipment wear, unwear, lock and refine implemented; natural early equipment from the world breakthrough dungeon; enchant/decompose missing |
 | Open-world exploration | Partially Working | Maps, expose lists, savepoints and teleports implemented; subregion updates partial |
 | Monsters and battles | Partially Working | Battle rows recovered from recordings; clone fallback for unknown ids |
 | Gacha and summoning | Not Investigated | No implementation or capture decoding yet |
-| Achievements | Partially Working | Engine and several event hooks live; many event types blocked |
+| Achievements | Partially Working | Engine, 233 entries, claims and relog persistence fixed; many event types still blocked |
 | Mail and rewards | Partially Working | List, claim, delete and 20612 push with persistence; full relog flow replay-verified |
 | Activity tasks and events | Partially Working | 23200-23205 implemented; progress matches official on 5 recorded activities; claim persists |
 | Shops and purchases | Partially Working | Table-driven goods, single/multi list, buy validation, quotas and persistence implemented and replay-verified; premium charge/store missing; in-game acceptance pending |
 | Motives (character weapons) | Partially Working | Instances, equip/unequip, level up, break, refine, lock, decompose and attributes implemented and replay-verified; in-game acceptance pending |
 | Multiplayer and social features | Not Investigated | No implementation |
-| Rookie guide and UI tutorials | Partially Working | Guide state persists; newbie data/claim endpoints implemented, UI check pending |
+| Rookie guide and UI tutorials | Partially Working | Guide state persists; official completion rewards (770002 x1) and story-step feature unlocks implemented and replay-tested; real-client tutorial 10103 check pending |
 | Newbie progress (beginner stages) | Partially Working | 10850-10856 wired, state-derived events and claims replay-verified; many event types unsupported |
-| Collection, chests and minigames | Partially Working | Maze board and collectibles implemented from tables; lock pick unresolved |
-| Reputation (team) level | Partially Working | Team level/exp from P_TeamLevelTable, story floor checkpoints and world level caps pushed as 10117; replay-verified, in-game acceptance pending |
-| Teleport points and savepoints | Functionally Working | Unlocks tracked per account and sent in 10016 |
+| Collection, chests and minigames | Partially Working | Containers 200/201/301, maze children, chest rewards, persistence and duplicate safety replay-tested; lock pick unresolved |
+| Reputation (team) level | Partially Working | Team level/exp from P_TeamLevelTable; spurious map-enter 10117 removed; story floors follow finished tasks; replay-tested, in-game acceptance pending |
+| Teleport points and savepoints | Functionally Working | Unlocks tracked per account and sent in 10016/10017; 20010 teleport echo/persistence fixed |
 | Battle data codec and rows | Partially Working | Codec works; rows extracted from recordings with extract_battle_rows.py |
 
 ## Systems in detail
@@ -285,14 +285,13 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Rookie guide and UI tutorials
 
-- **Status:** Partially Working.
+- **Status:** Partially Working (guide state and observed completion rewards persist; feature unlocks follow story steps; real-client tutorial 10103 acceptance pending).
 - **Official behaviour:** client requests guide infos `22404`/`22405`; client reports step
   start/complete and event modify (`22400`/`22402`/`22408`); completion list includes guide ids such
   as `10103` (TeamGuide_Step1 chain), `20039`, `40008`, `40019`.
 - **Tinsley behaviour:** guide store per account `guide_<account>.json`, answers `22404` with full
   infos, stores completions and event indices, answers step start `22400`.
-- **Known issues:** the team guide `10103` was not observed starting in PS; the guide chain itself is
-  started client-side, so the missing piece may be the newbie data that drives the beginner flow.
+- **Known issues:** the team guide `10103` was not observed starting in PS before the unlock fix; the server now pushes feature `4` at step `11001001` (with Lorin 10107) and feature `44` at step `1100106`, which matches the official 10913 sequence. Observed official guide completions award `770002` x1 (`10217` source 34) once per guide. Real-client verification of guide `10103` is still pending.
 - **Evidence:** capture `22405` decode; PS log shows guide completions `1002`, `1006`, `1008`, `1016`;
   replay before `ded92e0` showed empty `22405`.
 - **Next steps:** verify in game whether the team guide appears now that both guide info and newbie
@@ -327,26 +326,30 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Collection, chests and minigames
 
-- **Status:** Partially Working.
+- **Status:** Partially Working (20100-20104 container/child/chest rewards and persistence implemented and replay-tested; lock pick still not implemented; in-game acceptance pending).
 - **Official behaviour:** `20102`-`20104` operate/data notify for world objects and maze
   boards; rewards via drops and `10217`; block ids map to subregion boxes.
 - **Tinsley behaviour:** `collection.json` built from `p_collectiontable`,
-  `p_worldcollectobjtable`, `c_worldcollectclientdata` (431 rows, 3531 block ids, 72 motives);
-  maze board spawn and collectible payouts implemented from recording.
-- **Known issues:** lock pick minigame and general chest opening still need a recording where
-  they are actually played.
+  `p_worldcollectobjtable`, `p_collectiondroptable`, `c_worldcollectclientdata` (431 rows,
+  3531 block ids, 72 motives). Containers (templates 200/201/301) spawn four weighted children
+  from their collection drop group around the container; children and regular chests pay from
+  `p_droptable_system`; state persists in `collect_<account>.json` and `20101` restores it.
+- **Known issues:** lock pick minigame still needs a recording where it is played; container
+  child offsets are generated along the board yaw and scatter distance rather than exact
+  board-specific trails.
 - **Evidence:** third recording maze sequence (`424603` create, `427299`/`427391` collects,
   `427565` reward batch); user confirmed maze works in game.
 - **Next steps:** record chest opening and lock pick; add those paths.
 
 ### Reputation (team) level
 
-- **Status:** Functionally Working.
+- **Status:** Partially Working (spurious map-enter 10117 fixed, story checkpoints now tied to finished tasks, system drop table restored; replay-tested, real-client acceptance pending).
 - **Official behaviour:** `10117` pushes team level and exp, derived from story progress,
   separate from character level.
 - **Tinsley behaviour:** `account_level`/`account_exp` derived from task state, `10117` sent on
   world entry and when it changes.
-- **Known issues:** level thresholds beyond the recorded ones are approximations.
+- **Known issues:** level thresholds beyond the recorded ones are approximations. `10016` no
+  longer emits an unconditional `10117`; the server only pushes when the snapshot changes.
 - **Evidence:** in-game: reputation reached level 6 with the return quest; captures show
   `10117` at level 6 with exp 100 -> 140.
 - **Next steps:** confirm later thresholds from a later chapter recording.
@@ -358,7 +361,8 @@ whenever a system moves to a new status or a new difference is found.
   point ids; savepoint unlock `20000`; sync `20005`; both lists returned in `10016` fields 5,
   7, 11 for the savepoint and teleport menus.
 - **Tinsley behaviour:** stores savepoints and teleport ids in `world_<account>.json` and sends
-  them in `10016`/`10017`; also feeds `GES_UnlockSubRegionTeleportPoint` achievements.
+  them in `10016`/`10017`; `20010` now answers `20011` with the teleport id and persists it
+  (previously missing, causing 107 client retries); also feeds newbie/achievement events.
 - **Known issues:** need an in-game check that the teleport list survives relog and shows every
   unlocked point.
 - **Evidence:** replay report 6 shows `10016` savepoint/task fields present like official;
@@ -487,7 +491,99 @@ Additional recording requirements / unresolved mechanics:
   yet exercised.
 - Map entry snapshots beyond level/money/name code.
 
+## Integrated gameplay analysis: tester2 recording and player report (2026-12-24)
+
+Evidence used for this pass:
+
+- Bidirectional recorder session `tester2`: `data/logs/mitm-1798043742-1.log` (archived with server, client and account snapshot under `data/logs/session-20261224-003542-tester2/`). 2819 APP frames: 1291 client requests and 1528 server frames, 128 distinct client commands.
+- Archived direct-connection `tester1` session: `data/logs/session-20261223-235713-direct/` (server log, client log and account state).
+- Official recordings and derived timelines in `captures/` (44-minute official session and shorter sessions).
+- Client tables under `recon/` (`p_droptable*`, `p_collectiontable`, `p_collectiondroptable`, `p_worldcollectobjtable`, `p_unlock*`, `c_guidetable`) and protobuf sources under `recon/project_extract/`.
+
+### What the tester2 recording contains
+
+The session exercised the following activity families (commands are client requests unless noted):
+
+| Activity | Main commands seen | Result observed in tester2 |
+| --- | --- | --- |
+| Login, role login, character naming, prologue maps | `10001`, `10007`, `10020`, `10101`, `10013`, `10015` | Completed; prologue already stable |
+| Quests and task actions | `10300`, `10303` (139 actions), `10313`, `10320` (task tracking) | Main story advanced through 11001 to 11002 step `11002009`; the Lost in Thoughts step did not progress |
+| Lost in Thoughts instance | `10013`/`10015` map `212001001001`, battle flow around `20900`/`20906`/`20908` | Entered and exited; map task `91001` never advanced from its first map-enter step |
+| Rookie guides and unlock notifications | `22402` (13 guide completions), `22404`, `22408`, `10910`, `10914` | Guides completed, no source-34 tutorial rewards; feature unlock was a fixed chapter burst instead of story-step driven |
+| Reputation | `10117` server pushes from map enter | Repeated before/after values at unrelated times on map entry |
+| Achievements | `20450`, `20454` server pushes | Same completed achievements pushed again on every map enter; claims not tested by the player |
+| Collection / chests / maze boards | `20100` (5), `20102` (3 fixed-drop collectibles `1104045`-`1104047`) | Fixed-drop collectibles paid `41030001`; containers (templates 200/201/301) and maze boards were not playable from the earlier implementation |
+| Savepoints and teleports | `20000` (16), `20005` (14), `20010` (107 retries), `20027` (10) | `20010` had no handler: empty `20011` made the client retry 107 times in 4.3 s and the teleport was not persisted |
+| World / NPC / exploration | `24460` (87), `20008`, `20019`, `20023`, `21200`, `22502`-`22506` | Mostly basic queries; interaction states were empty |
+| Inventory / characters / equipment / motives | `10210`, `10101`-`10145`, `20162`, `22000`, `22800`, `23970` | Queries returned saved state |
+| Shops, mail, profile, activities, social | `10400`/`10405`, `20600`-`20610`, `23900`-`23932`, `21700`, `23200`, `24032`/`24034`, `22520` | Queries worked; `24035` had a malformed submessage and caused client Lua decode errors at every map enter |
+| Combat | `20900`, `20906`, `20908`, `20910`, `23800` (78 battle log reports) | Battle rounds ran; no new codec issue observed |
+| Notices and polls | `22520` (369 five-second polls), `22518`, `24520` | Newspaper polling every 5 s; no failure tied to it, not investigated further |
+
+### Player-reported issues: root causes and fixes
+
+| Issue | Confirmed root cause | Fix | Highest status |
+| --- | --- | --- | --- |
+| 1. Incorrect reputation notification timing | `10016` always emitted a `10117` with equal before/after snapshots; `story_floor`/`account_level` also hit level 3 at `step_idx >= 66` or whenever task 11001 was active instead of when task 10001 finished | Removed the unconditional `10117`; `10117` is now only sent when the derived snapshot actually changes; floors/account levels only follow finished story checkpoints; `data/drops.json` regenerated with system drop precedence | Automatically tested |
+| 2. Missing Lorin tutorial and delayed Partners menu | Feature unlock was a fixed `CHAPTER_ONE_FEATURES` burst at task 11001 start (missing features `4` and `44`), and tutorial completion rewards were not implemented; drops extraction let `p_droptable` overwrite `p_droptable_system` | Server now evaluates the real `p_unlock*` tables on every task/map change and pushes `10912`/`10913` only for newly satisfied conditions/features. Official evidence shows feature `4` unlocks at step `11001001` (with Lorin newcomer `10107`), and feature `44` unlocks at step `1100106`. Guide completions observed in official recordings now award item `770002` x1 through `10217` source `34`; rewarded guides are persisted per account to prevent duplicates | Automatically tested; real-client tutorial `10103` verification pending |
+| 3. The Case, Lost in Thoughts, quest not progressing, city black screen | `10017` was almost empty (no savepoint, teleport, born position or unlocked lists), causing spawn at `(0,0,0)` and unloaded city; map task `91001` first step (`server_target_type 4`, map 212) was never auto-completed, so action `1100200900` waited forever; `24035` response was a bare varint instead of a `FriendSettingData` submessage (3 Lua errors at map enter); leaving early left the main task stuck | `10017` now carries current savepoint, born position type, packed unlocked savepoints and teleports; instance maps use born type `2` (map default), main-world returns use born type `0` with the saved savepoint. Map tasks auto-complete their map-enter step on activation, close exit/return steps when leaving, and complete main `server_target_type 20` actions when the map task finishes. Early abandonment rewinds the main task to the previous map-entry step; login also repairs an existing stuck map-wait step (supports preserving tester2 as-is). Friend setting response fixed | Automatically tested; real-client city return verification pending |
+| 4. Maze minigame not playable | Only template `201` boards were hardcoded as maze boards; spawn ids, positions and rewards were synthetic; nothing persisted; templates `200`/`301` containers fell through as empty objects | Generic collection container runtime from `p_collectiontable`/`p_collectiondroptable`/`p_worldcollectobjtable`: templates `200`/`201`/`301` spawn four weighted children from their drop group around the container along its yaw using the table scatter distance; child configs are `110xx`/`120xx`/`130xx`; `20101` restores persisted items; `20103`/`20104` match official shapes; child `11010`/`12010`/`13010` grants drop `500004`/`500005`/`500006` once | Automatically tested; real-client maze play verification pending |
+| 5. Empty chest rewards | Same collection gap as issue 4; `p_droptable` overwrite also corrupted some drops; no persistence meant opened objects could not be distinguished from unopened | Regular chests/collectibles use fixed drops from `p_droptable_system`; containers spawn children; opened objects and child collections persist in `collect_<account>.json`; duplicate operations return status 3 without paying again; exploration achievement event 43 fires on collection | Automatically tested; in-game chest opening pending |
+| 6. Missing achievement and tutorial completion rewards | Achievement state was loaded once at connection start with an empty account name and never reloaded on login, so achievements were lost/empty on relog; claims had rewards but no verified end-to-end run; guide rewards missing entirely | Achievements reload per account at `10001`; claiming completed achievements grants the table reward (for example `10101 -> 770002 x5`) with `10217` source 16 and duplicate claims are rejected; tutorial rewards follow the observed official guide list rather than a blanket grant | Automatically tested |
+
+### Additional defects found by analyzing the whole recording
+
+| Defect | Evidence | Fix | Status |
+| --- | --- | --- | --- |
+| Achievement persistence broken across relog | `ach` loaded before `10001` with empty account; `ach_<account>.json` never read back | Reload `achievements::State` on login | Automatically tested |
+| Teleport unlock handler missing | `20010` sent 107 times for `11112401` in 4.3 s; `20011` empty; official echoes `teleport_id` and persists unlock | Added `20010 -> 20011`; updates `world_<account>.json` teleports and newbie event sync | Automatically tested |
+| Friend setting decode Lua error | Client log shows `24035 MsgData is nil` three times at map transitions; tester2 `24035` was `10 08` instead of submessage `12 02 08 08` | `systems_extras::friend_update_setting` writes `FriendSettingData` submessage | Automatically tested |
+| Duplicate completed achievement popups | Every map enter re-sent all completed unclaimed `20454` notifications | Removed the replay loop; completion notifications only fire on transition | Automatically tested |
+| Map task mis-detection | `map_task_for` matched exit/return actions naming the host city, re-activating task `91001` on the way out | Match only `server_target_type 4` map-enter actions for tasks `91000..91999` | Automatically tested |
+| Drop table precedence | `recon/extract_drops.py` checked integer id against string keys, so `p_droptable` overwrote `p_droptable_system` (e.g. 600001 gave 2250 team exp instead of 800) | Fixed key comparison and regenerated `data/drops.json` | Verified in generated data and tests |
+
+### Status summary (requested scale)
+
+| Capability | Not implemented | Under investigation | Implemented | Automatically tested | In-game verified | Naturally playable |
+| --- | --- | --- | --- | --- | --- | --- |
+| Reputation notification correctness | | | yes | yes | pending | pending |
+| Story-step feature unlocks (`10912`/`10913`) | | | yes | yes | pending | pending |
+| Tutorial/guide completion rewards | | | yes | yes | pending | pending |
+| Achievement claim rewards and relog persistence | | | yes | yes | pending | pending |
+| Map ready spawn/savepoint/teleport data | | | yes | yes | pending | pending |
+| Lost in Thoughts map task lifecycle | | | yes | yes | pending | pending |
+| Collection containers, maze children, chests and persistence | | | yes | yes | pending | pending |
+| Teleport unlock request handling | | | yes | yes | pending | pending |
+| Lock-pick minigame | yes | | | | | |
+| Other guide reward ids beyond the observed official set | | yes | | | | |
+
+### Automated regression coverage added
+
+- Rust unit tests: 34 passing (`cargo test --workspace`), including `proto::map_ready_tests` (10017 fields, packed unlock conditions, full collection item), `tasks` map-task map-enter auto completion, exit/return completion, main task advancement on map task finish and map-wait rewind.
+- `tools/capture/test_integrated_gameplay.py`: 10 synthetic accounts covering guide reward source 34 and dedupe/relog, achievement claim source 16 and duplicate claim rejection, feature `4` at step `11001001` and feature `44` at step `1100106`, Lorin `10107` grant, 10017 savepoint/born-type/teleport fields, full map task 91001 sequence and main task advance to 11002027, early-leave rewind, spurious 10117 suppression, duplicate 20454 suppression, 24035 submessage shape, `20010` teleport echo/persistence, container spawns for templates 200/201/301, child/chest rewards, duplicate prevention and 20101 relog restore.
+- `tools/capture/test_prologue_flow.py`: both genders pass.
+- `tools/capture/test_gameplay_systems.py`: 86 requests, 86 grouped replies pass.
+
+### Remaining uncertainties and evidence needs
+
+- Real-client verification is still required for: tutorial `10103` appearing after Lorin, Partners menu availability during the Werewolf fight, city restoration after leaving Lost in Thoughts, maze board visuals/positions and chest reward popups.
+- Container child positions are generated from the board yaw and scatter distance; official recordings show board-specific offset patterns (including longer trails for some boards). Gameplay works with nearby placement, but exact official pattern is not fully recovered.
+- The lock-pick minigame (`23960`) is still not implemented and needs a recording where it is played.
+- Guide reward list is the set observed in official recordings; other guides may have rewards that were never observed. No blanket reward is granted.
+- Map task step `91001011` (`target_type 58`) depends on the client reporting its guide event action; the replay test sends it, real-client behavior still needs acceptance.
+- Newspaper `22520` polled every 5 seconds for most of the session; no user-visible failure was tied to it, so it was not changed.
+- Official achievement claim UI flow was not in the player's tester2 actions; claim behavior is verified against client tables and protocol rather than an official claim recording.
+
 ## Change log
+
+- 2026-12-24: integrated gameplay analysis of tester2 recording plus player report. Fixed spurious
+  reputation pushes, story-step unlock notifications, guide completion rewards, achievement login
+  persistence and claims, map ready spawn/savepoint data, Lost in Thoughts map task progression and
+  early-leave recovery, collection containers/maze children/chests with persistence, teleport unlock
+  `20010/20011`, `24035` friend setting submessage shape, duplicate 20454 map-enter notifications,
+  map task mis-detection on host-city return, and drop-table system precedence. Added Rust unit
+  tests (34 total) and `tools/capture/test_integrated_gameplay.py`; prologue and gameplay system
+  selftests still pass.
 
 - 2026-12-23: fixed 62% map-load hang: proto3 omitted zero `PlayerAttr.value` fields in
   `SC_Fin_Enter_Map` (10016), so the client Lua crashed in `HandlePlayerAttrUpdate` on

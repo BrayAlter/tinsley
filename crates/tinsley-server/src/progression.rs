@@ -1359,7 +1359,7 @@ pub fn story_floor(task_state: &Option<crate::tasks::TaskState>) -> (u32, u32) {
     let done = |id: u32| st.finished.iter().any(|(tid, _)| *tid == id);
     if done(11_001) || st.task_id > 11_001 {
         (6, 100)
-    } else if done(crate::tasks::FIRST_TASK_ID) || st.step_idx >= 66 || st.task_id == 11_001 {
+    } else if done(crate::tasks::FIRST_TASK_ID) || st.task_id == 11_001 {
         (3, 275)
     } else {
         (1, 0)
