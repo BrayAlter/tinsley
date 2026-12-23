@@ -133,6 +133,7 @@ def build_requests(account):
     add(21150)
     add(22800)
     add(20450)
+    add(24460, fb(1, vi(100001001001) + vi(100001001002)))
     return reqs
 
 
@@ -300,6 +301,9 @@ def main():
     agroups = aq.get("achievement_group_list#2", [])
     check(len(achs) >= 230, f"achievement list too small: {len(achs)}")
     check(len(agroups) == 21, f"achievement groups wrong: {len(agroups)}")
+
+    npcs = nth_reply(24461, 0).get("npcs#2", [])
+    check(len(npcs) > 0, "NPC position query returned no NPCs")
 
     if failures:
         print("FAILURES:")

@@ -467,7 +467,7 @@ actually reached; packet replies alone do not promote a system.
 | Dungeon state, temp characters, finish and group data | Automatically tested | `20202` pushes `23302` temporary characters from `p_tmpteamtable`/`p_tmpcharactertable`; `20207 -> 20210`, `20208 -> 20209`, `20204 -> 20205`, `20212 -> 20213`, `20703 -> 20704` group state verified | `p_repeatabledungeonsgrouptable` is still missing; group unlock states beyond recorded groups need confirmation |
 | Task action validation and tracking | Implemented | Invalid action returns 1202, past-step action returns 1203, accepted side tasks still progress normally; tracking persisted | Fresh-account replay of a late-game recording naturally rejects late actions; real in-game validation pending |
 | Map entry synchronization | Implemented | `SC_Fin_Enter_Map` now fills level/exp, money and name code from persisted state | Full subregion/exploration snapshot still partial |
-| NPC query data | Under investigation | Official `24460 -> 24461` returns `npcs#2`; private response is still effectively empty | Needs NPC table/pak source identification |
+| NPC position query | Implemented | `24460 -> 24461` now parses packed map ids and returns positions/rotations for requested maps from `npcs.json`; selftest verifies non-empty results | Live capture NPC ids differ from the current generated list and need confirmation against client map config |
 | Full achievement list and claim validation | Automatically tested | Full `p_achievementtable` data (233 live-equivalent entries: visible plus progressed hidden entries), 21 groups, persisted progress/finish times, validated claims with table rewards; selftest and unit tests pass | Group reward tables and remaining condition hooks still being reviewed |
 
 Automated verification: `tools/capture/test_gameplay_systems.py` drives a synthetic
@@ -480,7 +480,7 @@ Additional recording requirements / unresolved mechanics:
 - Official gacha probability weights, pity counters and featured guarantee rules.
 - Dungeon repeatable group table (`p_repeatabledungeonsgrouptable`) and unlock conditions for
   groups never reached in the recording.
-- NPC roster query contents and dynamic mail sources.
+- NPC position id parity with live map config and dynamic mail sources.
 - Group reward tables and remaining state-derived achievement condition classes.
 - Housing dispatch rewards, butler skills and time-based income after elapsed play.
 - Case endings, all blind box series, exchange catalog edge cases and exploration queries not
@@ -501,6 +501,7 @@ Additional recording requirements / unresolved mechanics:
   fields; recovered battle rows 30001/30003 and others from recordings; verified buff sync
   (official reply is empty, tinsley matches); mail basic claim verified; newbie system and
   activity task data identified as next gaps.
+- 2026-12-23: NPC position query packed map-id fix; selftest coverage added.
 - 2026-12-23: full achievement list from the client table, persisted finish times and validated claims; repeatable dungeon group table added to gameplay tables.
 - 2026-12-23: official gameplay systems phase: gacha engine with local policy rules, table-driven
   sign-in/sign gifts, profile persistence, activities/dailies, premium store and month card,
