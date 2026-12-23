@@ -58,6 +58,7 @@ def build_requests(account):
 
     add(10001, fb(1, account))
     add(10101)
+    add(10015, fv(2, 100001001001) + fv(3, 2))
     for g in [
         "grant 21100001 200", "grant 21100002 200", "grant 21100005 200",
         "grant 11801002 5", "grant 11801008 5", "grant 21900003 5",
@@ -223,6 +224,14 @@ def main():
     def check(cond, msg):
         if not cond:
             failures.append(msg)
+
+    # Map enter (10016) PlayerAttr oneof values must be present on the wire even when zero:
+    # the client Lua does arithmetic on the decoded value and crashes at ~62% loading otherwise.
+    em = nth_reply(10016, 0)
+    base = em.get("role_info#4", {}).get("base_info#1", {})
+    attrs = base.get("player_attr#5", [])
+    check(any(a.get("attr_type#1") == 2 and "value_uint32#3" in a for a in attrs), "10016 PlayerAttr type 2 missing explicit zero value")
+    check(any(a.get("attr_type#1") == 4 and "value_int64#4" in a for a in attrs), "10016 PlayerAttr type 4 missing explicit zero value")
 
     # Level rewards: claim advances nodes to state 3 and persists after relog query.
     nodes_after = nth_reply(23931, 1).get("nodes#2", [])

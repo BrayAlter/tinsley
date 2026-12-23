@@ -489,6 +489,11 @@ Additional recording requirements / unresolved mechanics:
 
 ## Change log
 
+- 2026-12-23: fixed 62% map-load hang: proto3 omitted zero `PlayerAttr.value` fields in
+  `SC_Fin_Enter_Map` (10016), so the client Lua crashed in `HandlePlayerAttrUpdate` on
+  `math.floor(value / 1000)`. Zero oneof values are now written explicitly; the gameplay
+  selftest asserts their presence on the wire and `proto.rs` has a unit test for it.
+
 - 2026-12-23: Progression and Economy slice implemented on `feature/progression-economy-slice`
   with table generator, persistent economy state, reward routing, item/buff use, shops, character
   level/break/attributes, motives and equipment; supports `tinsley-tools gm`; automated tests and

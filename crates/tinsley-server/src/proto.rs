@@ -113,6 +113,14 @@ pub fn put_varint_field(out: &mut Vec<u8>, field: u32, v: u64) {
     put_varint(out, v);
 }
 
+/// Write a varint field even when its value is zero. Proto3 normally omits
+/// default values, but the client distinguishes an absent oneof value from an
+/// explicit zero (missing `PlayerAttr.value` crashes g_NetWorkManager.lua).
+pub fn put_varint_field_always(out: &mut Vec<u8>, field: u32, v: u64) {
+    put_tag(out, field, 0);
+    put_varint(out, v);
+}
+
 pub fn put_bytes_field(out: &mut Vec<u8>, field: u32, data: &[u8]) {
     if data.is_empty() {
         return;
@@ -371,9 +379,11 @@ pub fn sc_fin_enter_map(
         let mut a = Vec::new();
         put_varint_field(&mut a, 1, ty as u64);
         if is64 {
-            put_varint_field(&mut a, 4, val);
+            // Official 10016 encodes value_int64 = 0 explicitly (wire field 4).
+            put_varint_field_always(&mut a, 4, val);
         } else {
-            put_varint_field(&mut a, 3, val);
+            // Official 10016 encodes value_uint32 = 0 explicitly (wire field 3).
+            put_varint_field_always(&mut a, 3, val);
         }
         put_bytes_field_always(&mut base, 5, &a);
     }
@@ -2165,4 +2175,39 @@ pub fn sc_task_activity_claim_all(activity_id: u32, ids: &[u32]) -> Vec<u8> {
         put_bytes_field_always(&mut b, 3, &packed);
     }
     b
+}
+
+
+#[cfg(test)]
+mod attr_zero_tests {
+    use super::*;
+
+    #[test]
+    fn fin_enter_map_keeps_zero_player_attr_values_on_wire() {
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 1001);
+        let outer = parse_fields(&b);
+        let role_info = field_bytes(&outer, 4).expect("role_info");
+        let ri = parse_fields(role_info);
+        let base = field_bytes(&ri, 1).expect("base_info");
+        let bf = parse_fields(base);
+        let mut saw_type2 = false;
+        let mut saw_type4 = false;
+        for fl in &bf {
+            if let Field::Bytes(5, a) = fl {
+                let af = parse_fields(a);
+                let ty = field_varint(&af, 1).unwrap_or(0);
+                if ty == 2 {
+                    let has_val = af.iter().any(|x| matches!(x, Field::Varint(3, _)));
+                    assert!(has_val, "PlayerAttr type 2 must carry explicit value_uint32");
+                    saw_type2 = true;
+                }
+                if ty == 4 {
+                    let has_val = af.iter().any(|x| matches!(x, Field::Varint(4, _)));
+                    assert!(has_val, "PlayerAttr type 4 must carry explicit value_int64");
+                    saw_type4 = true;
+                }
+            }
+        }
+        assert!(saw_type2 && saw_type4);
+    }
 }
