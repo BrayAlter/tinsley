@@ -36,6 +36,9 @@ static TASK_ENGINE: std::sync::OnceLock<Option<TaskEngine>> = std::sync::OnceLoc
 /// Story temp teams (data/tmp_teams.json): persistent id -> tmp team.
 static TMP_TEAMS: std::sync::OnceLock<Option<crate::tmp_teams::TmpTeams>> = std::sync::OnceLock::new();
 
+/// Map-entry temporary teams (data/map_teams.json): map id -> tmp team.
+static MAP_TEAMS: std::sync::OnceLock<Option<crate::tmp_teams::MapTmpTeams>> = std::sync::OnceLock::new();
+
 /// Unlock tables (data/unlock.json) for the feature/system unlock state.
 static UNLOCK_TABLES: std::sync::OnceLock<Option<UnlockTables>> = std::sync::OnceLock::new();
 
@@ -1377,6 +1380,19 @@ pub(crate) fn mail_has_claimable(data_dir: &std::path::Path, account: &str) -> b
     })
 }
 
+/// Mail ids with unclaimed attachments, used as business ids for the 5001
+/// Mail_Item dynamic red dot (official carries mail_id, e.g. 201001001).
+pub(crate) fn mail_unclaimed_ids(data_dir: &std::path::Path, account: &str) -> Vec<u64> {
+    let st = load_mail_state(data_dir, account);
+    mailbox()
+        .into_iter()
+        .filter(|(id, items, ..)| {
+            !items.is_empty() && !st.deleted.contains(id) && !st.claimed.contains(id)
+        })
+        .map(|(id, ..)| id)
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn claim_mail_items(
     data_dir: &std::path::Path,
@@ -2208,6 +2224,16 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
             let _ = TMP_TEAMS.set(None);
         }
     }
+    match crate::tmp_teams::MapTmpTeams::load(&cfg.data_dir) {
+        Some(t) => {
+            info!("map temp team tables loaded: {} maps", t.len());
+            let _ = MAP_TEAMS.set(Some(t));
+        }
+        None => {
+            warn!("map temp team tables not loaded (data/map_teams.json missing)");
+            let _ = MAP_TEAMS.set(None);
+        }
+    }
     let listener = TcpListener::bind((cfg.gate_host.as_str(), cfg.gate_port)).await?;
     info!("gateway listening on {}:{}", cfg.gate_host, cfg.gate_port);
     info!(
@@ -2303,6 +2329,9 @@ async fn session(
     // Temp characters currently sent to the client (inst ids), so a team
     // change can replace or delete them.
     let mut tmp_chars: Vec<(u64, u32)> = Vec::new();
+    // Active official map-entry temporary team:
+    // (map_id, team_id, members (inst,cid), tmp_ids, using_slot).
+    let mut map_tmp: Option<(u64, u32, Vec<(u64, u32)>, Vec<u32>, u32)> = None;
     // Award frames (bag change + award popup) that were produced while the
     // client was still loading a map. They are flushed with the next request
     // so the reward popup lands in gameplay instead of the loading screen.
@@ -2537,7 +2566,7 @@ async fn session(
                                                 } else {
                                                     0
                                                 };
-                                                let replies = [
+                                                let mut replies = vec![
                                                     (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(rid, map_id)),
                                                     (
                                                         proto::CMD_SC_MAP_READY_NTF,
@@ -2552,6 +2581,49 @@ async fn session(
                                                         ),
                                                     ),
                                                 ];
+                                                // Official map-entry temporary team: the official
+                                                // server pushes 23302 (temp character 1006001 for
+                                                // Mind Palace) immediately after 10017, and pushes
+                                                // 23303 on leaving the map before the return 10017.
+                                                let map_team_res = MAP_TEAMS
+                                                    .get()
+                                                    .and_then(|o| o.as_ref())
+                                                    .and_then(|t| t.resolve(map_id, role_gender));
+                                                if map_tmp.as_ref().map(|t| t.0) != Some(map_id) {
+                                                    if let Some((old_map, _, old_members, _, _)) = map_tmp.take() {
+                                                        let old_insts: Vec<u64> = old_members.iter().map(|&(i, _)| i).collect();
+                                                        if !old_insts.is_empty() {
+                                                            info!("#{n} map temp team leave map={old_map} remove={old_insts:?}");
+                                                            replies.push((
+                                                                proto::CMD_SC_TMP_CHARACTER_DEL_NTF,
+                                                                proto::sc_tmp_character_del_ntf(&old_insts),
+                                                            ));
+                                                        }
+                                                    }
+                                                    if let Some((team_id, list, slot)) = map_team_res {
+                                                        let mut members = Vec::new();
+                                                        let mut tmp_ids = Vec::new();
+                                                        for (idx, &(tmp_id, cid)) in list.iter().enumerate() {
+                                                            let inst = proto::temp_character_inst_id(role_id, team_id, idx as u32);
+                                                            members.push((inst, cid));
+                                                            tmp_ids.push(tmp_id);
+                                                        }
+                                                        info!(
+                                                            "#{n} map temp team enter map={map_id} team={team_id} members={members:?} tmp_ids={tmp_ids:?} slot={slot}"
+                                                        );
+                                                        replies.push((
+                                                            proto::CMD_SC_TMP_CHARACTER_ADD_NTF,
+                                                            proto::sc_tmp_character_add_ntf(
+                                                                &members
+                                                                    .iter()
+                                                                    .map(|&(i, _)| i)
+                                                                    .zip(tmp_ids.iter().copied())
+                                                                    .collect::<Vec<_>>(),
+                                                            ),
+                                                        ));
+                                                        map_tmp = Some((map_id, team_id, members, tmp_ids, slot));
+                                                    }
+                                                }
                                                 for (rcmd, rbody) in replies {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
                                                     if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
@@ -3078,7 +3150,12 @@ async fn session(
                     };
                     let mut ts = saved.to_state();
                     let prev_fin = ts.finished.len();
-                    let ef = engine.on_exit_instance_map(&mut ts);
+                    let mut ef = engine.on_exit_instance_map(&mut ts);
+                    if ts.finished.len() == prev_fin {
+                        if let Some(rb) = engine.rollback_on_abandon(&mut ts) {
+                            ef.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
+                        }
+                    }
                     if ef.is_empty() && ts.finished.len() == prev_fin {
                         continue;
                     }
@@ -3114,6 +3191,28 @@ async fn session(
                 }
                 if changed {
                     let _ = pstate.save(&cfg.data_dir, &account);
+                }
+                // The waiting main step (e.g. 11002009) carries its own
+                // table-driven rollback target (11002006). Premature instance
+                // abandonment moves it back; normal map-task completion has
+                // already advanced past the failure step, so its current step
+                // has no rollback fields and this is a no-op.
+                if let Some(st) = task_state.as_mut() {
+                    if let Some(rb) = engine.rollback_on_abandon(st) {
+                        replies.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
+                        save_progress(
+                            &cfg.data_dir,
+                            &account,
+                            role_id,
+                            role_gender,
+                            &role_name,
+                            &second_role_name,
+                            role_named,
+                            map_id,
+                            &Some(st.clone()),
+                            &items,
+                        );
+                    }
                 }
             }
         }
@@ -3203,6 +3302,20 @@ async fn session(
                                             let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let mut prog_reply: Option<(u32, Vec<u8>)> = None;
+                                            // Red-dot snapshot before this request; after the
+                                            // handler runs, only real state changes produce 10744
+                                            // add/remove frames (mail, achievements, levels, tasks,
+                                            // activities, new items, new characters, claims).
+                                            let rp_before = if !account.is_empty() {
+                                                Some(crate::systems_extras::active_redpoints(
+                                                    &pstate,
+                                                    &cfg.data_dir,
+                                                    &account,
+                                                    task_state.as_ref(),
+                                                ))
+                                            } else {
+                                                None
+                                            };
                                             if !account.is_empty() {
                                                 let mut pctx = crate::progression_net::Ctx {
                                                     data_dir: &cfg.data_dir,
@@ -3423,9 +3536,12 @@ async fn session(
                                                 }
                                                 proto::CMD_CS_CHARACTER_TEAMS => {
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    let cur_opt = map_tmp.as_ref().map(|(mid, tid, members, tmp_ids, slot)| {
+                                                        (7u64, *mid, 0u64, *tid, members.as_slice(), tmp_ids.as_slice(), *slot)
+                                                    });
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_TEAMS,
-                                                        proto::sc_character_teams_full(&team, team_slot),
+                                                        proto::sc_character_teams_full_with_cur(&team, team_slot, cur_opt),
                                                     ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_UPDATE_TEAM => {
@@ -3603,8 +3719,17 @@ async fn session(
                                                     Some((proto::CMD_SC_SET_TMP_TEAM_RSP, proto::sc_set_tmp_team_rsp(team_type, src, src_ext, team_id, &members, &tmp_ids, slot)))
                                                 }
                                                 proto::CMD_CS_TMP_CHARACTER_LIST_REQ => {
-                                                    info!("#{n} tmp character list req -> {} chars", tmp_chars.len());
-                                                    Some((proto::CMD_SC_TMP_CHARACTER_LIST_RSP, proto::sc_tmp_character_list_rsp(&tmp_chars)))
+                                                    let mut list = tmp_chars.clone();
+                                                    if let Some((_, _, members, tmp_ids, _)) = &map_tmp {
+                                                        for (i, &(inst, _)) in members.iter().enumerate() {
+                                                            let tid = tmp_ids.get(i).copied().unwrap_or(0);
+                                                            if !list.iter().any(|&(x, _)| x == inst) {
+                                                                list.push((inst, tid));
+                                                            }
+                                                        }
+                                                    }
+                                                    info!("#{n} tmp character list req -> {} chars", list.len());
+                                                    Some((proto::CMD_SC_TMP_CHARACTER_LIST_RSP, proto::sc_tmp_character_list_rsp(&list)))
                                                 }
                                                 proto::CMD_CS_ENTER_BATTLE => {
                                                     let f = proto::parse_fields(env.body);
@@ -3812,7 +3937,8 @@ proto::CMD_CS_COLLECTION_OPERATE => {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    collection_operate(
+    let mut cextra: Vec<(u32, Vec<u8>)> = Vec::new();
+    let r = collection_operate(
         &cfg.data_dir,
         &account,
         uniq,
@@ -3823,9 +3949,22 @@ proto::CMD_CS_COLLECTION_OPERATE => {
         &mut roster,
         &mut wallet,
         &mut ach,
-        &mut extra,
+        &mut cextra,
         n,
-    )
+    );
+    // Official container spawn order: 20104 child placements arrive before
+    // the 20103 parent answer. Official child/direct claim order: the 20103
+    // full item arrives first, then the reward frames (10212 bag change,
+    // 10217 award popup, 10404 money, 10117 level). Keep each group in the
+    // official position instead of sending rewards before the operate reply.
+    for (c, b) in cextra {
+        if c == proto::CMD_SC_COLLECTION_DATA_NTF {
+            extra.push((c, b));
+        } else {
+            post_reply.push((c, b));
+        }
+    }
+    r
 }
                                                 proto::CMD_CS_SIGNIN_DATA => {
                                                     let f = proto::parse_fields(env.body);
@@ -5243,6 +5382,21 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((env.cmd + 1, Vec::new()))
                                                 }
                                             } };
+                                            if let Some(before) = rp_before {
+                                                if env.cmd != 10740 && env.cmd != 10742 {
+                                                    let after = crate::systems_extras::active_redpoints(
+                                                        &pstate,
+                                                        &cfg.data_dir,
+                                                        &account,
+                                                        task_state.as_ref(),
+                                                    );
+                                                    let rf = crate::systems_extras::redpoint_diff_frames(&before, &after);
+                                                    if !rf.is_empty() {
+                                                        info!("#{n} redpoint diff cmd={} -> {} frames", env.cmd, rf.len());
+                                                        post_reply.extend(rf);
+                                                    }
+                                                }
+                                            }
                                             // Deferred rewards from an earlier request (usually a
                                             // map enter) go out with this reply, once the client has
                                             // finished loading and can show the reward popup.

@@ -554,12 +554,20 @@ fn daily_reward_claim(ctx: &mut Ctx) -> Vec<u8> {
 
 /// Current state-driven red-dot set. Static points are leaf ids with no
 /// business id (mail 2002, achievements 2004); dynamic points carry the
-/// concrete claimable business ids (unclaimed level numbers for 28001).
-/// Everything is derived from persisted gameplay state, never hardcoded on.
+/// concrete business ids and always exclude ids the player marked read.
+/// Official 10741/10744 evidence:
+///   7001  TaskPanel_Item            active task ids
+///   19001 ActivityCenter_Tab_Normal claimable activity ids (sign-in / tasks)
+///   19002 ActivityCenter_Tab_New    currently open activity ids
+///   5001  Mail_Item                 unclaimed mail ids
+///   28001 LevelReward_Reward        unclaimed level numbers
+///   3004  Bag_Tab_Item_New          newly acquired bag item ids
+///   11001 Character_Head_New        newly unlocked character inst ids
 pub fn active_redpoints(
     st: &State,
     data_dir: &std::path::Path,
     account: &str,
+    task_state: Option<&crate::tasks::TaskState>,
 ) -> (Vec<u32>, Vec<(u32, Vec<u64>)>) {
     let mut static_ids: Vec<u32> = Vec::new();
     if crate::gateway::mail_has_claimable(data_dir, account) {
@@ -569,19 +577,126 @@ pub fn active_redpoints(
     if ach.completed.iter().any(|id| !ach.claimed.contains(id)) {
         static_ids.push(2004);
     }
+    let read = |pid: u32, bid: u64| st.red_points.dynamic_read.contains(&(pid, bid));
     let mut dynamic: Vec<(u32, Vec<u64>)> = Vec::new();
     let max_lv = st.team_level.max(1);
     let levels: Vec<u64> = (1..=max_lv)
         .filter(|lv| !st.claimed_levels.contains(lv))
-        .filter(|lv| {
-            !st.red_points
-                .dynamic_read
-                .contains(&(28001, u64::from(*lv)))
-        })
+        .filter(|lv| !read(28001, u64::from(*lv)))
         .map(u64::from)
         .collect();
     if !levels.is_empty() {
         dynamic.push((28001, levels));
+    }
+    // 7001 TaskPanel_Item: every active task (main, side, accepted).
+    let mut task_ids: Vec<u64> = Vec::new();
+    if let Some(ts) = task_state {
+        if !ts.finished.iter().any(|(id, _)| *id == ts.task_id) {
+            task_ids.push(u64::from(ts.task_id));
+        }
+    }
+    for k in st.side_tasks.keys() {
+        if let Ok(id) = k.parse::<u32>() {
+            task_ids.push(u64::from(id));
+        }
+    }
+    for id in &st.accepted_tasks {
+        task_ids.push(u64::from(*id));
+    }
+    task_ids.retain(|id| !st.completed_tasks.contains(&(*id as u32)) && !read(7001, *id));
+    task_ids.sort_unstable();
+    task_ids.dedup();
+    if !task_ids.is_empty() {
+        dynamic.push((7001, task_ids));
+    }
+    // 19001 / 19002 ActivityCenter: activity configs plus persisted sign-in
+    // and activity task progress. Business ids are activity ids.
+    let today = day_key();
+    let finished_tasks: Vec<u32> = task_state
+        .map(|t| t.finished.iter().map(|(id, _)| *id).collect())
+        .unwrap_or_default();
+    let mut open_ids: Vec<u64> = Vec::new();
+    let mut claimable_ids: Vec<u64> = Vec::new();
+    for a in activity_cfgs() {
+        let open_now = {
+            let now = pg::now_secs();
+            let time_ok = a.permanent
+                || ((a.start_time == 0 || now >= a.start_time)
+                    && (a.end_time == 0 || now <= a.end_time));
+            let level_ok = a.open_level <= st.team_level.max(1);
+            let task_ok = a.required_tasks.is_empty()
+                || a.required_tasks.iter().all(|(tid, _)| finished_tasks.contains(tid));
+            time_ok && level_ok && task_ok
+        };
+        if !open_now {
+            continue;
+        }
+        let aid = u64::from(a.activity_id);
+        if !read(19002, aid) {
+            open_ids.push(aid);
+        }
+        let mut claimable = false;
+        if a.activity_type == 3 {
+            claimable = match st.activity.signed_in.get(&a.activity_id.to_string()) {
+                Some(e) => e.last_sign_day != today,
+                None => true,
+            };
+        }
+        let task_state = st.activity.tasks.get(&a.activity_id.to_string());
+        for (tid, row) in activity_tasks(a.activity_id) {
+            let need = u32v(&row, "NeedCount").max(1);
+            let prog = task_state
+                .and_then(|e| e.progress.get(&tid.to_string()))
+                .copied()
+                .unwrap_or(0) as u32;
+            if prog >= need && !task_state.map(|e| e.claimed.contains(&tid)).unwrap_or(false) {
+                claimable = true;
+                break;
+            }
+        }
+        if claimable && !read(19001, aid) {
+            claimable_ids.push(aid);
+        }
+    }
+    if !claimable_ids.is_empty() {
+        dynamic.push((19001, claimable_ids));
+    }
+    if !open_ids.is_empty() {
+        dynamic.push((19002, open_ids));
+    }
+    // 5001 Mail_Item: one business id per unclaimed mail.
+    let mails: Vec<u64> = crate::gateway::mail_unclaimed_ids(data_dir, account)
+        .into_iter()
+        .filter(|id| !read(5001, *id))
+        .collect();
+    if !mails.is_empty() {
+        dynamic.push((5001, mails));
+    }
+    // 3004 Bag_Tab_Item_New: newly acquired bag items (cleared on read).
+    let mut items: Vec<u64> = st
+        .red_points
+        .new_items
+        .iter()
+        .map(|id| u64::from(*id))
+        .filter(|id| !read(3004, *id))
+        .collect();
+    items.sort_unstable();
+    items.dedup();
+    if !items.is_empty() {
+        dynamic.push((3004, items));
+    }
+    // 11001 Character_Head_New: newly unlocked character instance ids.
+    let mut chars: Vec<u64> = st
+        .red_points
+        .new_chars
+        .iter()
+        .copied()
+        .filter(|id| !read(11001, *id))
+        .collect();
+    chars.sort_unstable();
+    chars.dedup();
+    if !chars.is_empty() {
+        dynamic.push((11001, chars));
     }
     (static_ids, dynamic)
 }
@@ -603,7 +718,12 @@ fn encode_dynamic_into(out: &mut Vec<u8>, field: u32, list: &[(u32, Vec<u64>)]) 
 }
 
 fn redpoint_list(ctx: &mut Ctx) -> Vec<u8> {
-    let (static_ids, dynamic) = active_redpoints(&ctx.state, ctx.data_dir, ctx.account);
+    let (static_ids, dynamic) = active_redpoints(
+        &ctx.state,
+        ctx.data_dir,
+        ctx.account,
+        ctx.task_state.as_ref(),
+    );
     let mut out = Vec::new();
     put_varint_field(&mut out, 1, 0);
     if !static_ids.is_empty() {
@@ -675,6 +795,13 @@ fn redpoint_read(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
                 fresh.push(bid);
             }
         }
+        if *id == 3004 {
+            let marked: Vec<u32> = fresh.iter().map(|b| *b as u32).collect();
+            st.red_points.new_items.retain(|x| !marked.contains(x));
+        }
+        if *id == 11001 {
+            st.red_points.new_chars.retain(|x| !fresh.contains(x));
+        }
         if !fresh.is_empty() {
             newly_dynamic.push((*id, fresh));
         }
@@ -713,12 +840,70 @@ pub fn redpoint_notify_frames(
     vec![(CMD_SC_REDPOINT_NTF, b)]
 }
 
+/// Diff two active red-point snapshots into 10744 add/remove frames. Static
+/// ids are compared as sets; dynamic ids are compared per point so a point
+/// that stays active while its business ids change produces add/remove only
+/// for the changed business ids.
+pub fn redpoint_diff_frames(
+    before: &(Vec<u32>, Vec<(u32, Vec<u64>)>),
+    after: &(Vec<u32>, Vec<(u32, Vec<u64>)>),
+) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    let added_static: Vec<u32> = after
+        .0
+        .iter()
+        .copied()
+        .filter(|id| !before.0.contains(id))
+        .collect();
+    let removed_static: Vec<u32> = before
+        .0
+        .iter()
+        .copied()
+        .filter(|id| !after.0.contains(id))
+        .collect();
+    if !added_static.is_empty() {
+        out.extend(redpoint_notify_frames(1, &added_static, &[]));
+    }
+    if !removed_static.is_empty() {
+        out.extend(redpoint_notify_frames(2, &removed_static, &[]));
+    }
+    let mut points: Vec<u32> = before.1.iter().map(|(id, _)| *id).collect();
+    for (id, _) in &after.1 {
+        if !points.contains(id) {
+            points.push(*id);
+        }
+    }
+    for pid in points {
+        let old: Vec<u64> = before
+            .1
+            .iter()
+            .find(|(id, _)| *id == pid)
+            .map(|(_, ids)| ids.clone())
+            .unwrap_or_default();
+        let new: Vec<u64> = after
+            .1
+            .iter()
+            .find(|(id, _)| *id == pid)
+            .map(|(_, ids)| ids.clone())
+            .unwrap_or_default();
+        let added: Vec<u64> = new.iter().copied().filter(|id| !old.contains(id)).collect();
+        let removed: Vec<u64> = old.iter().copied().filter(|id| !new.contains(id)).collect();
+        if !added.is_empty() {
+            out.extend(redpoint_notify_frames(1, &[], &[(pid, added)]));
+        }
+        if !removed.is_empty() {
+            out.extend(redpoint_notify_frames(2, &[], &[(pid, removed)]));
+        }
+    }
+    out
+}
+
 pub fn redpoint_update_frames(
     st: &State,
     data_dir: &std::path::Path,
     account: &str,
 ) -> Vec<(u32, Vec<u8>)> {
-    let (static_ids, dynamic) = active_redpoints(st, data_dir, account);
+    let (static_ids, dynamic) = active_redpoints(st, data_dir, account, None);
     redpoint_notify_frames(1, &static_ids, &dynamic)
 }
 
@@ -832,23 +1017,42 @@ mod redpoint_tests {
         ach.save(&dir, account);
         let mut st = State::default();
         st.team_level = 3;
-        let (static_ids, dynamic) = active_redpoints(&st, &dir, account);
-        assert_eq!(static_ids, vec![2004]);
-        assert_eq!(dynamic, vec![(28001, vec![1, 2, 3])]);
+        let find = |snap: &(Vec<u32>, Vec<(u32, Vec<u64>)>), pid: u32| -> Vec<u64> {
+            snap.1
+                .iter()
+                .find(|(id, _)| *id == pid)
+                .map(|(_, ids)| ids.clone())
+                .unwrap_or_default()
+        };
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(snap.0, vec![2004]);
+        assert_eq!(find(&snap, 28001), vec![1, 2, 3]);
 
         st.red_points.dynamic_read.push((28001, 1));
-        let (_, dynamic) = active_redpoints(&st, &dir, account);
-        assert_eq!(dynamic, vec![(28001, vec![2, 3])]);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 28001), vec![2, 3]);
 
-        st.claimed_levels = vec![2, 3];
-        let (static_ids, dynamic) = active_redpoints(&st, &dir, account);
-        assert_eq!(static_ids, vec![2004]);
-        assert!(dynamic.is_empty());
+        // Newly acquired bag items and characters are state-driven, and a
+        // marked-read business id disappears from the active set.
+        st.red_points.new_items = vec![11201003, 12240001];
+        st.red_points.new_chars = vec![73624064726743353];
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 3004), vec![11201003, 12240001]);
+        assert_eq!(find(&snap, 11001), vec![73624064726743353]);
+        st.red_points.dynamic_read.push((3004, 11201003));
+        st.red_points.new_items.retain(|x| *x != 11201003);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 3004), vec![12240001]);
+
+        st.claimed_levels = vec![1, 2, 3];
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert!(find(&snap, 28001).is_empty());
+        assert_eq!(snap.0, vec![2004]);
 
         ach.claimed.insert(1001);
         ach.save(&dir, account);
-        let (static_ids, _) = active_redpoints(&st, &dir, account);
-        assert!(static_ids.is_empty());
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert!(snap.0.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

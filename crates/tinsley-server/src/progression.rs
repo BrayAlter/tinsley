@@ -695,6 +695,12 @@ pub struct RedPointState {
     /// Dynamic red-point business ids the player has marked read: (point id, business id).
     #[serde(default)]
     pub dynamic_read: Vec<(u32, u64)>,
+    /// Bag item ids acquired since the last bag red-dot read (point 3004).
+    #[serde(default)]
+    pub new_items: Vec<u32>,
+    /// Character instance ids unlocked since the last character red-dot read (point 11001).
+    #[serde(default)]
+    pub new_chars: Vec<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1219,6 +1225,8 @@ pub fn grant_items(
     let mut award: Vec<(u32, u32)> = Vec::new();
     let mut motive_elems: Vec<Vec<u8>> = Vec::new();
     let mut equip_elems: Vec<Vec<u8>> = Vec::new();
+    let mut redpoint_new_items: Vec<u64> = Vec::new();
+    let mut redpoint_new_chars: Vec<u64> = Vec::new();
     for &(iid, cnt) in list {
         if iid == 0 || cnt == 0 {
             continue;
@@ -1248,6 +1256,11 @@ pub fn grant_items(
                     if !roster.contains(&cid) {
                         roster.push(cid);
                     }
+                    if !st.red_points.new_chars.contains(&inst) {
+                        st.red_points.new_chars.push(inst);
+                    }
+                    st.red_points.dynamic_read.retain(|&(pid, bid)| !(pid == 11001 && bid == inst));
+                    redpoint_new_chars.push(inst);
                     frames.push((CMD_SC_CHARACTER_NEWCOMER, sc_character_newcomer(cid, inst, 1)));
                 }
             }
@@ -1278,8 +1291,27 @@ pub fn grant_items(
             _ => {
                 let final_count = bag_add(items, iid, cnt);
                 bag_changed.push((iid, final_count));
+                if !st.red_points.new_items.contains(&iid) {
+                    st.red_points.new_items.push(iid);
+                }
+                st.red_points.dynamic_read.retain(|&(pid, bid)| !(pid == 3004 && bid == u64::from(iid)));
+                redpoint_new_items.push(u64::from(iid));
             }
         }
+    }
+    if !redpoint_new_items.is_empty() {
+        frames.extend(crate::systems_extras::redpoint_notify_frames(
+            1,
+            &[],
+            &[(3004, redpoint_new_items)],
+        ));
+    }
+    if !redpoint_new_chars.is_empty() {
+        frames.extend(crate::systems_extras::redpoint_notify_frames(
+            1,
+            &[],
+            &[(11001, redpoint_new_chars)],
+        ));
     }
     if !bag_changed.is_empty() {
         frames.push((CMD_SC_ITEM_BAG_CHANGE_NTF, sc_item_bag_change_ntf(reason, &bag_changed)));

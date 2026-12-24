@@ -47,6 +47,10 @@ pub struct StepDef {
     pub task_id: u32,
     pub task_type: u32,
     pub actions: Vec<String>,
+    #[serde(default)]
+    pub fail_action: u64,
+    #[serde(default)]
+    pub rollback_step: u64,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -419,6 +423,29 @@ impl TaskEngine {
         false
     }
 
+    /// Table-driven abandonment rollback. When the current step has both
+    /// fail_action and rollback_step (P_TaskSteps_QuestMain fields 8 and 10),
+    /// move the task back to rollback_step and return the 10302 NORMAL
+    /// notification. Used when the player leaves an instance before finishing
+    /// the investigation: 11002009 rolls back to 11002006, and 91001002..08
+    /// roll back to 91001001 so the objectives stay playable on re-entry.
+    pub fn rollback_on_abandon(&self, st: &mut TaskState) -> Option<Vec<u8>> {
+        let sid = st.step_id(&self.tables)?;
+        let step = self.tables.step(sid)?;
+        if step.fail_action == 0 || step.rollback_step == 0 {
+            return None;
+        }
+        let task = self.tables.task(st.task_id)?;
+        let target = step.rollback_step.to_string();
+        let idx = task.steps.iter().position(|s| *s == target)?;
+        if idx == st.step_idx {
+            return None;
+        }
+        st.step_idx = idx;
+        st.progress.clear();
+        Some(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL))
+    }
+
     /// Re-sync a saved task state: when the saved progress contains actions of
     /// steps later than the saved step (the client kept playing while the
     /// server step lagged behind), move the step to the latest one reported.
@@ -646,6 +673,25 @@ mod tests {
         assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_ACTION_UPDATE));
         assert_eq!(st.step_idx, 9);
         assert_eq!(st.step_id(&engine.tables), Some(11002027));
+    }
+
+    #[test]
+    fn rollback_on_abandon_is_table_driven_to_11002006() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        st.step_idx = 8; // 11002009 fail_action=1100200950 rollback=11002006
+        let ntf = engine.rollback_on_abandon(&mut st).expect("rollback");
+        assert!(!ntf.is_empty());
+        assert_eq!(st.step_id(&engine.tables), Some(11002006));
+        let mut side = TaskState::start(&engine.tables, 91_001).expect("task 91001");
+        side.step_idx = 2; // 91001002 rollback=91001001
+        assert!(engine.rollback_on_abandon(&mut side).is_some());
+        assert_eq!(side.step_id(&engine.tables), Some(91001001));
     }
 
     #[test]

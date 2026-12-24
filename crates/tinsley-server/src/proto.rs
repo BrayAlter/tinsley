@@ -1925,10 +1925,24 @@ pub fn sc_character_update_team(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
 }
 
 /// 10121 with the full current team block: the team list, then the current
-/// team with its attribute block and liquid.
-pub fn sc_character_teams_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+/// team with its attribute block and liquid. If an official temporary map
+/// team is active, `cur` carries (team_type, src=map_id, src_ext, team_id,
+/// members, tmp_ids, using_member_slot) and field 3 becomes that temp team.
+pub fn sc_character_teams_full_with_cur(
+    members: &[(u64, u32)],
+    slot: u32,
+    cur: Option<(u64, u64, u64, u32, &[(u64, u32)], &[u32], u32)>,
+) -> Vec<u8> {
     let mut b = Vec::new();
     put_bytes_field_always(&mut b, 2, &team_data_pairs(1, members));
+    if let Some((team_type, src, src_ext, team_id, cmembers, tmp_ids, cslot)) = cur {
+        put_bytes_field_always(
+            &mut b,
+            3,
+            &cur_team_data_full(team_type, src, src_ext, team_id, cmembers, tmp_ids, cslot),
+        );
+        return b;
+    }
     let mut cur = Vec::new();
     put_varint_field(&mut cur, 3, slot as u64);
     put_bytes_field(&mut cur, 4, &team_data_pairs(1, members));
@@ -1942,6 +1956,10 @@ pub fn sc_character_teams_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
     }
     put_bytes_field_always(&mut b, 3, &cur);
     b
+}
+
+pub fn sc_character_teams_full(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+    sc_character_teams_full_with_cur(members, slot, None)
 }
 
 /// 10150 with the attribute block on the current team.

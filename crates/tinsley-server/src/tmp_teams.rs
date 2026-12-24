@@ -51,6 +51,58 @@ pub struct TmpTeams {
     teams: HashMap<u64, TmpTeam>,
 }
 
+#[derive(Deserialize, Debug)]
+struct MapFile {
+    maps: HashMap<String, TmpTeam>,
+}
+
+/// Map-entry temporary teams (P_MapDataTable -> P_MapTeamTable ->
+/// P_TmpTeamTable). Keyed by map id; e.g. Mind Palace 212001001001 uses
+/// temporary team 6 with P_TmpCharacterTable 1006001.
+pub struct MapTmpTeams {
+    maps: HashMap<u64, TmpTeam>,
+}
+
+impl MapTmpTeams {
+    pub fn load(data_dir: &Path) -> Option<MapTmpTeams> {
+        let data = std::fs::read(data_dir.join("map_teams.json")).ok()?;
+        let file: MapFile = serde_json::from_slice(&data).ok()?;
+        let maps = file
+            .maps
+            .into_iter()
+            .filter_map(|(k, v)| k.parse::<u64>().ok().map(|id| (id, v)))
+            .collect();
+        Some(MapTmpTeams { maps })
+    }
+
+    pub fn len(&self) -> usize {
+        self.maps.len()
+    }
+
+    /// Resolve a map's entry temporary team to (team_id, members, using slot).
+    /// Members are (tmp_char_id, resolved character_id).
+    pub fn resolve(&self, map_id: u64, gender: u64) -> Option<(u32, Vec<(u32, u32)>, u32)> {
+        let team = self.maps.get(&map_id)?;
+        let members: Vec<(u32, u32)> = team
+            .members
+            .iter()
+            .map(|m| {
+                let cid = match m.gender_adaptive {
+                    1 => proto::main_character_id(gender),
+                    2 => proto::sibling_character_id(gender),
+                    _ => m.character_id,
+                };
+                (m.tmp_char_id, cid)
+            })
+            .collect();
+        if members.is_empty() {
+            return None;
+        }
+        let slot = if team.select_main == 0 { 1 } else { team.select_main };
+        Some((team.team_id, members, slot))
+    }
+}
+
 impl TmpTeams {
     pub fn load(data_dir: &Path) -> Option<TmpTeams> {
         let data = std::fs::read(data_dir.join("tmp_teams.json")).ok()?;
@@ -136,6 +188,22 @@ mod tests {
         assert_eq!(members, vec![(1009001, 1001)]);
         let (_, members, _) = t.resolve(100010146, 2).expect("team 12 female");
         assert_eq!(members, vec![(1009001, 1002)]);
+    }
+
+    #[test]
+    fn mind_palace_map_team_resolves_official_tmp_team_6() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let Some(t) = MapTmpTeams::load(&dir) else {
+            eprintln!("skipping: data/map_teams.json not present");
+            return;
+        };
+        assert!(t.len() >= 39, "map team table rows: {}", t.len());
+        let (team_id, members, slot) = t.resolve(212_001_001_001, 1).expect("Mind Palace team 6");
+        assert_eq!(team_id, 6);
+        assert_eq!(slot, 1);
+        assert_eq!(members, vec![(1006001, 1002)]);
+        let (_, members2, _) = t.resolve(212_001_001_001, 2).expect("Mind Palace team 6 female");
+        assert_eq!(members2, vec![(1006001, 1001)]);
     }
 
     #[test]

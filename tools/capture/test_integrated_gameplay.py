@@ -434,13 +434,83 @@ def main():
             td = parse_fields(get_bytes(b, 1)[0])
             st = parse_fields(get_bytes_from(td, 3))
             rewound.append((get_var_from(td, 1), get_var_from(st, 1)))
-    check(not any(tid == 11002 for tid, _ in rewound), f"early leave fabricated a main-task step update: {rewound}")
+    check(not any(tid == 11002 and sid != 11002006 for tid, sid in rewound),
+          f"early leave fabricated a non-rollback main-task step update: {rewound}")
+    # Table-driven rollback: main 11002009 (fail_action 1100200950) rolls back
+    # to 11002006, side 91001 stays/rolls back to its first step.
+    check(any(tid == 11002 and sid == 11002006 for tid, sid in rewound),
+          f"early leave did not roll main task back to 11002006: {rewound}")
+    check(not any(sid == 11002027 for _, sid in rewound),
+          f"early leave advanced main task to 11002027: {rewound}")
     prog = json.loads((data_dir / f"progress_{acct}.json").read_text())
+    tasks_tbl = json.loads((data_dir / "tasks.json").read_text())
+    rb_idx = tasks_tbl["tasks"]["11002"]["steps"].index("11002006")
     task = prog.get("task") or {}
-    check(task.get("task_id") == 11002 and task.get("step_idx") == 8,
-          f"early leave changed the waiting main task unexpectedly: {task}")
+    check(task.get("task_id") == 11002 and task.get("step_idx") == rb_idx,
+          f"early leave did not persist 11002006 rollback (idx {rb_idx}): {task}")
     side = (prog.get("side_tasks") or {}).get("91001") or {}
     check(side.get("step_idx", 0) == 0, f"early leave skipped 91001 objectives: {side}")
+
+    # --- 4e. Mind Palace map temp team 6 (1006001) lifecycle ---------------
+    acct = f"itestmapteam{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    rows = rp.run(acct, login(acct) + [
+        (10013, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2) + fv(6, 1)),
+        (10120, b""),
+        (23300, b""),
+        (10013, fv(1, role_id_for(acct)) + fv(2, 100001001001) + fv(3, 0) + fv(6, 1)),
+        (10120, b""),
+        (23300, b""),
+    ])
+    enter = rows[5]
+    enter_cmds = [c for c, _ in enter["decoded"]]
+    check(23302 in enter_cmds, f"Mind Palace entry missing 23302 map temp team push: {enter_cmds}")
+    if 23302 in enter_cmds:
+        check(enter_cmds.index(10017) < enter_cmds.index(23302),
+              f"23302 must follow 10017 on map entry: {enter_cmds}")
+    adds = replies_of(enter, 23302)
+    temp_inst = None
+    if adds:
+        entries = get_bytes(adds[0], 1)
+        check(len(entries) == 1, f"map team 6 should add one temp character: {entries}")
+        if entries:
+            check(get_var(entries[0], 2) == 1006001, f"map temp char template wrong: {entries[0].hex()}")
+            temp_inst = get_var(entries[0], 1)
+    team_rsp = replies_of(rows[6], 10121)
+    check(bool(team_rsp), "10121 missing during map temp team")
+    if team_rsp:
+        cur = get_bytes(team_rsp[0], 3)
+        cur_f = parse_fields(cur[0]) if cur else []
+        check(get_var_from(cur_f, 1) == 7, f"10121 cur team_type should be 7 (map team): {cur_f}")
+        src_b = get_bytes_from(cur_f, 2)
+        check(get_var(src_b, 1) == 212001001001, "10121 cur team src should be map id")
+        td = parse_fields(get_bytes_from(cur_f, 4))
+        check(get_var_from(td, 1) == 6, f"10121 cur temp team id should be 6: {td}")
+        member_b = get_bytes_from(td, 3)
+        check(bool(member_b) and (temp_inst is None or get_var(member_b, 2) == temp_inst),
+              f"10121 cur team member wrong: {member_b.hex()}")
+    list_rsp = replies_of(rows[7], 23301)
+    check(bool(list_rsp) and any(get_var(e, 2) == 1006001 for e in get_bytes(list_rsp[0], 2)),
+          "23301 list missing map temp character 1006001")
+    leave = rows[8]
+    leave_cmds = [c for c, _ in leave["decoded"]]
+    check(23303 in leave_cmds, f"leaving Mind Palace missing 23303 cleanup: {leave_cmds}")
+    check(leave_cmds.index(10017) < leave_cmds.index(23303),
+          f"23303 must follow the return 10017: {leave_cmds}")
+    dels = replies_of(leave, 23303)
+    if dels and temp_inst is not None:
+        check(temp_inst in unpack_varints(get_bytes(dels[0], 1)[0]),
+              "23303 did not remove the map temp character instance")
+    team2 = replies_of(rows[9], 10121)
+    if team2:
+        cur2 = get_bytes(team2[0], 3)
+        cur2_f = parse_fields(cur2[0]) if cur2 else []
+        check(get_var_from(cur2_f, 1) != 7, f"10121 still reports map temp team after leave: {cur2_f}")
+    list2 = replies_of(rows[10], 23301)
+    if list2:
+        check(not any(get_var(e, 2) == 1006001 for e in get_bytes(list2[0], 2)),
+              "23301 still lists map temp character after leave")
 
     # --- 4c. no spurious reputation push on map enter + no duplicate 20454
     acct = f"itestreput{stamp}"
@@ -554,6 +624,37 @@ def main():
                     got_items.append((get_var(x, 1), get_var(x, 2)))
         check((770002, 5) in got_items, f"child 11010 reward 500004 not granted: {got_items}")
         check(not any(get_var(b, 3) == 12 for b in replies_of(c2, 10217)), "child reward granted twice")
+        # Official chest lifecycle order: 20103 full item first, then bag/reward frames.
+        c1_cmds = [c for c, _ in c1["decoded"]]
+        if 10217 in c1_cmds:
+            pos_20103 = max(i for i, c in enumerate(c1_cmds) if c == 20103)
+            pos_reward = min(i for i, c in enumerate(c1_cmds) if c in (10212, 10217))
+            check(pos_20103 < pos_reward,
+                  f"20103 full item must precede reward frames, got order {c1_cmds}")
+        full = replies_of(c1, 20103)
+        if full:
+            item_b = get_bytes(full[0], 2)[0]
+            check(get_var(item_b, 1) == child and get_var(item_b, 3) == 3,
+                  f"child 20103 must carry full item status 3: {item_b.hex()}")
+            check(bool(get_bytes(item_b, 7)), "child 20103 full item missing rotation#7")
+        check(any(get_var(b, 2) == 1 for b in replies_of(c1, 10217) if get_var(b, 3) == 12),
+              "reward notification 10217 missing show_type 1")
+        bag_ntf = [b for b in replies_of(c1, 10212) if get_var(b, 1) == 12]
+        check(bool(bag_ntf), "bag change 10212 reason 12 missing on child claim")
+        rp_add = []
+        for b in replies_of(c1, 10744):
+            if get_var(b, 1) == 1:
+                for e in get_bytes(b, 3):
+                    if get_var(e, 1) == 3004:
+                        rp_add += unpack_varints(get_bytes(e, 2)[0])
+        check(11201001 in rp_add or 12220001 in rp_add,
+              f"bag red-dot 3004 not pushed for new chest items: {rp_add}")
+        bag_items = {}
+        if bag_ntf:
+            for e in get_bytes(bag_ntf[0], 2):
+                bag_items[get_var(e, 1)] = get_var(e, 2)
+            check(bag_items.get(11201001, 0) >= 2 and bag_items.get(12220001, 0) >= 2,
+                  f"inventory update missing child rewards: {bag_items}")
     # Chest 1104045 fixed drop 94100001 -> 41030001 x1 (opened in initial run).
     chest_items = []
     for b in replies_of(init_rows[8], 10217):
@@ -622,6 +723,50 @@ def main():
     rest = get_bytes(lst[0], 1) if lst else []
     check(len(rest) == 1 and get_var(rest[0], 1) == 1 and get_var(rest[0], 2) == 205001001001,
           f"22506 did not delete only the puzzle state: {rest}")
+
+    # --- 8. red dots: active set, mark-read persistence, state updates ------
+    acct = f"itestred{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    (data_dir / f"prog_{acct}.json").write_text(json.dumps({
+        "team_level": 2,
+        "migrated": 2,
+        "red_points": {"new_items": [11201003, 12240001], "new_chars": [73624064726743353]},
+    }))
+    rows = rp.run(acct, login(acct) + [
+        (10740, b""),
+        (10742, fb(1, vi(2004)) + fb(2, fv(1, 3004) + fb(2, vi(11201003)))
+                + fb(2, fv(1, 28001) + fb(2, vi(1)))),
+        (10740, b""),
+    ])
+    r41 = replies_of(rows[-3], 10741)
+    check(bool(r41), "10741 red-point list missing")
+    dyn = {}
+    static = []
+    if r41:
+        sb = get_bytes(r41[0], 2)
+        static = unpack_varints(sb[0]) if sb else []
+        for e in get_bytes(r41[0], 3):
+            dyn[get_var(e, 1)] = unpack_varints(get_bytes(e, 2)[0]) if get_bytes(e, 2) else []
+    check(28001 in dyn and 1 in dyn[28001] and 2 in dyn[28001], f"28001 levels wrong: {dyn.get(28001)}")
+    check(3004 in dyn and 11201003 in dyn[3004], f"3004 new items wrong: {dyn.get(3004)}")
+    check(11001 in dyn and 73624064726743353 in dyn[11001], f"11001 new chars wrong: {dyn.get(11001)}")
+    check(7001 in dyn and 11002 in dyn[7001], f"7001 active tasks wrong: {dyn.get(7001)}")
+    check(5001 in dyn and len(dyn[5001]) >= 1, f"5001 unclaimed mail wrong: {dyn.get(5001)}")
+    check(19001 in dyn or 19002 in dyn, f"activity red dots 19001/19002 missing: {dyn}")
+    r43 = replies_of(rows[-2], 10743)
+    check(bool(r43), "10743 mark-read response missing")
+    r41b = replies_of(rows[-1], 10741)
+    dyn_b = {}
+    if r41b:
+        for e in get_bytes(r41b[0], 3):
+            dyn_b[get_var(e, 1)] = unpack_varints(get_bytes(e, 2)[0]) if get_bytes(e, 2) else []
+    check(3004 in dyn_b and 11201003 not in dyn_b[3004] and 12240001 in dyn_b[3004],
+          f"mark-read did not remove 3004 item: {dyn_b.get(3004)}")
+    check(28001 in dyn_b and 1 not in dyn_b[28001], f"mark-read did not remove 28001 level 1: {dyn_b.get(28001)}")
+    check(not any(get_var(b, 1) == 2 and get_bytes(b, 2) and 2004 in unpack_varints(get_bytes(b, 2)[0])
+                  for b in replies_of(rows[-2], 10744)),
+          "static 2004 read should not be pushed back to client")
 
     # cleanup test accounts (never touches tester1/tester2)
     for a in accounts:

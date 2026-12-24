@@ -225,6 +225,8 @@ pub fn tasks(tables: &Path) -> Value {
                 "task_id": row.num(3, 0),
                 "task_type": row.num(2, 1),
                 "actions": row.nums(5).iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "fail_action": row.num(8, 0),
+                "rollback_step": row.num(10, 0),
             }),
         );
     }
