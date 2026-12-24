@@ -255,8 +255,24 @@ impl Tables {
     pub fn shop(&self, shop_id: i32) -> Option<&Value> {
         self.get("shops", shop_id)
     }
+    pub fn shop_kind(&self, shop_id: i32) -> u32 {
+        json_u32(self.shop(shop_id).and_then(|s| s.get("type")), 0)
+    }
     pub fn shop_goods(&self, goods_id: u32) -> Option<&Value> {
         self.get("shop_goods", goods_id)
+    }
+    pub fn shop_buff_goods(&self, goods_id: u32) -> Option<&Value> {
+        self.get("shop_buff_goods", goods_id)
+    }
+    /// Resolve a goods id inside a shop's authored catalog. Item shops
+    /// (Type=2) use P_ShopGoodsTable; buff shops (Type=1) use P_ShopBuffTable.
+    /// Their ids overlap, so a shop must always resolve through its own catalog.
+    pub fn goods_for_shop(&self, shop_id: i32, goods_id: u32) -> Option<&Value> {
+        if self.shop_kind(shop_id) == 1 {
+            self.shop_buff_goods(goods_id)
+        } else {
+            self.shop_goods(goods_id)
+        }
     }
     pub fn shop_precond(&self, goods_id: u32) -> Option<&Value> {
         self.get("shop_precond", goods_id)
@@ -265,7 +281,8 @@ impl Tables {
         let mut out = Vec::new();
         let Some(shop) = self.shop(shop_id) else { return out };
         let groups = json_list(shop.get("groups"));
-        if let Some(goods) = self.map("shop_goods") {
+        let map_name = if self.shop_kind(shop_id) == 1 { "shop_buff_goods" } else { "shop_goods" };
+        if let Some(goods) = self.map(map_name) {
             for (k, v) in goods {
                 let g = json_u32(v.get("group"), 0);
                 if groups.contains(&g) {

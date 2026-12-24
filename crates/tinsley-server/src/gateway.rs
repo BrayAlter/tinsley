@@ -4165,7 +4165,7 @@ async fn session(
                                                 // Story letter replies (23005) and affinity gifts (22306)
                                                 // are server-state events too: evaluate pending server waits
                                                 // immediately so the reply and 10302/10304 share a burst.
-                                                if matches!(env.cmd, 23005 | 22306) {
+                                                if matches!(env.cmd, 23005 | 22306 | 10702 | 10712 | 10772) {
                                                     let reply_ok = prog_reply
                                                         .as_ref()
                                                         .and_then(|(_, b)| {

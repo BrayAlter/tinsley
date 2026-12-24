@@ -649,9 +649,26 @@ pub fn case_data_response(st: &CaseState, cat: &Catalog) -> Vec<u8> {
 }
 
 pub fn clue_put_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8> {
+    let mut frames = Vec::new();
+    clue_put_req_with_frames(st, cat, body, &mut frames).0
+}
+
+/// Place clues on the board. CS_Case_Clue_Put is the put command itself: the
+/// real client sends only clue_id (and usually an omitted node_id), never an
+/// `on_slot=false` removal flag. Treating missing field 2 as "remove" broke the
+/// evidence-board investigation. For non-multi-ending cases the client also
+/// marks every placed clue as deduced locally, so authoritative state must do
+/// the same and sync Auto stages before the reply is sent.
+pub fn clue_put_req_with_frames(
+    st: &mut CaseState,
+    cat: &Catalog,
+    body: &[u8],
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> (Vec<u8>, bool) {
     use crate::proto::{parse_fields, Field};
     let fields = parse_fields(body);
     // New proto: repeated ClueStatus clues field 1 (length-delimited).
+    // (clue_id, legacy_on_slot_flag, requested_node, deduced_flag)
     let mut statuses: Vec<(u32, u32, u32, bool)> = Vec::new();
     for f in &fields {
         if let Field::Bytes(1, bytes) = f {
@@ -675,40 +692,76 @@ pub fn clue_put_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8> {
     let mut result: i32 = 0;
     let mut case_id: u32 = 0;
     let mut accepted: Vec<u32> = Vec::new();
+    let mut changed = false;
+    let mut touched_cases: Vec<u32> = Vec::new();
     if statuses.is_empty() {
         result = 1;
     } else {
-        // Validate atomically before mutating.
-        for (cid, on_slot, node, _) in &statuses {
+        // Validate atomically before mutating. Resolve default nodes first so
+        // an omitted node_id cannot collide with another clue's own node.
+        let mut resolved: Vec<(u32, u32, bool)> = Vec::new();
+        for (cid, _on_slot, node, deduced) in &statuses {
             let Some(def) = cat.clues.get(cid) else { result = 1; break };
             if !clue_owned(st, *cid) || !case_unlocked(st, def.case_id) {
                 result = 1;
                 break;
             }
-            if *on_slot != 0 && *node != 0 {
-                // A node can hold only one clue in the batch; reject conflicts.
-                if let Some(existing) = st.clue_on_slot.iter().find(|(k, v)| *k != &cid.to_string() && **v == *node) {
-                    if st.clue_on_slot.get(&cid.to_string()) != Some(node) {
-                        let _ = existing;
-                        result = 1;
-                        break;
-                    }
+            let n = if *node != 0 {
+                Some(*node)
+            } else {
+                def.node_ids.first().copied().filter(|n| *n != 0)
+            };
+            if let Some(n) = n {
+                if let Some((other, _, _)) = resolved.iter().find(|(oc, on, _)| *oc != *cid && *on == n) {
+                    let _ = other;
+                    result = 1;
+                    break;
+                }
+                if st
+                    .clue_on_slot
+                    .iter()
+                    .any(|(k, v)| *k != cid.to_string() && *v == n)
+                    && st.clue_on_slot.get(&cid.to_string()) != Some(&n)
+                {
+                    result = 1;
+                    break;
                 }
             }
+            let auto_deduce = cat
+                .cases
+                .get(&def.case_id)
+                .map(|c| !c.multi_ending)
+                .unwrap_or(false);
+            resolved.push((*cid, n.unwrap_or(0), *deduced || auto_deduce));
+            touched_cases.push(def.case_id);
         }
         if result == 0 {
-            for (cid, on_slot, node, _) in &statuses {
+            for (cid, n, deduced) in &resolved {
                 let def = cat.clues.get(cid).unwrap();
                 case_id = def.case_id;
-                if *on_slot != 0 {
-                    let n = if *node != 0 { *node } else { def.node_ids.first().copied().unwrap_or(0) };
-                    st.clue_on_slot.insert(cid.to_string(), n);
+                // Placing a clue always puts it on a board slot. A node-less
+                // clue still counts as on-board for deduction purposes.
+                if *n != 0 {
+                    st.clue_on_slot.insert(cid.to_string(), *n);
                 } else {
                     st.clue_on_slot.remove(&cid.to_string());
                 }
+                if *deduced && !clue_deduced(st, *cid) {
+                    st.clue_deduced.push(*cid);
+                }
                 accepted.push(*cid);
             }
-            // updates delivered via 10709 on next sync/case data
+            changed = true;
+            touched_cases.sort_unstable();
+            touched_cases.dedup();
+            for cid in &touched_cases {
+                if sync_auto_stages_changed(st, cat, *cid, frames) {
+                    changed = true;
+                }
+            }
+            if !frames.is_empty() {
+                changed = true;
+            }
         }
     }
     let mut b = Vec::new();
@@ -728,6 +781,9 @@ pub fn clue_put_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8> {
         if gain != 0 {
             crate::proto::put_varint_field(&mut cs, 4, gain);
         }
+        if clue_deduced(st, *cid) {
+            crate::proto::put_varint_field(&mut cs, 5, 1);
+        }
         crate::proto::put_bytes_field(&mut b, 2, &cs);
     }
     if case_id != 0 {
@@ -737,7 +793,7 @@ pub fn clue_put_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8> {
     if finished != 0 {
         crate::proto::put_varint_field(&mut b, 4, finished as u64);
     }
-    b
+    (b, changed)
 }
 
 pub fn clue_unput_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8> {
@@ -1290,5 +1346,131 @@ mod tests {
         let hframes = hide_case(&mut st, &cat, 1).unwrap();
         assert!(st.hidden_cases.contains(&1));
         assert_eq!(hframes.first().map(|(cmd, _)| *cmd), Some(10716));
+    }
+
+    fn clue_put_body_without_flags(cids: &[u32]) -> Vec<u8> {
+        use crate::proto::{put_bytes_field, put_varint_field};
+        let mut body = Vec::new();
+        for cid in cids {
+            let mut status = Vec::new();
+            put_varint_field(&mut status, 1, *cid as u64);
+            put_bytes_field(&mut body, 1, &status);
+        }
+        body
+    }
+
+    #[test]
+    fn real_client_clue_put_without_on_slot_places_deduces_and_advances_stage() {
+        let mut cl1 = clue(101, 1);
+        cl1.node_ids = vec![1010];
+        let mut cl2 = clue(102, 1);
+        cl2.node_ids = vec![1020];
+        let cat = catalog(
+            &[(1, Some(20))],
+            vec![cl1, cl2],
+            vec![
+                stage(20, 1, 1, &[101, 102], &[30], 0),
+                stage(30, 1, 2, &[], &[], 0),
+            ],
+        );
+        let mut st = unlocked(1);
+        st.current_stage.insert("1".to_string(), 20);
+        st.clue_owned.insert("101".to_string(), 111);
+        st.clue_owned.insert("102".to_string(), 112);
+        let mut frames = Vec::new();
+        let (resp, changed) = clue_put_req_with_frames(
+            &mut st,
+            &cat,
+            &clue_put_body_without_flags(&[101, 102]),
+            &mut frames,
+        );
+        assert!(changed);
+        assert_eq!(st.clue_on_slot.get("101").copied(), Some(1010));
+        assert_eq!(st.clue_on_slot.get("102").copied(), Some(1020));
+        assert!(st.clue_deduced.contains(&101));
+        assert!(st.clue_deduced.contains(&102));
+        assert!(st.finished_stages.contains(&20));
+        assert_eq!(st.current_stage.get("1").copied(), Some(30));
+        assert!(frames.iter().any(|(cmd, _)| *cmd == 10709));
+
+        let rf = crate::proto::parse_fields(&resp);
+        assert_eq!(crate::proto::field_varint(&rf, 1), None, "result 0 is omitted");
+        assert_eq!(crate::proto::field_varint(&rf, 3), Some(1));
+        assert_eq!(crate::proto::field_varint(&rf, 4), Some(20));
+        let clue_frames: Vec<&[u8]> = rf
+            .iter()
+            .filter_map(|f| match f {
+                crate::proto::Field::Bytes(2, b) => Some(&b[..]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(clue_frames.len(), 2);
+        let cf = crate::proto::parse_fields(clue_frames[0]);
+        assert_eq!(crate::proto::field_varint(&cf, 1), Some(101));
+        assert_eq!(crate::proto::field_varint(&cf, 2), Some(1));
+        assert_eq!(crate::proto::field_varint(&cf, 3), Some(1010));
+        assert_eq!(crate::proto::field_varint(&cf, 5), Some(1));
+    }
+
+    #[test]
+    fn multi_ending_clue_put_requires_deduce_request() {
+        let mut cl = clue(101, 1);
+        cl.node_ids = vec![1010];
+        let mut cat = catalog(
+            &[(1, Some(20))],
+            vec![cl],
+            vec![
+                stage(20, 1, 1, &[101], &[30], 0),
+                stage(30, 1, 2, &[], &[], 0),
+            ],
+        );
+        cat.cases.get_mut(&1).unwrap().multi_ending = true;
+        let mut st = unlocked(1);
+        st.current_stage.insert("1".to_string(), 20);
+        st.clue_owned.insert("101".to_string(), 111);
+        let mut frames = Vec::new();
+        let (_, changed) = clue_put_req_with_frames(
+            &mut st,
+            &cat,
+            &clue_put_body_without_flags(&[101]),
+            &mut frames,
+        );
+        assert!(changed);
+        assert_eq!(st.clue_on_slot.get("101").copied(), Some(1010));
+        assert!(!st.clue_deduced.contains(&101));
+        assert!(!st.finished_stages.contains(&20));
+
+        let mut db = Vec::new();
+        crate::proto::put_varint_field(&mut db, 1, 101);
+        let (_, changed) = clue_deduce_req_with_frames(&mut st, &cat, &db, &mut frames);
+        assert!(changed);
+        assert!(st.clue_deduced.contains(&101));
+        assert!(st.finished_stages.contains(&20));
+    }
+
+    #[test]
+    fn clue_put_rejects_unowned_or_unknown_atomically() {
+        let mut cl = clue(101, 1);
+        cl.node_ids = vec![1010];
+        let cat = catalog(
+            &[(1, Some(20))],
+            vec![cl],
+            vec![stage(20, 1, 1, &[101], &[], 0)],
+        );
+        let mut st = unlocked(1);
+        st.current_stage.insert("1".to_string(), 20);
+        let mut frames = Vec::new();
+        let (resp, changed) = clue_put_req_with_frames(
+            &mut st,
+            &cat,
+            &clue_put_body_without_flags(&[101, 999]),
+            &mut frames,
+        );
+        assert!(!changed);
+        assert!(st.clue_on_slot.is_empty());
+        assert!(!st.clue_deduced.contains(&101));
+        assert!(frames.is_empty());
+        let rf = crate::proto::parse_fields(&resp);
+        assert_eq!(crate::proto::field_varint(&rf, 1), Some(1));
     }
 }

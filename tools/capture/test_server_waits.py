@@ -476,7 +476,9 @@ def main():
     check((prog.get("shop_purchases") or {}).get("202") == 1,
           f"{label}: shop_purchases not persisted: {prog.get('shop_purchases')}")
     bag = {i: c for i, c in read_progress(data_dir, acct).get("items", [])}
-    check(bag.get(21207012, 0) >= 1, f"{label}: shop good 20100001 item 21207012 not granted: {bag}")
+    check(bag.get(21207001, 0) >= 1, f"{label}: shop 202 good 20100001 item 21207001 not granted: {bag}")
+    check((prog.get("wallet") or {}).get("1") == 4000,
+          f"{label}: shop 202 good 20100001 price 1000 not charged: {prog.get('wallet')}")
     reconnect_persists(acct, tid, expected_step_idx=idx + 1, label=label)
     # Duplicate client report and duplicate shop buy must not double-advance.
     duplicate_report_no_double(acct, tid, aid, label)

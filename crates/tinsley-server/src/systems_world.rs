@@ -677,15 +677,59 @@ fn house_butler_info(ctx: &mut Ctx) -> Vec<u8> {
 
 fn affinity_level_for(cid: u32, exp: u32) -> u32 {
     let Some(g) = gp::tables() else { return 1 };
-    let mut thresholds: Vec<u32> = g
-        .rows("p_affinitylevel")
-        .into_iter()
-        .filter(|(_, r)| u32v(r, "CharacterID") == cid)
-        .map(|(_, r)| u32v(r, "Exp"))
-        .collect();
-    thresholds.sort();
-    let passed = thresholds.iter().filter(|&&t| t <= exp.max(1)).count() as u32;
-    (passed + 1).max(1)
+    let mut max_level = 1u32;
+    let mut thresholds: Vec<u32> = Vec::new();
+    for (_, r) in g.rows("p_affinitylevel") {
+        if u32v(&r, "CharacterID") != cid {
+            continue;
+        }
+        let lv = u32v(&r, "Level");
+        if lv > max_level {
+            max_level = lv;
+        }
+        // P_AffinityLevel.Exp is the cumulative exp at which the row's level
+        // ends (the max-level row carries Exp=0 as a "no next threshold"
+        // sentinel). Official captures show level 1 at exp<=100 and level 2 at
+        // exp=440, so only positive thresholds count and exp 0 is level 1.
+        let t = u32v(&r, "Exp");
+        if t > 0 {
+            thresholds.push(t);
+        }
+    }
+    if thresholds.is_empty() {
+        return 1;
+    }
+    thresholds.sort_unstable();
+    let passed = thresholds.iter().filter(|&&t| t <= exp).count() as u32;
+    (passed + 1).min(max_level.max(1)).max(1)
+}
+
+/// Current affinity level for a character, derived from persisted exp.
+/// The stored `levels` map is only a cache and can be stale after formula or
+/// table fixes, so every reader (info entry, reward eligibility) uses this.
+fn affinity_current_level(st: &State, cid: u32) -> u32 {
+    let exp = st
+        .affinity
+        .exps
+        .get(&cid.to_string())
+        .copied()
+        .unwrap_or(0);
+    affinity_level_for(cid, exp).max(1)
+}
+
+fn affinity_reward_claimed_key(cid: u32) -> String {
+    // Kept inside the existing read_stage map for save compatibility with
+    // `reward_<cid>` entries already written by earlier builds. The key prefix
+    // is disjoint from the per-character red-point stage key (`<cid>`).
+    format!("reward_{cid}")
+}
+
+fn affinity_claimed_reward_level(st: &State, cid: u32) -> u32 {
+    st.affinity
+        .read_stage
+        .get(&affinity_reward_claimed_key(cid))
+        .copied()
+        .unwrap_or(0)
 }
 
 fn affinity_entry(ctx: &Ctx, cid: u32) -> Vec<u8> {
@@ -696,7 +740,7 @@ fn affinity_entry_state(st: &State, cid: u32) -> Vec<u8> {
     let inst = proto::owned_inst_id(cid);
     let key = cid.to_string();
     let exp = st.affinity.exps.get(&key).copied().unwrap_or(0);
-    let level = st.affinity.levels.get(&key).copied().unwrap_or_else(|| affinity_level_for(cid, exp)).max(1);
+    let level = affinity_current_level(st, cid);
     let today = gp::day_key();
     let used = if st.affinity.gift_day_key == today {
         st.affinity.gifts_today.get(&key).copied().unwrap_or(0)
@@ -716,6 +760,13 @@ fn affinity_entry_state(st: &State, cid: u32) -> Vec<u8> {
         }
     }
     put_varint_field(&mut b, 5, remaining as u64);
+    // AffinityInfo.claimed_reward_level (field 7): highest reward milestone
+    // level already claimed. The client derives IsClaimed/CanClaim and the
+    // Affinity_RewardItem red dot from this field, so it must be populated.
+    let claimed = affinity_claimed_reward_level(st, cid);
+    if claimed != 0 {
+        put_varint_field(&mut b, 7, claimed as u64);
+    }
     put_varint_field(&mut b, 8, st.affinity.companion_days.get(&key).copied().unwrap_or(1).max(1) as u64);
     if let Some(&n) = st.affinity.total_gifts.get(&key) {
         if n > 0 {
@@ -930,11 +981,15 @@ fn affinity_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         put_varint_field(&mut b, 1, 1);
         return b;
     };
+    if !ctx.roster.contains(&cid) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 2);
+        return b;
+    }
     let Some(g) = gp::tables() else { return Vec::new() };
     let Some(pt) = pg::tables() else { return Vec::new() };
-    let key = cid.to_string();
-    let level = ctx.state.affinity.levels.get(&key).copied().unwrap_or(1);
-    let claimed = ctx.state.affinity.read_stage.get(&format!("reward_{key}")).copied().unwrap_or(0);
+    let level = affinity_current_level(&ctx.state, cid);
+    let claimed = affinity_claimed_reward_level(&ctx.state, cid);
     let mut rewards: Vec<(u32, u32)> = Vec::new();
     let mut new_claimed = claimed;
     for (_k, r) in g.rows("p_affinitylevel") {
@@ -942,36 +997,53 @@ fn affinity_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             continue;
         }
         let lv = u32v(&r, "Level");
-        if lv > claimed && lv < level {
-            for (iid, cnt) in row_items(&r, &["Reward"], &[]) {
-                if let Some(slot) = rewards.iter_mut().find(|(i, _)| *i == iid) {
-                    slot.1 = slot.1.saturating_add(cnt);
-                } else {
-                    rewards.push((iid, cnt));
-                }
+        // Client UI marks a reward row claimable when its Level is <= current
+        // affinity level and above claimed_reward_level. Claim all unlocked,
+        // unclaimed milestones in one request and advance the high-water mark
+        // even for rows whose Reward list happens to be empty, so the red dot
+        // and claim button cannot get stuck.
+        if lv == 0 || lv > level || lv <= claimed {
+            continue;
+        }
+        new_claimed = new_claimed.max(lv);
+        for (iid, cnt) in row_items(&r, &["Reward"], &[]) {
+            if let Some(slot) = rewards.iter_mut().find(|(i, _)| *i == iid) {
+                slot.1 = slot.1.saturating_add(cnt);
+            } else {
+                rewards.push((iid, cnt));
             }
-            new_claimed = new_claimed.max(lv);
         }
     }
-    if rewards.is_empty() {
+    if new_claimed == claimed {
+        // Nothing newly eligible (already claimed or level too low): idempotent
+        // success with current affinity state and no item grant.
         let mut b = Vec::new();
         put_varint_field(&mut b, 1, 0);
         put_bytes_field_always(&mut b, 2, &affinity_entry(ctx, cid));
         return b;
     }
     let mut st = ctx.state.clone();
-    st.affinity.read_stage.insert(format!("reward_{key}"), new_claimed);
+    st.affinity
+        .read_stage
+        .insert(affinity_reward_claimed_key(cid), new_claimed);
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames = Vec::new();
-    pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
-    if !pn::commit(ctx, st, items, roster, frames, true) {
-        return Vec::new();
+    let has_rewards = !rewards.is_empty();
+    if has_rewards {
+        pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+    }
+    if !pn::commit(ctx, st, items, roster, frames, has_rewards) {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 6);
+        return b;
     }
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
     put_bytes_field_always(&mut b, 2, &affinity_entry(ctx, cid));
-    put_item_id_count(&mut b, 3, &rewards);
+    if has_rewards {
+        put_item_id_count(&mut b, 3, &rewards);
+    }
     b
 }
 
@@ -1975,11 +2047,13 @@ fn case_clue_put(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         return b;
     };
     let mut st = ctx.state.clone();
-    let resp = crate::cases::clue_put_req(&mut st.case, cat, body);
+    let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+    let resp = crate::cases::clue_put_req_with_frames(&mut st.case, cat, body, &mut extra);
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
     let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
-    resp
+    ctx.extra.extend(extra);
+    resp.0
 }
 
 fn case_clue_unput(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
@@ -2003,33 +2077,13 @@ fn case_clue_deduce(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         return b;
     };
     let mut st = ctx.state.clone();
-    let clue_ids: Vec<u32> = {
-        let f = parse_fields(body);
-        let mut ids = Vec::new();
-        for fl in &f {
-            match fl {
-                Field::Bytes(1, bytes) => {
-                    let mut i = 0;
-                    while let Some(v) = proto::get_varint(bytes, &mut i) {
-                        ids.push(v as u32);
-                    }
-                }
-                Field::Varint(1, v) => ids.push(*v as u32),
-                _ => {}
-            }
-        }
-        ids
-    };
-    let resp = crate::cases::clue_deduce_req(&mut st.case, cat, body);
     let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
-    for case_id in crate::cases::cases_for_deduced(&clue_ids, cat) {
-        crate::cases::sync_auto_stages(&mut st.case, cat, case_id, &mut extra);
-    }
+    let resp = crate::cases::clue_deduce_req_with_frames(&mut st.case, cat, body, &mut extra);
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
     let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
     ctx.extra.extend(extra);
-    resp
+    resp.0
 }
 
 fn case_publish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
@@ -2429,6 +2483,319 @@ mod tests {
         assert_eq!(state.letters_replied, vec![(31150006, 2001)]);
         let loaded = State::load(&dir, "u_reply").expect("state persisted");
         assert_eq!(loaded.letters_replied, vec![(31150006, 2001)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reward_body(cid: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_varint_field(&mut b, 1, proto::owned_inst_id(cid));
+        b
+    }
+
+    fn run_reward(
+        dir: &std::path::Path,
+        account: &str,
+        cid: u32,
+        state: &mut State,
+        items: &mut Vec<(u32, u32)>,
+        roster: &mut Vec<u32>,
+    ) -> (Vec<u8>, Vec<(u32, Vec<u8>)>) {
+        let mut extra = Vec::new();
+        let body = reward_body(cid);
+        let resp = {
+            let task = None;
+            let mut ctx = Ctx {
+                data_dir: dir,
+                account,
+                state,
+                items,
+                roster,
+                role_gender: 0,
+                role_id: 0,
+                role_name: Vec::new(),
+                role_named: false,
+                task_state: &task,
+                engine: None,
+                extra: &mut extra,
+            };
+            affinity_reward(&body, &mut ctx)
+        };
+        (resp, extra)
+    }
+
+    #[derive(Debug)]
+    struct RewardView {
+        result: u32,
+        level: u32,
+        exp: u32,
+        claimed: u32,
+        red_stage: u32,
+        items: Vec<(u32, u32)>,
+    }
+
+    fn decode_reward(resp: &[u8]) -> RewardView {
+        let f = parse_fields(resp);
+        let result = field_varint(&f, 1).unwrap_or(0) as u32;
+        let mut level = 0;
+        let mut exp = 0;
+        let mut claimed = 0;
+        let mut red_stage = 0;
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let ef = parse_fields(b);
+                level = field_varint(&ef, 2).unwrap_or(0) as u32;
+                exp = field_varint(&ef, 3).unwrap_or(0) as u32;
+                claimed = field_varint(&ef, 7).unwrap_or(0) as u32;
+                for x in &ef {
+                    if let Field::Bytes(12, rp) = x {
+                        let rf = parse_fields(rp);
+                        red_stage = field_varint(&rf, 1).unwrap_or(0) as u32;
+                    }
+                }
+            }
+        }
+        let mut items = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(3, b) = fl {
+                let ef = parse_fields(b);
+                items.push((
+                    field_varint(&ef, 1).unwrap_or(0) as u32,
+                    field_varint(&ef, 2).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        RewardView {
+            result,
+            level,
+            exp,
+            claimed,
+            red_stage,
+            items,
+        }
+    }
+
+    fn sorted_items(mut v: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn affinity_level_thresholds_match_official_captures() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        // Official 1797807599: exp 50/100 -> level 1, exp 440 -> level 2.
+        assert_eq!(affinity_level_for(1004, 0), 1);
+        assert_eq!(affinity_level_for(1004, 50), 1);
+        assert_eq!(affinity_level_for(1004, 100), 1);
+        assert_eq!(affinity_level_for(1004, 299), 1);
+        assert_eq!(affinity_level_for(1004, 300), 2);
+        assert_eq!(affinity_level_for(1004, 420), 2);
+        assert_eq!(affinity_level_for(1004, 440), 2);
+        assert_eq!(affinity_level_for(1004, 500), 3);
+        assert_eq!(affinity_level_for(1004, 800), 4);
+        assert_eq!(affinity_level_for(1004, 1200), 5);
+        assert_eq!(affinity_level_for(1004, 3000), 10);
+        assert_eq!(affinity_level_for(1004, 999_999), 10);
+    }
+
+    #[test]
+    fn affinity_reward_claims_unlocked_row_and_reports_claimed_level() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("reward_eligible");
+        let acct = "u_reward_eligible";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1004u32];
+        // Red-point story stage shares the read_stage map but must stay separate
+        // from the reward high-water key.
+        state.affinity.read_stage.insert("1004".to_string(), 1);
+
+        let (resp, extra) = run_reward(&dir, acct, 1004, &mut state, &mut items, &mut roster);
+        let v = decode_reward(&resp);
+        assert_eq!(v.result, 0);
+        assert_eq!(v.level, 1, "exp 0 is affinity level 1");
+        assert_eq!(v.claimed, 1, "claimed_reward_level must be reported");
+        assert_eq!(v.red_stage, 1, "red point read_stage must be preserved");
+        assert_eq!(
+            sorted_items(v.items.clone()),
+            sorted_items(vec![(11201003, 3), (1, 5000), (21900019, 1)]),
+            "row 100401 reward"
+        );
+        assert_eq!(state.affinity.read_stage.get("reward_1004"), Some(&1));
+        assert_eq!(state.affinity.read_stage.get("1004"), Some(&1));
+        assert!(
+            extra.iter().any(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF),
+            "reward grant must emit award show frame"
+        );
+        assert_eq!(pg::bag_count(&items, 11201003), 3);
+        assert_eq!(pg::bag_count(&items, 21900019), 1);
+
+        // Reconnect: persisted state keeps the claim and reports it in the entry.
+        let loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.affinity.read_stage.get("reward_1004"), Some(&1));
+        let prog = crate::progress::Progress::load_for(&dir, acct).expect("bag persisted");
+        let saved_items: Vec<(u32, u32)> = prog.items;
+        assert_eq!(pg::bag_count(&saved_items, 11201003), 3);
+
+        // Repeated request after reload is an idempotent no-op.
+        let mut loaded = loaded;
+        let mut reloaded_items = saved_items;
+        let (resp2, extra2) =
+            run_reward(&dir, acct, 1004, &mut loaded, &mut reloaded_items, &mut roster);
+        let v2 = decode_reward(&resp2);
+        assert_eq!(v2.result, 0);
+        assert_eq!(v2.claimed, 1);
+        assert!(v2.items.is_empty(), "repeat claim must not grant items");
+        assert!(extra2.is_empty(), "repeat claim must not emit frames");
+        assert_eq!(pg::bag_count(&reloaded_items, 11201003), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn affinity_reward_rejects_invalid_unowned_and_handles_no_rows() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("reward_invalid");
+        let acct = "u_reward_invalid";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Malformed char_uid.
+        let mut extra = Vec::new();
+        let body = {
+            let mut b = Vec::new();
+            proto::put_varint_field(&mut b, 1, 12345);
+            b
+        };
+        let resp = {
+            let mut ctx = Ctx {
+                data_dir: &dir,
+                account: acct,
+                state: &mut state,
+                items: &mut items,
+                roster: &mut roster,
+                role_gender: 0,
+                role_id: 0,
+                role_name: Vec::new(),
+                role_named: false,
+                task_state: &None,
+                engine: None,
+                extra: &mut extra,
+            };
+            affinity_reward(&body, &mut ctx)
+        };
+        assert_eq!(decode_reward(&resp).result, 1);
+
+        // Well-formed uid for an unowned character.
+        let (resp, _) = run_reward(&dir, acct, 1004, &mut state, &mut items, &mut roster);
+        assert_eq!(decode_reward(&resp).result, 2);
+        assert!(state.affinity.read_stage.is_empty());
+        assert!(items.is_empty());
+
+        // Owned character absent from p_affinitylevel has no rewards.
+        roster.push(1002);
+        let (resp, _) = run_reward(&dir, acct, 1002, &mut state, &mut items, &mut roster);
+        let v = decode_reward(&resp);
+        assert_eq!(v.result, 0);
+        assert_eq!(v.claimed, 0);
+        assert!(v.items.is_empty());
+        assert!(!state.affinity.read_stage.contains_key("reward_1002"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn affinity_reward_claims_multiple_unlocked_milestones_once() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("reward_multi");
+        let acct = "u_reward_multi";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1004u32];
+        // Stale cached level must not shrink the derived level/eligibility.
+        state.affinity.levels.insert("1004".to_string(), 1);
+        state.affinity.exps.insert("1004".to_string(), 800); // level 4
+
+        let (resp, _) = run_reward(&dir, acct, 1004, &mut state, &mut items, &mut roster);
+        let v = decode_reward(&resp);
+        assert_eq!(v.result, 0);
+        assert_eq!(v.level, 4);
+        assert_eq!(v.claimed, 4);
+        let expected_rows_1_4 = vec![
+            (11201003, 3),
+            (1, 25000),
+            (21900019, 1),
+            (770002, 20),
+            (21900104, 1),
+            (12240001, 3),
+            (21900022, 1),
+            (14300002, 15),
+            (21900098, 1),
+        ];
+        assert_eq!(sorted_items(v.items.clone()), sorted_items(expected_rows_1_4));
+
+        // Same state at level 4 cannot claim again.
+        let (resp_dup, _) = run_reward(&dir, acct, 1004, &mut state, &mut items, &mut roster);
+        let v_dup = decode_reward(&resp_dup);
+        assert_eq!(v_dup.result, 0);
+        assert_eq!(v_dup.claimed, 4);
+        assert!(v_dup.items.is_empty());
+
+        // Level up to 5: only row 5 is newly granted.
+        state.affinity.exps.insert("1004".to_string(), 1200); // level 5
+        let (resp5, _) = run_reward(&dir, acct, 1004, &mut state, &mut items, &mut roster);
+        let v5 = decode_reward(&resp5);
+        assert_eq!(v5.result, 0);
+        assert_eq!(v5.level, 5);
+        assert_eq!(v5.claimed, 5);
+        assert_eq!(
+            sorted_items(v5.items.clone()),
+            sorted_items(vec![(770002, 20), (1, 10000), (21900104, 1)]),
+            "only milestone 5 rewards may be granted"
+        );
+
+        let loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.affinity.read_stage.get("reward_1004"), Some(&5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn affinity_reward_tester4_legacy_state_claims_nothing_extra() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("reward_legacy");
+        let acct = "u_reward_legacy";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1003u32];
+        // Mirrors data/prog_tester4.json: stale cached level 3, exp 420 (really
+        // level 2), rows 1-2 already claimed, red-point read_stage 1.
+        state.affinity.levels.insert("1003".to_string(), 3);
+        state.affinity.exps.insert("1003".to_string(), 420);
+        state.affinity.read_stage.insert("1003".to_string(), 1);
+        state.affinity.read_stage.insert("reward_1003".to_string(), 2);
+
+        let (resp, extra) = run_reward(&dir, acct, 1003, &mut state, &mut items, &mut roster);
+        let v = decode_reward(&resp);
+        assert_eq!(v.result, 0);
+        assert_eq!(v.level, 2, "exp 420 is level 2, not the stale cached 3");
+        assert_eq!(v.exp, 420);
+        assert_eq!(v.claimed, 2);
+        assert_eq!(v.red_stage, 1);
+        assert!(v.items.is_empty(), "row 3 is not unlocked at level 2");
+        assert!(extra.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

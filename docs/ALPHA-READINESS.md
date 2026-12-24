@@ -15,13 +15,16 @@ Real-client verified, Partial, Unsupported, Deferred.
 | Temporary-team lifecycle | Implemented, automatically tested, real-client pending | `temp_team_state.rs`; source stack/opaque IDs/restore/map sync/10121/10132/10133/20800/20801/20802/23300-23303/cleanup; 14 Rust tests; caveats: overlap ordering and map src_ext refresh inferred, nonzero liquid restore lacks source, reconnect does not proactively re-push 23302 |
 | World clock lifecycle | Implemented core, automatically tested; two evidence gaps | anchored wall clock, lock freeze/resume, midnight wrap, crossing-aware type-26 waits, 20014/login sync, 20007 builder; Rust + integrated 4g; gaps: 20007 trigger source unrecovered, weather derivation tables absent (P_GameTimeTable/P_GameTimeParamConfig), rate inferred |
 | Remaining main-story unsupported server actions | Partial | P0 waits 3/6/31/41/52 now automatically tested (`test_server_waits.py`); scanner lists 10 unsupported types (17 mode2, 23, 27, 33, 37, 43, 49, 50, 51, 54); lower-impact types deferred with documented evidence gaps |
+| Evidence Board investigation-to-conclusion | Implemented, automatically tested, real-client pending | `CS_Case_Clue_Put` omitted `on_slot` fixed as put + auto-deduce + Auto stage sync + same-burst task wait; `test_evidence_board.py` reproduces tester4 stuck state and stage 1002104 conclusion; Rust tests; real-client retest pending |
+| NPC shop transaction integrity | Implemented, automatically tested, real-client retest pending | Separate Item/Buff catalogs by shop Type; authored item/quantity/price; `test_shop_motive.py` + Rust identity/cross-catalog tests; tester4 historical purchases preserved for evidence review |
 
 ## P1 - essential gameplay
 
 | System | Status | Evidence / remaining |
 | --- | --- | --- |
-| Case/clue/stage catalog and types 7/8/17/18/34/35/36 | Implemented: types 7/8/18/34/35/36 auto tested; type 17 partial mode2 | integrated 4n/4o; real-client pending |
-| First Motive grant/equip/unequip | Implemented, auto tested, real-client partial | tester4 had missing Motive before recovery; batch 2 fixes |
+| Case/clue/stage catalog and types 7/8/17/18/34/35/36 | Implemented: types 7/8/18/34/35/36 auto tested; type 17 partial mode2 | integrated 4n/4o; `test_evidence_board.py` PASS; real-client pending |
+| First Motive grant/equip/unequip | Implemented, auto tested, real-client retest pending | `P_MotiveTable.Identity` exported and compared instead of `MotiveType`; new-char/empty-slot/replace/transfer tests; first-time equipment wear audited |
+| Acquaintances trust rewards | Implemented, auto tested, real-client retest pending | `claimed_reward_level` field 7; positive-Exp level thresholds; claim-all-unlocked once with persistence; `test_affinity_trust.py` PASS |
 | Lorin/newcomer presentation | Implemented, auto tested | 10107/23916/10206/10217; pending real client |
 | Character/team/motive/inventory reward persistence | Implemented, partial transaction coverage | journal for finalization; additional interruption cases pending |
 | Map/instance entry-exit-return | Implemented, partially real-client verified | tester4 early exit/city return; normal full Mind Palace pending |

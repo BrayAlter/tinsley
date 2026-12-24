@@ -181,12 +181,13 @@ def unpack_varints(b):
 
 
 class Replay:
-    def __init__(self, port):
+    def __init__(self, port, data_dir=None, tools_exe=None):
         self.port = port
-        self.exe = ROOT / "target" / "release" / "tinsley-tools.exe"
+        self.data_dir = Path(data_dir) if data_dir else ROOT / "data"
+        self.exe = Path(tools_exe) if tools_exe else ROOT / "target" / "release" / "tinsley-tools.exe"
 
     def run(self, account, reqs):
-        work = ROOT / "data"
+        work = self.data_dir
         req_path = work / f"itest_{account}.jsonl"
         out_path = work / f"itest_{account}_out.jsonl"
         with open(req_path, "w") as f:
@@ -269,10 +270,12 @@ def cleanup(data_dir, account):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=41000)
+    ap.add_argument("--data-dir", default=str(ROOT / "data"))
+    ap.add_argument("--tools-exe", default=str(ROOT / "target" / "release" / "tinsley-tools.exe"))
     args = ap.parse_args()
-    data_dir = ROOT / "data"
+    data_dir = Path(args.data_dir)
     stamp = str(int(time.time()))[-6:]
-    rp = Replay(args.port)
+    rp = Replay(args.port, args.data_dir, args.tools_exe)
     failures = []
 
     def check(cond, msg):

@@ -194,7 +194,7 @@ def main():
         "p_motiveconstconfig", "p_mainequipmenttable", "p_subequipmenttable",
         "p_subequipmentattrgrouptable", "p_subequipmentattrscaletable",
         "p_mainequipmentrefinetable", "p_equipmentconstconfig",
-        "p_shoptable", "p_shopgoodstable", "p_shopgoodspreconditiontable",
+        "p_shoptable", "p_shopgoodstable", "p_shopbufftable", "p_shopgoodspreconditiontable",
         "p_itemeffecttable", "p_outsidebufftable",
         "p_taskaccepttable", "p_taskacceptcond",
         "p_repeatabledungeonstable", "p_dungeonstypetable",
@@ -319,6 +319,7 @@ def main():
         motives[str(mid)] = {
             "id": mid,
             "motive_type": int_val(r.get("MotiveType")),
+            "identity": int_val(r.get("Identity")),
             "rare": int_val(r.get("Rare")),
             "maxhp": int_val(r.get("MAXHP")),
             "atk": int_val(r.get("ATK")),
@@ -446,13 +447,16 @@ def main():
             "unlock_condition": int_val(r.get("UnlockCondition")),
             "show_lock": bool(int_val(r.get("ShowLockShop"))),
         }
-    shop_goods = {}
-    for gid, r in T.get("p_shopgoodstable", {}).items():
-        shop_goods[str(gid)] = {
+    # Buff shops (P_ShopTable.Type == 1) use P_ShopBuffTable, whose goods ids
+    # overlap the item-shop ids (e.g. 20100001 exists in both tables with
+    # different products). Keep the two catalogs separate; shop resolution by
+    # type happens server-side in progression.rs/progression_net.rs.
+    def norm_shop_row(gid, r):
+        return {
             "id": gid,
             "group": int_val(r.get("Group")),
             "item_id": int_val(r.get("ItemID")),
-            "item_num": int_val(r.get("ItemNum")),
+            "item_num": int_val(r.get("ItemNum")) or 1,
             "limit_type": int_val(r.get("LimitType")),
             "limit_num": int_val(r.get("LimitNum")),
             "cost_id": int_val(r.get("CostID")),
@@ -462,43 +466,8 @@ def main():
             "start_time": r.get("StartTime") if isinstance(r.get("StartTime"), str) else "",
             "end_time": r.get("EndTime") if isinstance(r.get("EndTime"), str) else "",
         }
-    # Live balance reconciliation for shop 202.
-    # The client's 1.0.0.17 shoptable still lists groups [1, 4] while its
-    # goods rows use groups 20100/20200, and the live service returns a newer
-    # six-row set: 20100001..003 and 20200001..003 at gold prices
-    # 1000/1800/3000 and 1000/2000/3500. The official capture confirmed the
-    # granted items for 20200003 (21207001) and 20100001 (21207012); the four
-    # sibling item ids are inferred from the same 212070xx family and are
-    # marked inferred_balance until a newer table or recording confirms them.
-    if "202" in shops:
-        shops["202"]["groups"] = [20100, 20200]
-        live_202 = {
-            20100001: (21207012, 1000, False),
-            20100002: (21207013, 1800, True),
-            20100003: (21207014, 3000, True),
-            20200001: (21207002, 1000, True),
-            20200002: (21207003, 2000, True),
-            20200003: (21207001, 3500, False),
-        }
-        for gid in (20100004, 20100005, 20100006):
-            shop_goods.pop(str(gid), None)
-        for gid, (item_id, cost_num, inferred) in live_202.items():
-            old = shop_goods.get(str(gid), {})
-            shop_goods[str(gid)] = {
-                "id": gid,
-                "group": 20100 if gid < 20200000 else 20200,
-                "item_id": item_id,
-                "item_num": 1,
-                "limit_type": old.get("limit_type", 0),
-                "limit_num": old.get("limit_num", 0),
-                "cost_id": 1,
-                "cost_num": cost_num,
-                "priority": gid % 100,
-                "time_type": 0,
-                "start_time": "",
-                "end_time": "",
-                "inferred_balance": inferred,
-            }
+    shop_goods = {str(gid): norm_shop_row(gid, r) for gid, r in T.get("p_shopgoodstable", {}).items()}
+    shop_buff_goods = {str(gid): norm_shop_row(gid, r) for gid, r in T.get("p_shopbufftable", {}).items()}
     shop_precond = {}
     for gid, r in T.get("p_shopgoodspreconditiontable", {}).items():
         shop_precond[str(gid)] = {
@@ -610,6 +579,7 @@ def main():
         "equipment_const": config_rows("p_equipmentconstconfig"),
         "shops": shops,
         "shop_goods": shop_goods,
+        "shop_buff_goods": shop_buff_goods,
         "shop_precond": shop_precond,
         "store_items": store_items,
         "task_accept": task_accept,

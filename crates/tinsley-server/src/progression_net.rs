@@ -1481,7 +1481,7 @@ fn shop_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut grants: Vec<(u32, u32)> = Vec::new();
     let mut updates: Vec<(String, String, u32)> = Vec::new();
     for &(gid, num) in &req {
-        let Some(g) = tb.shop_goods(gid) else { return reply_err(shop_id, &req) };
+        let Some(g) = tb.goods_for_shop(shop_id, gid) else { return reply_err(shop_id, &req) };
         if !groups.contains(&json_u32(g.get("group"), 0)) {
             return reply_err(shop_id, &req);
         }
@@ -1492,9 +1492,11 @@ fn shop_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         let lt = json_u32(g.get("limit_type"), 0);
         let limit = json_u32(g.get("limit_num"), 0);
         let period = period_key(lt);
-        let key = gid.to_string();
+        // Scope quotas by shop + goods: item and buff catalogs reuse ids such
+        // as 20100001 for different products.
+        let key = format!("{shop_id}:{gid}");
         if lt != 0 && limit > 0 {
-            let rec = st.shop_counts.get(&key);
+            let rec = st.shop_counts.get(&key).or_else(|| st.shop_counts.get(&gid.to_string()));
             let cur = match rec {
                 Some(r) if r.period == period => r.count,
                 _ => 0,
@@ -1590,7 +1592,7 @@ fn motive_equip(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     if let Some(cfg) = tb.character(cid) {
         if let Some(mcfg) = tb.motive(m.motive_id) {
             let cident = json_u32(cfg.get("identity"), 0);
-            let mident = json_u32(mcfg.get("motive_type"), 0);
+            let mident = json_u32(mcfg.get("identity"), 0);
             if cident != 0 && mident != 0 && cident != mident {
                 return reply(1, uniq, inst);
             }
@@ -2891,5 +2893,245 @@ mod tests {
         assert_eq!(env.state.char_get(inst).unwrap().break_level, 6);
         assert!(env.extra.is_empty());
         assert_eq!(env.snapshot(), snap);
+    }
+
+    fn shop_buy_body(shop_id: u32, goods: &[(u32, u32)]) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, shop_id as u64);
+        for &(gid, num) in goods {
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, gid as u64);
+            put_varint_field(&mut e, 2, num as u64);
+            put_bytes_field_always(&mut b, 2, &e);
+        }
+        b
+    }
+
+    #[test]
+    fn shop_purchase_grants_displayed_item_and_charges_authored_price() {
+        let tb = ensure_tables();
+        // The client resolves shop 201 (Type=2 Item) through P_ShopGoodsTable
+        // and shop 202 (Type=1 Buff) through P_ShopBuffTable. Their goods ids
+        // overlap; each purchase must grant the product from its own catalog
+        // at that catalog's authored price.
+        assert_eq!(tb.shop_kind(201), 2);
+        assert_eq!(tb.shop_kind(202), 1);
+        assert_eq!(
+            json_u32(tb.goods_for_shop(201, 20100001).and_then(|g| g.get("item_id")), 0),
+            21207007
+        );
+        assert_eq!(
+            json_u32(tb.goods_for_shop(202, 20100001).and_then(|g| g.get("item_id")), 0),
+            21207001
+        );
+        assert_eq!(
+            json_u32(tb.goods_for_shop(202, 20200003).and_then(|g| g.get("item_id")), 0),
+            21207012
+        );
+
+        let mut st = State::default();
+        st.set_wallet(1, 100_000);
+        let mut env = TestEnv::new("shop_identity", st, Vec::new(), Vec::new());
+        let cases: &[(u32, u32, u32, u64)] = &[
+            (201, 20100001, 21207007, 800),
+            (201, 20100002, 21207008, 1_600),
+            (202, 20100001, 21207001, 1_000),
+            (202, 20200003, 21207012, 3_500),
+        ];
+        let mut wallet = 100_000u64;
+        for &(shop, gid, item_id, cost) in cases {
+            let (_, resp) = env.send(CMD_CS_SHOP_BUY, &shop_buy_body(shop, &[(gid, 1)]));
+            assert_eq!(reply_fields(&resp).0, 0, "shop {shop} goods {gid} must succeed");
+            wallet -= cost;
+            assert_eq!(env.state.wallet(1), wallet, "shop {shop} goods {gid} price");
+            assert_eq!(
+                pg::bag_count(&env.items, item_id),
+                1,
+                "shop {shop} goods {gid} must grant item {item_id}"
+            );
+        }
+        // 10212/10217/award frames should still accompany the committed grants.
+        assert!(env.extra.iter().any(|(c, _)| *c == proto::CMD_SC_ITEM_BAG_CHANGE_NTF));
+    }
+
+    #[test]
+    fn shop_purchase_rejects_goods_from_the_wrong_catalog() {
+        let tb = ensure_tables();
+        // 20200003 exists only in P_ShopBuffTable (shop 202), never in the
+        // Item shop 201 catalog.
+        assert!(tb.goods_for_shop(201, 20200003).is_none());
+        let mut st = State::default();
+        st.set_wallet(1, 10_000);
+        let mut env = TestEnv::new("shop_wrongcat", st, Vec::new(), Vec::new());
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_SHOP_BUY, &shop_buy_body(201, &[(20200003, 1)]));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.wallet(1), 10_000);
+        assert!(env.items.is_empty());
+        assert_eq!(env.snapshot(), snap);
+    }
+
+    fn motive_equip_body(uniq: u64, inst: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, uniq);
+        put_varint_field(&mut b, 2, inst);
+        b
+    }
+
+    fn empty_char_with_motive(
+        cid: u32,
+        motive_id: u32,
+        uniq: u64,
+    ) -> (State, u64, u64) {
+        let inst = proto::owned_inst_id(cid);
+        let mut st = State::default();
+        st.motives.insert(
+            uniq.to_string(),
+            Motive {
+                uniq_id: uniq,
+                motive_id,
+                level: 1,
+                exp: 0,
+                refine: 0,
+                break_level: 0,
+                lock_state: false,
+                claim_time: 0,
+                skin_id: 0,
+                owner: 0,
+            },
+        );
+        (st, inst, uniq)
+    }
+
+    #[test]
+    fn newly_obtained_character_first_time_motive_equip_succeeds() {
+        ensure_tables();
+        // tester4 char 1008 (identity 3, no prior motive record/slot) with
+        // 12033003 (Identity 3, MotiveType Normal=1): previously rejected
+        // because the server compared identity 3 against MotiveType 1.
+        let uniq = 8_000_000_000_000_000_013u64;
+        let (st, inst, uniq) = empty_char_with_motive(1008, 12033003, uniq);
+        assert!(st.char_get(inst).is_none(), "new character starts with no state");
+        let mut env = TestEnv::new("motive_new1008", st, Vec::new(), vec![1008]);
+        let (_, resp) = env.send(CMD_CS_MOTIVE_EQUIP, &motive_equip_body(uniq, inst));
+        assert_eq!(reply_fields(&resp).0, 0, "first-time motive equip must succeed");
+        assert_eq!(reply_fields(&resp).1, uniq);
+        assert_eq!(reply_fields(&resp).2, inst);
+        assert_eq!(env.state.char_get(inst).unwrap().motive_uniq_id, uniq);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().owner, inst);
+        assert!(env.extra.iter().any(|(c, _)| *c == 20166), "motive update frame");
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.char_get(inst).unwrap().motive_uniq_id, uniq);
+        assert_eq!(loaded.motive_by_id(uniq).unwrap().owner, inst);
+    }
+
+    #[test]
+    fn existing_character_with_empty_motive_slot_first_time_equip_succeeds() {
+        ensure_tables();
+        // tester4 char 1006 (identity 2) had char state but motive_uniq_id=0;
+        // 12032003 has Identity 2. Previously rejected like 1008.
+        let uniq = 8_000_000_000_000_000_003u64;
+        let (mut st, inst, uniq) = empty_char_with_motive(1006, 12032003, uniq);
+        st.ensure_char(inst);
+        assert_eq!(st.char_get(inst).unwrap().motive_uniq_id, 0);
+        let mut env = TestEnv::new("motive_exist1006", st, Vec::new(), vec![1006]);
+        let (_, resp) = env.send(CMD_CS_MOTIVE_EQUIP, &motive_equip_body(uniq, inst));
+        assert_eq!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().motive_uniq_id, uniq);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().owner, inst);
+    }
+
+    #[test]
+    fn motive_equip_rejects_identity_mismatch_without_mutation() {
+        ensure_tables();
+        let uniq = 8_000_000_000_000_000_013u64;
+        // 12031001 has Identity 1; char 1008 is identity 3.
+        let (st, inst, uniq) = empty_char_with_motive(1008, 12031001, uniq);
+        let mut env = TestEnv::new("motive_mismatch", st, Vec::new(), vec![1008]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_MOTIVE_EQUIP, &motive_equip_body(uniq, inst));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert!(env.state.char_get(inst).map(|c| c.motive_uniq_id).unwrap_or(0) == 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().owner, 0);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+    }
+
+    #[test]
+    fn motive_equip_unequip_replace_and_transfer_persist() {
+        ensure_tables();
+        let uniq = 8_000_000_000_000_000_013u64;
+        let uniq2 = 8_000_000_000_000_000_023u64;
+        let (mut st, inst, uniq) = empty_char_with_motive(1008, 12033003, uniq);
+        let inst2 = proto::owned_inst_id(1010);
+        st.motives.insert(
+            uniq2.to_string(),
+            Motive { uniq_id: uniq2, motive_id: 12033002, level: 1, exp: 0, refine: 0, break_level: 0, lock_state: false, claim_time: 0, skin_id: 0, owner: 0 },
+        );
+        // Two compatible identity-3 characters.
+        let mut env = TestEnv::new("motive_cycle", st, Vec::new(), vec![1008, 1010]);
+        let (_, resp) = env.send(CMD_CS_MOTIVE_EQUIP, &motive_equip_body(uniq, inst));
+        assert_eq!(reply_fields(&resp).0, 0);
+        // Unequip clears both sides.
+        let (_, resp) = env.send(CMD_CS_MOTIVE_UNEQUIP, &motive_equip_body(uniq, inst));
+        assert_eq!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().owner, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().motive_uniq_id, 0);
+        // Equip, then replace with another compatible motive on the same char.
+        assert_eq!(reply_fields(&env.send(CMD_CS_MOTIVE_EQUIP, &motive_equip_body(uniq, inst)).1).0, 0);
+        assert_eq!(reply_fields(&env.send(CMD_CS_MOTIVE_EQUIP, &motive_equip_body(uniq2, inst)).1).0, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().motive_uniq_id, uniq2);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().owner, 0);
+        assert_eq!(env.state.motive_by_id(uniq2).unwrap().owner, inst);
+        // Transfer to the other compatible character.
+        assert_eq!(reply_fields(&env.send(CMD_CS_MOTIVE_EQUIP, &motive_equip_body(uniq, inst2)).1).0, 0);
+        assert_eq!(env.state.char_get(inst2).unwrap().motive_uniq_id, uniq);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().owner, inst2);
+        assert_eq!(env.state.motive_by_id(uniq2).unwrap().owner, inst);
+        let loaded = State::load(&env.dir, &env.account).expect("persisted");
+        assert_eq!(loaded.motive_by_id(uniq).unwrap().owner, inst2);
+        assert_eq!(loaded.motive_by_id(uniq2).unwrap().owner, inst);
+    }
+
+    #[test]
+    fn newly_obtained_character_first_time_equipment_wear_and_unwear_succeeds() {
+        ensure_tables();
+        // Audit of first-time equipment initialization for newly obtained
+        // characters with no prior equipment state: main equipment 72205045
+        // and sub equipment 71201011 can be worn directly by char 1008.
+        let inst = proto::owned_inst_id(1008);
+        let main_uid = 9_000_000_000_000_000_001u64;
+        let sub_uid = 9_000_000_000_000_000_002u64;
+        let mut st = State::default();
+        st.equipment.insert(
+            main_uid.to_string(),
+            Equip { uid: main_uid, tid: 72205045, owner_uid: 0, is_lock: false, refine: vec![0, 0, 0], ..Default::default() },
+        );
+        st.equipment.insert(
+            sub_uid.to_string(),
+            Equip { uid: sub_uid, tid: 71201011, owner_uid: 0, is_lock: false, refine: vec![0], ..Default::default() },
+        );
+        assert!(st.char_get(inst).is_none());
+        let mut env = TestEnv::new("equip_new1008", st, Vec::new(), vec![1008]);
+        for uid in [main_uid, sub_uid] {
+            let mut body = Vec::new();
+            put_varint_field(&mut body, 1, uid);
+            put_varint_field(&mut body, 2, inst);
+            let (_, resp) = env.send(22002, &body);
+            assert_eq!(reply_fields(&resp).0, 0, "first-time wear {uid} must succeed");
+            assert_eq!(env.state.equip_by_uid(uid).unwrap().owner_uid, inst);
+        }
+        // Unwear and re-wear remain symmetric.
+        for uid in [main_uid, sub_uid] {
+            let mut body = Vec::new();
+            put_varint_field(&mut body, 1, uid);
+            put_varint_field(&mut body, 2, inst);
+            let (_, resp) = env.send(22004, &body);
+            assert_eq!(reply_fields(&resp).0, 0, "unwear {uid} must succeed");
+            assert_eq!(env.state.equip_by_uid(uid).unwrap().owner_uid, 0);
+        }
+        let loaded = State::load(&env.dir, &env.account).expect("persisted");
+        assert_eq!(loaded.equip_by_uid(main_uid).unwrap().owner_uid, 0);
+        assert_eq!(loaded.equip_by_uid(sub_uid).unwrap().owner_uid, 0);
     }
 }

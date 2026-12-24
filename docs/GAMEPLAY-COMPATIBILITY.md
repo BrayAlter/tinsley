@@ -36,9 +36,9 @@ whenever a system moves to a new status or a new difference is found.
 | --- | --- | --- |
 | Authentication and account management | Functionally Working | Login, fresh account, prologue gate flow verified in game |
 | Character data and progression | Functionally Working | Real-client verified: character level upgrades update displayed attributes; detailed 20806/20807 attributes match overview and update after level/motive/equipment changes; motive leveling to 20 verified in game; ascension world-level off-by-one fixed and automated-tested (real-client retest pending); talents/constellations missing |
-| Quests and missions | Partially Working | Main story real-client verified through 11002 and into 11003; type-3 tutorial wait and shop-202 type-52 wait verified; cafe NPC 17010100 restored from generated table plus 24461/24463 queries (automated, real-client pending); Mind Palace parallel task 91001, map temp team 6 and rollback implemented |
+| Quests and missions | Partially Working | Main story real-client verified through 11002 and into 11003; Evidence Board clue placement/deduction now completes stage 1002103 and wait 1100322000 (automated, real-client pending); type-3 tutorial wait and shop-202 type-52 wait verified; cafe NPC 17010100 restored (automated, real-client pending); Mind Palace parallel task 91001, map temp team 6 and rollback implemented |
 | Inventory and items | Partially Working | UseType reward routing, bag separation, team exp use, item use (buff and select award) and buff sync implemented and replay-verified; inventory persistence passed tester3 |
-| Equipment and upgrades | Partially Working | Motive equip/level/break/refine and main/sub equipment wear, unwear, lock and refine implemented; natural early equipment from the world breakthrough dungeon; enchant/decompose missing |
+| Equipment and upgrades | Partially Working | Motive equip/unequip/level/break/refine and main/sub equipment wear, unwear, lock and refine implemented; first-time Motive equip fixed (Identity vs MotiveType mismatch; equipment first-time wear audited); real-client leveling/refine/display verified, first-time equip retest pending; enchant/decompose missing |
 | Open-world exploration | Partially Working | Maps, expose lists, savepoints, teleports, sub-regions and functional NPC positions verified in game; NPC table regenerated from live split client tables plus official 24461 transforms (1227 NPCs across 21 maps including cafe 17010100); 24462/24463 by-id query added; 126 positionless rows remain documented |
 | Monsters and battles | Partially Working | Battle rows recovered from recordings; clone fallback for unknown ids |
 | Gacha and summoning | Partially Working | Revelation single/ten pulls grant characters/motives with 10206 presentation, 10217, 10721 and cost 10212; real-client pull animation/result screen verified; tutorial ownership wait auto-completes 11002; full pool/banner catalog and pity recovery incomplete |
@@ -46,8 +46,9 @@ whenever a system moves to a new status or a new difference is found.
 | Mail and rewards | Partially Working | List, claim, delete and 20612 push with persistence; full relog flow replay-verified; mail red dot 2002 state-driven |
 | Red-dot notifications | Partially Working | State-driven 10741/10742/10743/10744 for mail 2002/5001, achievements 2004, level rewards 28001, active tasks 7001, activities 19001/19002, new bag items 3004 and new characters 11001; read persistence and automatic 10744 diffs; official 4002/2017/60007/2018 and other ids still unmapped |
 | Activity tasks and events | Partially Working | 23200-23205 implemented; progress matches official on 5 recorded activities; claim persists |
-| Shops and purchases | Partially Working | Table-driven goods, single/multi list, buy validation, quotas and persistence implemented and replay-verified; premium charge/store missing; in-game acceptance pending |
-| Motives (character weapons) | Partially Working | Instances, equip/unequip, level up to 20, refine, lock, decompose and attributes; real-client leveling/refine/display verified; break action was failing due to world-level off-by-one (fixed and automated-tested, real-client retest pending) |
+| Shops and purchases | Partially Working | Separate authored Item (P_ShopGoodsTable) and Buff (P_ShopBuffTable) catalogs resolved by shop Type; product identity/quantity/authored price automated-tested for shops 201/202; premium charge/store missing; real-client retest pending |
+| Motives (character weapons) | Partially Working | Instances, equip/unequip, level up to 20, refine, lock, decompose and attributes; real-client leveling/refine/display verified; break world-level off-by-one and first-time equip identity mismatch fixed and automated-tested (real-client retest pending) |
+| Acquaintances and affinity | Partially Working | Affinity info, gifts, read stages, memoir/photo reads and trust-level reward claims; claimed_reward_level field 7 exposed, level derived from positive Exp thresholds, claim-all-unlocked once with persistence (automated, real-client retest pending) |
 | Multiplayer and social features | Not Investigated | No implementation |
 | Rookie guide and UI tutorials | Partially Working | Guide state persists; official completion rewards (770002 x1) and story-step feature unlocks implemented and replay-tested; real-client tutorial 10103 check pending |
 | Newbie progress (beginner stages) | Partially Working | 10850-10856 wired, state-derived events and claims replay-verified; many event types unsupported |
@@ -98,10 +99,37 @@ whenever a system moves to a new status or a new difference is found.
   and `10015` reply details still differ slightly; some `10303` reply command sets differ from
   official in the replay diff (partly windowing noise).
 - **Evidence:** in-game: prologue, detective select, naming, chapter 1, return quest `11001`
-  with reward character and reputation level; replay: task action echo now always a valid
-  `10304` (fixed in `3227d4b`).
+  with reward character and reputation level; tester4 real-client progression naturally through
+  `11002` and into `11003`; replay: task action echo now always a valid `10304` (fixed in `3227d4b`).
 - **Next steps:** align `10302` notification timing; implement side task lists; keep replay diff
   on `10303` as the regression signal.
+
+### Evidence Board (case/clue/stage)
+
+- **Status:** Partially Working (investigation-to-conclusion lifecycle fixed and automated-tested; real-client retest pending).
+- **Official behaviour:** `10700`/`10701` case data, `10702`/`10703` clue placement, `10704`/`10705`
+  receive/new clue, `10707` evidence decrypt, `10709` update, `10712`/`10713` publish, `10714`/`10715`
+  reward claim, `10770`/`10771` unput, `10772`/`10773` deduce. Client marks a manually placed clue
+  `on_slot`/`deduced` locally for non-multi-ending cases; Auto stages complete when every required clue
+  is owned and deduced. `1002` stage `1002103` requires clues `1002201..3`; its completion satisfies
+  task `11003` step `11003220` action `1100322000` (server wait type 18). Stage `1002104` is a Task stage
+  completed by task `11005` action `1100500301` (server wait type 34); `1002105`/`1002106` add clues
+  `1002204` and `1002205..7` leading to task `11031` wait `1103104500`.
+- **Tinsley behaviour:** `CS_Case_Clue_Put` is handled as the put command itself: field 2 `on_slot`
+  is not a removal flag; omitted nodes resolve to the clue's authored node. Placed clues are stored in
+  `clue_on_slot`, non-multi-ending cases auto-mark them deduced in `clue_deduced`, Auto stages sync
+  (`10709`) before the `10703` reply, and the reply echoes `on_slot`, `node_id`, `gain_time`, `deduced`
+  and `finished_phase`. Case commands `10702`/`10712`/`10772` re-evaluate pending server waits in the same
+  response burst; multi-ending cases still require the explicit deduce request; duplicate node conflicts
+  and unowned/unknown clues fail atomically without mutation. `test_evidence_board.py` reproduces the exact
+  tester4 stuck state (task `11003` step `11003220`, case `1002` stage `1002103`) and verifies placement,
+  deduction, stage completion, same-burst task advance, persistence and conclusion stage `1002104` -> `1002105`.
+- **Known issues:** real-client acceptance of the Evidence Board exit/re-interaction flow is pending. Type 17
+  server waits with explicit mode 2 (8 actions in later side quests) remain an honest barrier because the
+  condition is unrecovered; default ownership mode is implemented. Type 7/8/18/34/35/36 are implemented and
+  tested, including conclusion-stage completion and pending Auto branches.
+- **Next steps:** in the real client, re-open the Evidence Board on the existing tester4 state, place the three
+  clues and confirm task `11003` advances; continue later case stages with normal play as they are reached.
 
 ### Inventory and items
 
@@ -116,9 +144,9 @@ whenever a system moves to a new status or a new difference is found.
 ### Equipment and upgrades
 
 - **Status:** Partially Working (motive equip/unequip/level up/break/refine/lock/decompose implemented; main/sub equipment data, wear, unwear, lock and refine implemented; in-game acceptance pending).
-- **Official behaviour:** motive protocol `20150` to `20167`; equipment protocol `22000` to `22013`; growth costs from `P_Motive*`, `P_MainEquipment*`, `P_SubEquipment*` and constant config tables.
+- **Official behaviour:** motive protocol `20150` to `20167`; equipment protocol `22000` to `22013`; growth costs from `P_Motive*`, `P_MainEquipment*`, `P_SubEquipment*` and constant config tables. `P_MotiveTable.Identity` (1..6) is the character-compatibility identity; `MotiveType` is Normal/Souvenir and is not an identity.
 - **Tinsley behaviour:** persisted motive instances with durable ids, query pagination, equip/unequip with character data update, level up with exp items and duplicate motives, break with world level and materials, refine with duplicate motives, lock and decompose. Main/sub equipment instances with durable uids, page query, wear with slot replacement, unwear, lock, refine with duplicate gear or generic refine item and currency cost. Both contribute to dynamic attributes. Equipment can be granted for testing through the GM command and no natural early source exists.
-- **Known issues:** equipment enchant and decompose are not implemented; the world breakthrough dungeon (`207004`) now gives the first natural sub equipment source (drop `606001`), though GM `addequip` is still useful for isolated testing; talent and constellation growth remain missing; official captures exist only for motive equip/query, not for upgrades or equipment actions.
+- **Known issues:** equipment enchant and decompose are not implemented; the world breakthrough dungeon (`207004`) now gives the first natural sub equipment source (drop `606001`), though GM `addequip` is still useful for isolated testing; talent and constellation growth remain missing; official captures exist only for motive equip/query, not for upgrades or equipment actions. Tester4 first-time motives on characters 1008/1006 failed before the fix because the generator omitted `P_MotiveTable.Identity` and the server compared character identity against `MotiveType`; first-time wear for newly obtained characters was audited and passes (main 72205045 and sub 71201011).
 - **Evidence:** recorded `20150`/`20162`/`20163`; synthetic replay flows for level up, break, refine, wear, unwear, refine, GM grant, world breakthrough dungeon reward and relog persistence; recorded `20802` values for character attributes.
 - **Next steps:** verify in game, obtain short official recordings for motive upgrade/refine and one equipment session, then handle enchant/decompose and talents in a later character depth slice.
 
@@ -252,33 +280,63 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Affinity
 
-- **Status:** Investigating.
+- **Status:** Partially Working (trust-level reward claiming fixed and isolated-server tested; real-client retest pending).
 - **Official behaviour:** `22300`/`22301 SC_Res_Affinity_Info {result, affinity_list, total_remaining_day_gift_cnt,
   task_gift_quota_list, daily_invite_remaining_cnt}`; first recorded response is an empty affinity
   list with field 3 = 12 and field 5 = 2; after affinity activity the list carries `AffinityInfo`
-  per character (`char_uid`, level, exp, assistant_pos, gift counters, companion days, memoir
+  per character (`char_uid`, level, exp, claimed_reward_level field 7, assistant_pos, gift counters, companion days, memoir
   photos, red point info, invite locations). `22328`/`22329` returns memoir event completion entries.
   Gift, invite, assistant, memoir reading, couple actions and date tasks have their own commands
   (`22302`-`22326`).
-- **Tinsley behaviour:** `22300` already answers the default `22301` (fields 3 = 12, 5 = 2);
-  `22328` answers empty. No affinity state, gifts, invite or memoir logic.
-- **Known issues:** no per-character affinity info, no gift/invite counters, no memoir events.
+- **Tinsley behaviour:** `22300`/`22301` per-character affinity info, gifts, read stages, assistant position,
+  memoir/photo reads and trust-level reward claiming. `22308`/`22309` claims all newly unlocked
+  `p_affinitylevel` rows (`claimed < Level <= current level`) exactly once, grants items, persists the
+  high-water mark in `read_stage["reward_<cid>"]`, serializes it as `AffinityInfo.claimed_reward_level`
+  (field 7), and is idempotent on repeat. Affinity level is always derived from persisted exp using
+  positive `Exp` thresholds only (zero-exp sentinel excluded). Claim state is separated from the
+  red-point read stage key.
+- **Known issues:** no official capture contains a `22308`/`22309` claim exchange; claim-all-unlocked
+  semantics is inferred from the request shape, the high-water field and the existing accumulation logic.
+  Memoir/read/couple stages are implemented from tables and not yet exercised in real-client acceptance.
 - **Evidence:** session 2 decodes at 684962 (empty affinity list, field 3 = 12, field 5 = 2) and
-  832950 (one affinity entry for character instance 73624064726741540: level 1, assistant_pos 3,
-  companion days 1, red point info with one read stage); `22329` sample carries one memoir event
-  entry. Replay diff lists `22301` x1 (missing `affinity_list`) and `22329` x2.
-- **Next steps:** needs a recording that opens the affinity/dating screen and performs one gift and
-  one invite, plus extracting the affinity tables from the client pak; then implement `22300`/`22301`
-  per owned character and `22302`-`22310` state changes with per-account persistence.
+  832950 (one affinity entry with level 1, assistant_pos 3, companion days 1, red point info with one read
+  stage); prologue captures show `claimed_reward_level=1` at level 1 and `=2` at level 2. Tester4 capture
+  `mitm-1798130571-1` showed repeated `22308` requests returning no items/info without field 7; Rust affinity
+  tests (7) and `tools/capture/test_affinity_trust.py` cover eligible, ineligible, repeated, multiple milestones,
+  legacy tester4 state and reconnect.
+- **Next steps:** retest the Acquaintances trust reward button in the real client and record one eligible
+  claim, one ineligible claim and a multi-milestone claim; continue memoir/read/couple coverage.
 
 ### Shops and purchases
 
-- **Status:** Partially Working (single/multi goods, buy validation, quotas and persistence replay-verified; in-game acceptance pending). Premium store and charge are not implemented.
-- **Official behaviour:** single goods `10400`/`10401`, multi goods `10405`/`10406`, buy `10402`/`10403`, price and quotas from `P_ShopTable` / `P_ShopGoodsTable`, preconditions from `P_ShopGoodsPreconditionTable`, money updates `10404`.
-- **Tinsley behaviour:** table-driven shop goods with cost item/amount, limit type and count, priority order and precondition fields. Buy validates shop membership, quantity, period quota, precondition and currency balance, deducts currency, grants items through the progression reward service, stores quota counters in `prog_<account>.json` and returns `10403` with notifications. Weekly/forever limits survive relog. Unsupported preconditions such as intelligence center level report unmet with current progress 0. Premium store `p_storetable_item` data is generated but purchase/charge remains out of scope.
-- **Known issues:** no official capture of a completed purchase yet; the buy response and notification ordering need in-game confirmation. Store, month card and charge flows remain unimplemented.
-- **Evidence:** recorded `10401` (shop 199) and `10406` (shop 302) shapes; synthetic replay purchases in shop 198 and 102 with balance deduction, quota rejection and relog persistence.
-- **Next steps:** verify in game, record one purchase per shop type, then implement game-currency store rows in a later monetization slice.
+- **Status:** Partially Working (table-driven item/buff catalogs, buy validation, quotas and persistence automated-tested; real-client retest pending). Premium store and charge are not implemented.
+- **Official behaviour:** single goods `10400`/`10401`, multi goods `10405`/`10406`, buy `10402`/`10403`, money updates `10404`.
+  `P_ShopTable.Type = 1` (Buff) shops list goods from `P_ShopBuffTable`; `Type = 2` (Item) shops list goods from
+  `P_ShopGoodsTable`. The two catalogs reuse ids such as `20100001` for different products. Shop 201 is Item
+  (`20100001 -> 21207007 @ 800`, `20100002 -> 21207008 @ 1600`); shop 202 is Buff
+  (`20100001 -> 21207001 @ 1000`, `20200003 -> 21207012 @ 3500`). Preconditions come from
+  `P_ShopGoodsPreconditionTable`.
+- **Tinsley behaviour:** `data/progression.json` keeps `shop_goods` (P_ShopGoodsTable) and `shop_buff_goods`
+  (P_ShopBuffTable) separate with authored item ids, quantities and prices. `goods_sorted`, `goods_for_shop`,
+  `10400`/`10405` and `10402` resolve the catalog from the shop's authored `Type`; purchase quota keys are
+  shop-scoped (`<shop_id>:<goods_id>`) so overlapping catalog ids never share counters. Buy validates shop
+  membership, catalog membership, quantity, period quota, precondition and currency balance, deducts currency,
+  grants the authored item through the progression reward service, persists quota counters and returns `10403`.
+  Unsupported preconditions such as intelligence center level report unmet with current progress 0. Premium store
+  `p_storetable_item` data is generated but purchase/charge remains out of scope.
+- **Known issues:** the pre-fix hardcoded shop-202 reconciliation swapped buff goods and forced that single catalog
+  onto shop 201 (wrong items and prices); it has been removed and the tables regenerated. Tester4's historical
+  purchase items are preserved and require evidence-based reconciliation if requested (recorded transactions:
+  shop 201 `20100001` granted `21207012@1000` instead of `21207007@800`, `20100002` granted `21207013@1800` instead
+  of `21207008@1600`, shop 202 `20200003` granted `21207001@3500` instead of `21207012@3500`, `20100001` granted
+  `21207012@1000` instead of `21207001@1000`).
+- **Evidence:** recorded `10401` for shops 199, 201 and 202 (`mitm-1798130571-1`), purchase replies `10403`/`10404`/
+  `10212`/`10217`, official capture shop-202 items; current client BaseTable layers 7/8 agree with the regenerated
+  catalogs (`p_shopgoodstable` 364 rows, `p_shopbufftable` 15 rows). Rust tests assert product identity, quantity and
+  authored price plus cross-catalog rejection; `tools/capture/test_shop_motive.py` and `test_server_waits.py` cover
+  the protocol flows and prices.
+- **Next steps:** purchase one item from Item and Buff shops in the real client to verify displayed product matches
+  the granted item; decide tester4 transaction reconciliation only after reviewing the exact recorded evidence.
 
 ### Multiplayer and social features
 
@@ -482,12 +540,12 @@ actually reached; packet replies alone do not promote a system.
 | --- | --- | --- | --- |
 | Level reward persistence and claim safety | Automatically tested | Client `P_PlayerLevelRewardTable` nodes; claim state persisted as `claimed_levels`; selftest verifies state 3 and duplicate safety | In-game UI acceptance pending |
 | Sign-in and cumulative sign gifts | Automatically tested | Activity tables drive day rewards and character unlock; duplicate claim returns result 4; selftest verifies | Long multi-day schedules not played in game yet |
-| Shop 202 reconciliation and purchases | Automatically tested | Live rows `20100001..3`, `20200001..3`; confirmed `20100001 -> 21207012@1000` and `20200003 -> 21207001@3500`; other four row prices are marked `inferred_balance` in generator | Two prices are inferred balance from live ordering |
+| Shops 201/202 authored catalogs and purchases | Automatically tested | `P_ShopTable.Type` selects `P_ShopGoodsTable` (201: `20100001->21207007@800`, `20100002->21207008@1600`) or `P_ShopBuffTable` (202: `20100001->21207001@1000`, `20200003->21207012@3500`); hardcoded 202 reconciliation removed; Rust + protocol tests assert item identity, quantity and price and cross-catalog rejection | Real-client purchase retest pending; tester4 historical transactions preserved for evidence-based reconciliation |
 | Gacha pools, pulls, pity and duplicates | Automatically tested | Seven pools from `p_gachatable`; costs, currencies, limits and item lists from tables; pull and state persistence verified by selftest | Probabilities, SSR/SR pity and featured rules have no table source; `data/gacha_rules.json` is an explicit local policy |
 | Activities, daily missions, activity tasks | Automatically tested | Nine activities from client tables; daily claim and activity list verified by selftest | Some activity task progress types still state-derived only |
 | Premium store, charge catalog, month card | Automatically tested | Store/charge/gift tables; purchases deduct listed currency; charge catalog entries granted by local policy | No payment processing by design; month-card event schedule is local policy |
 | Housing, upgrade, targets and income | Automatically tested | `p_housetable` states, level/global effect tables; buy, upgrade, target group advance verified by selftest | Dispatch/butler refinements still partial |
-| Affinity, gifts and assistants | Automatically tested | `p_affinity*` tables; gift consumption, daily count, exp and assistant position verified by selftest | Memoir/read/couple stages implemented from tables, not yet in selftest |
+| Affinity, gifts and assistants | Automatically tested | `p_affinity*` tables; gift consumption, daily count, exp and assistant position verified by selftest; trust reward claim-all-unlocked once, `claimed_reward_level` field 7, positive-Exp level thresholds and reconnect covered by 7 Rust tests + `test_affinity_trust.py` | Memoir/read/couple stages implemented from tables, not yet in selftest; no official `22308`/`22309` claim capture |
 | Constellation activation | Automatically tested | Item family `11801xxx` (character id minus 1000) consumed, points persisted, attribute notification sent; selftest verifies activation | Affix/blackboard values follow extracted tables; long-term stat scaling not yet in-game verified |
 | World skill tree | Automatically tested | Node table, node level table, item cost; upgrade and node level persistence verified by selftest | Higher node prerequisites still need table detail review |
 | Intel center progression | Automatically tested | Config/level tables, coin earning and upgrades persisted; selftest verifies level 2 after upgrade | Full idle-income model is inferred from table fields |
@@ -708,6 +766,7 @@ only on the current step, explaining the prepare-without-play log line.
 
 ## Change log
 
+- 2026-12-25 (tester4 expanded audit pass): Evidence Board P0 fixed (`CS_Case_Clue_Put` omitted `on_slot` is a put, not a removal; non-multi-ending clues auto-deduce; Auto stage sync + `10709` before `10703`; `10702`/`10712`/`10772` re-evaluate server waits in the same burst). Shop transaction integrity P0 fixed: `P_ShopTable.Type` selects separate `shop_goods` (`P_ShopGoodsTable`) or `shop_buff_goods` (`P_ShopBuffTable`) catalogs for list/buy, removed the hardcoded shop-202 reconciliation that swapped products/prices, scoped quotas by shop+goods; regenerated `data/progression.json` (`p_shopgoodstable` 364, `p_shopbufftable` 15). First-time Motive equip P1 fixed: generator exports `P_MotiveTable.Identity`, server compares character identity to motive identity instead of `MotiveType`; first-time main/sub equipment wear audited. Acquaintances trust rewards P1 fixed: `claimed_reward_level` field 7 serialized, eligibility uses derived positive-Exp level thresholds and `claimed < Level <= level`, high-water mark persisted once; red-point read stage untouched. New Rust tests for evidence board, shop identity/price/quantity, cross-catalog rejection, new-char motive equip/unequip/replace/transfer, identity mismatch, equipment first-time wear and affinity (workspace 108 passing); new `test_evidence_board.py`, `test_shop_motive.py`, `test_affinity_trust.py`; `test_server_waits.py` updated to authored shop-202 item/price; `test_integrated_gameplay.py` accepts `--data-dir/--tools-exe`. Partner Debut/events, open-world hostiles, Wallborne Maze physics ball and 20909 combat attribute scaling remain under investigation/evidence-gated.
 - 2026-12-25 (tester4 cafe/ascension/maze pass): regenerated `data/npcs.json` from live client split BaseTableData tables (`p_functionalnpc_com/main/qd/com_qd`, 1353 merged rows) with official 24461 transforms backfilled (1119 fills, 0 conflicts; 1227 NPCs across 21 maps including cafe NPC 17010100 type 102 template 102038 at pos [13983752,3287555,3214152]); added `24462/24463` by-id NPC position query and `24500-24503` NPC interact-record persistence/echo (fixes client RequestingStatesMap stuck after first interaction). Fixed current-vs-next `BreakLevel` off-by-one in character/motive ascension (use `break_limit(cur_break)` / `motive_break_limit(cur_break)`), added max-break guards and cumulative bag-cost check; 4 Rust regression tests. Wallborne Maze / collection: corrected `p_collectiontable` field mapping (field 12 RadarID, field 23 CollectionCategory) and exported RefreshConfigID/RewardLimitID plus world unlock_type/unlock_param; `20101` now filters by decoded `block_list`, treats `skip_dynamic` as a non-mutating statistics query, emits minimal `{uniq_id,status}` static rows and full active dynamic rows only; `20100` pushes `20104` delete_uid (static board + stale children) then minimal status=1 reset before `20101` scoped to requested blocks; `20102` routes static containers before stored-child rows, preserves active boards, deletes stale dynamic children on completed replay; battle-win `20902` with `battle_play_id` unlocks configured collection worlds (`104039`/`11120701`) with persisted state and 20104 status=1. Rust tests 93; NPC lifecycle, extended Wallborne Maze, Revelation, integrated replay, server-wait and gate4 tests PASS.
 - 2026-12-24 (tester4 real-client pass): fixed Revelation gacha lifecycle (`10206` precious award with per-draw is_new/repeat_convert/extra_items before `10217`/`10721`, cost reason `46`, gacha reply hook completing type-3 tutorial waits with finalization); added `20806`/`20807` detailed attribute query handler backed by the same table-driven attribute calculation as the overview; made Wallborne Maze/radar boards resettable from `p_collectiontable` metadata (20100 normalization + 20102 fresh children, replay reward gating). Rust tests 89; `test_revelation_lifecycle.py`, `test_wallborne_maze.py`, integrated replay, server-wait and gate4 tests PASS; tester4 checkpoint recovery PASS.
 - 2026-12-24 (gates 1-4 pass): temporary-team lifecycle moved to `temp_team_state.rs` with persistent source stack, opaque source-scoped IDs, multi-member restore, map-team sync, 10121/10133/20800-20802/23300-23303 consistency and 14 Rust tests. World clock completed core (anchored wall clock, lock freeze/resume, midnight wrap, crossing-aware type-26 waits, 20014/login sync, 20007 builder) with Rust + integrated 4g; 20007 trigger source and weather table derivation remain evidence-gated. Dedicated `test_server_waits.py` covers types 3/6/31/41/52 (satisfied/unsatisfied/persistence/duplicate). Added affinity quota 42/53, Event=3 story letter delivery and type 2 atomic item spend with `test_gate4_mechanics.py`. Scanner unsupported types 13 -> 10. Rust tests 62 passing.
