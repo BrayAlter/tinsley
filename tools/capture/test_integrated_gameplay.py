@@ -1067,6 +1067,46 @@ def main():
     check(bool(a36ok) and get_var(a36ok[0], 1) in (None, 0),
           f"type 36 did not accept completed stage: {a36ok[0].hex() if a36ok else None}")
 
+    # --- 4o. type 7 unlock, type 35 hide, type 18 stage wait ------------
+    acct = f"itestcase7{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 70100, "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"]["70100"]["steps"].index("70100006"),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7010000600) + fv(2, 1) + fv(3, 1))])
+    p7 = json.loads((data_dir / f"prog_{acct}.json").read_text()).get("case") or {}
+    check(3001 in (p7.get("unlocked_cases") or []), f"type 7 did not unlock case 3001: {p7}")
+    check(any(c == 10704 for c, _ in rows[-1]["decoded"]), "type 7 did not emit 10704 receive ntf")
+
+    case_doc = json.loads((data_dir / "case_catalog.json").read_text())
+    t35 = next(a for a in case_doc["task_actions"].values() if a["server_target_type"] == 35)
+    acct = f"itestcase35{stamp}"
+    accounts.append(acct)
+    t35_task = str(t35["task_id"])
+    seed_progress(data_dir, acct, task={"task_id": int(t35_task), "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"][t35_task]["steps"].index(t35["step_id"]),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, int(t35["action_id"])) + fv(2, 1) + fv(3, 1))])
+    p35 = json.loads((data_dir / f"prog_{acct}.json").read_text()).get("case") or {}
+    check(t35["case_id"] in (p35.get("hidden_cases") or []), f"type 35 did not hide case: {p35}")
+    check(any(c == 10716 for c, _ in rows[-1]["decoded"]), "type 35 did not emit 10716 hide ntf")
+
+    acct = f"itestcase18{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 11003, "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"]["11003"]["steps"].index("11003220"),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 1100322000) + fv(2, 1) + fv(3, 1))])
+    a18 = replies_of(rows[-1], 10304)
+    check(bool(a18) and get_var(a18[0], 1) == 1202, "type 18 stage wait succeeded before stage completion")
+    edit_case_state(acct, lambda c: c.update({"finished_stages": [1002103]}))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 1100322000) + fv(2, 1) + fv(3, 1))])
+    a18ok = replies_of(rows[-1], 10304)
+    check(bool(a18ok) and get_var(a18ok[0], 1) in (None, 0), "type 18 did not accept completed stage")
+
     # --- 5. friend setting response is a submessage ----------------------
     acct = f"itestfriend{stamp}"
     accounts.append(acct)

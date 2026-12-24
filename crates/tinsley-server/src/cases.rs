@@ -557,6 +557,13 @@ pub fn stage_wait_satisfied(st: &CaseState, cat: &Catalog, case_id: u32, stage_i
             .unwrap_or(false))
 }
 
+pub fn stage_wait_by_id(st: &CaseState, cat: &Catalog, stage_id: u32) -> Result<bool, String> {
+    let Some(def) = cat.stages.get(&stage_id) else {
+        return Err(format!("unknown stage {stage_id}"));
+    };
+    stage_wait_satisfied(st, cat, def.case_id, stage_id)
+}
+
 pub fn case_data_response(st: &CaseState, cat: &Catalog) -> Vec<u8> {
     let mut b = Vec::new();
     let mut cases: Vec<u32> = st

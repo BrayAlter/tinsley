@@ -2494,6 +2494,7 @@ async fn session(
     // instance -> host transition and records it here so 10015 can close/roll
     // back instance tasks before encoding its 10016 snapshot.
     let mut pending_instance_exit = false;
+    let mut last_instance_map_id: u64 = 0;
     // Temp characters currently sent to the client (inst ids), so a team
     // change can replace or delete them.
     let mut tmp_chars: Vec<(u64, u32)> = Vec::new();
@@ -2841,6 +2842,7 @@ async fn session(
                                                         }
                                                         if now_instance {
                                                             pending_instance_exit = false;
+                                                            last_instance_map_id = map_id;
                                                         }
                                                         last_map_was_instance = now_instance;
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
@@ -3041,7 +3043,7 @@ async fn session(
                                                         let mut case_applied = false;
                                                         if valid && progress > 0 {
                                                             if let Some(def) = action_def_pre {
-                                                                if matches!(def.server_target_type, 7 | 8 | 17 | 34 | 35 | 36) {
+                                                                if matches!(def.server_target_type, 7 | 8 | 17 | 18 | 34 | 35 | 36) {
                                                                     match evaluate_case_action(&mut pstate, def) {
                                                                         Ok(f) => { case_frames = f; case_applied = true; }
                                                                         Err(e) => case_err = Some(e),
@@ -3381,6 +3383,7 @@ async fn session(
                                                         .side_tasks
                                                         .keys()
                                                         .filter_map(|k| k.parse::<u32>().ok())
+                                                        .filter(|tid| engine.task_concerns_map(*tid, map_id))
                                                         .collect();
                                                     let mut side_changed = false;
                                                     for tid in tids {
@@ -3445,15 +3448,18 @@ async fn session(
                                                 // waiting main step advance, or applies the table-driven
                                                 // abandonment rollback. Runs before 10016 so the snapshot
                                                 // already carries the restored steps.
+                                                let exited_map = if last_instance_map_id != 0 { last_instance_map_id } else { current_map };
                                                 if map_type == 0 && (last_map_was_instance || pending_instance_exit) {
                                                     current_map = map_id;
                                                     last_map_was_instance = false;
                                                     pending_instance_exit = false;
+                                                    last_instance_map_id = 0;
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                         let tids: Vec<u32> = pstate
                                                             .side_tasks
                                                             .keys()
                                                             .filter_map(|k| k.parse::<u32>().ok())
+                                                            .filter(|tid| engine.task_concerns_map(*tid, exited_map))
                                                             .collect();
                                                         let mut changed = false;
                                                         for tid in tids {
@@ -3510,12 +3516,18 @@ async fn session(
                                                         if changed {
                                                             let _ = pstate.save(&cfg.data_dir, &account);
                                                         }
-                                                        // Main step 11002009 carries fail_action/rollback
-                                                        // 11002006. Normal completion has already moved to
-                                                        // 11002027 (no rollback fields), so this is a no-op
-                                                        // then and a FAIL-typed rollback on early abandon.
+                                                        // Main rollback is scoped to tasks actually linked to the
+                                                        // exited instance (direct map event or a type 20 wait on a
+                                                        // side task that belongs to this instance).
                                                         if let Some(st) = task_state.as_mut() {
-                                                            if let Some(rb) = engine.rollback_on_abandon(st) {
+                                                            let linked = engine.task_concerns_map(st.task_id, exited_map)
+                                                                || engine
+                                                                    .step_wait_tasks(st)
+                                                                    .iter()
+                                                                    .any(|tid| engine.task_concerns_map(*tid, exited_map));
+                                                            if !linked {
+                                                                info!("#{n} skip main rollback for unrelated task {} on exit of {exited_map}", st.task_id);
+                                                            } else if let Some(rb) = engine.rollback_on_abandon(st) {
                                                                 info!("#{n} main task rolled back on instance exit: step={:?}", st.step_id(&engine.tables));
                                                                 early_frames.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
                                                                 changed = true;
@@ -3541,6 +3553,7 @@ async fn session(
                                                 last_map_was_instance = is_instance_map(map_id, map_type);
                                                 if is_instance_map(map_id, map_type) {
                                                     pending_instance_exit = false;
+                                                    last_instance_map_id = map_id;
                                                 }
                                                 let sync_frames = if task_state.is_some() {
                                                     sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[])
@@ -3864,8 +3877,22 @@ async fn session(
                                                                     let has_unfinished = wait_ids.iter().any(|tid| {
                                                                         pstate.side_tasks.contains_key(&tid.to_string())
                                                                     });
-                                                                    if !wait_ids.is_empty() && has_unfinished {
-                                                                        let mut changed = false;
+                                                                    // Reconcile waits whose side task already completed
+                                                                    // (crash between side completion and main save).
+                                                                    let mut completed_wait = false;
+                                                                    for tid in &wait_ids {
+                                                                        if pstate.completed_tasks.contains(tid)
+                                                                            && !pstate.side_tasks.contains_key(&tid.to_string())
+                                                                        {
+                                                                            let mf = engine.on_server_task_finished(st, *tid);
+                                                                            if !mf.is_empty() {
+                                                                                info!("#{n} login repair advanced main task {} for completed side task {tid}", st.task_id);
+                                                                                completed_wait = true;
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    if !wait_ids.is_empty() && (has_unfinished || completed_wait) {
+                                                                        let mut changed = completed_wait;
                                                                         for tid in &wait_ids {
                                                                             if let Some(saved) = pstate.side_tasks.get(&tid.to_string()).cloned() {
                                                                                 let mut ts = saved.to_state();
@@ -6797,6 +6824,7 @@ fn server_action_type_supported(t: u32) -> bool {
         return crate::cases::catalog().is_some();
     }
     matches!(t, 0 | 1 | 4 | 15 | 20 | 26 | 28 | 44 | 46)
+        || (t == 18 && crate::cases::catalog().is_some())
 }
 
 fn parse_hash_u32s(s: &str) -> Vec<u32> {
@@ -6849,6 +6877,14 @@ fn evaluate_case_action(
                 Ok(Vec::new())
             } else {
                 Err(format!("stage wait {case_id}/{stage_id} not yet satisfied"))
+            }
+        }
+        18 => {
+            let stage_id = def.server_param1.trim().parse::<u32>().map_err(|_| "invalid stage id".to_string())?;
+            if crate::cases::stage_wait_by_id(&pstate.case, cat, stage_id)? {
+                Ok(Vec::new())
+            } else {
+                Err(format!("stage wait {stage_id} not yet satisfied"))
             }
         }
         _ => Err(format!("unsupported case action type {}", def.server_target_type)),

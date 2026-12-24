@@ -337,6 +337,45 @@ impl TaskEngine {
         out
     }
 
+    /// True when the task's authored steps reference this map either as a
+    /// direct action map_id or as an instance enter/exit/return parameter.
+    pub fn task_concerns_map(&self, task_id: u32, map_id: u64) -> bool {
+        let Some(task) = self.tables.task(task_id) else {
+            return false;
+        };
+        for sid_s in &task.steps {
+            let sid = sid_s.trim().parse::<u64>().unwrap_or(0);
+            let Some(sdef) = self.tables.step(sid) else { continue };
+            for aid_s in &sdef.actions {
+                let aid = aid_s.trim().parse::<u64>().unwrap_or(0);
+                let Some(ad) = self.tables.action(aid) else { continue };
+                if u64::from(ad.map_id) == map_id {
+                    return true;
+                }
+                for p in [&ad.server_param1, &ad.client_param1, &ad.server_param2, &ad.client_param2] {
+                    if p.trim().parse::<u64>().ok() == Some(map_id) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn step_wait_tasks(&self, st: &TaskState) -> Vec<u32> {
+        st.actions(&self.tables)
+            .iter()
+            .filter_map(|aid| {
+                let def = self.tables.action(*aid)?;
+                if def.server_target_type == 20 {
+                    def.server_param1.parse::<u32>().ok()
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     pub fn action_step_index_pub(&self, st: &TaskState, action_id: u64) -> Option<usize> {
         self.action_step_index(st, action_id)
     }
@@ -787,6 +826,25 @@ mod tests {
         assert!(!engine.can_jump_to_action_step(&st, 1_100_201_900));
         // A client-only skipped step remains jumpable.
         assert!(engine.can_jump_to_action_step(&st, 1_100_201_800));
+    }
+
+    #[test]
+    fn mind_palace_map_events_are_task_scoped() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        assert!(engine.task_concerns_map(91_001, 212_001_001_001));
+        assert!(engine.task_concerns_map(11_002, 212_001_001_001));
+        assert!(!engine.task_concerns_map(910_010, 212_001_001_001));
+        assert!(!engine.task_concerns_map(11_003, 212_001_001_001));
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        let steps = &engine.tables.task(11_002).unwrap().steps;
+        st.step_idx = steps.iter().position(|s| s == "11002009").unwrap();
+        st.progress.clear();
+        assert_eq!(engine.step_wait_tasks(&st), vec![91_001]);
     }
 
     #[test]
