@@ -825,6 +825,8 @@ pub struct State {
     pub world_weather: u32,
     #[serde(default)]
     pub world_time_locked: bool,
+    #[serde(default)]
+    pub world_time_anchor_ms: u64,
     /// Quest server action ids whose server-target item reward has already
     /// been granted. Prevents duplicate rewards across relog and enables
     /// one-time migration of older saves that passed reward steps.
@@ -888,6 +890,7 @@ impl Default for State {
             world_time: world_time_default(),
             world_weather: world_weather_default(),
             world_time_locked: false,
+            world_time_anchor_ms: 0,
             task_rewards_claimed: Vec::new(),
             task_finish_claimed: Vec::new(),
         }
@@ -921,6 +924,40 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 impl State {
+    /// Effective minute-of-day clock. Locked freezes time; unlocked advances
+    /// from the persisted anchor at the captured rate of 15 game seconds per
+    /// real second (0.25 game min/s, inferred from official 20015 samples).
+    pub fn world_now(&self, now_ms: u64) -> u32 {
+        if self.world_time_locked || self.world_time_anchor_ms == 0 {
+            return self.world_time % 1440;
+        }
+        let elapsed = now_ms.saturating_sub(self.world_time_anchor_ms);
+        let game_seconds = elapsed.saturating_mul(15) / 1000;
+        let minutes = (game_seconds / 60) as u32;
+        (self.world_time + minutes) % 1440
+    }
+
+    pub fn world_stamp(&mut self, now_ms: u64, time: u32) {
+        self.world_time = time % 1440;
+        self.world_time_anchor_ms = now_ms;
+    }
+
+    pub fn world_sync_now(&mut self, now_ms: u64) -> u32 {
+        if self.world_time_anchor_ms == 0 {
+            self.world_time_anchor_ms = now_ms;
+            self.world_time %= 1440;
+            return self.world_time;
+        }
+        if self.world_time_locked {
+            self.world_time %= 1440;
+            return self.world_time;
+        }
+        let current = self.world_now(now_ms);
+        self.world_time = current;
+        self.world_time_anchor_ms = now_ms;
+        current
+    }
+
     pub fn wallet(&self, money_type: u32) -> u64 {
         self.wallet.get(&money_type.to_string()).copied().unwrap_or(0)
     }
@@ -1789,6 +1826,27 @@ mod tests {
             init(&dir);
         }
         tables()
+    }
+
+    #[test]
+    fn world_clock_anchor_lock_and_wrap() {
+        let mut st = State::default();
+        st.world_stamp(1_000, 1430);
+        assert_eq!(st.world_now(1_000), 1430);
+        // 15 game s per real s: 240 real s = 60 game min = +1 hour -> wraps to 50.
+        assert_eq!(st.world_now(241_000), 50);
+        st.world_time_locked = true;
+        assert_eq!(st.world_now(900_000), 1430);
+        st.world_time_locked = false;
+        assert_eq!(st.world_now(241_000), 50);
+        st.world_stamp(0, 2880 + 15);
+        assert_eq!(st.world_now(0), 15);
+        // legacy save with no anchor does not jump
+        let mut legacy = State::default();
+        legacy.world_time = 401;
+        assert_eq!(legacy.world_sync_now(5_000), 401);
+        assert_eq!(legacy.world_now(5_000), 401);
+        assert_eq!(legacy.world_now(500_000), 524);
     }
 
     #[test]

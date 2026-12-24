@@ -658,6 +658,54 @@ impl TaskEngine {
     /// 1797940676 #1260-1262: setting time 1140 for step 11002034 sends 20013
     /// and immediately two 10302 frames: the current step with action
     /// 1100203400 progress 1, then the next step 11002028.
+    /// Crossing-aware time wait: completes a type-26 action when the forward
+    /// modular interval from prev to new contains its target minute.
+    pub fn on_world_time_advance(
+        &self,
+        st: &mut TaskState,
+        prev: u32,
+        new: u32,
+    ) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let prev = prev % 1440;
+        let new = new % 1440;
+        let span = (new + 1440 - prev) % 1440;
+        let mut changed = false;
+        for aid in st.actions(&self.tables) {
+            let Some(def) = self.tables.action(aid) else { continue };
+            if def.server_target_type != 26 {
+                continue;
+            }
+            let raw = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            if raw == 0 {
+                continue;
+            }
+            let target = raw % 1440;
+            let dist = (target + 1440 - prev) % 1440;
+            let hit = if span == 0 { target == new } else { dist <= span };
+            if !hit {
+                continue;
+            }
+            if *st.progress.get(&aid).unwrap_or(&0) >= 1 {
+                continue;
+            }
+            st.progress.insert(aid, 1);
+            changed = true;
+        }
+        if changed {
+            out.push((
+                CMD_SC_TASK_PROGRESS_NTF,
+                sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL),
+            ));
+            if self.step_done(st) {
+                for ntf in self.advance(st) {
+                    out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+                }
+            }
+        }
+        out
+    }
+
     pub fn on_world_time_set(&self, st: &mut TaskState, world_time: u32) -> Vec<(u32, Vec<u8>)> {
         let mut out = Vec::new();
         let mut changed = false;

@@ -5320,29 +5320,48 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_23004, b))
                                                 }
                                                 proto::CMD_CS_20014 => {
+                                                    let now_ms = std::time::SystemTime::now()
+                                                        .duration_since(std::time::UNIX_EPOCH)
+                                                        .map(|d| d.as_millis() as u64)
+                                                        .unwrap_or(0);
+                                                    let cur_t = pstate.world_now(now_ms);
                                                     let mut b = Vec::new();
-                                                    proto::put_varint_field(&mut b, 1, pstate.world_time as u64);
+                                                    proto::put_varint_field(&mut b, 1, cur_t as u64);
                                                     proto::put_varint_field(&mut b, 2, pstate.world_weather as u64);
                                                     Some((proto::CMD_SC_20015, b))
                                                 }
                                                 proto::CMD_CS_20012 => {
+                                                    let now_ms = std::time::SystemTime::now()
+                                                        .duration_since(std::time::UNIX_EPOCH)
+                                                        .map(|d| d.as_millis() as u64)
+                                                        .unwrap_or(0);
                                                     let f = proto::parse_fields(env.body);
                                                     let slip = proto::field_varint(&f, 1).unwrap_or(0);
                                                     let weather = proto::field_varint(&f, 2).unwrap_or(0);
                                                     let lock = proto::field_varint(&f, 3).unwrap_or(0);
                                                     let unlock = proto::field_varint(&f, 4).unwrap_or(0);
-                                                    if slip > 0 {
-                                                        pstate.world_time = slip.min(1440) as u32;
+                                                    let prev_t = pstate.world_now(now_ms);
+                                                    if lock != 0 {
+                                                        // proto3 oneof should not carry both;
+                                                        // lock wins deterministically. Freeze at
+                                                        // the requested slip when supplied.
+                                                        let cur = pstate.world_now(now_ms);
+                                                        let frozen = if slip > 0 { (slip % 1440) as u32 } else { cur };
+                                                        pstate.world_stamp(now_ms, frozen);
+                                                        pstate.world_time_locked = true;
+                                                    } else if unlock != 0 {
+                                                        let cur = pstate.world_now(now_ms);
+                                                        let base = if slip > 0 { (slip % 1440) as u32 } else { cur };
+                                                        pstate.world_stamp(now_ms, base);
+                                                        pstate.world_time_locked = false;
+                                                    } else if slip > 0 {
+                                                        pstate.world_stamp(now_ms, (slip % 1440) as u32);
                                                     }
                                                     if weather > 0 {
                                                         pstate.world_weather = weather as u32;
                                                     }
-                                                    if lock != 0 {
-                                                        pstate.world_time_locked = true;
-                                                    }
-                                                    if unlock != 0 {
-                                                        pstate.world_time_locked = false;
-                                                    }
+                                                    // Weather derivation when request weather=0 is
+                                                    // intentionally not guessed; persisted weather stays.
                                                     let resp_slip = if slip > 0 { slip } else { pstate.world_time as u64 };
                                                     let resp_weather = pstate.world_weather as u64;
                                                     let mut b = Vec::new();
@@ -5357,14 +5376,14 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if let Err(e) = pstate.save(&cfg.data_dir, &account) {
                                                         warn!("#{n} gametime save failed: {e}");
                                                     }
-                                                    if slip > 0 {
+                                                    if slip > 0 || unlock != 0 {
                                                         let wt = pstate.world_time;
                                                         let mut tframes: Vec<(u32, Vec<u8>)> = Vec::new();
                                                         let mut changed = false;
                                                         if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let prev_fin = st.finished.len();
-                                                                let mf = engine.on_world_time_set(st, wt);
+                                                                let mf = engine.on_world_time_advance(st, prev_t, wt);
                                                                 if !mf.is_empty() {
                                                                     tframes.extend(mf);
                                                                     changed = true;
@@ -5395,7 +5414,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
                                                                 let mut ts = saved.to_state();
                                                                 let prev_fin = ts.finished.len();
-                                                                let sf = engine.on_world_time_set(&mut ts, wt);
+                                                                let sf = engine.on_world_time_advance(&mut ts, prev_t, wt);
                                                                 if sf.is_empty() {
                                                                     continue;
                                                                 }
