@@ -281,6 +281,8 @@ def main():
     }))
     claim_req = fb(1, vi(10101))
     rows = rp.run(acct, login(acct) + [(20450, b""), (20452, claim_req), (20452, claim_req)])
+    check(not any(get_var(b, 3) == 16 for r in rows[:-2] for b in replies_of(r, 10217)),
+          "achievement reward must be manual: 10217 source 16 sent before 20452 claim")
     first_claim = rows[len(rows) - 2]
     second_claim = rows[len(rows) - 1]
     aq = replies_of(rows[len(rows) - 3], 20451)
@@ -543,17 +545,57 @@ def main():
                 for e in get_bytes(b, 2):
                     ntf.append(get_var(e, 2))
         check(len(ntf) == 4 and set(ntf) <= expected, f"container {wid} children wrong: {ntf}")
-        if wid == 104039:
-            p = replies_of(r[-1], 20103)
-            if p:
-                item_b = get_bytes(p[0], 2)[0]
-                check(get_var(item_b, 3) == 3, "template 201 parent status should be 3")
+        p = replies_of(r[-1], 20103)
+        if p:
+            item_b = get_bytes(p[0], 2)[0]
+            want_status = 2 if wid == 204004 else 3
+            check(get_var(item_b, 3) == want_status,
+                  f"container {wid} parent status should be {want_status}: {get_var(item_b, 3)}")
     # Persistence: relog and 20101 still contains the collected child.
     rows = rp.run(acct, login(acct) + [(20100, b"")])
     list_rsp = replies_of(rows[-1], 20101)
     if list_rsp and child:
         uniqs = [get_var(it, 1) for it in get_bytes(list_rsp[0], 2)]
         check(child in uniqs, "collection state not restored after relog")
+
+    # --- 7. interact-state (maze/puzzle + reset point) persistence --------
+    acct = f"itestinteract{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct)
+    # Puzzle type is 0 (omitted), inst_id = PuzzleInstanceUID / 100, state 1 = Finish.
+    puzzle_inner = fv(2, 11211001) + fv(3, 1)
+    rows = rp.run(acct, login(acct) + [
+        (22502, b""),
+        (22504, fb(1, puzzle_inner)),
+    ])
+    check(all(not get_bytes(b, 1) for b in replies_of(rows[-2], 22503)),
+          "fresh account should start with no interact states")
+    upd = replies_of(rows[-1], 22505)
+    check(bool(upd) and get_bytes(upd[0], 2) == [puzzle_inner] if upd else False,
+          f"22505 must echo the puzzle state update: {upd}")
+    rows = rp.run(acct, login(acct) + [(22502, b"")])
+    lst = replies_of(rows[-1], 22503)
+    entries = get_bytes(lst[0], 1) if lst else []
+    check(len(entries) == 1, f"persisted puzzle state missing from 22503: {entries}")
+    if entries:
+        e = entries[0]
+        check((get_var(e, 1) or 0) == 0 and get_var(e, 2) == 11211001 and get_var(e, 3) == 1,
+              f"persisted puzzle state fields wrong: {entries[0].hex()}")
+    # Reset point state (type 1) uses the same table and survives relog.
+    reset_inner = fv(1, 1) + fv(2, 205001001001) + fv(3, 20501)
+    rows = rp.run(acct, login(acct) + [(22504, fb(1, reset_inner))])
+    check(bool(replies_of(rows[-1], 22505)), "reset point 22505 response missing")
+    # Delete the puzzle state (22506) and verify only the reset point remains.
+    rows = rp.run(acct, login(acct) + [
+        (22506, fv(2, 11211001)),
+        (22502, b""),
+    ])
+    dele = replies_of(rows[-2], 22507)
+    check(bool(dele) and get_var(dele[0], 1) == 4703, f"22507 delete result wrong: {dele}")
+    lst = replies_of(rows[-1], 22503)
+    rest = get_bytes(lst[0], 1) if lst else []
+    check(len(rest) == 1 and get_var(rest[0], 1) == 1 and get_var(rest[0], 2) == 205001001001,
+          f"22506 did not delete only the puzzle state: {rest}")
 
     # cleanup test accounts (never touches tester1/tester2)
     for a in accounts:

@@ -1569,6 +1569,38 @@ pub fn sc_collection_get_list(
     b
 }
 
+/// 22503: all persisted interact-state records (reset points, static and
+/// dynamic puzzles / maze minigames).
+pub fn sc_interact_states_list(states: &[(u32, u64, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(ty, inst_id, state) in states {
+        let mut e = Vec::new();
+        if ty != 0 {
+            put_varint_field(&mut e, 1, ty as u64);
+        }
+        put_varint_field(&mut e, 2, inst_id);
+        put_varint_field(&mut e, 3, state as u64);
+        put_bytes_field_always(&mut b, 1, &e);
+    }
+    b
+}
+
+/// 22505: echo the accepted state update as field 2 (result 0 omitted, as in
+/// the live server capture). The puzzle manager only leaves its Finishing
+/// state after this response arrives, so it must be sent immediately.
+pub fn sc_interact_state_update(state_bytes: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 2, state_bytes);
+    b
+}
+
+/// 22507: delete response; the live server answers every delete with 4703.
+pub fn sc_interact_state_delete() -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 4703);
+    b
+}
+
 /// 20752: sign-in event data, seven days of rewards.
 pub fn sc_signin_data(activity_id: u32, days: &[(u32, u32, u32)]) -> Vec<u8> {
     let mut confs = Vec::new();

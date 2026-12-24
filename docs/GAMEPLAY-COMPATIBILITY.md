@@ -173,7 +173,10 @@ whenever a system moves to a new status or a new difference is found.
 
 - **Status:** Partially Working.
 - **Official behaviour:** achievement state per account, progress updates, completion notify
-  `20454` with `achievement_id`, `progress`, `finish_time`, claim reward `20452`/`20453`.
+  `20454` with `achievement_id`, `progress`, `finish_time`; rewards are manual: the award
+  `10217` with `source` 16 is sent only in response to `20452`, immediately before `20453`
+  (`mitm-7912105` at 470279/478373 and `mitm-7997335` at 387061/879437 show the complete
+  `20454` -> query -> `20452` -> `10217` + `20453` sequence; `20454` alone never pays).
 - **Tinsley behaviour:** engine from `p_achievementtable`; per-account JSON; successful `20454`
   pushes verified in recordings; hooks for task, task step, item count, item show type,
   motive rarity, collection box, teleport point, unlock feature, role/account level reconcile.
@@ -334,11 +337,24 @@ whenever a system moves to a new status or a new difference is found.
   3531 block ids, 72 motives). Containers (templates 200/201/301) spawn four weighted children
   from their collection drop group around the container; children and regular chests pay from
   `p_droptable_system`; state persists in `collect_<account>.json` and `20101` restores it.
+  Completed status follows `p_collectiontable` AutoDestroy: templates 200/201/202 (and children
+  `110xx`/`120xx`/`130xx`) enter COLLECTED 2 then are removed as DESTROYED 3, while persistent
+  template 301 stays at COLLECTED 2. Both completed states reject duplicate rewards.
+- **Maze / static puzzle persistence:** the playable maze/puzzle engine runs in the client
+  (`s_Common_PuzzleManager`: Blueprint physics conditions, `SetPuzzlePersistState` calls
+  `InteractStateData` with type Puzzle=0 and `inst_id = PuzzleInstanceUID / 100`). The server
+  side is the `22502`-`22507` interact-state table, confirmed by official recordings returning
+  type 0 states `11211001` and `11421104` with state `1` (Finish) in `22503`. Tinsley now persists
+  every accepted `22504` update in `interact_<account>.json`, echoes `22505`, replays saved states
+  in `22503` after relog, and deletes records on `22506` (`22507` result 4703). Reset-point
+  interact state (type 1) shares the same store. Puzzle activation/conditions are client asset
+  data; quest progress from finishing a puzzle still arrives as normal `10303` task actions.
 - **Known issues:** lock pick minigame still needs a recording where it is played; container
   child offsets are generated along the board yaw and scatter distance rather than exact
   board-specific trails.
 - **Evidence:** third recording maze sequence (`424603` create, `427299`/`427391` collects,
-  `427565` reward batch); user confirmed maze works in game.
+  `427565` reward batch); official `22503` captures with persisted puzzle state in
+  `mitm-1797807599-1`/`mitm-1797807700-1`; user confirmed maze works in game.
 - **Next steps:** record chest opening and lock pick; add those paths.
 
 ### Reputation (team) level

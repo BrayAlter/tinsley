@@ -601,6 +601,23 @@ mod tests {
     }
 
     #[test]
+    fn exit_instance_before_investigation_does_not_skip_objectives() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 91_001).expect("task 91001");
+        let _ = engine.on_enter_map(&mut st, 212_001_001_001);
+        assert_eq!(st.step_idx, 1, "map enter only completes step 91001001");
+        let frames = engine.on_exit_instance_map(&mut st);
+        assert!(frames.is_empty(), "early exit must not close later exit/return steps");
+        assert!(st.finished.is_empty());
+        assert_eq!(st.step_idx, 1, "investigation objectives 91001002..08 remain");
+    }
+
+    #[test]
     fn exit_instance_closes_exit_and_return_steps_and_finishes_map_task() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         if !dir.join("tasks.json").exists() {

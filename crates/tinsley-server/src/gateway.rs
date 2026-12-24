@@ -296,6 +296,8 @@ struct CollectRuntime {
     groups: HashMap<u32, Vec<(u32, u32, u32)>>,
     /// collection template cfg -> scatter distance
     scatter: HashMap<u32, f64>,
+    /// collection template cfg -> AutoDestroy (completed state 3 vs 2)
+    auto_destroy: HashMap<u32, bool>,
 }
 
 static COLLECT_RUNTIME: std::sync::OnceLock<CollectRuntime> = std::sync::OnceLock::new();
@@ -357,10 +359,23 @@ fn load_collect_runtime(data_dir: &std::path::Path) -> CollectRuntime {
             if let Ok(cfg) = k.parse::<u32>() {
                 let sc = e.get("scatter").and_then(|x| x.as_f64()).unwrap_or(45.0);
                 out.scatter.insert(cfg, sc);
+                let ad = e.get("auto_destroy").and_then(|x| x.as_u64()).unwrap_or(0) != 0;
+                out.auto_destroy.insert(cfg, ad);
             }
         }
     }
     out
+}
+
+/// Return the official completed CollectionStatus for a template:
+/// AutoDestroy templates disappear (3=DESTROYED); persistent ones stay in the
+/// world in the collected-visible state (2=COLLECTED).
+fn collect_completed_status(rt: &CollectRuntime, cfg: u32, fallback: u32) -> u32 {
+    if rt.auto_destroy.get(&cfg).copied().unwrap_or(fallback == 3) {
+        3
+    } else {
+        2
+    }
 }
 
 /// Persisted per-account collection objects (spawned container children,
@@ -405,6 +420,79 @@ fn load_collect_state(data_dir: &std::path::Path, account: &str) -> CollectState
 
 fn save_collect_state(data_dir: &std::path::Path, account: &str, st: &CollectState) {
     let _ = std::fs::write(collect_state_path(data_dir, account), serde_json::to_vec(st).unwrap_or_default());
+}
+
+/// Per-account persisted InteractStateData (22502-22507). The client keeps
+/// maze/puzzle completion in InteractStateData with type Puzzle=0 and
+/// inst_id = PuzzleInstanceUID / 100; without replaying it in 22503 a solved
+/// static puzzle comes back unsolved after relog. Reset-point interact state
+/// (type 1) rides the same table.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct InteractStateEntry {
+    ty: u32,
+    inst_id: u64,
+    state: u32,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, Default)]
+struct InteractStateStore {
+    items: Vec<InteractStateEntry>,
+}
+
+fn interact_state_path(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    data_dir.join(format!("interact_{safe}.json"))
+}
+
+fn load_interact_state(data_dir: &std::path::Path, account: &str) -> InteractStateStore {
+    std::fs::read(interact_state_path(data_dir, account))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<InteractStateStore>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_interact_state(data_dir: &std::path::Path, account: &str, st: &InteractStateStore) {
+    let _ = std::fs::write(
+        interact_state_path(data_dir, account),
+        serde_json::to_vec(st).unwrap_or_default(),
+    );
+}
+
+fn interact_state_set(
+    data_dir: &std::path::Path,
+    account: &str,
+    ty: u32,
+    inst_id: u64,
+    state: u32,
+) {
+    let mut st = load_interact_state(data_dir, account);
+    if let Some(e) = st
+        .items
+        .iter_mut()
+        .find(|e| e.ty == ty && e.inst_id == inst_id)
+    {
+        e.state = state;
+    } else {
+        st.items.push(InteractStateEntry { ty, inst_id, state });
+    }
+    save_interact_state(data_dir, account, &st);
+}
+
+fn interact_state_remove(
+    data_dir: &std::path::Path,
+    account: &str,
+    ty: u32,
+    inst_id: u64,
+) {
+    let mut st = load_interact_state(data_dir, account);
+    let before = st.items.len();
+    st.items.retain(|e| !(e.ty == ty && e.inst_id == inst_id));
+    if st.items.len() != before {
+        save_interact_state(data_dir, account, &st);
+    }
 }
 
 fn collect_pick_child(list: &[(u32, u32, u32)], group: u32, seed: u64) -> Option<u32> {
@@ -1483,11 +1571,12 @@ fn collection_operate(
     // 1) A spawned child belonging to a container (or any previously opened object).
     if let Some(idx) = cst.items.iter().position(|it| it.uniq == uniq) {
         let mut it = cst.items[idx].clone();
-        if it.status == 3 {
+        if it.status >= 2 {
+            // COLLECTED (2) and DESTROYED (3) are both completed states; never pay twice.
             let reply = proto::sc_collection_operate_item(
                 uniq,
                 it.cfg,
-                3,
+                it.status,
                 it.status_time,
                 it.block,
                 loc_t(it.loc),
@@ -1496,7 +1585,10 @@ fn collection_operate(
             );
             return Some((proto::CMD_SC_COLLECTION_OPERATE, reply));
         }
-        it.status = 3;
+        let new_status = runtime
+            .map(|rt| collect_completed_status(rt, it.cfg, 3))
+            .unwrap_or(3);
+        it.status = new_status;
         it.status_time = now;
         cst.items[idx] = it.clone();
         save_collect_state(data_dir, account, &cst);
@@ -1527,7 +1619,7 @@ fn collection_operate(
         let reply = proto::sc_collection_operate_item(
             uniq,
             it.cfg,
-            3,
+            new_status,
             now,
             it.block,
             loc_t(it.loc),
@@ -1596,7 +1688,7 @@ fn collection_operate(
                     cst.items.push(item.clone());
                     spawned.push(item);
                 }
-                let pstatus = if w.template == 201 { 3 } else { 2 };
+                let pstatus = collect_completed_status(rt, w.template, 3);
                 let parent = CollectItem {
                     uniq,
                     cfg: w.template,
@@ -1638,12 +1730,31 @@ fn collection_operate(
 
             // 2b) Regular world collectible / chest with direct fixed drops.
             if let Some(parent) = cst.items.iter().find(|it| it.uniq == uniq).cloned() {
-                if parent.status == 3 {
+                if parent.status >= 2 {
                     return Some((
                         proto::CMD_SC_COLLECTION_OPERATE,
-                        proto::sc_collection_operate(uniq, 3),
+                        proto::sc_collection_operate(uniq, parent.status),
                     ));
                 }
+            }
+            let done_status = collect_completed_status(rt, w.template, 3);
+            if op == 2 {
+                // EN_COLLECTION_OP_DESTROY: remove the object without paying its drops.
+                cst.items.push(CollectItem {
+                    uniq,
+                    cfg: w.template,
+                    status: 3,
+                    status_time: now,
+                    block: w.block,
+                    loc: w.pos,
+                    from_id: 0,
+                    from_loc: None,
+                });
+                save_collect_state(data_dir, account, &cst);
+                return Some((
+                    proto::CMD_SC_COLLECTION_OPERATE,
+                    proto::sc_collection_operate(uniq, 3),
+                ));
             }
             let drop_ids: Vec<u32> = COLLECT
                 .get()
@@ -1663,51 +1774,43 @@ fn collection_operate(
                 for &(iid, cnt) in &list {
                     extra.extend(ach_item_frames(ach, iid, cnt));
                 }
-                let item = CollectItem {
-                    uniq,
-                    cfg: w.template,
-                    status: 3,
-                    status_time: now,
-                    block: w.block,
-                    loc: w.pos,
-                    from_id: 0,
-                    from_loc: None,
-                };
-                cst.items.push(item);
-                save_collect_state(data_dir, account, &cst);
-                if let Some(ae) = ACH_ENGINE.get() {
-                    let bkey = w.block.to_string();
-                    let mut done: Vec<u32> = ach.on_event(ae, 43, Some(&bkey), 1);
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
-                    for aid in done.drain(..) {
-                        if !ach.claimed.contains(&aid) {
-                            extra.push((
-                                proto::CMD_SC_ACHIEVEMENT_COMPLETE,
-                                proto::sc_achievement_complete(aid, 1, now_ms),
-                            ));
-                        }
+            }
+            let item = CollectItem {
+                uniq,
+                cfg: w.template,
+                status: done_status,
+                status_time: now,
+                block: w.block,
+                loc: w.pos,
+                from_id: 0,
+                from_loc: None,
+            };
+            cst.items.push(item);
+            save_collect_state(data_dir, account, &cst);
+            if let Some(ae) = ACH_ENGINE.get() {
+                let bkey = w.block.to_string();
+                let mut done: Vec<u32> = ach.on_event(ae, 43, Some(&bkey), 1);
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                for aid in done.drain(..) {
+                    if !ach.claimed.contains(&aid) {
+                        extra.push((
+                            proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                            proto::sc_achievement_complete(aid, 1, now_ms),
+                        ));
                     }
                 }
-                let _ = ach.save(data_dir, account);
-                info!(
-                    "#{n} collection operate uniq={uniq} op={op} cfg={} drops={drop_ids:?} granted=true",
-                    w.template
-                );
-                return Some((
-                    proto::CMD_SC_COLLECTION_OPERATE,
-                    proto::sc_collection_operate(uniq, 3),
-                ));
             }
+            let _ = ach.save(data_dir, account);
             info!(
-                "#{n} collection operate uniq={uniq} op={op} cfg={} drops={drop_ids:?} granted=false",
+                "#{n} collection operate uniq={uniq} op={op} cfg={} drops={drop_ids:?} granted={any} status={done_status}",
                 w.template
             );
             return Some((
                 proto::CMD_SC_COLLECTION_OPERATE,
-                proto::sc_collection_operate(uniq, 2),
+                proto::sc_collection_operate(uniq, done_status),
             ));
         }
     }
@@ -4019,8 +4122,20 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     ))
                                                 }
                                                 proto::CMD_CS_22502 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_22503, b))
+                                                    let st = load_interact_state(&cfg.data_dir, &account);
+                                                    let rows: Vec<(u32, u64, u32)> = st
+                                                        .items
+                                                        .iter()
+                                                        .map(|e| (e.ty, e.inst_id, e.state))
+                                                        .collect();
+                                                    info!(
+                                                        "#{n} interact-state list: {} saved records",
+                                                        rows.len()
+                                                    );
+                                                    Some((
+                                                        proto::CMD_SC_22503,
+                                                        proto::sc_interact_states_list(&rows),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_22512 => {
                                                     let b: Vec<u8> = Vec::new();
@@ -4211,14 +4326,31 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 proto::CMD_CS_22504 => {
                                                     let f = proto::parse_fields(env.body);
                                                     let v = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
-                                                    let mut b = Vec::new();
-                                                    proto::put_bytes_field_always(&mut b, 2, &v);
-                                                    Some((proto::CMD_SC_22505, b))
+                                                    if !v.is_empty() {
+                                                        let inner = proto::parse_fields(&v);
+                                                        let ty = proto::field_varint(&inner, 1).unwrap_or(0) as u32;
+                                                        let inst_id = proto::field_varint(&inner, 2).unwrap_or(0);
+                                                        let state = proto::field_varint(&inner, 3).unwrap_or(0) as u32;
+                                                        if inst_id != 0 {
+                                                            interact_state_set(&cfg.data_dir, &account, ty, inst_id, state);
+                                                            info!(
+                                                                "#{n} interact-state update type={ty} inst={inst_id} state={state}"
+                                                            );
+                                                        }
+                                                    }
+                                                    Some((proto::CMD_SC_22505, proto::sc_interact_state_update(&v)))
                                                 }
                                                 proto::CMD_CS_22506 => {
-                                                    let mut b = Vec::new();
-                                                    proto::put_varint_field(&mut b, 1, 4703);
-                                                    Some((proto::CMD_SC_22507, b))
+                                                    let f = proto::parse_fields(env.body);
+                                                    let ty = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+                                                    let inst_id = proto::field_varint(&f, 2).unwrap_or(0);
+                                                    if inst_id != 0 {
+                                                        interact_state_remove(&cfg.data_dir, &account, ty, inst_id);
+                                                        info!(
+                                                            "#{n} interact-state delete type={ty} inst={inst_id}"
+                                                        );
+                                                    }
+                                                    Some((proto::CMD_SC_22507, proto::sc_interact_state_delete()))
                                                 }
                                                 proto::CMD_CS_24034 => {
                                                     let f = proto::parse_fields(env.body);
