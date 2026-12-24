@@ -957,9 +957,16 @@ impl State {
             self.world_time %= 1440;
             return self.world_time;
         }
-        let current = self.world_now(now_ms);
+        // Preserve fractional game-minute progress: advance by whole minutes
+        // but move the anchor to the start of the current game minute instead
+        // of resetting it to now (which would lose elapsed seconds on polling).
+        let elapsed = now_ms.saturating_sub(self.world_time_anchor_ms);
+        let total = elapsed.saturating_mul(15);
+        let minutes = (total / 60_000) as u32;
+        let rem = total % 60_000;
+        let current = (self.world_time % 1440 + minutes) % 1440;
         self.world_time = current;
-        self.world_time_anchor_ms = now_ms;
+        self.world_time_anchor_ms = now_ms.saturating_sub(rem / 15);
         current
     }
 

@@ -71,6 +71,26 @@ pub struct MapTmpTeams {
     maps: HashMap<u64, TmpTeam>,
 }
 
+impl TmpTeam {
+    /// True when this story source is owned by `current_task_id` and its
+    /// `[step_start, step_end]` interval (by position in the task's authored
+    /// step list, since step ids are not monotonic) contains `current_step`.
+    pub fn is_active_at(&self, current_task_id: u32, current_step: u64, steps: &[String]) -> bool {
+        if self.task_id == 0 || self.task_id != current_task_id {
+            return false;
+        }
+        let pos = |id: u64| steps.iter().position(|s| s.trim() == id.to_string());
+        let (Some(cur), Some(start), Some(end)) = (
+            pos(current_step),
+            pos(self.step_start),
+            pos(self.step_end),
+        ) else {
+            return false;
+        };
+        cur >= start && cur <= end
+    }
+}
+
 impl MapTmpTeams {
     pub fn load(data_dir: &Path) -> Option<MapTmpTeams> {
         let data = std::fs::read(data_dir.join("map_teams.json")).ok()?;
@@ -125,6 +145,26 @@ impl TmpTeams {
 
     pub fn len(&self) -> usize {
         self.teams.len()
+    }
+
+    /// Owning P_TmpTeamTable row for a persistent task object id, if any.
+    pub fn team(&self, src: u64) -> Option<&TmpTeam> {
+        self.teams.get(&src)
+    }
+
+    /// True when `src` is a configured story source owned by `current_task_id`
+    /// and its authored active step interval contains `current_step`.
+    /// Returns `None` when the source is not configured (ownership rejected).
+    pub fn source_active_at(
+        &self,
+        src: u64,
+        current_task_id: u32,
+        current_step: u64,
+        steps: &[String],
+    ) -> Option<bool> {
+        self.teams
+            .get(&src)
+            .map(|t| t.is_active_at(current_task_id, current_step, steps))
     }
 
     /// Last task step of the persistent object that grants this story team.
@@ -238,5 +278,22 @@ mod tests {
             assert!(inst > 74_000_000_000_000_000);
             assert_ne!(inst, proto::owned_inst_id(*cid));
         }
+    }
+
+    #[test]
+    fn story_source_interval_ownership_and_task_type() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let Some(t) = load() else { return };
+        let Some(engine) = crate::tasks::TaskEngine::load(&dir) else { return };
+        let td = engine.tables.task(10001).expect("task 10001");
+        // Team 12: step_start 1000139, step_end 1000177.
+        assert_eq!(t.source_active_at(100010146, 10001, 1000139, &td.steps), Some(true));
+        assert_eq!(t.source_active_at(100010146, 10001, 1000177, &td.steps), Some(true));
+        // Team 13 spans [1000177, 1000188]; team 12 is stale after 1000177.
+        assert_eq!(t.source_active_at(100010146, 10001, 1000188, &td.steps), Some(false));
+        assert_eq!(t.source_active_at(100010135, 10001, 1000188, &td.steps), Some(true));
+        // Wrong owning task or unconfigured source is not owned.
+        assert_eq!(t.source_active_at(100010146, 11002, 1000177, &td.steps), Some(false));
+        assert_eq!(t.source_active_at(999999, 10001, 1000177, &td.steps), None);
     }
 }

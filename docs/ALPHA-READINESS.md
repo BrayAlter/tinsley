@@ -53,7 +53,7 @@ Real-client verified, Partial, Unsupported, Deferred.
 
 ## Verification summary
 
-- Rust workspace tests: 62 passed, 0 failed.
+- Rust workspace tests: 85 passed, 0 failed.
 - Integrated synthetic replay: PASS across 30 synthetic accounts (cases 4n/4o, Mind Palace 4/4b/4f, finalization 4k/4l/4m, clock 4g).
 - Dedicated server-wait tests: PASS for types 3/6/31/41/52 across 7 `itestwait` accounts (`tools/capture/test_server_waits.py`).
 - Gate 4 mechanics tests: PASS for affinity 42/53 quota/gift, Event=3 letter delivery and type 2 atomic item spend (`tools/capture/test_gate4_mechanics.py`).

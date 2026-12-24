@@ -2884,7 +2884,20 @@ async fn session(
                                                                                 .action_step_index_pub(&ts, action_id)
                                                                                 .map(|p| p == ts.step_idx || (p > ts.step_idx && engine.can_jump_to_action_step(&ts, action_id)))
                                                                                 .unwrap_or(false);
-                                                                            if step_ok {
+                                                                            let side_authorized = progress == 0
+                                                                                || !server_authoritative_action(ad.server_target_type)
+                                                                                || action_authorized(
+                                                                                    &pstate,
+                                                                                    &items,
+                                                                                    &roster,
+                                                                                    ad,
+                                                                                    current_map as u64,
+                                                                                    ts.task_id,
+                                                                                    action_id,
+                                                                                    &cfg.data_dir,
+                                                                                    &account,
+                                                                                );
+                                                                            if step_ok && side_authorized {
                                                                                 side_tid = Some(sd.task_id);
                                                                             }
                                                                         }
@@ -3028,6 +3041,24 @@ async fn session(
                                                         let valid = task_type == st.task_type && step_ok && action_supported;
                                                         let late = pos.map(|p| p < st.step_idx).unwrap_or(false);
                                                         let already_done = st.progress.get(&action_id).copied().unwrap_or(0) >= progress.max(1);
+                                                        let action_premature = valid
+                                                            && progress > 0
+                                                            && action_def_pre
+                                                                .map(|d| {
+                                                                    server_authoritative_action(d.server_target_type)
+                                                                        && !action_authorized(
+                                                                            &pstate,
+                                                                            &items,
+                                                                            &roster,
+                                                                            d,
+                                                                            current_map as u64,
+                                                                            st.task_id,
+                                                                            action_id,
+                                                                            &cfg.data_dir,
+                                                                            &account,
+                                                                        )
+                                                                })
+                                                                .unwrap_or(false);
                                                         let mut case_frames: Vec<(u32, Vec<u8>)> = Vec::new();
                                                         let mut case_err: Option<String> = None;
                                                         let mut case_applied = false;
@@ -3055,6 +3086,8 @@ async fn session(
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
                                                         } else if already_done {
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
+                                                        } else if action_premature {
+                                                            frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
                                                         } else {
                                                             // Type 2: atomic authored item-pair hand-in.
                                                             // Deduct only on the client's interactive action
@@ -3064,8 +3097,19 @@ async fn session(
                                                             let mut spend_frames: Vec<(u32, Vec<u8>)> = Vec::new();
                                                             if let Some(def) = action_def_pre {
                                                                 if def.server_target_type == 2 {
+                                                                    if progress != 1 {
+                                                                        // A hand-in completes exactly once (0 -> 1);
+                                                                        // zero reports must not spend and oversized
+                                                                        // reports cannot be used to defeat dedupe.
+                                                                        spend_fail = true;
+                                                                    } else {
                                                                     let cost = crate::item_spend::parse_cost(&def.server_param1);
+                                                                    let before_items = items.clone();
                                                                     if crate::item_spend::spend(&mut items, &cost).is_some() {
+                                                                        if crate::progression::save_bag(&cfg.data_dir, &account, &items).is_err() {
+                                                                            items = before_items;
+                                                                            spend_fail = true;
+                                                                        } else {
                                                                         let mut lefts: Vec<(u32, u32)> = Vec::new();
                                                                         for &(id, _) in &cost {
                                                                             if !lefts.iter().any(|(i, _)| *i == id) {
@@ -3073,15 +3117,33 @@ async fn session(
                                                                             }
                                                                         }
                                                                         spend_frames.push(crate::progression_net::bag_change_frame(31, &lefts));
-                                                                        let _ = crate::progression::save_bag(&cfg.data_dir, &account, &items);
+                                                                        }
                                                                     } else {
                                                                         spend_fail = true;
+                                                                    }
                                                                     }
                                                                 }
                                                             }
                                                             if spend_fail {
                                                                 frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
                                                             } else {
+                                                            // A persistent object that grants a story temp
+                                                            // team ends when its RemovePersistent action
+                                                            // (target_type 6) newly completes. Capture the
+                                                            // accepted transition BEFORE advancement clears
+                                                            // TaskState::progress, and never fire for
+                                                            // repeated/unrelated 10303s.
+                                                            if let Some(def) = action_def_pre {
+                                                                let before = st.progress.get(&action_id).copied().unwrap_or(0);
+                                                                temp_cleanup_hit = tts::accepted_action_cleanup(
+                                                                    &pstate.temp_team,
+                                                                    def.target_type,
+                                                                    def.task_type,
+                                                                    &def.client_param1,
+                                                                    before,
+                                                                    progress,
+                                                                );
+                                                            }
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
                                                             if !spend_frames.is_empty() {
                                                                 let at = frames
@@ -3090,27 +3152,14 @@ async fn session(
                                                                     .unwrap_or(frames.len());
                                                                 frames.splice(at..at, spend_frames);
                                                             }
-                                                            // A persistent object that grants a story temp
-                                                            // team ends when its task action newly completes.
-                                                            // Match by (action task_type, persistent object id)
-                                                            // in client_param1 and only on the 0->done
-                                                            // transition, never on repeated/irrelevant 10303s.
-                                                            if progress > 0 && !already_done {
-                                                                if let Some(def) = action_def_pre {
-                                                                    if st.progress.get(&action_id).copied().unwrap_or(0) >= progress.max(1) {
-                                                                        temp_cleanup_hit = tts::match_action_source(
-                                                                            &pstate.temp_team,
-                                                                            def.task_type,
-                                                                            &def.client_param1,
-                                                                        );
-                                                                    }
-                                                                }
-                                                            }
                                                             let action_def = action_def_pre;
                                                             {
                                                                 let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
+                                                                if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
                                                                     frames.extend(wf);
+                                                                }
+                                                                if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut frames, &mut pending_awards, n) {
+                                                                    let _ = pstate.save(&cfg.data_dir, &account);
                                                                 }
                                                                 let mut aframes: Vec<(u32, Vec<u8>)> = Vec::new();
                                                                 if prepare_affinity_step(&cfg.data_dir, &account, engine, st, current_map as u64, &mut aframes) {
@@ -3809,8 +3858,23 @@ async fn session(
                                                         if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
+                                                                if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
                                                                     extra.extend(wf);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
+                                                                if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut extra, &mut pending_awards, n) {
+                                                                    let _ = pstate.save(&cfg.data_dir, &account);
                                                                     save_progress(
                                                                         &cfg.data_dir,
                                                                         &account,
@@ -3844,8 +3908,23 @@ async fn session(
                                                         if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
+                                                                if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
                                                                     extra.extend(wf);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
+                                                                if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut extra, &mut pending_awards, n) {
+                                                                    let _ = pstate.save(&cfg.data_dir, &account);
                                                                     save_progress(
                                                                         &cfg.data_dir,
                                                                         &account,
@@ -4083,8 +4162,23 @@ async fn session(
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                         if let Some(st) = task_state.as_mut() {
                                                             let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                            if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
+                                                            if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
                                                                 extra.extend(wf);
+                                                                save_progress(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    role_id,
+                                                                    role_gender,
+                                                                    &role_name,
+                                                                    &second_role_name,
+                                                                    role_named,
+                                                                    current_map,
+                                                                    &Some(st.clone()),
+                                                                    &items,
+                                                                );
+                                                            }
+                                                            if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut extra, &mut pending_awards, n) {
+                                                                let _ = pstate.save(&cfg.data_dir, &account);
                                                                 save_progress(
                                                                     &cfg.data_dir,
                                                                     &account,
@@ -4156,6 +4250,7 @@ async fn session(
                                                             &mut pstate,
                                                             &mut items,
                                                             &mut roster,
+                                                            task_state.as_ref(),
                                                             &cfg.data_dir,
                                                             &account,
                                                             &mut extra,
@@ -4174,7 +4269,11 @@ async fn session(
                                                             let cur_wt = pstate.world_sync_now(unix_ms());
                                                             let _ = pstate.save(&cfg.data_dir, &account);
                                                             let prev_fin = st.finished.len();
-                                                            let tf = engine.on_world_time_advance(st, prev_wt, cur_wt);
+                                                            let tf = if clock_advance_allowed(prev_wt, cur_wt) {
+                                                                engine.on_world_time_advance(st, prev_wt, cur_wt)
+                                                            } else {
+                                                                Vec::new()
+                                                            };
                                                             if !tf.is_empty() {
                                                                 let mut lframes: Vec<(u32, Vec<u8>)> = tf;
                                                                 if st.finished.len() > prev_fin {
@@ -4219,7 +4318,11 @@ async fn session(
                                                             let prev_fin = ts.finished.len();
                                                             let cur_wt_login = pstate.world_time;
                                                             let prev_wt_login = login_prev_wt;
-                                                            let sf = engine.on_world_time_advance(&mut ts, prev_wt_login, cur_wt_login);
+                                                            let sf = if clock_advance_allowed(prev_wt_login, cur_wt_login) {
+                                                                engine.on_world_time_advance(&mut ts, prev_wt_login, cur_wt_login)
+                                                            } else {
+                                                                Vec::new()
+                                                            };
                                                             if sf.is_empty() {
                                                                 continue;
                                                             }
@@ -4374,24 +4477,39 @@ async fn session(
                                                 }
                                                 proto::CMD_CS_CHARACTER_UPDATE_TEAM => {
                                                     let f = proto::parse_fields(env.body);
-                                                    let mut members: Vec<(u64, u32)> = Vec::new();
+                                                    let mut requested: Vec<(u32, u64, u32)> = Vec::new();
                                                     if let Some(td) = proto::field_bytes(&f, 1) {
                                                         let tf = proto::parse_fields(td);
                                                         for fl in &tf {
                                                             if let proto::Field::Bytes(3, mb) = fl {
                                                                 let mf = proto::parse_fields(mb);
+                                                                let slot = proto::field_varint(&mf, 1).unwrap_or(0) as u32;
                                                                 let inst = proto::field_varint(&mf, 2).unwrap_or(0);
                                                                 let cid = proto::field_varint(&mf, 3).unwrap_or(0) as u32;
                                                                 if cid != 0 {
-                                                                    members.push((inst, cid));
+                                                                    requested.push((slot, inst, cid));
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                    if !members.is_empty() {
-                                                        team = members;
-                                                        save_team(&cfg.data_dir, &account, &team, team_slot);
-                                                        info!("#{n} team updated: {:?}", team);
+                                                    if !requested.is_empty() {
+                                                        if roster.is_empty() {
+                                                            roster = load_roster(
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                proto::main_character_id(role_gender),
+                                                            );
+                                                        }
+                                                        match tts::validate_owned_team_edit(&requested, &roster, &pstate.temp_team) {
+                                                            Some(valid) => {
+                                                                team = valid;
+                                                                save_team(&cfg.data_dir, &account, &team, team_slot);
+                                                                info!("#{n} team updated: {:?}", team);
+                                                            }
+                                                            None => {
+                                                                warn!("#{n} rejected invalid owned team edit (temporary/mismatched inst or bad slot): {:?}", requested);
+                                                            }
+                                                        }
                                                     }
                                                     let insts: Vec<u64> = team.iter().map(|(i, _)| *i).collect();
                                                     // The live server sends one 20802 per member, each with a
@@ -4425,32 +4543,51 @@ async fn session(
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
                                                     let role_id_eff = if role_id != 0 { role_id } else { role_id_for(&account) };
                                                     let source = tts::TempSource::new(team_type as u32, src, src_ext);
-                                                    // A story team whose persistent object has already
-                                                    // ended (step_end <= current task step) is stale:
-                                                    // when resuming exactly at the switch step the
-                                                    // client still creates the previous area team.
-                                                    let stale = team_type != 0
-                                                        && TMP_TEAMS
+                                                    // Story teams are owned by the persistent source in
+                                                    // TMP_TEAMS and active only across the owning task's
+                                                    // authored [step_start, step_end] interval. Validate
+                                                    // source ownership, action/task type (src_ext) and the
+                                                    // active step interval; never treat a delayed 10132 for
+                                                    // a departed source as a reason to pop an unrelated
+                                                    // currently visible source.
+                                                    let story_meta = if team_type == 6 {
+                                                        TMP_TEAMS
                                                             .get()
                                                             .and_then(|o| o.as_ref())
-                                                            .and_then(|t| t.step_end(src))
-                                                            .map(|end| {
-                                                                // Compare by position in the task's step
-                                                                // list: step ids are not monotonic.
-                                                                let cur = TASK_ENGINE.get().and_then(|o| o.as_ref()).and_then(|e| {
-                                                                    let st = task_state.as_ref()?;
-                                                                    let cur_sid = st.step_id(&e.tables)?;
-                                                                    let steps = &e.tables.task(st.task_id)?.steps;
-                                                                    let ci = steps.iter().position(|s| s == &cur_sid.to_string())?;
-                                                                    let ei = steps.iter().position(|s| s == &end.to_string())?;
-                                                                    Some(ci >= ei)
-                                                                });
-                                                                end != 0 && cur.unwrap_or(false)
-                                                            })
-                                                            .unwrap_or(false);
+                                                            .and_then(|t| t.team(src))
+                                                    } else {
+                                                        None
+                                                    };
+                                                    let stale = if let Some(meta) = story_meta {
+                                                        match (
+                                                            TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                            task_state.as_ref(),
+                                                        ) {
+                                                            (Some(e), Some(st)) => {
+                                                                let task_type_ok = e
+                                                                    .tables
+                                                                    .task(meta.task_id)
+                                                                    .map(|td| src_ext == 0 || src_ext == u64::from(td.task_type))
+                                                                    .unwrap_or(false);
+                                                                if !task_type_ok || st.task_id != meta.task_id {
+                                                                    true
+                                                                } else {
+                                                                    match (st.step_id(&e.tables), e.tables.task(st.task_id)) {
+                                                                        (Some(cur_sid), Some(td)) => {
+                                                                            !meta.is_active_at(st.task_id, cur_sid, &td.steps)
+                                                                        }
+                                                                        _ => false,
+                                                                    }
+                                                                }
+                                                            }
+                                                            _ => false,
+                                                        }
+                                                    } else {
+                                                        false
+                                                    };
                                                     let rsp = if stale {
-                                                        info!("#{n} tmp team src={src} is stale for the current step, restoring current/saved team");
-                                                        tts::clear_source(&mut pstate, tts::TempSource::default(), &team, team_slot)
+                                                        info!("#{n} tmp team src={src} is stale for the current step, removing only the requested source");
+                                                        tts::clear_source(&mut pstate, source, &team, team_slot)
                                                     } else if team_type == 0 {
                                                         // Clear empty team_src: pop the current source (or
                                                         // restore the next active stacked source / full
@@ -5420,7 +5557,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let prev_fin = st.finished.len();
-                                                                tframes.extend(engine.on_world_time_advance(st, prev_t, cur_t));
+                                                                tframes.extend(if clock_advance_allowed(prev_t, cur_t) { engine.on_world_time_advance(st, prev_t, cur_t) } else { Vec::new() });
                                                                 if st.finished.len() > prev_fin {
                                                                     let finished_now: Vec<u32> = st.finished[prev_fin..]
                                                                         .iter()
@@ -5450,7 +5587,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
                                                                 let mut ts = saved.to_state();
                                                                 let prev_fin = ts.finished.len();
-                                                                let sf = engine.on_world_time_advance(&mut ts, prev_t, cur_t);
+                                                                let sf = if clock_advance_allowed(prev_t, cur_t) { engine.on_world_time_advance(&mut ts, prev_t, cur_t) } else { Vec::new() };
                                                                 if sf.is_empty() {
                                                                     continue;
                                                                 }
@@ -6921,7 +7058,10 @@ fn finalize_finished_tasks(
     }
     let journal = FinalizeJournal { version: 1, entries };
     if let Err(e) = write_finalize_journal(&journal_path, &journal) {
-        warn!("#{n} finalize journal write failed: {e}");
+        // Fail closed: without a durable journal the crash-safe recovery
+        // contract cannot be honoured, so do not grant/finalize anything.
+        warn!("#{n} finalize journal write failed (declining finalization): {e}");
+        return 0;
     }
     let mut finalized = 0usize;
     for entry in &journal.entries {
@@ -6995,18 +7135,28 @@ fn finalize_finished_tasks(
                 false
             }
         };
-        if let Err(e) = crate::progression::save_roster_file(data_dir, account, roster) {
-            warn!("#{n} finalize roster save failed: {e}");
-        }
-        if let Err(e) = pstate.save(data_dir, account) {
-            warn!("#{n} finalize progression save failed: {e}");
-        }
-        if bag_ok {
+        let roster_ok = match crate::progression::save_roster_file(data_dir, account, roster) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("#{n} finalize roster save failed: {e}");
+                false
+            }
+        };
+        let state_ok = match pstate.save(data_dir, account) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("#{n} finalize progression save failed: {e}");
+                false
+            }
+        };
+        if bag_ok && roster_ok && state_ok {
             if let Err(e) = fs::remove_file(&journal_path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     warn!("#{n} finalize journal cleanup failed: {e}");
                 }
             }
+        } else {
+            warn!("#{n} finalize journal retained for recovery: bag_ok={bag_ok} roster_ok={roster_ok} state_ok={state_ok}");
         }
     }
     finalized
@@ -7021,6 +7171,7 @@ fn recover_finalize_journal(
     pstate: &mut crate::progression::State,
     items: &mut Vec<(u32, u32)>,
     roster: &mut Vec<u32>,
+    task_state: Option<&TaskState>,
     data_dir: &Path,
     account: &str,
     frames: &mut Vec<(u32, Vec<u8>)>,
@@ -7038,9 +7189,10 @@ fn recover_finalize_journal(
     let mut recovered = 0usize;
     for entry in &journal.entries {
         let tid = entry.task_id;
-        if pstate.task_finish_claimed.contains(&tid) {
-            continue;
-        }
+        // A claimed entry may still have unpaid payloads from the crash
+        // window between ledger and bag/roster saves; reconcile its drops,
+        // but never duplicate successors/claims.
+        let already_claimed = pstate.task_finish_claimed.contains(&tid);
         let mut grant_list: Vec<(u32, u32)> = Vec::new();
         if let Some(tb) = crate::progression::tables() {
             for d in &entry.drops {
@@ -7072,22 +7224,31 @@ fn recover_finalize_journal(
                 pending_awards.extend(gf);
             }
         }
-        pstate.task_finish_claimed.push(tid);
-        start_parallel_successors(engine, None, pstate, &[tid], data_dir, account, frames);
+        if !already_claimed {
+            pstate.task_finish_claimed.push(tid);
+            start_parallel_successors(engine, task_state, pstate, &[tid], data_dir, account, frames);
+        }
         recovered += 1;
         info!(
-            "#{n} finalize journal recovered task {tid} (granted {} entr{})",
+            "#{n} finalize journal recovered task {tid} (granted {} entr{}, already_claimed={already_claimed})",
             grant_list.len(),
             if grant_list.len() == 1 { "y" } else { "ies" }
         );
     }
-    let _ = crate::progression::save_bag(data_dir, account, items);
-    let _ = crate::progression::save_roster_file(data_dir, account, roster);
-    if let Err(e) = pstate.save(data_dir, account) {
-        warn!("#{n} finalize journal progression save failed: {e}");
-        return recovered;
+    let bag_ok = crate::progression::save_bag(data_dir, account, items).is_ok();
+    let roster_ok = crate::progression::save_roster_file(data_dir, account, roster).is_ok();
+    let state_ok = match pstate.save(data_dir, account) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!("#{n} finalize journal progression save failed: {e}");
+            false
+        }
+    };
+    if bag_ok && roster_ok && state_ok {
+        let _ = fs::remove_file(&path);
+    } else {
+        warn!("#{n} finalize recovery retained journal: bag_ok={bag_ok} roster_ok={roster_ok} state_ok={state_ok}");
     }
-    let _ = fs::remove_file(&path);
     recovered
 }
 
@@ -7220,6 +7381,16 @@ fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Clock wait evaluation treats a large backwards jump (e.g. 1045 -> 1020
+/// unlock correction) as a correction, not a forward midnight wrap, so it
+/// cannot falsely satisfy pending waits. Forward spans of 12 hours or less
+/// (including midnight crossing) are evaluated.
+fn clock_advance_allowed(prev: u32, new: u32) -> bool {
+    let prev = prev % 1440;
+    let new = new % 1440;
+    prev == new || ((new + 1440 - prev) % 1440) <= 720
+}
+
 /// Prepare authored type-53 affinity gift quotas when their step becomes
 /// active and mark their progress once prepared. Replaying the step or
 /// reconnecting never creates another quota (persisted by action id).
@@ -7246,7 +7417,13 @@ fn prepare_affinity_step(
     }
     let mut store = crate::affinity_quest::load(data_dir, account);
     let before = store.quotas.len();
-    let prepared = crate::affinity_quest::prepare_step(&mut store, st.task_id, map_region(current_map), &acts);
+    let prepared = crate::affinity_quest::prepare_step_at(
+        &mut store,
+        st.task_id,
+        st.step_idx as u32,
+        map_region(current_map),
+        &acts,
+    );
     let _ = crate::affinity_quest::save(data_dir, account, &store);
     let mut changed = prepared.len() != 0 || store.quotas.len() != before;
     for aid in prepared {
@@ -7340,6 +7517,172 @@ fn progress_server_waits(
         }
     }
     changed
+}
+
+fn server_authoritative_action(t: u32) -> bool {
+    matches!(t, 3 | 6 | 18 | 20 | 26 | 31 | 41 | 42 | 52 | 53)
+}
+
+/// Authorize a client 10303 report for a server-authoritative action before
+/// any task state mutation. Satisfied waits may be acknowledged normally;
+/// unsatisfied reports are rejected with 1202 and never complete the action.
+fn action_authorized(
+    pstate: &crate::progression::State,
+    items: &[(u32, u32)],
+    roster: &[u32],
+    def: &tasks::ActionDef,
+    map_id: u64,
+    task_id: u32,
+    action_id: u64,
+    data_dir: &Path,
+    account: &str,
+) -> bool {
+    match def.server_target_type {
+        20 => {
+            let want = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            want != 0 && pstate.completed_tasks.contains(&want)
+        }
+        26 => {
+            let target = def.server_param1.trim().parse::<u32>().unwrap_or(u32::MAX) % 1440;
+            target != 0 && pstate.world_time % 1440 == target
+        }
+        _ => server_wait_satisfied(
+            pstate,
+            items,
+            roster,
+            def,
+            map_id,
+            task_id,
+            action_id,
+            data_dir,
+            account,
+        ),
+    }
+}
+
+/// Evaluate main-task server waits and run the shared finalizer for every
+/// newly finished task, so rewards, successors and achievements are never
+/// omitted when a server wait (not a client action) completes a task.
+fn progress_main_with_finalize(
+    engine: &tasks::TaskEngine,
+    st: &mut tasks::TaskState,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    ach: &mut crate::achievements::State,
+    data_dir: &Path,
+    account: &str,
+    map_id: u64,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+    pending_awards: &mut Vec<(u32, Vec<u8>)>,
+    n: u64,
+) -> bool {
+    let prev_fin = st.finished.len();
+    let mut changed = progress_server_waits(
+        engine,
+        st,
+        pstate,
+        items,
+        roster,
+        map_id,
+        data_dir,
+        account,
+        frames,
+    );
+    if st.finished.len() > prev_fin {
+        let finished_now: Vec<u32> = st.finished[prev_fin..].iter().map(|(t, _)| *t).collect();
+        let mut ff: Vec<(u32, Vec<u8>)> = Vec::new();
+        finalize_finished_tasks(
+            engine,
+            pstate,
+            items,
+            roster,
+            ach,
+            Some(&*st),
+            &finished_now,
+            data_dir,
+            account,
+            &mut ff,
+            pending_awards,
+            n,
+        );
+        if !ff.is_empty() {
+            frames.extend(ff);
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// Evaluate server waits for every persisted side task (e.g. 99988 started as
+/// a parallel successor of 11003) and finalize completed ones identically to
+/// main tasks. `main_task` is only used to avoid duplicating the active main
+/// successor when finalizing.
+fn progress_side_waits(
+    engine: &tasks::TaskEngine,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    ach: &mut crate::achievements::State,
+    main_task: Option<&TaskState>,
+    data_dir: &Path,
+    account: &str,
+    map_id: u64,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+    pending_awards: &mut Vec<(u32, Vec<u8>)>,
+    n: u64,
+) -> bool {
+    let mut any = false;
+    let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
+    for key in keys {
+        let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
+        let mut ts = saved.to_state();
+        let prev_fin = ts.finished.len();
+        let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+        if !progress_server_waits(
+            engine,
+            &mut ts,
+            pstate,
+            items,
+            roster,
+            map_id,
+            data_dir,
+            account,
+            &mut wf,
+        ) {
+            continue;
+        }
+        any = true;
+        frames.extend(wf);
+        let Ok(tid) = key.parse::<u32>() else { continue };
+        if ts.finished.len() > prev_fin && ts.finished.iter().any(|(t, _)| *t == tid) {
+            pstate.side_tasks.remove(&key);
+            pstate.accepted_tasks.retain(|x| *x != tid);
+            if !pstate.completed_tasks.contains(&tid) {
+                pstate.completed_tasks.push(tid);
+            }
+            finalize_finished_tasks(
+                engine,
+                pstate,
+                items,
+                roster,
+                ach,
+                main_task,
+                &[tid],
+                data_dir,
+                account,
+                frames,
+                pending_awards,
+                n,
+            );
+        } else {
+            let mut next_saved = crate::progression::SideTask::from_state(&ts);
+            next_saved.subquest = saved.subquest;
+            pstate.side_tasks.insert(key, next_saved);
+            let _ = pstate.save(data_dir, account);
+        }
+    }
+    any
 }
 
 fn evaluate_case_action(

@@ -287,53 +287,128 @@ fn stage_requirements_ready(st: &CaseState, cat: &Catalog, stage_id: u32) -> boo
         .all(|cid| clue_owned(st, *cid) && clue_deduced(st, *cid))
 }
 
+fn authored_successors(cat: &Catalog, def: &StageDef, case_id: u32) -> Vec<u32> {
+    def.next_stage_ids
+        .iter()
+        .copied()
+        .filter(|nid| {
+            cat.stages
+                .get(nid)
+                .map(|s| s.case_id == case_id)
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+fn eligible_successors(st: &CaseState, cat: &Catalog, def: &StageDef, case_id: u32) -> Vec<u32> {
+    authored_successors(cat, def, case_id)
+        .into_iter()
+        .filter(|nid| !st.finished_stages.contains(nid) && stage_requirements_ready(st, cat, *nid))
+        .collect()
+}
+
+/// Without an installed current stage, only the authored start stage or an
+/// authored, still-eligible branch successor of a completed stage may run.
+/// An empty `next_stage_ids` list never satisfies this predicate.
+fn stage_authorized_without_current(st: &CaseState, cat: &Catalog, case_id: u32, stage_id: u32) -> bool {
+    if cat.cases.get(&case_id).and_then(|c| c.start_stage) == Some(stage_id) {
+        return true;
+    }
+    st.finished_stages.iter().any(|prev_id| {
+        cat.stages
+            .get(prev_id)
+            .map(|prev| {
+                prev.case_id == case_id
+                    && prev.next_stage_ids.contains(&stage_id)
+                    && !prev
+                        .next_stage_ids
+                        .iter()
+                        .any(|other| *other != stage_id && st.finished_stages.contains(other))
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Resolve successors of a completed stage. Multiple authored branches stay
+/// pending at the completed branch point when no successor is ready yet, so a
+/// later clue deduction can reconsider them instead of losing `current_stage`.
+/// If several branches are ready, choose the first in authored catalog order.
+fn select_next_stage(
+    st: &mut CaseState,
+    cat: &Catalog,
+    case_id: u32,
+    key: &str,
+    def: &StageDef,
+) -> bool {
+    let candidates = authored_successors(cat, def, case_id);
+    if candidates.is_empty() {
+        st.current_stage.remove(key);
+        return false;
+    }
+    if candidates.len() == 1 {
+        st.current_stage.insert(key.to_string(), candidates[0]);
+        return true;
+    }
+    let eligible = eligible_successors(st, cat, def, case_id);
+    if eligible.is_empty() {
+        // Retain the completed branch point as pending state.
+        st.current_stage.insert(key.to_string(), def.id);
+        return false;
+    }
+    // Exactly one ready branch, or deterministic authored resolution (first
+    // eligible entry in catalog order) when several branches are ready.
+    st.current_stage.insert(key.to_string(), eligible[0]);
+    true
+}
+
 /// Advance Auto stages from the case current stage while their authored clue
-/// conditions are satisfied. Ambiguous branches (multiple eligible Auto
-/// successors) remain pending rather than inventing a choice.
+/// conditions are satisfied. Ambiguous branches remain pending at the branch
+/// point until a branch is ready; if several are ready simultaneously the
+/// first authored successor is used deterministically.
 pub fn sync_auto_stages(st: &mut CaseState, cat: &Catalog, case_id: u32, frames: &mut Vec<(u32, Vec<u8>)>) {
+    let _ = sync_auto_stages_changed(st, cat, case_id, frames);
+}
+
+/// Same as [`sync_auto_stages`], reporting whether stage state changed so a
+/// caller can re-evaluate waits that depend on stage completion/advancement.
+pub fn sync_auto_stages_changed(
+    st: &mut CaseState,
+    cat: &Catalog,
+    case_id: u32,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> bool {
     if !case_unlocked(st, case_id) {
-        return;
+        return false;
     }
     let key = case_str(case_id);
+    let mut changed = false;
     for _ in 0..64 {
-        let Some(&cur) = st.current_stage.get(&key) else { return };
-        let Some(def) = cat.stages.get(&cur) else { return };
-        if def.advance_type != 1 {
-            return;
+        let Some(&cur) = st.current_stage.get(&key) else { return changed };
+        let Some(def) = cat.stages.get(&cur) else { return changed };
+        let finished = st.finished_stages.contains(&cur);
+        let pending_branch = finished && def.next_stage_ids.len() > 1;
+        if !pending_branch {
+            if def.advance_type != 1 {
+                return changed;
+            }
+            if !stage_requirements_ready(st, cat, cur) {
+                return changed;
+            }
+            if !finished {
+                complete_stage_internal(st, cat, case_id, def, frames);
+                changed = true;
+            }
         }
-        if !stage_requirements_ready(st, cat, cur) {
-            return;
+        let before = st.current_stage.get(&key).copied();
+        let advanced = select_next_stage(st, cat, case_id, &key, def);
+        if st.current_stage.get(&key).copied() != before {
+            changed = true;
         }
-        complete_stage_internal(st, cat, case_id, def, frames);
-        // Pick the next stage only when exactly one eligible successor exists.
-        let candidates: Vec<u32> = def
-            .next_stage_ids
-            .iter()
-            .copied()
-            .filter(|nid| cat.stages.get(nid).map(|s| s.case_id == case_id).unwrap_or(false))
-            .collect();
-        if candidates.is_empty() {
-            st.current_stage.remove(&key);
-            return;
+        if !advanced {
+            return changed;
         }
-        if candidates.len() == 1 {
-            st.current_stage.insert(key.clone(), candidates[0]);
-            continue;
-        }
-        let eligible: Vec<u32> = candidates
-            .iter()
-            .copied()
-            .filter(|nid| stage_requirements_ready(st, cat, *nid))
-            .collect();
-        if eligible.len() == 1 {
-            st.current_stage.insert(key.clone(), eligible[0]);
-            continue;
-        }
-        // Zero or multiple eligible branches: keep the case pending without a
-        // guessed current stage.
-        st.current_stage.remove(&key);
-        return;
     }
+    changed
 }
 
 fn complete_stage_internal(
@@ -362,6 +437,17 @@ fn complete_stage_internal(
 }
 
 pub fn complete_task_stage(st: &mut CaseState, cat: &Catalog, case_id: u32, stage_id: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    complete_task_stage_with_changed(st, cat, case_id, stage_id).map(|(frames, _)| frames)
+}
+
+/// Complete a Task-advance stage and report whether state changed so callers
+/// can re-evaluate server waits after completion/advancement.
+pub fn complete_task_stage_with_changed(
+    st: &mut CaseState,
+    cat: &Catalog,
+    case_id: u32,
+    stage_id: u32,
+) -> Result<(Vec<(u32, Vec<u8>)>, bool), String> {
     let Some(def) = cat.stages.get(&stage_id) else {
         return Err(format!("unknown stage {stage_id}"));
     };
@@ -376,19 +462,20 @@ pub fn complete_task_stage(st: &mut CaseState, cat: &Catalog, case_id: u32, stag
     }
     let key = case_str(case_id);
     if st.finished_stages.contains(&stage_id) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     if !stage_requirements_ready(st, cat, stage_id) {
         return Err(format!("stage {stage_id} clue prerequisites not satisfied"));
     }
     let current = st.current_stage.get(&key).copied();
-    let eligible_current = current == Some(stage_id)
-        || (current.is_none()
-            && (cat.cases.get(&case_id).and_then(|c| c.start_stage) == Some(stage_id)
-                || def
-                    .next_stage_ids
-                    .iter()
-                    .all(|_| false)));
+    let eligible_current = match current {
+        Some(cur) => {
+            cur == stage_id
+                || (st.finished_stages.contains(&cur)
+                    && stage_authorized_without_current(st, cat, case_id, stage_id))
+        }
+        None => stage_authorized_without_current(st, cat, case_id, stage_id),
+    };
     if !eligible_current {
         return Err(format!(
             "stage {stage_id} is not the authored current stage {:?}",
@@ -397,33 +484,10 @@ pub fn complete_task_stage(st: &mut CaseState, cat: &Catalog, case_id: u32, stag
     }
     let mut frames = Vec::new();
     complete_stage_internal(st, cat, case_id, def, &mut frames);
-    let next = def.next_stage_ids.clone();
-    if next.len() == 1 {
-        st.current_stage.insert(key.clone(), next[0]);
-        sync_auto_stages(st, cat, case_id, &mut frames);
-    } else if next.is_empty() {
-        st.current_stage.remove(&key);
-    } else {
-        st.current_stage.remove(&key);
-        sync_auto_stages(st, cat, case_id, &mut frames);
-        // After removing the current stage, branch selection requires explicit
-        // eligibility; install a unique ready candidate if there is exactly one.
-        let candidates: Vec<u32> = next
-            .iter()
-            .copied()
-            .filter(|nid| cat.stages.get(nid).map(|s| s.case_id == case_id).unwrap_or(false))
-            .collect();
-        let eligible: Vec<u32> = candidates
-            .iter()
-            .copied()
-            .filter(|nid| stage_requirements_ready(st, cat, *nid))
-            .collect();
-        if eligible.len() == 1 {
-            st.current_stage.insert(key, eligible[0]);
-            sync_auto_stages(st, cat, case_id, &mut frames);
-        }
+    if select_next_stage(st, cat, case_id, &key, def) {
+        let _ = sync_auto_stages_changed(st, cat, case_id, &mut frames);
     }
-    Ok(frames)
+    Ok((frames, true))
 }
 
 pub fn unlock_case(st: &mut CaseState, cat: &Catalog, case_id: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
@@ -702,9 +766,10 @@ pub fn clue_unput_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8>
     b
 }
 
-pub fn clue_deduce_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8> {
+fn parse_deduce_clue_ids(body: &[u8]) -> (Vec<u32>, bool) {
     use crate::proto::{parse_fields, Field};
     let fields = parse_fields(body);
+    let non_empty = !fields.is_empty();
     let mut ids: Vec<u32> = Vec::new();
     for f in &fields {
         match f {
@@ -718,23 +783,34 @@ pub fn clue_deduce_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8
             _ => {}
         }
     }
+    (ids, non_empty)
+}
+
+fn deduce_clue_ids_internal(
+    st: &mut CaseState,
+    cat: &Catalog,
+    body: &[u8],
+) -> (Vec<u8>, bool, Vec<u32>) {
+    let (ids, fields_non_empty) = parse_deduce_clue_ids(body);
     let mut accepted = Vec::new();
     let mut case_id = 0u32;
-    for cid in ids {
-        if let Some(def) = cat.clues.get(&cid) {
-            if clue_owned(st, cid) {
-                if !st.clue_deduced.contains(&cid) {
-                    st.clue_deduced.push(cid);
+    let mut newly_deduced = false;
+    for cid in &ids {
+        if let Some(def) = cat.clues.get(cid) {
+            if clue_owned(st, *cid) {
+                if !st.clue_deduced.contains(cid) {
+                    st.clue_deduced.push(*cid);
+                    newly_deduced = true;
                 }
                 if case_id == 0 {
                     case_id = def.case_id;
                 }
-                accepted.push(cid);
+                accepted.push(*cid);
             }
         }
     }
     let mut b = Vec::new();
-    if accepted.is_empty() && !fields.is_empty() {
+    if accepted.is_empty() && fields_non_empty {
         crate::proto::put_varint_field(&mut b, 1, 1);
     }
     for cid in &accepted {
@@ -743,7 +819,33 @@ pub fn clue_deduce_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8
     if case_id != 0 {
         crate::proto::put_varint_field(&mut b, 3, case_id as u64);
     }
-    b
+    (b, newly_deduced, ids)
+}
+
+pub fn clue_deduce_req(st: &mut CaseState, cat: &Catalog, body: &[u8]) -> Vec<u8> {
+    deduce_clue_ids_internal(st, cat, body).0
+}
+
+/// Deduce clues, immediately sync Auto stages for every affected case into
+/// `frames`, and report whether deduced/stage state changed so the caller can
+/// re-evaluate server waits in the same reply burst.
+pub fn clue_deduce_req_with_frames(
+    st: &mut CaseState,
+    cat: &Catalog,
+    body: &[u8],
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> (Vec<u8>, bool) {
+    let (resp, newly_deduced, ids) = deduce_clue_ids_internal(st, cat, body);
+    let mut changed = newly_deduced;
+    for case_id in cases_for_deduced(&ids, cat) {
+        if sync_auto_stages_changed(st, cat, case_id, frames) {
+            changed = true;
+        }
+    }
+    if !frames.is_empty() {
+        changed = true;
+    }
+    (resp, changed)
 }
 
 pub fn publish_req(
@@ -752,11 +854,23 @@ pub fn publish_req(
     body: &[u8],
     frames: &mut Vec<(u32, Vec<u8>)>,
 ) -> Vec<u8> {
+    publish_req_with_changed(st, cat, body, frames).0
+}
+
+/// Publish a Publish-stage and report whether publish/stage state changed so
+/// callers can re-evaluate server waits in the same reply burst.
+pub fn publish_req_with_changed(
+    st: &mut CaseState,
+    cat: &Catalog,
+    body: &[u8],
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> (Vec<u8>, bool) {
     let fields = crate::proto::parse_fields(body);
     let case_id = crate::proto::field_varint(&fields, 1).unwrap_or(0) as u32;
     let mut result = 0u32;
     let mut already = false;
     let mut publish_phase = 0u32;
+    let mut changed = false;
     if !case_unlocked(st, case_id) || !cat.cases.contains_key(&case_id) {
         result = 1;
     } else {
@@ -765,22 +879,23 @@ pub fn publish_req(
         let stage = cat.stages.get(&cur).cloned();
         match stage {
             Some(def) if def.advance_type == 3 => {
-                let list = st.published_phases.entry(key.clone()).or_default();
-                if list.contains(&def.id) {
-                    already = true;
-                    publish_phase = def.id;
-                } else {
-                    list.push(def.id);
-                    publish_phase = def.id;
-                    complete_stage_internal(st, cat, case_id, &def, frames);
-                    let next = def.next_stage_ids.clone();
-                    if next.len() == 1 {
-                        st.current_stage.insert(key.clone(), next[0]);
-                        sync_auto_stages(st, cat, case_id, frames);
-                    } else if next.is_empty() {
-                        st.current_stage.remove(&key);
+                let already_published = {
+                    let list = st.published_phases.entry(key.clone()).or_default();
+                    if list.contains(&def.id) {
+                        true
                     } else {
-                        st.current_stage.remove(&key);
+                        list.push(def.id);
+                        false
+                    }
+                };
+                publish_phase = def.id;
+                if already_published {
+                    already = true;
+                } else {
+                    complete_stage_internal(st, cat, case_id, &def, frames);
+                    changed = true;
+                    if select_next_stage(st, cat, case_id, &key, &def) {
+                        let _ = sync_auto_stages_changed(st, cat, case_id, frames);
                     }
                 }
             }
@@ -812,7 +927,7 @@ pub fn publish_req(
     if publish_phase != 0 {
         crate::proto::put_varint_field(&mut b, 4, publish_phase as u64);
     }
-    b
+    (b, changed)
 }
 
 pub fn cases_for_deduced(clue_ids: &[u32], cat: &Catalog) -> Vec<u32> {
@@ -827,4 +942,353 @@ pub fn cases_for_deduced(clue_ids: &[u32], cat: &Catalog) -> Vec<u32> {
 
 pub fn current_stage_for_task(st: &CaseState, case_id: u32) -> Option<u32> {
     st.current_stage.get(&case_str(case_id)).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progression::CaseState;
+
+    fn stage(
+        id: u32,
+        case_id: u32,
+        advance_type: u32,
+        clue_ids: &[u32],
+        next_stage_ids: &[u32],
+        ending_type: u32,
+    ) -> StageDef {
+        StageDef {
+            id,
+            case_id,
+            advance_type,
+            clue_ids: clue_ids.to_vec(),
+            next_stage_ids: next_stage_ids.to_vec(),
+            give_clue_ids: Vec::new(),
+            ending_type,
+        }
+    }
+
+    fn clue(id: u32, case_id: u32) -> ClueDef {
+        ClueDef {
+            id,
+            case_id,
+            auto_unlock_case: false,
+            put_type: 0,
+            node_ids: Vec::new(),
+        }
+    }
+
+    fn catalog(
+        cases: &[(u32, Option<u32>)],
+        clues: Vec<ClueDef>,
+        stages: Vec<StageDef>,
+    ) -> Catalog {
+        let mut cat = Catalog {
+            cases: HashMap::new(),
+            clues: HashMap::new(),
+            stages: HashMap::new(),
+        };
+        for &(id, start_stage) in cases {
+            cat.cases.insert(
+                id,
+                CaseDef {
+                    id,
+                    start_stage,
+                    multi_ending: false,
+                    reward: 0,
+                },
+            );
+        }
+        for c in clues {
+            cat.clues.insert(c.id, c);
+        }
+        for s in stages {
+            cat.stages.insert(s.id, s);
+        }
+        cat
+    }
+
+    fn unlocked(case_id: u32) -> CaseState {
+        let mut st = CaseState::default();
+        st.unlocked_cases.push(case_id);
+        st
+    }
+
+    fn own_and_deduce(st: &mut CaseState, clue_ids: &[u32]) {
+        for &cid in clue_ids {
+            st.clue_owned.insert(cid.to_string(), 1);
+            if !st.clue_deduced.contains(&cid) {
+                st.clue_deduced.push(cid);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_successor_list_requires_authored_stage() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![],
+            vec![
+                stage(10, 1, 2, &[], &[], 0),
+                stage(20, 1, 2, &[], &[], 0),
+            ],
+        );
+        let mut st = unlocked(1);
+        // No authored current stage: old `next_stage_ids.iter().all(|_| false)`
+        // made every empty-successor stage eligible.
+        let err = complete_task_stage(&mut st, &cat, 1, 20).unwrap_err();
+        assert!(err.contains("not the authored current stage"), "{err}");
+        assert!(!st.finished_stages.contains(&20));
+        assert!(!st.current_stage.contains_key("1"));
+
+        // The authored start stage is still allowed without current_stage.
+        let (frames, changed) = complete_task_stage_with_changed(&mut st, &cat, 1, 10).unwrap();
+        assert!(changed);
+        assert!(!frames.is_empty());
+        assert!(st.finished_stages.contains(&10));
+    }
+
+    #[test]
+    fn eligible_branch_requires_authored_predecessor_and_unused_branch() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![clue(101, 1), clue(102, 1)],
+            vec![
+                stage(10, 1, 2, &[], &[20, 21], 0),
+                stage(20, 1, 2, &[101], &[], 1),
+                stage(21, 1, 2, &[102], &[], 2),
+            ],
+        );
+        let mut st = unlocked(1);
+        st.finished_stages.push(10); // predecessor completed, current pending
+        own_and_deduce(&mut st, &[101, 102]);
+
+        let (frames, changed) = complete_task_stage_with_changed(&mut st, &cat, 1, 20).unwrap();
+        assert!(changed);
+        assert!(!frames.is_empty());
+        assert!(st.finished_stages.contains(&20));
+
+        // The alternate branch is no longer an eligible authored branch.
+        let err = complete_task_stage(&mut st, &cat, 1, 21).unwrap_err();
+        assert!(err.contains("not the authored current stage"), "{err}");
+        assert!(!st.finished_stages.contains(&21));
+
+        // A stage not authored as start or branch successor is still rejected.
+        let cat2 = catalog(
+            &[(1, Some(10))],
+            vec![],
+            vec![
+                stage(10, 1, 2, &[], &[], 0),
+                stage(99, 1, 2, &[], &[], 0),
+            ],
+        );
+        let mut st2 = unlocked(1);
+        st2.finished_stages.push(10);
+        assert!(complete_task_stage(&mut st2, &cat2, 1, 99).is_err());
+    }
+
+    #[test]
+    fn ambiguous_auto_branch_retains_pending_state_and_resolves_later() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![clue(101, 1), clue(102, 1)],
+            vec![
+                stage(10, 1, 1, &[], &[20, 21], 0),
+                stage(20, 1, 1, &[101], &[30], 0),
+                stage(21, 1, 1, &[102], &[30], 0),
+                stage(30, 1, 3, &[], &[], 0),
+            ],
+        );
+        let mut st = CaseState::default();
+        let mut frames = Vec::new();
+        unlock_case(&mut st, &cat, 1).unwrap();
+
+        // Stage 10 completes, but neither branch is ready. The branch point
+        // must remain installed as pending state, not be dropped.
+        assert!(st.finished_stages.contains(&10));
+        assert_eq!(st.current_stage.get("1").copied(), Some(10));
+        assert!(!st.finished_stages.contains(&20));
+        assert!(!st.finished_stages.contains(&21));
+
+        // Same state is stable on repeated sync (no lost pending marker).
+        assert!(!sync_auto_stages_changed(&mut st, &cat, 1, &mut frames));
+        assert_eq!(st.current_stage.get("1").copied(), Some(10));
+
+        own_and_deduce(&mut st, &[101]);
+        frames.clear();
+        assert!(sync_auto_stages_changed(&mut st, &cat, 1, &mut frames));
+        assert!(!frames.is_empty());
+        assert!(st.finished_stages.contains(&10));
+        assert!(st.finished_stages.contains(&20));
+        assert!(!st.finished_stages.contains(&21));
+        assert_eq!(st.current_stage.get("1").copied(), Some(30));
+    }
+
+    #[test]
+    fn ambiguous_both_ready_uses_deterministic_authored_order() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![clue(101, 1), clue(102, 1)],
+            vec![
+                stage(10, 1, 1, &[], &[20, 21], 0),
+                stage(20, 1, 1, &[101], &[30], 0),
+                stage(21, 1, 1, &[102], &[30], 0),
+                stage(30, 1, 3, &[], &[], 0),
+            ],
+        );
+        let mut st = unlocked(1);
+        st.current_stage.insert("1".to_string(), 10);
+        own_and_deduce(&mut st, &[101, 102]);
+        let mut frames = Vec::new();
+        assert!(sync_auto_stages_changed(&mut st, &cat, 1, &mut frames));
+        assert!(st.finished_stages.contains(&20));
+        assert!(!st.finished_stages.contains(&21));
+        assert_eq!(st.current_stage.get("1").copied(), Some(30));
+    }
+
+    #[test]
+    fn task_branch_pending_state_resolves_after_clue_deduction() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![clue(101, 1), clue(102, 1)],
+            vec![
+                stage(10, 1, 2, &[], &[20, 21], 0),
+                stage(20, 1, 1, &[101], &[30], 0),
+                stage(21, 1, 1, &[102], &[30], 0),
+                stage(30, 1, 3, &[], &[], 0),
+            ],
+        );
+        let mut st = unlocked(1);
+        st.current_stage.insert("1".to_string(), 10);
+        let (frames, changed) = complete_task_stage_with_changed(&mut st, &cat, 1, 10).unwrap();
+        assert!(changed);
+        assert!(!frames.is_empty());
+        assert!(st.finished_stages.contains(&10));
+        assert_eq!(st.current_stage.get("1").copied(), Some(10));
+
+        own_and_deduce(&mut st, &[102]);
+        let mut extra = Vec::new();
+        assert!(sync_auto_stages_changed(&mut st, &cat, 1, &mut extra));
+        assert!(!extra.is_empty());
+        assert!(st.finished_stages.contains(&21));
+        assert!(!st.finished_stages.contains(&20));
+        assert_eq!(st.current_stage.get("1").copied(), Some(30));
+    }
+
+    #[test]
+    fn publish_stage_advances_and_reports_state_changed() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![clue(101, 1)],
+            vec![
+                stage(10, 1, 3, &[], &[20], 0),
+                stage(20, 1, 1, &[101], &[30], 0),
+                stage(30, 1, 3, &[], &[], 0),
+            ],
+        );
+        let mut st = CaseState::default();
+        unlock_case(&mut st, &cat, 1).unwrap();
+        assert_eq!(st.current_stage.get("1").copied(), Some(10));
+
+        let mut body = Vec::new();
+        crate::proto::put_varint_field(&mut body, 1, 1);
+        let mut frames = Vec::new();
+        let (resp, changed) = publish_req_with_changed(&mut st, &cat, &body, &mut frames);
+        assert!(changed);
+        assert!(!frames.is_empty());
+        assert!(st.finished_stages.contains(&10));
+        assert!(st.published_phases.get("1").map(|v| v.contains(&10)).unwrap_or(false));
+        assert_eq!(st.current_stage.get("1").copied(), Some(20));
+        let rf = crate::proto::parse_fields(&resp);
+        assert_eq!(crate::proto::field_varint(&rf, 1), None);
+        assert_eq!(crate::proto::field_varint(&rf, 2), Some(1));
+        assert_eq!(crate::proto::field_varint(&rf, 4), Some(10));
+
+        // Once clue 101 is deduced, the Auto stage after publish advances.
+        own_and_deduce(&mut st, &[101]);
+        frames.clear();
+        assert!(sync_auto_stages_changed(&mut st, &cat, 1, &mut frames));
+        assert!(st.finished_stages.contains(&20));
+        assert_eq!(st.current_stage.get("1").copied(), Some(30));
+    }
+
+    #[test]
+    fn clue_deduce_with_frames_advances_stage_and_reports_changed() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![clue(101, 1)],
+            vec![
+                stage(10, 1, 1, &[], &[20], 0),
+                stage(20, 1, 1, &[101], &[30], 0),
+                stage(30, 1, 3, &[], &[], 0),
+            ],
+        );
+        let mut st = CaseState::default();
+        unlock_case(&mut st, &cat, 1).unwrap();
+        assert!(st.finished_stages.contains(&10));
+        assert_eq!(st.current_stage.get("1").copied(), Some(20));
+
+        st.clue_owned.insert("101".to_string(), 1);
+        let mut body = Vec::new();
+        crate::proto::put_varint_field(&mut body, 1, 101);
+        let mut frames = Vec::new();
+        let (resp, changed) = clue_deduce_req_with_frames(&mut st, &cat, &body, &mut frames);
+        assert!(changed);
+        assert!(!frames.is_empty());
+        assert!(st.clue_deduced.contains(&101));
+        assert!(st.finished_stages.contains(&20));
+        assert_eq!(st.current_stage.get("1").copied(), Some(30));
+        let rf = crate::proto::parse_fields(&resp);
+        assert_eq!(crate::proto::field_varint(&rf, 1), None);
+        assert_eq!(crate::proto::field_varint(&rf, 3), Some(1));
+
+        // Legacy signature still deduces clues without discarding response.
+        let mut st2 = unlocked(1);
+        st2.clue_owned.insert("101".to_string(), 1);
+        let resp2 = clue_deduce_req(&mut st2, &cat, &body);
+        let rf2 = crate::proto::parse_fields(&resp2);
+        assert_eq!(crate::proto::field_varint(&rf2, 3), Some(1));
+        assert!(st2.clue_deduced.contains(&101));
+    }
+
+    #[test]
+    fn existing_case_behavior_preserved() {
+        let cat = catalog(
+            &[(1, Some(10))],
+            vec![clue(101, 1)],
+            vec![
+                stage(10, 1, 2, &[], &[20], 0),
+                stage(20, 1, 3, &[], &[], 0),
+            ],
+        );
+        let mut st = CaseState::default();
+        let frames = unlock_case(&mut st, &cat, 1).unwrap();
+        assert!(st.unlocked_cases.contains(&1));
+        assert_eq!(st.current_stage.get("1").copied(), Some(10));
+        assert!(frames.iter().any(|(cmd, _)| *cmd == 10704));
+        assert!(frames.iter().any(|(cmd, _)| *cmd == 10709));
+
+        let frames = complete_task_stage(&mut st, &cat, 1, 10).unwrap();
+        assert!(!frames.is_empty());
+        assert!(st.finished_stages.contains(&10));
+        assert_eq!(st.stages.get("1").copied(), Some(10));
+        assert_eq!(st.current_stage.get("1").copied(), Some(20));
+        assert!(stage_wait_satisfied(&st, &cat, 1, 10).unwrap());
+        assert!(!stage_wait_satisfied(&st, &cat, 1, 20).unwrap());
+
+        // Duplicate completion is an empty no-op.
+        let dup = complete_task_stage(&mut st, &cat, 1, 10).unwrap();
+        assert!(dup.is_empty());
+        assert_eq!(st.finished_stages.iter().filter(|x| **x == 10).count(), 1);
+
+        let mut gframes = Vec::new();
+        grant_clues_atomic(&mut st, &cat, &[101], &mut gframes).unwrap();
+        assert!(clue_owned(&st, 101));
+        assert!(clues_owned_for_wait(&st, &cat, &[101], 0).unwrap());
+        assert!(clues_owned_for_wait(&st, &cat, &[101], 2).is_err());
+
+        let hframes = hide_case(&mut st, &cat, 1).unwrap();
+        assert!(st.hidden_cases.contains(&1));
+        assert_eq!(hframes.first().map(|(cmd, _)| *cmd), Some(10716));
+    }
 }

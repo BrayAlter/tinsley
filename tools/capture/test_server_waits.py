@@ -399,8 +399,8 @@ def main():
     # Wrong letter reply (valid letter 31150008/option 6001) must not satisfy.
     rows = login_run(acct, [(23005, fv(1, 31150008) + fv(2, 6001))])
     rsp = replies_of(rows[L], 23006)
-    check(bool(rsp) and (get_var(rsp[0], 1) or 0) == 0 and get_var(rsp[0], 2) == 31150008,
-          f"{label}: wrong-letter reply 31150008/6001 failed: {rsp[0].hex() if rsp else None}")
+    check(bool(rsp) and (get_var(rsp[0], 1) or 0) != 0,
+          f"{label}: wrong-letter reply 31150008/6001 was not rejected: {rsp[0].hex() if rsp else None}")
     upd = task_updates_in([rows[L]], tid)
     check(not upd, f"{label}: unrelated letter reply advanced {tid}: {upd}")
     check(read_task_progress(data_dir, acct).get("step_idx") == idx,

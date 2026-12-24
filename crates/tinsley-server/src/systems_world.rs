@@ -815,14 +815,17 @@ fn affinity_assistant(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let uid = field_varint(&f, 1).unwrap_or(0);
-    let mut gift_items: Vec<(u32, u32)> = Vec::new();
+    // Aggregate duplicate item ids before any validation or deduction so a
+    // repeated id cannot pass per-entry checks and then underflow the bag.
+    let mut gift_counts: BTreeMap<u32, u32> = BTreeMap::new();
     for fl in &f {
         if let Field::Bytes(2, b) = fl {
             let e = parse_fields(b);
             let id = field_varint(&e, 1).unwrap_or(0) as u32;
             let cnt = field_varint(&e, 2).unwrap_or(0) as u32;
             if id != 0 && cnt != 0 {
-                gift_items.push((id, cnt));
+                let entry = gift_counts.entry(id).or_insert(0);
+                *entry = entry.saturating_add(cnt);
             }
         }
     }
@@ -832,7 +835,7 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         b
     };
     let Some(cid) = proto::owned_character_id(uid) else { return reply_err(1) };
-    if !ctx.roster.contains(&cid) || gift_items.is_empty() {
+    if !ctx.roster.contains(&cid) || gift_counts.is_empty() {
         return reply_err(2);
     }
     let Some(pt) = pg::tables() else { return reply_err(3) };
@@ -845,11 +848,18 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     } else {
         0
     };
-    let count: u32 = gift_items.iter().map(|(_, c)| *c).sum();
+    let count: u32 = gift_counts
+        .values()
+        .fold(0u32, |acc, c| acc.saturating_add(*c));
     if used.saturating_add(count) > 3 {
         return reply_err(4);
     }
-    for &(id, cnt) in &gift_items {
+    // Validate every row and the aggregated bag amount up front.
+    for (&id, &cnt) in &gift_counts {
+        if g.row("p_affinitygift", id).is_none() {
+            // Unknown/un-authored gift rows are rejected, never zero-gain.
+            return reply_err(2);
+        }
         if pg::bag_count(ctx.items, id) < cnt {
             return reply_err(5);
         }
@@ -857,19 +867,13 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut items = ctx.items.clone();
     let mut frames = Vec::new();
     let mut exp_gain = 0u32;
-    for &(id, cnt) in &gift_items {
-        let row = g.row("p_affinitygift", id);
-        let (basic, extra, prefer) = match row {
-            Some(r) => {
-                let b = u32v(r, "BasicValue");
-                let e = u32v(r, "ExtraValue");
-                let prefer = gp::listv(r, "PreferCharacters").contains(&cid);
-                (b, if prefer { e } else { 0 }, prefer)
-            }
-            None => (0, 0, false),
-        };
-        let _ = prefer;
-        exp_gain = exp_gain.saturating_add(basic.saturating_add(extra).saturating_mul(cnt));
+    for (&id, &cnt) in &gift_counts {
+        let Some(r) = g.row("p_affinitygift", id) else { return reply_err(2) };
+        let basic = u32v(r, "BasicValue");
+        let extra = u32v(r, "ExtraValue");
+        let prefer = gp::listv(r, "PreferCharacters").contains(&cid);
+        let gain = basic.saturating_add(if prefer { extra } else { 0 });
+        exp_gain = exp_gain.saturating_add(gain.saturating_mul(cnt));
         let left = pg::bag_count(&items, id) - cnt;
         pg::bag_set_count(&mut items, id, left);
         frames.push(pn::bag_change_frame(31, &[(id, left)]));
@@ -878,7 +882,7 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         st.affinity.gift_day_key = today.clone();
         st.affinity.gifts_today.clear();
     }
-    *st.affinity.gifts_today.entry(key.clone()).or_insert(0) += count;
+    *st.affinity.gifts_today.entry(key.clone()).or_insert(0) = used.saturating_add(count);
     affinity_upsert(&mut st, cid, exp_gain, count, false);
     // Push update notification before response.
     let mut ntf = Vec::new();
@@ -887,17 +891,28 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     put_varint_field(&mut ntf, 3, exp_gain as u64);
     frames.push((22303, ntf));
     let total_remaining = affinity_total_remaining_state(&st, &ctx.roster);
-    // Consume the authored affinity quest gift allowance, if the exact quest
-    // step prepared one for this recipient. Persist only after the gift commit
-    // succeeds; rejected gifts never consume a quota.
-    let active_task = ctx.task_state.as_ref().map(|t| t.task_id).unwrap_or(0);
+    // Consume the authored affinity quest gift allowance, if the exact active
+    // task/step prepared one for this recipient. Persist only after the gift
+    // commit succeeds; rejected gifts never consume a quota.
+    let (active_task, active_step) = ctx
+        .task_state
+        .as_ref()
+        .map(|t| (t.task_id, t.step_idx as u32))
+        .unwrap_or((0, 0));
     let mut quota_store = crate::affinity_quest::load(ctx.data_dir, ctx.account);
-    let quota_use = crate::affinity_quest::consume_gift(&mut quota_store, active_task, cid);
+    let quota_use = crate::affinity_quest::consume_gift_for_step(
+        &mut quota_store,
+        active_task,
+        active_step,
+        cid,
+    );
     if !pn::commit(ctx, st, items, ctx.roster.clone(), frames, true) {
         return reply_err(6);
     }
     if quota_use.is_some() {
-        let _ = crate::affinity_quest::save(ctx.data_dir, ctx.account, &quota_store);
+        if let Err(e) = crate::affinity_quest::save(ctx.data_dir, ctx.account, &quota_store) {
+            tracing::warn!("affinity quota save failed: {e}");
+        }
     }
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
@@ -1529,8 +1544,8 @@ fn intel_upgrade(ctx: &mut Ctx) -> Vec<u8> {
 fn letters_list(ctx: &mut Ctx) -> Vec<u8> {
     let mut out = Vec::new();
     put_varint_field(&mut out, 1, 0);
-    // Show letters whose replies/ids are relevant; keep the list bounded to
-    // progressed letters plus the first few authored letters.
+    // Only expose letters that are actually delivered, read or replied for
+    // this account. Never invent a list from the first few authored rows.
     let mut ids: Vec<u32> = ctx.state.letters_read.iter().copied().collect();
     for &id in &crate::story_letters::load(ctx.data_dir, ctx.account).delivered {
         if !ids.contains(&id) {
@@ -1540,16 +1555,6 @@ fn letters_list(ctx: &mut Ctx) -> Vec<u8> {
     for &(id, _) in &ctx.state.letters_replied {
         if !ids.contains(&id) {
             ids.push(id);
-        }
-    }
-    if ids.is_empty() {
-        if let Some(g) = gp::tables() {
-            ids = g
-                .rows("p_letters")
-                .into_iter()
-                .filter_map(|(k, _)| k.parse::<u32>().ok())
-                .take(3)
-                .collect();
         }
     }
     ids.sort();
@@ -1594,48 +1599,71 @@ fn letter_reply(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let id = field_varint(&f, 1).unwrap_or(0) as u32;
     let option = field_varint(&f, 2).unwrap_or(0) as u32;
-    let mut st = ctx.state.clone();
-    if id == 0 || option == 0 {
+    let err = |code: u32| -> Vec<u8> {
         let mut b = Vec::new();
-        put_varint_field(&mut b, 1, 1);
-        return b;
+        put_varint_field(&mut b, 1, code as u64);
+        b
+    };
+    let ok_reply = |id: u32, option: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 0);
+        put_varint_field(&mut b, 2, id as u64);
+        let mut ld = Vec::new();
+        put_varint_field(&mut ld, 1, id as u64);
+        put_varint_field(&mut ld, 2, 3);
+        put_varint_field(&mut ld, 6, option as u64);
+        put_bytes_field_always(&mut b, 3, &ld);
+        b
+    };
+    if id == 0 || option == 0 {
+        return err(1);
     }
-    // Validate the option against the letter's ReplyTemp if available.
+    // Official only allows replying to a delivered letter. The persisted
+    // story-letter store is authoritative; already-read/replied legacy state
+    // also proves delivery for accounts created before the store existed.
+    let letters = crate::story_letters::load(ctx.data_dir, ctx.account);
+    let delivered = letters.delivered.contains(&id)
+        || ctx.state.letters_read.contains(&id)
+        || ctx.state.letters_replied.iter().any(|(x, _)| *x == id);
+    if !delivered {
+        return err(4);
+    }
+    // Validate that the letter is authored and the option belongs to its
+    // ReplyTemp. Unknown letter rows/options are rejected.
     if let Some(g) = gp::tables() {
-        if let Some(letter) = g.row("p_letters", id) {
-            let temp = u32v(letter, "ReplyTemp");
-            if temp != 0 {
-                let ok = g
-                    .rows("p_letter_replycontent")
-                    .into_iter()
-                    .any(|(_, r)| u32v(r, "TempId") == temp && u32v(r, "OptionId") == option);
-                if !ok {
-                    let mut b = Vec::new();
-                    put_varint_field(&mut b, 1, 2);
-                    return b;
-                }
+        let Some(letter) = g.row("p_letters", id) else {
+            return err(2);
+        };
+        let temp = u32v(letter, "ReplyTemp");
+        if temp != 0 {
+            let ok = g
+                .rows("p_letter_replycontent")
+                .into_iter()
+                .any(|(_, r)| u32v(r, "TempId") == temp && u32v(r, "OptionId") == option);
+            if !ok {
+                return err(2);
             }
         }
     }
+    // Replies are immutable. Repeating the same option is an idempotent
+    // success (no state change); a different option is rejected.
+    if let Some(&(_, prev)) = ctx.state.letters_replied.iter().find(|(x, _)| *x == id) {
+        if prev == option {
+            return ok_reply(id, option);
+        }
+        return err(3);
+    }
+    let mut st = ctx.state.clone();
     if !st.letters_read.contains(&id) {
         st.letters_read.push(id);
     }
-    st.letters_replied.retain(|(x, _)| *x != id);
     st.letters_replied.push((id, option));
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
     if !pn::commit(ctx, st, items, roster, Vec::new(), false) {
         return Vec::new();
     }
-    let mut b = Vec::new();
-    put_varint_field(&mut b, 1, 0);
-    put_varint_field(&mut b, 2, id as u64);
-    let mut ld = Vec::new();
-    put_varint_field(&mut ld, 1, id as u64);
-    put_varint_field(&mut ld, 2, 3);
-    put_varint_field(&mut ld, 6, option as u64);
-    put_bytes_field_always(&mut b, 3, &ld);
-    b
+    ok_reply(id, option)
 }
 
 fn letter_get_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
@@ -2087,4 +2115,320 @@ fn case_mark_video(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     put_varint_field(&mut b, 1, 0);
     put_varint_field(&mut b, 2, video as u64);
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::TaskState;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn init_tables() -> bool {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("gameplay.json").exists() || !dir.join("progression.json").exists() {
+            return false;
+        }
+        if gp::tables().is_none() {
+            crate::systems::init(&dir);
+        }
+        if pg::tables().is_none() {
+            pg::init(&dir);
+        }
+        gp::tables().is_some() && pg::tables().is_some()
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_sysworld_{tag}_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn gift_item(id: u32, cnt: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_varint_field(&mut b, 1, id as u64);
+        proto::put_varint_field(&mut b, 2, cnt as u64);
+        b
+    }
+
+    fn gift_body(cid: u32, items: &[(u32, u32)]) -> Vec<u8> {
+        let mut body = Vec::new();
+        proto::put_varint_field(&mut body, 1, proto::owned_inst_id(cid));
+        for &(id, cnt) in items {
+            proto::put_bytes_field_always(&mut body, 2, &gift_item(id, cnt));
+        }
+        body
+    }
+
+    fn result_code(resp: &[u8]) -> u64 {
+        let f = parse_fields(resp);
+        // Proto3 omits explicit zero: a success response has no field 1.
+        field_varint(&f, 1).unwrap_or(0)
+    }
+
+    fn task_at(task_id: u32, step_idx: usize) -> TaskState {
+        TaskState {
+            task_id,
+            task_type: 1,
+            step_idx,
+            progress: HashMap::new(),
+            finished: Vec::new(),
+            steps_passed: Vec::new(),
+        }
+    }
+
+    fn run_gift(
+        dir: &std::path::Path,
+        account: &str,
+        cid: u32,
+        items: &mut Vec<(u32, u32)>,
+        roster: &mut Vec<u32>,
+        state: &mut State,
+        task: &Option<TaskState>,
+        body: &[u8],
+    ) -> (Vec<u8>, Vec<(u32, Vec<u8>)>) {
+        let mut extra = Vec::new();
+        let resp = {
+            let mut ctx = Ctx {
+                data_dir: dir,
+                account,
+                state,
+                items,
+                roster,
+                role_gender: 0,
+                role_id: 0,
+                role_name: Vec::new(),
+                role_named: false,
+                task_state: task,
+                engine: None,
+                extra: &mut extra,
+            };
+            affinity_gift(body, &mut ctx)
+        };
+        let _ = cid;
+        (resp, extra)
+    }
+
+    #[test]
+    fn affinity_gift_aggregates_duplicates_and_rejects_unknown_rows() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("gift_dup");
+        let mut state = State::default();
+        let mut roster = vec![1004];
+        // Two duplicate components of 1 each, but the bag holds only 1.
+        let mut items = vec![(21900003u32, 1u32)];
+        let body = gift_body(1004, &[(21900003, 1), (21900003, 1)]);
+        let (resp, _extra) = run_gift(
+            &dir,
+            "u_dup",
+            1004,
+            &mut items,
+            &mut roster,
+            &mut state,
+            &None,
+            &body,
+        );
+        assert_ne!(result_code(&resp), 0, "duplicate overdraw must be rejected");
+        assert_eq!(items, vec![(21900003, 1)], "bag must not underflow/mutate");
+        assert!(state.affinity.exps.is_empty());
+
+        // Unknown gift row is rejected instead of zero-gain acceptance.
+        let mut items = vec![(29999999u32, 1u32)];
+        let body = gift_body(1004, &[(29999999, 1)]);
+        let (resp, _extra) = run_gift(
+            &dir,
+            "u_unknown",
+            1004,
+            &mut items,
+            &mut roster,
+            &mut state,
+            &None,
+            &body,
+        );
+        assert_ne!(result_code(&resp), 0, "unknown gift row must be rejected");
+        assert_eq!(items, vec![(29999999, 1)]);
+        assert!(state.affinity.exps.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn affinity_gift_consumes_quota_for_active_step_only() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("gift_step");
+        let mut store = crate::affinity_quest::Store::default();
+        crate::affinity_quest::prepare_step_at(
+            &mut store,
+            41012,
+            3,
+            0,
+            &[(4101200300, 53, 1004, 1, 0)],
+        );
+        crate::affinity_quest::save(&dir, "u_step", &store).unwrap();
+
+        let mut state = State::default();
+        let mut roster = vec![1004];
+        // Wrong step: gift succeeds but must not consume the step-3 quota.
+        let mut items = vec![(21900003u32, 1u32)];
+        let task = Some(task_at(41012, 2));
+        let body = gift_body(1004, &[(21900003, 1)]);
+        let (resp, _extra) = run_gift(
+            &dir,
+            "u_step",
+            1004,
+            &mut items,
+            &mut roster,
+            &mut state,
+            &task,
+            &body,
+        );
+        assert_eq!(result_code(&resp), 0);
+        let q = crate::affinity_quest::load(&dir, "u_step");
+        assert_eq!(q.quotas["4101200300"].remaining, 1);
+
+        // Matching step consumes once and persists.
+        let mut state = State::default();
+        let mut items = vec![(21900003u32, 1u32)];
+        let task = Some(task_at(41012, 3));
+        let (resp, _extra) = run_gift(
+            &dir,
+            "u_step",
+            1004,
+            &mut items,
+            &mut roster,
+            &mut state,
+            &task,
+            &body,
+        );
+        assert_eq!(result_code(&resp), 0);
+        let q = crate::affinity_quest::load(&dir, "u_step");
+        assert_eq!(q.quotas["4101200300"].remaining, 0);
+        assert_eq!(q.quotas["4101200300"].consumed, 1);
+        assert!(items.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reply_body(letter_id: u32, option: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_varint_field(&mut b, 1, letter_id as u64);
+        proto::put_varint_field(&mut b, 2, option as u64);
+        b
+    }
+
+    fn run_world(
+        dir: &std::path::Path,
+        account: &str,
+        cmd: u32,
+        body: &[u8],
+        state: &mut State,
+    ) -> (u32, Vec<u8>) {
+        let mut items = Vec::new();
+        let mut roster = vec![1001u32, 1002];
+        let task = None;
+        let mut extra = Vec::new();
+        let mut ctx = Ctx {
+            data_dir: dir,
+            account,
+            state,
+            items: &mut items,
+            roster: &mut roster,
+            role_gender: 0,
+            role_id: 0,
+            role_name: Vec::new(),
+            role_named: false,
+            task_state: &task,
+            engine: None,
+            extra: &mut extra,
+        };
+        handle(cmd, body, &mut ctx).expect("handled cmd")
+    }
+
+    #[test]
+    fn letters_list_has_no_authored_fallback_and_includes_delivered() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("letters_list");
+        let mut state = State::default();
+        let (cmd, resp) = run_world(&dir, "u_empty", 23000, &[], &mut state);
+        assert_eq!(cmd, 23001);
+        let f = parse_fields(&resp);
+        assert_eq!(field_varint(&f, 1).unwrap_or(0), 0);
+        assert!(
+            !f.iter().any(|x| matches!(x, Field::Bytes(2, _))),
+            "empty account must not get first-3 authored letters"
+        );
+
+        let mut ls = crate::story_letters::LetterStore::default();
+        ls.delivered.push(31150007);
+        crate::story_letters::save(&dir, "u_deliv", &ls).unwrap();
+        let mut state = State::default();
+        let (_, resp) = run_world(&dir, "u_deliv", 23000, &[], &mut state);
+        let f = parse_fields(&resp);
+        let mut ids = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let ef = parse_fields(b);
+                ids.push(field_varint(&ef, 1).unwrap_or(0) as u32);
+            }
+        }
+        assert_eq!(ids, vec![31150007]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn letter_reply_requires_delivery_validates_option_and_is_immutable() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("letter_reply");
+        let mut ls = crate::story_letters::LetterStore::default();
+        ls.delivered.push(31150006); // ReplyTemp 2 -> options 2001/2002/2003
+        crate::story_letters::save(&dir, "u_reply", &ls).unwrap();
+
+        let mut state = State::default();
+        // Undelivered letter 31150008 (option 6001 is authored) is rejected.
+        let (_, resp) = run_world(&dir, "u_reply", 23005, &reply_body(31150008, 6001), &mut state);
+        assert_eq!(result_code(&resp), 4, "undelivered reply must be rejected");
+        assert!(state.letters_replied.is_empty());
+
+        // Delivered letter with an option not belonging to ReplyTemp is rejected.
+        let (_, resp) = run_world(&dir, "u_reply", 23005, &reply_body(31150006, 5001), &mut state);
+        assert_eq!(result_code(&resp), 2);
+        assert!(state.letters_replied.is_empty());
+
+        // Valid reply succeeds, marks read and persists via commit.
+        let (_, resp) = run_world(&dir, "u_reply", 23005, &reply_body(31150006, 2001), &mut state);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.letters_replied, vec![(31150006, 2001)]);
+        assert!(state.letters_read.contains(&31150006));
+        let loaded = State::load(&dir, "u_reply").expect("state persisted");
+        assert_eq!(loaded.letters_replied, vec![(31150006, 2001)]);
+
+        // Same option is idempotent success; a different authored option is rejected.
+        let (_, resp) = run_world(&dir, "u_reply", 23005, &reply_body(31150006, 2001), &mut state);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.letters_replied, vec![(31150006, 2001)]);
+        let (_, resp) = run_world(&dir, "u_reply", 23005, &reply_body(31150006, 2002), &mut state);
+        assert_eq!(result_code(&resp), 3, "replies are immutable");
+        assert_eq!(state.letters_replied, vec![(31150006, 2001)]);
+        let loaded = State::load(&dir, "u_reply").expect("state persisted");
+        assert_eq!(loaded.letters_replied, vec![(31150006, 2001)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

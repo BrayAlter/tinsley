@@ -153,6 +153,18 @@ impl TempTeamState {
             .find(|m| m.inst_id == inst)
     }
 
+    /// True when `inst` belongs to any temporary allocation or active source,
+    /// active or retained in the persisted allocation table.
+    pub fn is_temp_instance(&self, inst: u64) -> bool {
+        self.active
+            .iter()
+            .any(|t| t.members.iter().any(|m| m.inst_id == inst))
+            || self
+                .allocations
+                .values()
+                .any(|allocs| allocs.iter().any(|a| a.inst_id == inst))
+    }
+
     fn used_ids(&self) -> HashSet<u64> {
         let mut used = HashSet::new();
         for allocs in self.allocations.values() {
@@ -819,6 +831,73 @@ pub fn match_action_source(
         .map(|t| t.source)
 }
 
+/// Cleanup source for an accepted 10303 action transition. Only a
+/// RemovePersistent action (`target_type == 6`) whose persistent object id
+/// names an active story/world source can end that source, and only when this
+/// report newly completes the action (0 -> >=1). Call this BEFORE advancing
+/// task progress: step completion clears `TaskState::progress`, so checking
+/// after advancement would miss the transition.
+pub fn accepted_action_cleanup(
+    state: &TempTeamState,
+    action_target_type: u32,
+    action_task_type: u32,
+    client_param1: &str,
+    progress_before: u32,
+    progress_reported: u32,
+) -> Option<TempSource> {
+    if action_target_type != 6 || progress_reported == 0 {
+        return None;
+    }
+    let before = progress_before.min(1);
+    let after = progress_reported.min(1);
+    if after <= before {
+        return None;
+    }
+    match_action_source(state, action_task_type, client_param1)
+}
+
+/// Validate an owned-team edit (CS 10108). Each entry is
+/// `(member_slot_id, inst_id, character_id)`. Only owned roster characters
+/// with their matching canonical owned instance id are accepted; temporary
+/// instances, arbitrary/mismatched id-character pairs, duplicate members,
+/// out-of-range slots (1..=4) and oversized teams are rejected.
+pub const TEAM_SLOT_MIN: u32 = 1;
+pub const TEAM_SLOT_MAX: u32 = 4;
+pub const MAX_TEAM_MEMBERS: usize = 4;
+
+pub fn validate_owned_team_edit(
+    members: &[(u32, u64, u32)],
+    roster: &[u32],
+    temp: &TempTeamState,
+) -> Option<Vec<(u64, u32)>> {
+    if members.is_empty() || members.len() > MAX_TEAM_MEMBERS {
+        return None;
+    }
+    let mut slots = HashSet::new();
+    let mut insts = HashSet::new();
+    let mut cids = HashSet::new();
+    let mut out = Vec::with_capacity(members.len());
+    for &(slot, inst, cid) in members {
+        if !(TEAM_SLOT_MIN..=TEAM_SLOT_MAX).contains(&slot) {
+            return None;
+        }
+        if cid == 0 || !roster.contains(&cid) {
+            return None;
+        }
+        if temp.is_temp_instance(inst) {
+            return None;
+        }
+        if proto::owned_character_id(inst) != Some(cid) || inst != proto::owned_inst_id(cid) {
+            return None;
+        }
+        if !slots.insert(slot) || !insts.insert(inst) || !cids.insert(cid) {
+            return None;
+        }
+        out.push((inst, cid));
+    }
+    Some(out)
+}
+
 /// Remove a specific active source and restore the next source / saved team.
 /// Used by the 10303 persistent-object-end cleanup hook.
 pub fn remove_active_source(
@@ -895,11 +974,23 @@ pub fn sync_map_entry(
             (frames, true)
         }
         None => {
-            let top_is_map = state.temp_team.current().map(|t| t.source.is_map()).unwrap_or(false);
-            if !top_is_map {
+            // Leaving the map expires every active map-entry source, no matter
+            // where it sits in the source stack. A story source activated above
+            // the map must not keep the departed map team alive to be restored
+            // later when the story source clears.
+            if !state.temp_team.active.iter().any(|t| t.source.is_map()) {
                 return (Vec::new(), false);
             }
+            let top_is_map = state.temp_team.current().map(|t| t.source.is_map()).unwrap_or(false);
+            if !top_is_map {
+                // The visible client team is a story/world source: drop stale
+                // map entries below it silently (no wire churn for the top).
+                state.temp_team.active.retain(|t| !t.source.is_map());
+                return (Vec::new(), true);
+            }
             let removed = state.temp_team.active.pop().unwrap();
+            // Any other map entries (even below a stale map) are expired too.
+            state.temp_team.active.retain(|t| !t.source.is_map());
             let mut frames = Vec::new();
             for m in &removed.members {
                 frames.push(del_frame(m.inst_id));
@@ -1415,5 +1506,172 @@ mod tests {
         let story_ids = st.temp_team.active[0].members.iter().map(|m| m.inst_id).collect::<Vec<_>>();
         let leave = sync_map_entry(&mut st, 3_648_667_684, 100_001_001_001, None, &saved, slot);
         assert_eq!(frame_ids(&leave.0, 23302), story_ids);
+    }
+
+    #[test]
+    fn remove_persistent_accepted_transition_cleans_before_progress_reset() {
+        ensure();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let Some(engine) = crate::tasks::TaskEngine::load(&dir) else { return };
+        let (saved, slot) = saved3();
+        let mut st = State::default();
+        let src12 = TempSource::new(6, 100010146, 1);
+        let team12 = (12u32, vec![(1009001u32, 1001u32)], 1u32);
+        let _ = activate_source(&mut st, 3_648_667_684, src12, &team12, &saved, slot);
+
+        let mut ts = crate::tasks::TaskState::start(&engine.tables, 10001).expect("task 10001");
+        let steps = engine.tables.task(10001).unwrap().steps.clone();
+        let step_idx = steps.iter().position(|s| s == "1000177").expect("step 1000177");
+        ts.step_idx = step_idx;
+        if let Some(sd) = engine.tables.step(1000177) {
+            for aid_s in &sd.actions {
+                let aid: u64 = aid_s.parse().unwrap_or(0);
+                if aid != 100017704 {
+                    ts.progress.insert(aid, 1);
+                }
+            }
+        }
+        let action_id = 100017704u64;
+        let def = engine.tables.action(action_id).expect("action 100017704");
+        assert_eq!(def.target_type, 6);
+        assert_eq!(def.client_param1, "100010146");
+        let before = ts.progress.get(&action_id).copied().unwrap_or(0);
+        // A non-RemovePersistent action type must not clean up a temp source
+        // even when its client_param1 names the active source.
+        assert!(accepted_action_cleanup(&st.temp_team, 5, def.task_type, &def.client_param1, before, 1).is_none());
+        // Accepted transition is determined BEFORE advancement resets progress.
+        let hit = accepted_action_cleanup(&st.temp_team, def.target_type, def.task_type, &def.client_param1, before, 1)
+            .expect("RemovePersistent accepted transition must match active source");
+        assert_eq!(hit, src12);
+        let _ = engine.on_action_update(&mut ts, action_id, 1, 1);
+        assert_eq!(ts.progress.get(&action_id).copied().unwrap_or(0), 0);
+        assert!(ts.step_idx > step_idx, "completing step must advance");
+        let rsp = remove_active_source(&mut st, hit, &saved, slot).expect("cleanup response");
+        assert_eq!(rsp.result, 0);
+        assert!(st.temp_team.active.is_empty());
+    }
+
+    #[test]
+    fn stale_delayed_team12_request_removes_only_team12_then_final_clear() {
+        ensure();
+        let (saved, slot) = saved3();
+        let mut st = State::default();
+        let src12 = TempSource::new(6, 100010146, 1);
+        let src13 = TempSource::new(6, 100010135, 1);
+        let team12 = (12u32, vec![(1009001u32, 1001u32)], 1u32);
+        let _ = activate_source(&mut st, 3_648_667_684, src12, &team12, &saved, slot);
+        let r13 = activate_source(&mut st, 3_648_667_684, src13, &resolve_a(), &saved, slot);
+        let ids13 = frame_ids(&r13.before_reply, 23302);
+        assert_eq!(st.temp_team.active.len(), 2);
+
+        // Delayed stale 10132 for departed team12 while team13 is visible:
+        // gateway clears only the requested source, never default/top.
+        let stale = clear_source(&mut st, src12, &saved, slot);
+        assert_eq!(stale.result, 0);
+        assert_eq!(st.temp_team.active.len(), 1);
+        assert_eq!(st.temp_team.current().unwrap().source, src13);
+        assert_eq!(active_tmp_chars(&st).iter().map(|x| x.0).collect::<Vec<_>>(), ids13);
+        assert!(frame_ids(&stale.before_reply, 23303).is_empty());
+        assert!(frame_ids(&stale.before_reply, 23302).is_empty());
+        // Repeating the stale source request rejects without touching team13.
+        let stale2 = clear_source(&mut st, src12, &saved, slot);
+        assert_eq!(stale2.result, 1);
+        assert_eq!(st.temp_team.current().unwrap().source, src13);
+        // Final clear pops team13 and restores the full saved normal team.
+        let fin = clear_source(&mut st, TempSource::default(), &saved, slot);
+        assert_eq!(fin.result, 0);
+        assert_eq!(frame_ids(&fin.before_reply, 23303), ids13);
+        assert!(st.temp_team.active.is_empty());
+        assert_eq!(frame_ids(&fin.after_reply, 20802).len(), 3);
+    }
+
+    #[test]
+    fn map_under_story_leave_map_drops_expired_map_without_resurrection() {
+        ensure();
+        let (saved, slot) = saved3();
+        let mut st = State::default();
+        let map_res = (6u32, vec![(1006001u32, 1002u32)], 1u32);
+        let (mf, mchg) = sync_map_entry(&mut st, 3_648_667_684, 212_001_001_001, Some(&map_res), &saved, slot);
+        assert!(mchg);
+        let map_ids = frame_ids(&mf, 23302);
+        let story = TempSource::new(6, 1100216, 1);
+        let rs = activate_source(&mut st, 3_648_667_684, story, &resolve_b(), &saved, slot);
+        let story_ids = frame_ids(&rs.before_reply, 23302);
+        assert_eq!(st.temp_team.active.len(), 2);
+
+        // Leave map while story is above map: expired map entry is removed
+        // even below the top; visible story team stays untouched.
+        let (leave, leave_changed) = sync_map_entry(&mut st, 3_648_667_684, 100_001_001_001, None, &saved, slot);
+        assert!(leave_changed);
+        assert!(leave.is_empty());
+        assert_eq!(st.temp_team.active.len(), 1);
+        assert_eq!(st.temp_team.current().unwrap().source, story);
+        assert_eq!(active_tmp_chars(&st).iter().map(|x| x.0).collect::<Vec<_>>(), story_ids);
+
+        // Reconnect before story clear: map stays gone, story persists.
+        let json = serde_json::to_string(&st).unwrap();
+        let mut reconnected: State = serde_json::from_str(&json).unwrap();
+        assert_eq!(reconnected.temp_team.active.len(), 1);
+        assert!(reconnected.temp_team.active.iter().all(|t| !t.source.is_map()));
+        assert_eq!(active_tmp_chars(&reconnected).iter().map(|x| x.0).collect::<Vec<_>>(), story_ids);
+
+        // Clearing story must not resurrect departed map temp members.
+        let fin = clear_source(&mut reconnected, TempSource::default(), &saved, slot);
+        assert_eq!(fin.result, 0);
+        assert_eq!(frame_ids(&fin.before_reply, 23303), story_ids);
+        let adds = frame_ids(&fin.before_reply, 23302);
+        assert!(adds.is_empty(), "no map resurrection on story clear");
+        assert!(map_ids.iter().all(|id| !adds.contains(id)));
+        assert!(reconnected.temp_team.active.is_empty());
+        let ntf = frame_ids(&fin.after_reply, 20802);
+        assert_eq!(ntf.len(), 3);
+        assert!(map_ids.iter().all(|id| !ntf.contains(id)));
+
+        // Reconnect after final clear stays on the normal saved team.
+        let json2 = serde_json::to_string(&reconnected).unwrap();
+        let again: State = serde_json::from_str(&json2).unwrap();
+        assert!(again.temp_team.active.is_empty());
+        assert!(active_tmp_chars(&again).is_empty());
+        let teams = sc_character_teams_body(&again, &saved, slot);
+        let cur = bytes_field(&teams, 3).into_iter().next().unwrap();
+        assert_eq!(proto::field_varint(&proto::parse_fields(&cur), 1), None);
+    }
+
+    #[test]
+    fn owned_team_edit_rejects_temporary_mismatched_and_bad_slot_members() {
+        ensure();
+        let roster = vec![1001u32, 1002, 1006, 1011];
+        let (saved, slot) = saved3();
+        let mut st = State::default();
+        let map_res = (6u32, vec![(1006001u32, 1002u32)], 1u32);
+        let (mf, _) = sync_map_entry(&mut st, 3_648_667_684, 212_001_001_001, Some(&map_res), &saved, slot);
+        let temp_inst = frame_ids(&mf, 23302)[0];
+        assert!(st.temp_team.is_temp_instance(temp_inst));
+        let valid = [(1u32, proto::owned_inst_id(1001), 1001u32), (2, proto::owned_inst_id(1006), 1006)];
+        assert_eq!(
+            validate_owned_team_edit(&valid, &roster, &st.temp_team),
+            Some(vec![(proto::owned_inst_id(1001), 1001), (proto::owned_inst_id(1006), 1006)])
+        );
+        // Temporary instance paired with a character the account owns is rejected.
+        assert!(validate_owned_team_edit(&[(1, temp_inst, 1002)], &roster, &st.temp_team).is_none());
+        // Arbitrary/mismatched instance-character pair rejected.
+        assert!(validate_owned_team_edit(&[(1, proto::owned_inst_id(1001), 1006)], &roster, &st.temp_team).is_none());
+        assert!(validate_owned_team_edit(&[(1, 42, 1001)], &roster, &st.temp_team).is_none());
+        // Unowned character with a canonical owned id rejected.
+        assert!(validate_owned_team_edit(&[(1, proto::owned_inst_id(1009), 1009)], &roster, &st.temp_team).is_none());
+        // Slot bounds, duplicates, and empty/oversized teams rejected.
+        assert!(validate_owned_team_edit(&[(0, proto::owned_inst_id(1001), 1001)], &roster, &st.temp_team).is_none());
+        assert!(validate_owned_team_edit(&[(5, proto::owned_inst_id(1001), 1001)], &roster, &st.temp_team).is_none());
+        let dup_slot = [(1u32, proto::owned_inst_id(1001), 1001u32), (1, proto::owned_inst_id(1006), 1006)];
+        assert!(validate_owned_team_edit(&dup_slot, &roster, &st.temp_team).is_none());
+        let too_many = [
+            (1u32, proto::owned_inst_id(1001), 1001u32),
+            (2, proto::owned_inst_id(1002), 1002),
+            (3, proto::owned_inst_id(1006), 1006),
+            (4, proto::owned_inst_id(1011), 1011),
+            (1, proto::owned_inst_id(1001), 1001),
+        ];
+        assert!(validate_owned_team_edit(&too_many, &roster, &st.temp_team).is_none());
+        assert!(validate_owned_team_edit(&[], &roster, &st.temp_team).is_none());
     }
 }

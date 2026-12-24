@@ -191,17 +191,24 @@ pub fn deliver_for_task(
         .map(|d| d.as_secs() as u32)
         .unwrap_or(0);
     let mut fresh = Vec::new();
+    let mut new_frames = Vec::new();
     for id in ids {
         if store.delivered.contains(&id) {
             continue;
         }
         store.delivered.push(id);
-        extra.push(letter_recv_frame(id, now));
+        new_frames.push(letter_recv_frame(id, now));
         fresh.push(id);
     }
-    if !fresh.is_empty() {
-        let _ = save(data_dir, account, &store);
+    if fresh.is_empty() {
+        return Vec::new();
     }
+    // Persist the delivered set BEFORE queueing/returning any 23002 frame so
+    // a crash or save failure cannot announce a letter that is not durable.
+    if save(data_dir, account, &store).is_err() {
+        return Vec::new();
+    }
+    extra.extend(new_frames);
     fresh
 }
 
@@ -257,6 +264,31 @@ mod tests {
         assert!(extra2.is_empty());
         assert_eq!(load(&dir, "u1").delivered, vec![31150007]);
         assert!(load(&dir, "u2").delivered.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delivery_save_failure_emits_no_frames_and_records_nothing() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_letters_fail_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = json!({"p_letters": {"rows": {
+            "31150007": {"ID": 31150007, "Event": 3, "TriggerIntArgs": [1, 41005]}
+        }}});
+        std::fs::write(dir.join("gameplay.json"), serde_json::to_vec(&g).unwrap()).unwrap();
+        // Force save() to fail: the atomic rename target is a directory.
+        let target = store_path(&dir, "u_fail");
+        std::fs::create_dir(&target).unwrap();
+        let mut extra = Vec::new();
+        let delivered = deliver_for_task(&dir, "u_fail", 41005, &mut extra);
+        assert!(delivered.is_empty(), "no letter reported on save failure");
+        assert!(extra.is_empty(), "no 23002 frame queued on save failure");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
