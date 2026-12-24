@@ -14,7 +14,7 @@ Real-client verified, Partial, Unsupported, Deferred.
 | Mind Palace nine-quest audit | Complete (research) | `docs/MIND-PALACE-AUDIT.md`; 910010-910016 are false positives |
 | Temporary-team lifecycle | In progress | awaiting evidence report; verification_pending |
 | World clock lifecycle | In progress | awaiting evidence report; current explicit slip/relog path auto tested |
-| Remaining main-story unsupported server actions | Partial / open | 18 types still unsupported; priority report pending; barrier prevents silent skip |
+| Remaining main-story unsupported server actions | Partial | P0 waits 3/6/31/41/52 implemented unverified; 13 types still unsupported incl. 17 mode2, 42/53 affinity quota, 54/50/49/27/51/2; priority report `docs/UNSUPPORTED-TYPES-PRIORITY.md` |
 
 ## P1 - essential gameplay
 

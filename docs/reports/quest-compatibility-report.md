@@ -33,11 +33,11 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 26 | implemented_auto_tested | 19 | 19 | tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; SC_Enter_Map returns persisted clock/weather; login repairs from persisted clock. | Rust test jump_action_update_keeps_progress_and_advances; integrated section 4g (lock/unlock/persist/relog). Real-client pending tester5. |
 | 4 | implemented_auto_tested | 13 | 13 | tasks.rs on_enter_map_side emits the two-frame official 10302 sequence for arrive-map actions; gateway 10015 hook. | Rust test map_task_91001_side_enter_emits_official_step_sequence; integrated section 4. Real-client re-entry verified on tester4; full completion pending tester5. |
 | 49 | not_implemented | 10 | 10 |  |  |
-| 3 | not_implemented | 7 | 7 |  |  |
-| 6 | not_implemented | 7 | 7 |  |  |
-| 41 | not_implemented | 7 | 7 |  |  |
+| 3 | implemented_unverified | 7 | 7 | gateway server_wait_satisfied/progress_server_waits: ownership wait using task_reward_present (bag, wallet, motive, equipment, auto-use character unlock such as 11041004 -> character 1004); evaluated on login, actions and relevant events before reactive 10303. | Compiled; existing integrated replay passes; dedicated integrated test pending. |
+| 6 | implemented_unverified | 7 | 7 | gateway server_wait_satisfied: team_level >= server_param1 threshold; progress_server_waits completes gate tasks from state on login/action. | Compiled; existing integrated replay passes; dedicated gate test pending. |
+| 41 | implemented_unverified | 7 | 7 | gateway server_wait_satisfied: checks letters_replied for (letter_id, option_id); option 0 matches any reply for that letter (one authored caveat row). | Not yet dedicated-tested; story-letter Event=3 delivery trigger pending. |
 | 28 | implemented_auto_tested | 6 | 6 | progression_net.rs breakthrough/dungeon clear handling matches server_target_type 28 and server_param1 dungeon id. | Existing automated tests; no per-quest full progression real-client sweep. |
-| 31 | not_implemented | 5 | 4 |  |  |
+| 31 | implemented_unverified | 5 | 4 | gateway server_wait_satisfied: resolves NPC map from data/npcs.json; requires requested map (p1 if set) and NPC map to equal current map, then progress_server_waits auto-completes. | Not yet dedicated-tested; semantics inferred. |
 | 50 | not_implemented | 4 | 4 |  |  |
 | 2 | not_implemented | 3 | 3 |  |  |
 | 27 | not_implemented | 3 | 3 |  |  |
@@ -47,10 +47,10 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 37 | not_implemented | 1 | 1 |  |  |
 | 42 | not_implemented | 1 | 1 |  |  |
 | 43 | not_implemented | 1 | 1 |  |  |
-| 52 | not_implemented | 1 | 1 |  |  |
+| 52 | implemented_unverified | 1 | 1 | State.shop_purchases records successful 10402 shop purchase per shop; gateway progress_server_waits completes type 52 when shop id count > 0. | Not yet dedicated-tested; semantics strongly circumstantial. |
 | 53 | not_implemented | 1 | 1 |  |  |
 
-Unsupported/unverified server target types: 23, 17, 54, 49, 3, 6, 41, 31, 50, 2, 27, 51, 33, 37, 42, 43, 52, 53
+Unsupported/unverified server target types: 23, 17, 54, 49, 50, 2, 27, 51, 33, 37, 42, 43, 53
 
 ## Accept condition types
 

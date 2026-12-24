@@ -65,6 +65,36 @@
       "evidence": "tasks.rs on_map_open / enter handling; data/tasks.json 1100200801.",
       "verification": "Rust tests; integrated map flow. Real-client return without black screen verified on tester4."
     },
+    "3": {
+      "status": "implemented_unverified",
+      "implementation": "gateway server_wait_satisfied/progress_server_waits: ownership wait using task_reward_present (bag, wallet, motive, equipment, auto-use character unlock such as 11041004 -> character 1004); evaluated on login, actions and relevant events before reactive 10303.",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 3; official mitm-1797997335 1100206101; progression item table.",
+      "verification": "Compiled; existing integrated replay passes; dedicated integrated test pending."
+    },
+    "6": {
+      "status": "implemented_unverified",
+      "implementation": "gateway server_wait_satisfied: team_level >= server_param1 threshold; progress_server_waits completes gate tasks from state on login/action.",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 6; official mitm-1797997335 999880100 p16.",
+      "verification": "Compiled; existing integrated replay passes; dedicated gate test pending."
+    },
+    "31": {
+      "status": "implemented_unverified",
+      "implementation": "gateway server_wait_satisfied: resolves NPC map from data/npcs.json; requires requested map (p1 if set) and NPC map to equal current map, then progress_server_waits auto-completes.",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 31; 5 actions; predicate inferred from official step-entry completion.",
+      "verification": "Not yet dedicated-tested; semantics inferred."
+    },
+    "41": {
+      "status": "implemented_unverified",
+      "implementation": "gateway server_wait_satisfied: checks letters_replied for (letter_id, option_id); option 0 matches any reply for that letter (one authored caveat row).",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 41; official mitm-1797997335 23005 reply 5001 -> 10302 4100500900.",
+      "verification": "Not yet dedicated-tested; story-letter Event=3 delivery trigger pending."
+    },
+    "52": {
+      "status": "implemented_unverified",
+      "implementation": "State.shop_purchases records successful 10402 shop purchase per shop; gateway progress_server_waits completes type 52 when shop id count > 0.",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 52; official mitm-1797997335 shop 202 buy coincides with 1100304000 completion.",
+      "verification": "Not yet dedicated-tested; semantics strongly circumstantial."
+    },
     "7": {
       "status": "implemented_auto_tested",
       "implementation": "cases.rs unlock_case: adds authored case from case_catalog, sets start_stage, emits 10704 receive NTF and 10709 update; gateway evaluate_case_action.",

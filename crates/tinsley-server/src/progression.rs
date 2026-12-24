@@ -792,6 +792,8 @@ pub struct State {
     #[serde(default)]
     pub case: CaseState,
     #[serde(default)]
+    pub shop_purchases: BTreeMap<String, u32>,
+    #[serde(default)]
     pub red_points: RedPointState,
     #[serde(default)]
     pub dungeon: DungeonActive,
@@ -870,6 +872,7 @@ impl Default for State {
             world_skill: WorldSkillState::default(),
             intel: IntelState::default(),
             case: CaseState::default(),
+            shop_purchases: BTreeMap::new(),
             red_points: RedPointState::default(),
             dungeon: DungeonActive::default(),
             tracked_tasks: Vec::new(),

@@ -3068,6 +3068,12 @@ async fn session(
                                                         } else {
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
                                                             let action_def = action_def_pre;
+                                                            {
+                                                                let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                if progress_server_waits(engine, st, &pstate, &items, &roster, current_map as u64, &mut wf) {
+                                                                    frames.extend(wf);
+                                                                }
+                                                            }
                                                             if case_applied {
                                                                 if !case_frames.is_empty() {
                                                                     let at = frames
@@ -3738,6 +3744,43 @@ async fn session(
                                                 prog_reply = crate::progression_net::handle(env.cmd, env.body, &mut pctx);
                                             }
                                             if prog_reply.is_some() {
+                                                if env.cmd == crate::progression_net::CMD_CS_SHOP_BUY {
+                                                    let rf = proto::parse_fields(&env.body);
+                                                    let shop_id = proto::field_varint(&rf, 1).unwrap_or(0);
+                                                    let ok = prog_reply
+                                                        .as_ref()
+                                                        .and_then(|(_, b)| {
+                                                            let pf = proto::parse_fields(b);
+                                                            proto::field_varint(&pf, 1)
+                                                        })
+                                                        .unwrap_or(0)
+                                                        == 0;
+                                                    if ok && shop_id != 0 {
+                                                        let key = shop_id.to_string();
+                                                        *pstate.shop_purchases.entry(key).or_insert(0) += 1;
+                                                        let _ = pstate.save(&cfg.data_dir, &account);
+                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            if let Some(st) = task_state.as_mut() {
+                                                                let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                if progress_server_waits(engine, st, &pstate, &items, &roster, current_map as u64, &mut wf) {
+                                                                    extra.extend(wf);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 wallet = pstate.wallet(1);
                                                 char_state = pstate
                                                     .chars
@@ -3936,6 +3979,26 @@ async fn session(
                                                                         }
                                                                     }
                                                                 }
+                                                            }
+                                                        }
+                                                    }
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        if let Some(st) = task_state.as_mut() {
+                                                            let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            if progress_server_waits(engine, st, &pstate, &items, &roster, current_map as u64, &mut wf) {
+                                                                extra.extend(wf);
+                                                                save_progress(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    role_id,
+                                                                    role_gender,
+                                                                    &role_name,
+                                                                    &second_role_name,
+                                                                    role_named,
+                                                                    current_map,
+                                                                    &Some(st.clone()),
+                                                                    &items,
+                                                                );
                                                             }
                                                         }
                                                     }
@@ -6825,6 +6888,7 @@ fn server_action_type_supported(t: u32) -> bool {
     }
     matches!(t, 0 | 1 | 4 | 15 | 20 | 26 | 28 | 44 | 46)
         || (t == 18 && crate::cases::catalog().is_some())
+        || matches!(t, 3 | 6 | 31 | 41 | 52)
 }
 
 fn parse_hash_u32s(s: &str) -> Vec<u32> {
@@ -6836,6 +6900,123 @@ fn parse_hash_u32s(s: &str) -> Vec<u32> {
 /// Evaluate server-target case/clue/stage effects. Err means the authored
 /// prerequisite is not satisfied (or evidence is unrecovered), and the caller
 /// keeps the task action pending at the barrier instead of passing it.
+fn npc_map_id(npc_id: u32) -> Option<u64> {
+    use std::sync::OnceLock;
+    static MAP: OnceLock<std::collections::HashMap<u32, u64>> = OnceLock::new();
+    let m = MAP.get_or_init(|| {
+        let mut out = std::collections::HashMap::new();
+        let data_dir = std::env::var("TINSLEY_DATA_DIR").unwrap_or_else(|_| "data".to_string());
+        if let Ok(raw) = std::fs::read_to_string(std::path::Path::new(&data_dir).join("npcs.json")) {
+            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(list) = doc.get("npcs").and_then(|v| v.as_array()) {
+                    for row in list {
+                        if let (Some(id), Some(mid)) = (
+                            row.get("id").and_then(|v| v.as_u64()),
+                            row.get("map_id").and_then(|v| v.as_u64()),
+                        ) {
+                            out.insert(id as u32, mid);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    });
+    m.get(&npc_id).copied()
+}
+
+fn server_wait_satisfied(
+    pstate: &crate::progression::State,
+    items: &[(u32, u32)],
+    roster: &[u32],
+    def: &tasks::ActionDef,
+    map_id: u64,
+) -> bool {
+    match def.server_target_type {
+        3 => {
+            let Ok(iid) = def.server_param1.trim().parse::<u32>() else { return false };
+            let Some(tb) = crate::progression::tables() else { return false };
+            task_reward_present(tb, pstate, items, roster, iid)
+        }
+        6 => {
+            let Ok(need) = def.server_param1.trim().parse::<u32>() else { return false };
+            pstate.team_level >= need
+        }
+        18 => {
+            let Ok(stage) = def.server_param1.trim().parse::<u32>() else { return false };
+            crate::cases::catalog()
+                .and_then(|cat| crate::cases::stage_wait_by_id(&pstate.case, cat, stage).ok())
+                .unwrap_or(false)
+        }
+        31 => {
+            let want_map = def.server_param1.trim().parse::<u64>().unwrap_or(0);
+            let npc = def.server_param2.trim().parse::<u32>().unwrap_or(0);
+            if want_map != 0 && want_map != map_id {
+                return false;
+            }
+            if npc != 0 {
+                return npc_map_id(npc) == Some(map_id);
+            }
+            want_map != 0 && want_map == map_id
+        }
+        41 => {
+            let letter = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            let opt = def.server_param2.trim().parse::<u32>().unwrap_or(0);
+            letter != 0
+                && pstate
+                    .letters_replied
+                    .iter()
+                    .any(|(l, o)| *l == letter && (opt == 0 || *o == opt))
+        }
+        52 => {
+            let shop = def.server_param1.trim().to_string();
+            pstate.shop_purchases.get(&shop).copied().unwrap_or(0) > 0
+        }
+        _ => false,
+    }
+}
+
+/// Complete pending server-wait actions on the current step from persisted
+/// state. Used for ownership waits (3), team-level gates (6), stage waits (18),
+/// map/NPC arrival (31), letter replies (41) and shop purchase waits (52).
+fn progress_server_waits(
+    engine: &tasks::TaskEngine,
+    st: &mut tasks::TaskState,
+    pstate: &crate::progression::State,
+    items: &[(u32, u32)],
+    roster: &[u32],
+    map_id: u64,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> bool {
+    let mut changed = false;
+    for _ in 0..8 {
+        let acts = st.actions(&engine.tables);
+        let mut did = false;
+        for aid in acts {
+            let Some(def) = engine.tables.action(aid) else { continue };
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 52) {
+                continue;
+            }
+            if st.progress.get(&aid).copied().unwrap_or(0) >= 1 {
+                continue;
+            }
+            if server_wait_satisfied(pstate, items, roster, def, map_id) {
+                let out = engine.on_action_update(st, aid, st.task_type, 1);
+                if !out.is_empty() {
+                    frames.extend(out);
+                    changed = true;
+                    did = true;
+                    break;
+                }
+            }
+        }
+        if !did {
+            break;
+        }
+    }
+    changed
+}
+
 fn evaluate_case_action(
     pstate: &mut crate::progression::State,
     def: &tasks::ActionDef,
