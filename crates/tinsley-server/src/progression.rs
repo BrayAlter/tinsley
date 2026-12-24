@@ -806,6 +806,10 @@ pub struct State {
     /// one-time migration of older saves that passed reward steps.
     #[serde(default)]
     pub task_rewards_claimed: Vec<String>,
+    /// Finished task ids whose once-per-account completion effects (reward
+    /// drop, finish achievements, parallel successors) have been committed.
+    #[serde(default)]
+    pub task_finish_claimed: Vec<u32>,
 }
 fn motive_id_base() -> u64 { 8_000_000_000_000_000_000 }
 fn equip_id_base() -> u64 { 9_000_000_000_000_000_000 }
@@ -860,6 +864,7 @@ impl Default for State {
             world_weather: world_weather_default(),
             world_time_locked: false,
             task_rewards_claimed: Vec::new(),
+            task_finish_claimed: Vec::new(),
         }
     }
 }

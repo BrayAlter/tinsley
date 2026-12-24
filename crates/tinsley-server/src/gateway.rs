@@ -2814,52 +2814,24 @@ async fn session(
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
 
-                                                        let passed: Vec<String> = st.steps_passed.drain(..).collect();
-                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                         if st.finished.len() > prev_finished {
-                                                            if let Some(drops) = DROPS.get() {
-                                                                for (tid, _) in st.finished[prev_finished..].to_vec() {
-                                                                    if let Some(ae) = ACH_ENGINE.get() {
-                                                                        let now_ms = std::time::SystemTime::now()
-                                                                            .duration_since(std::time::UNIX_EPOCH)
-                                                                            .map(|d| d.as_millis() as u64)
-                                                                            .unwrap_or(0);
-                                                                        let mut done: Vec<u32> = Vec::new();
-                                                                        let key = tid.to_string();
-                                                                        done.extend(ach.on_event(ae, 4, Some(&key), 1));
-                                                                        done.extend(ach.on_event(ae, 44, Some(&key), 1));
-                                                                        for aid in done {
-                                                                            if !ach.claimed.contains(&aid) {
-                                                                                pending_awards.push((
-                                                                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
-                                                                                    proto::sc_achievement_complete(aid, 1, now_ms),
-                                                                                ));
-                                                                            }
-                                                                        }
-                                                                        ach.save(&cfg.data_dir, &account);
-                                                                    }
-                                                                    let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
-                                                                    if reward != 0 {
-                                                                        let granted = grant_drop(drops, &mut items, reward, &mut pstate, &mut roster, &cfg.data_dir, &account);
-                                                                        info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
-                                                                        pending_awards.extend(granted);
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        if st.finished.len() > prev_finished {
-                                                            let finished_ids: Vec<u32> = st.finished[prev_finished..]
+                                                            let finished_now: Vec<u32> = st.finished[prev_finished..]
                                                                 .iter()
                                                                 .map(|(t, _)| *t)
                                                                 .collect();
-                                                            start_parallel_successors(
+                                                            finalize_finished_tasks(
                                                                 engine,
-                                                                Some(st),
                                                                 &mut pstate,
-                                                                &finished_ids,
+                                                                &mut items,
+                                                                &mut roster,
+                                                                &mut ach,
+                                                                Some(&*st),
+                                                                &finished_now,
                                                                 &cfg.data_dir,
                                                                 &account,
                                                                 &mut frames,
+                                                                &mut pending_awards,
+                                                                n,
                                                             );
                                                         }
                                                         current_map = map_id;
@@ -2908,12 +2880,23 @@ async fn session(
                                                 let mut side_tid: Option<u32> = None;
                                                 if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                     if let Some(ad) = engine.tables.action(action_id) {
-                                                        if let Ok(sid) = ad.step_id.parse::<u64>() {
-                                                            if let Some(sd) = engine.tables.step(sid) {
-                                                                if pstate.side_tasks.contains_key(&sd.task_id.to_string())
-                                                                    && (task_type == 0 || ad.task_type == task_type || sd.task_type == task_type)
-                                                                {
-                                                                    side_tid = Some(sd.task_id);
+                                                        if server_action_type_supported(ad.server_target_type) {
+                                                            if let Ok(sid) = ad.step_id.parse::<u64>() {
+                                                                if let Some(sd) = engine.tables.step(sid) {
+                                                                    if pstate.side_tasks.contains_key(&sd.task_id.to_string())
+                                                                        && (task_type == 0 || ad.task_type == task_type || sd.task_type == task_type)
+                                                                    {
+                                                                        if let Some(saved) = pstate.side_tasks.get(&sd.task_id.to_string()) {
+                                                                            let ts = saved.to_state();
+                                                                            let step_ok = engine
+                                                                                .action_step_index_pub(&ts, action_id)
+                                                                                .map(|p| p == ts.step_idx || (p > ts.step_idx && engine.can_jump_to_action_step(&ts, action_id)))
+                                                                                .unwrap_or(false);
+                                                                            if step_ok {
+                                                                                side_tid = Some(sd.task_id);
+                                                                            }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -2967,6 +2950,22 @@ async fn session(
                                                                 let mut next_saved = crate::progression::SideTask::from_state(&ts);
                                                                 next_saved.subquest = saved.subquest;
                                                                 pst.side_tasks.insert(tid.to_string(), next_saved);
+                                                            }
+                                                            if finished {
+                                                                finalize_finished_tasks(
+                                                                    engine,
+                                                                    &mut pst,
+                                                                    &mut items,
+                                                                    &mut roster,
+                                                                    &mut ach,
+                                                                    task_state.as_ref(),
+                                                                    &[tid],
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    &mut sframes,
+                                                                    &mut pending_awards,
+                                                                    n,
+                                                                );
                                                             }
                                                             let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pst, &task_state, &[]);
                                                             sframes.extend(sync);
@@ -3026,10 +3025,17 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         let pos = engine.action_step_index_pub(st, action_id);
-                                                        let valid = task_type == st.task_type && pos.map(|p| p >= st.step_idx).unwrap_or(false);
+                                                        let action_def_pre = engine.tables.action(action_id);
+                                                        let action_supported = action_def_pre
+                                                            .map(|d| server_action_type_supported(d.server_target_type))
+                                                            .unwrap_or(false);
+                                                        let step_ok = pos
+                                                            .map(|p| p == st.step_idx || (p > st.step_idx && engine.can_jump_to_action_step(st, action_id)))
+                                                            .unwrap_or(false);
+                                                        let valid = task_type == st.task_type && step_ok && action_supported;
                                                         let late = pos.map(|p| p < st.step_idx).unwrap_or(false);
                                                         let already_done = st.progress.get(&action_id).copied().unwrap_or(0) >= progress.max(1);
-                                                        if late {
+                                                        if late && task_type == st.task_type && action_supported {
                                                             // Official accepts a late report for the
                                                             // step the client just left (e.g.
                                                             // 1100203400 after time completion or
@@ -3043,7 +3049,7 @@ async fn session(
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
                                                         } else {
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
-                                                            let action_def = engine.tables.action(action_id);
+                                                            let action_def = action_def_pre;
                                                             // server_target_type 15 starts an authored subquest
                                                             // (official 1797929621 #4612-4614: 10302 NEW child,
                                                             // 10304 parent ack, 10302 parent next step).
@@ -3134,56 +3140,27 @@ async fn session(
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                         if st.finished.len() > prev_finished {
-                                                            if let Some(drops) = DROPS.get() {
-                                                                for (tid, _) in st.finished[prev_finished..].to_vec() {
-                                                                    if let Some(ae) = ACH_ENGINE.get() {
-                                                                        let now_ms = std::time::SystemTime::now()
-                                                                            .duration_since(std::time::UNIX_EPOCH)
-                                                                            .map(|d| d.as_millis() as u64)
-                                                                            .unwrap_or(0);
-                                                                        let mut done: Vec<u32> = Vec::new();
-                                                                        let key = tid.to_string();
-                                                                        done.extend(ach.on_event(ae, 4, Some(&key), 1));
-                                                                        done.extend(ach.on_event(ae, 44, Some(&key), 1));
-                                                                        for aid in done {
-                                                                            if !ach.claimed.contains(&aid) {
-                                                                                pending_awards.push((
-                                                                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
-                                                                                    proto::sc_achievement_complete(aid, 1, now_ms),
-                                                                                ));
-                                                                            }
-                                                                        }
-                                                                        ach.save(&cfg.data_dir, &account);
-                                                                    }
-                                                                    let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
-                                                                    if reward != 0 {
-                                                                        let granted = grant_drop(drops, &mut items, reward, &mut pstate, &mut roster, &cfg.data_dir, &account);
-                                                                        info!("#{n} task {tid} finished: reward drop {reward} -> {} frames", granted.len());
-                                                                        pending_awards.extend(granted);
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
-                                                        if st.finished.len() > prev_finished {
-                                                            newly_finished_ids = st.finished[prev_finished..]
+                                                            let finished_now: Vec<u32> = st.finished[prev_finished..]
                                                                 .iter()
                                                                 .map(|(t, _)| *t)
                                                                 .collect();
+                                                            finalize_finished_tasks(
+                                                                engine,
+                                                                &mut pstate,
+                                                                &mut items,
+                                                                &mut roster,
+                                                                &mut ach,
+                                                                Some(&*st),
+                                                                &finished_now,
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                &mut frames,
+                                                                &mut pending_awards,
+                                                                n,
+                                                            );
+                                                            newly_finished_ids = finished_now;
                                                         }
-                                                    }
-                                                }
-                                                if !newly_finished_ids.is_empty() {
-                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                        start_parallel_successors(
-                                                            engine,
-                                                            task_state.as_ref(),
-                                                            &mut pstate,
-                                                            &newly_finished_ids,
-                                                            &cfg.data_dir,
-                                                            &account,
-                                                            &mut frames,
-                                                        );
+                                                        save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
                                                     }
                                                 }
                                                 if task_state.is_some() {
@@ -3388,7 +3365,23 @@ async fn session(
                                                             if !pstate.completed_tasks.contains(&tid) {
                                                                 pstate.completed_tasks.push(tid);
                                                             }
-                                                            sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
+                                                            finalize_finished_tasks(
+                                                                engine,
+                                                                &mut pstate,
+                                                                &mut items,
+                                                                &mut roster,
+                                                                &mut ach,
+                                                                task_state.as_ref(),
+                                                                &[tid],
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                &mut sframes,
+                                                                &mut pending_awards,
+                                                                n,
+                                                            );
+                                                            if !saved.subquest {
+                                                                sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
+                                                            }
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let mf = engine.on_server_task_finished(st, tid);
                                                                 sframes.extend(mf);
@@ -3453,6 +3446,20 @@ async fn session(
                                                                 if !pstate.completed_tasks.contains(&tid) {
                                                                     pstate.completed_tasks.push(tid);
                                                                 }
+                                                                finalize_finished_tasks(
+                                                                    engine,
+                                                                    &mut pstate,
+                                                                    &mut items,
+                                                                    &mut roster,
+                                                                    &mut ach,
+                                                                    task_state.as_ref(),
+                                                                    &[tid],
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    &mut early_frames,
+                                                                    &mut pending_awards,
+                                                                    n,
+                                                                );
                                                                 if let Some(st) = task_state.as_mut() {
                                                                     let mf = engine.on_server_task_finished(st, tid);
                                                                     early_frames.extend(mf);
@@ -3599,52 +3606,24 @@ async fn session(
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
 
-                                                        let passed: Vec<String> = st.steps_passed.drain(..).collect();
-                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                         if st.finished.len() > prev_finished {
-                                                            if let Some(drops) = DROPS.get() {
-                                                                for (tid, _) in st.finished[prev_finished..].to_vec() {
-                                                                    if let Some(ae) = ACH_ENGINE.get() {
-                                                                        let now_ms = std::time::SystemTime::now()
-                                                                            .duration_since(std::time::UNIX_EPOCH)
-                                                                            .map(|d| d.as_millis() as u64)
-                                                                            .unwrap_or(0);
-                                                                        let mut done: Vec<u32> = Vec::new();
-                                                                        let key = tid.to_string();
-                                                                        done.extend(ach.on_event(ae, 4, Some(&key), 1));
-                                                                        done.extend(ach.on_event(ae, 44, Some(&key), 1));
-                                                                        for aid in done {
-                                                                            if !ach.claimed.contains(&aid) {
-                                                                                pending_awards.push((
-                                                                                    proto::CMD_SC_ACHIEVEMENT_COMPLETE,
-                                                                                    proto::sc_achievement_complete(aid, 1, now_ms),
-                                                                                ));
-                                                                            }
-                                                                        }
-                                                                        ach.save(&cfg.data_dir, &account);
-                                                                    }
-                                                                    let reward = engine.tables.task(tid).map(|d| d.reward).unwrap_or(0);
-                                                                    if reward != 0 {
-                                                                        let granted = grant_drop(drops, &mut items, reward, &mut pstate, &mut roster, &cfg.data_dir, &account);
-                                                                        info!("#{n} task {tid} finished (map enter): reward drop {reward} -> {} frames", granted.len());
-                                                                        pending_awards.extend(granted);
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        if st.finished.len() > prev_finished {
-                                                            let finished_ids: Vec<u32> = st.finished[prev_finished..]
+                                                            let finished_now: Vec<u32> = st.finished[prev_finished..]
                                                                 .iter()
                                                                 .map(|(t, _)| *t)
                                                                 .collect();
-                                                            start_parallel_successors(
+                                                            finalize_finished_tasks(
                                                                 engine,
-                                                                Some(st),
                                                                 &mut pstate,
-                                                                &finished_ids,
+                                                                &mut items,
+                                                                &mut roster,
+                                                                &mut ach,
+                                                                Some(&*st),
+                                                                &finished_now,
                                                                 &cfg.data_dir,
                                                                 &account,
                                                                 &mut frames,
+                                                                &mut pending_awards,
+                                                                n,
                                                             );
                                                         }
                                                         current_map = map_id;
@@ -3915,9 +3894,45 @@ async fn session(
                                                         }
                                                     }
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        let jrec = recover_finalize_journal(
+                                                            engine,
+                                                            &mut pstate,
+                                                            &mut items,
+                                                            &mut roster,
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            &mut extra,
+                                                            &mut pending_awards,
+                                                            n,
+                                                        );
+                                                        if jrec > 0 {
+                                                            info!("#{n} login recovered {jrec} interrupted task finalization(s) for '{account}'");
+                                                        }
                                                         if let Some(st) = task_state.as_mut() {
+                                                            let prev_fin = st.finished.len();
                                                             let tf = engine.on_world_time_set(st, pstate.world_time);
                                                             if !tf.is_empty() {
+                                                                let mut lframes: Vec<(u32, Vec<u8>)> = tf;
+                                                                if st.finished.len() > prev_fin {
+                                                                    let finished_now: Vec<u32> = st.finished[prev_fin..]
+                                                                        .iter()
+                                                                        .map(|(t, _)| *t)
+                                                                        .collect();
+                                                                    finalize_finished_tasks(
+                                                                        engine,
+                                                                        &mut pstate,
+                                                                        &mut items,
+                                                                        &mut roster,
+                                                                        &mut ach,
+                                                                        Some(&*st),
+                                                                        &finished_now,
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        &mut lframes,
+                                                                        &mut pending_awards,
+                                                                        n,
+                                                                    );
+                                                                }
                                                                 save_progress(
                                                                     &cfg.data_dir,
                                                                     &account,
@@ -3930,6 +3945,48 @@ async fn session(
                                                                     &Some(st.clone()),
                                                                     &items,
                                                                 );
+                                                                extra.extend(lframes);
+                                                            }
+                                                        }
+                                                        let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
+                                                        for key in keys {
+                                                            let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
+                                                            let mut ts = saved.to_state();
+                                                            let prev_fin = ts.finished.len();
+                                                            let sf = engine.on_world_time_set(&mut ts, pstate.world_time);
+                                                            if sf.is_empty() {
+                                                                continue;
+                                                            }
+                                                            extra.extend(sf);
+                                                            if ts.finished.len() > prev_fin {
+                                                                if let Ok(tid) = key.parse::<u32>() {
+                                                                    pstate.side_tasks.remove(&key);
+                                                                    pstate.accepted_tasks.retain(|x| *x != tid);
+                                                                    if !pstate.completed_tasks.contains(&tid) {
+                                                                        pstate.completed_tasks.push(tid);
+                                                                    }
+                                                                    finalize_finished_tasks(
+                                                                        engine,
+                                                                        &mut pstate,
+                                                                        &mut items,
+                                                                        &mut roster,
+                                                                        &mut ach,
+                                                                        task_state.as_ref(),
+                                                                        &[tid],
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        &mut extra,
+                                                                        &mut pending_awards,
+                                                                        n,
+                                                                    );
+                                                                    if let Some(st) = task_state.as_mut() {
+                                                                        extra.extend(engine.on_server_task_finished(st, tid));
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                let mut next_saved = crate::progression::SideTask::from_state(&ts);
+                                                                next_saved.subquest = saved.subquest;
+                                                                pstate.side_tasks.insert(key, next_saved);
                                                             }
                                                         }
                                                     }
@@ -3960,6 +4017,7 @@ async fn session(
                                                             &account,
                                                             &mut tmp_frames,
                                                         );
+                                                        extra.extend(tmp_frames);
                                                     }
                                                     let (kc, kf) = unlock_snapshot(&task_state, &pstate);
                                                     known_conditions = kc;
@@ -5179,10 +5237,31 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         let mut changed = false;
                                                         if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                             if let Some(st) = task_state.as_mut() {
+                                                                let prev_fin = st.finished.len();
                                                                 let mf = engine.on_world_time_set(st, wt);
                                                                 if !mf.is_empty() {
                                                                     tframes.extend(mf);
                                                                     changed = true;
+                                                                }
+                                                                if st.finished.len() > prev_fin {
+                                                                    let finished_now: Vec<u32> = st.finished[prev_fin..]
+                                                                        .iter()
+                                                                        .map(|(t, _)| *t)
+                                                                        .collect();
+                                                                    finalize_finished_tasks(
+                                                                        engine,
+                                                                        &mut pstate,
+                                                                        &mut items,
+                                                                        &mut roster,
+                                                                        &mut ach,
+                                                                        Some(&*st),
+                                                                        &finished_now,
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        &mut tframes,
+                                                                        &mut pending_awards,
+                                                                        n,
+                                                                    );
                                                                 }
                                                             }
                                                             let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
@@ -5199,15 +5278,32 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 if ts.finished.len() > prev_fin {
                                                                     if let Ok(tid) = key.parse::<u32>() {
                                                                         pstate.side_tasks.remove(&key);
+                                                                        pstate.accepted_tasks.retain(|x| *x != tid);
                                                                         if !pstate.completed_tasks.contains(&tid) {
                                                                             pstate.completed_tasks.push(tid);
                                                                         }
+                                                                        finalize_finished_tasks(
+                                                                            engine,
+                                                                            &mut pstate,
+                                                                            &mut items,
+                                                                            &mut roster,
+                                                                            &mut ach,
+                                                                            task_state.as_ref(),
+                                                                            &[tid],
+                                                                            &cfg.data_dir,
+                                                                            &account,
+                                                                            &mut tframes,
+                                                                            &mut pending_awards,
+                                                                            n,
+                                                                        );
                                                                         if let Some(st) = task_state.as_mut() {
                                                                             tframes.extend(engine.on_server_task_finished(st, tid));
                                                                         }
                                                                     }
                                                                 } else {
-                                                                    pstate.side_tasks.insert(key, crate::progression::SideTask::from_state(&ts));
+                                                                    let mut next_saved = crate::progression::SideTask::from_state(&ts);
+                                                                    next_saved.subquest = saved.subquest;
+                                                                    pstate.side_tasks.insert(key, next_saved);
                                                                 }
                                                             }
                                                         }
@@ -6383,6 +6479,285 @@ fn start_parallel_successors(
             warn!("parallel successor save failed: {e}");
         }
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+struct FinalizeDropEntry {
+    item_id: u32,
+    count: u32,
+    before: u32,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+struct FinalizeJournalEntry {
+    task_id: u32,
+    reward_drop: u32,
+    drops: Vec<FinalizeDropEntry>,
+    successors: Vec<u32>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+struct FinalizeJournal {
+    version: u32,
+    entries: Vec<FinalizeJournalEntry>,
+}
+
+fn finalize_journal_path(data_dir: &Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let safe = if safe.is_empty() { "account".to_string() } else { safe };
+    data_dir.join(format!("txn_{safe}_finalize.json"))
+}
+
+fn write_finalize_journal(path: &Path, journal: &FinalizeJournal) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(journal)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, &bytes)?;
+    fs::rename(&tmp, path)
+}
+
+/// Shared once-per-task completion effects. Every legitimate completion path
+/// (client action, map enter/exit, clock slip, side/subquest finish, login
+/// journal recovery) must call this instead of duplicating reward/successor
+/// handling. Idempotency is keyed in `pstate.task_finish_claimed`; the journal
+/// is written before payload mutations and removed only after payload + ledger
+/// are persisted, so an interrupted transaction can be reconciled on login.
+fn finalize_finished_tasks(
+    engine: &tasks::TaskEngine,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    ach: &mut crate::achievements::State,
+    task_state: Option<&TaskState>,
+    finished_ids: &[u32],
+    data_dir: &Path,
+    account: &str,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+    pending_awards: &mut Vec<(u32, Vec<u8>)>,
+    n: u64,
+) -> usize {
+    let pending: Vec<u32> = finished_ids
+        .iter()
+        .copied()
+        .filter(|t| !pstate.task_finish_claimed.contains(t))
+        .collect();
+    if pending.is_empty() {
+        return 0;
+    }
+    let journal_path = finalize_journal_path(data_dir, account);
+    let mut entries = Vec::new();
+    for tid in &pending {
+        let reward = engine.tables.task(*tid).map(|d| d.reward).unwrap_or(0);
+        let mut drops = Vec::new();
+        if reward != 0 {
+            if let Some(list) = DROPS.get().and_then(|m| m.get(&reward)) {
+                for (iid, cnt) in list {
+                    let before = crate::progression::tables()
+                        .map(|tb| {
+                            if matches!(tb.item_use_type(*iid), 6 | 7 | 9 | 10 | 13) {
+                                0
+                            } else {
+                                crate::progression::bag_count(items, *iid)
+                            }
+                        })
+                        .unwrap_or(0);
+                    drops.push(FinalizeDropEntry {
+                        item_id: *iid,
+                        count: *cnt,
+                        before,
+                    });
+                }
+            }
+        }
+        let successors = engine
+            .tables
+            .task(*tid)
+            .map(|d| d.next.clone())
+            .unwrap_or_default();
+        entries.push(FinalizeJournalEntry {
+            task_id: *tid,
+            reward_drop: reward,
+            drops,
+            successors,
+        });
+    }
+    let journal = FinalizeJournal { version: 1, entries };
+    if let Err(e) = write_finalize_journal(&journal_path, &journal) {
+        warn!("#{n} finalize journal write failed: {e}");
+    }
+    let mut finalized = 0usize;
+    for entry in &journal.entries {
+        let tid = entry.task_id;
+        if pstate.task_finish_claimed.contains(&tid) {
+            continue;
+        }
+        if let Some(ae) = ACH_ENGINE.get() {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let mut done: Vec<u32> = Vec::new();
+            let key = tid.to_string();
+            done.extend(ach.on_event(ae, 4, Some(&key), 1));
+            done.extend(ach.on_event(ae, 44, Some(&key), 1));
+            for aid in done {
+                if !ach.claimed.contains(&aid) {
+                    pending_awards.push((
+                        proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                        proto::sc_achievement_complete(aid, 1, now_ms),
+                    ));
+                }
+            }
+            ach.save(data_dir, account);
+        }
+        if !entry.drops.is_empty() {
+            if let Some(tb) = crate::progression::tables() {
+                let list: Vec<(u32, u32)> = entry
+                    .drops
+                    .iter()
+                    .map(|d| (d.item_id, d.count))
+                    .collect();
+                let mut gf = Vec::new();
+                crate::progression::grant_items(
+                    tb,
+                    pstate,
+                    items,
+                    roster,
+                    &list,
+                    9,
+                    2,
+                    &mut gf,
+                );
+                pending_awards.extend(gf);
+            }
+        }
+        pstate.task_finish_claimed.push(tid);
+        start_parallel_successors(
+            engine,
+            task_state,
+            pstate,
+            &[tid],
+            data_dir,
+            account,
+            frames,
+        );
+        finalized += 1;
+        info!(
+            "#{n} finalized task {tid}: reward_drop={} drops={} successors={:?}",
+            entry.reward_drop,
+            entry.drops.len(),
+            entry.successors
+        );
+    }
+    if finalized > 0 {
+        let bag_ok = match crate::progression::save_bag(data_dir, account, items) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("#{n} finalize bag save failed: {e}");
+                false
+            }
+        };
+        if let Err(e) = crate::progression::save_roster_file(data_dir, account, roster) {
+            warn!("#{n} finalize roster save failed: {e}");
+        }
+        if let Err(e) = pstate.save(data_dir, account) {
+            warn!("#{n} finalize progression save failed: {e}");
+        }
+        if bag_ok {
+            if let Err(e) = fs::remove_file(&journal_path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    warn!("#{n} finalize journal cleanup failed: {e}");
+                }
+            }
+        }
+    }
+    finalized
+}
+
+/// Reconcile a task-finalization journal left behind by a crash or restart.
+/// Stackable bag drops are compared against the pre-grant count so a retry
+/// grants only the missing delta (never a full duplicate); unique storage uses
+/// the same presence checks as legacy reward recovery.
+fn recover_finalize_journal(
+    engine: &tasks::TaskEngine,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    data_dir: &Path,
+    account: &str,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+    pending_awards: &mut Vec<(u32, Vec<u8>)>,
+    n: u64,
+) -> usize {
+    let path = finalize_journal_path(data_dir, account);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return 0;
+    };
+    let Ok(journal) = serde_json::from_str::<FinalizeJournal>(&raw) else {
+        warn!("#{n} finalize journal unreadable for '{account}'");
+        return 0;
+    };
+    let mut recovered = 0usize;
+    for entry in &journal.entries {
+        let tid = entry.task_id;
+        if pstate.task_finish_claimed.contains(&tid) {
+            continue;
+        }
+        let mut grant_list: Vec<(u32, u32)> = Vec::new();
+        if let Some(tb) = crate::progression::tables() {
+            for d in &entry.drops {
+                let ut = tb.item_use_type(d.item_id);
+                if matches!(ut, 6 | 7 | 9 | 10 | 13) {
+                    if !task_reward_present(tb, pstate, items, roster, d.item_id) {
+                        grant_list.push((d.item_id, d.count));
+                    }
+                } else {
+                    let cur = crate::progression::bag_count(items, d.item_id);
+                    let target = d.before.saturating_add(d.count);
+                    if cur < target {
+                        grant_list.push((d.item_id, target - cur));
+                    }
+                }
+            }
+            if !grant_list.is_empty() {
+                let mut gf = Vec::new();
+                crate::progression::grant_items(
+                    tb,
+                    pstate,
+                    items,
+                    roster,
+                    &grant_list,
+                    9,
+                    2,
+                    &mut gf,
+                );
+                pending_awards.extend(gf);
+            }
+        }
+        pstate.task_finish_claimed.push(tid);
+        start_parallel_successors(engine, None, pstate, &[tid], data_dir, account, frames);
+        recovered += 1;
+        info!(
+            "#{n} finalize journal recovered task {tid} (granted {} entr{})",
+            grant_list.len(),
+            if grant_list.len() == 1 { "y" } else { "ies" }
+        );
+    }
+    let _ = crate::progression::save_bag(data_dir, account, items);
+    let _ = crate::progression::save_roster_file(data_dir, account, roster);
+    if let Err(e) = pstate.save(data_dir, account) {
+        warn!("#{n} finalize journal progression save failed: {e}");
+        return recovered;
+    }
+    let _ = fs::remove_file(&path);
+    recovered
+}
+
+fn server_action_type_supported(t: u32) -> bool {
+    matches!(t, 0 | 1 | 4 | 15 | 20 | 26 | 28 | 44 | 46)
 }
 
 fn encode_player_task_data_with_side(

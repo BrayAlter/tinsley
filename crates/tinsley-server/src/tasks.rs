@@ -341,6 +341,40 @@ impl TaskEngine {
         self.action_step_index(st, action_id)
     }
 
+    /// A forward client report may skip authored steps only when none of the
+    /// skipped steps carries a necessary server-tracked action barrier. This
+    /// preserves client pipelining across empty/client-only steps (for example
+    /// step 11002032 -> 11002033) without silently bypassing rewards, clocks,
+    /// subquest starts or interaction handlers.
+    pub fn can_jump_to_action_step(&self, st: &TaskState, action_id: u64) -> bool {
+        let Some(idx) = self.action_step_index(st, action_id) else {
+            return false;
+        };
+        if idx <= st.step_idx {
+            return true;
+        }
+        let Some(task) = self.tables.task(st.task_id) else {
+            return false;
+        };
+        for pos in st.step_idx..idx {
+            let Some(sid_s) = task.steps.get(pos) else {
+                return false;
+            };
+            let sid = sid_s.trim().parse::<u64>().unwrap_or(0);
+            if let Some(sdef) = self.tables.step(sid) {
+                for aid_s in &sdef.actions {
+                    let aid = aid_s.trim().parse::<u64>().unwrap_or(0);
+                    if let Some(adef) = self.tables.action(aid) {
+                        if adef.necessary && adef.server_target_type != 0 {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Step index of the step an action belongs to inside the current task.
     fn action_step_index(&self, st: &TaskState, action_id: u64) -> Option<usize> {
         let def = self.tables.action(action_id)?;
@@ -733,6 +767,26 @@ mod tests {
                     .any(|f| matches!(f, proto::Field::Bytes(1, td)
                         if proto::parse_fields(td).iter().any(|x| matches!(x, proto::Field::Bytes(3, stb)
                             if proto::parse_fields(stb).iter().any(|y| matches!(y, proto::Field::Varint(1, 11002034)))))))));
+    }
+
+    #[test]
+    fn forward_jump_blocked_by_server_barrier() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        let steps = &engine.tables.task(11_002).unwrap().steps;
+        let idx18 = steps.iter().position(|s| s == "11002018").unwrap();
+        st.step_idx = idx18 - 1;
+        st.progress.clear();
+        // Crossing step 11002018 (necessary server reward) to its next step
+        // must be rejected as a forward jump.
+        assert!(!engine.can_jump_to_action_step(&st, 1_100_201_900));
+        // A client-only skipped step remains jumpable.
+        assert!(engine.can_jump_to_action_step(&st, 1_100_201_800));
     }
 
     #[test]

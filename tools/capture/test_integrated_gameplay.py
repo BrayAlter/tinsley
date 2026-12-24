@@ -901,6 +901,90 @@ def main():
     check(11000 in (prog_sq.get("completed_tasks") or []), "finished child 11000 not recorded")
     check("11000" not in (prog_sq.get("side_tasks") or {}), "child 11000 remained active after finish")
 
+    # --- 4k. shared task finalization: task 11020 terminal time step ---
+    tasks_doc = json.loads((data_dir / "tasks.json").read_text())
+    steps11020 = tasks_doc["tasks"]["11020"]["steps"]
+    idx_term = steps11020.index("11020054")
+    acct = f"itestfinal{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 11020, "task_type": 1, "step_idx": idx_term,
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rows = rp.run(acct, login(acct) + [(20012, fv(1, 360))])
+    fin_act = rows[-1]
+    fin_upd = task_updates(fin_act)
+    check(any(t == 11020 and ut == 2 for t, s, ut in fin_upd),
+          f"terminal task 11020 did not send 10302 FINISH: {fin_upd}")
+    bag = {i: c for i, c in json.loads((data_dir / f"progress_{acct}.json").read_text()).get("items", [])}
+    check(bag.get(11201003) == 5 and bag.get(12240001) == 5,
+          f"terminal task 11020 reward drop 600011 not granted: {bag}")
+    pfin = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check(11020 in (pfin.get("task_finish_claimed") or []),
+          "task 11020 finish not recorded in task_finish_claimed")
+    sides = pfin.get("side_tasks") or {}
+    check(set(sides.keys()) >= {"11024", "11025"},
+          f"parallel successors 11024/11025 not started: {list(sides.keys())}")
+    check(not (data_dir / f"txn_{acct}_finalize.json").exists(),
+          "finalize journal was not cleared after successful save")
+    # Duplicate time request must not duplicate rewards or successors.
+    rows = rp.run(acct, login(acct) + [(20012, fv(1, 360))])
+    bag2 = {i: c for i, c in json.loads((data_dir / f"progress_{acct}.json").read_text()).get("items", [])}
+    check(bag2.get(11201003) == 5 and bag2.get(12240001) == 5,
+          f"duplicate completion duplicated task reward drop: {bag2}")
+    pfin2 = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check((pfin2.get("task_finish_claimed") or []).count(11020) == 1,
+          "task 11020 finalization ledger duplicated")
+
+    # --- 4l. crash journal recovery grants only missing deltas ----------
+    acct = f"itestjournal{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, items=[[11201003, 3]])
+    journal = {"version": 1, "entries": [{
+        "task_id": 11020, "reward_drop": 600011,
+        "drops": [
+            {"item_id": 11201003, "count": 5, "before": 0},
+            {"item_id": 12240001, "count": 5, "before": 0},
+        ],
+        "successors": [11023, 11024, 11025],
+    }]}
+    (data_dir / f"txn_{acct}_finalize.json").write_text(json.dumps(journal))
+    rows = rp.run(acct, login(acct))
+    jbag = {i: c for i, c in json.loads((data_dir / f"progress_{acct}.json").read_text()).get("items", [])}
+    check(jbag.get(11201003) == 5 and jbag.get(12240001) == 5,
+          f"journal recovery did not grant exact missing delta: {jbag}")
+    check(not (data_dir / f"txn_{acct}_finalize.json").exists(),
+          "journal recovery did not clear journal")
+    pj = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check(11020 in (pj.get("task_finish_claimed") or []),
+          "journal recovery did not mark task 11020 claimed")
+    rows = rp.run(acct, login(acct))
+    jbag2 = {i: c for i, c in json.loads((data_dir / f"progress_{acct}.json").read_text()).get("items", [])}
+    check(jbag2.get(11201003) == 5 and jbag2.get(12240001) == 5,
+          f"journal replay duplicated rewards: {jbag2}")
+
+    # --- 4m. unsupported server action is blocked with 1202 ------------
+    acct = f"itestbarrier{stamp}"
+    accounts.append(acct)
+    bar_step = bar_act = None
+    for sid in steps11020:
+        for aid in tasks_doc["steps"].get(str(sid), {}).get("actions", []):
+            ad = tasks_doc["actions"].get(str(aid), {})
+            if ad.get("server_target_type") == 8:
+                bar_step, bar_act = sid, aid
+                break
+        if bar_step:
+            break
+    check(bar_step is not None and bar_act is not None, "test setup: type 8 action not found in 11020")
+    seed_progress(data_dir, acct, task={"task_id": 11020, "task_type": 1,
+                                        "step_idx": steps11020.index(bar_step),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, bar_act) + fv(2, 1) + fv(3, 1))])
+    barr = replies_of(rows[-1], 10304)
+    check(bool(barr) and get_var(barr[0], 1) == 1202,
+          f"unsupported server action {bar_act} must return 1202 barrier: {barr[0].hex() if barr else None}")
+    bar_st = json.loads((data_dir / f"progress_{acct}.json").read_text())["task"]
+    check(bar_st["step_idx"] == steps11020.index(bar_step),
+          "blocked server action advanced the task step")
+
     # --- 5. friend setting response is a submessage ----------------------
     acct = f"itestfriend{stamp}"
     accounts.append(acct)

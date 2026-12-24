@@ -52,22 +52,46 @@ Remaining immediate verification:
 - Confirm the generated derived temporary-character profiles are close enough to official stats
   for non-prologue teams; capture official `23302` for another team if needed.
 
+## Batch 3 and 5 (2026-12-24): progression integrity and checkpoints
+
+Implemented and automatically verified:
+
+1. Shared `finalize_finished_tasks` in gateway: every completion path (client
+   action, map enter/exit, clock slip, side/subquest finish, login) now grants
+   task reward drops, triggers finish achievements, and starts all configured
+   parallel successors once. `task_finish_claimed` ledger prevents duplicates.
+2. Crash-safe finalization journal (`txn_<account>_finalize.json`): written before
+   payload mutations, removed after payload and ledger saves; login recovery
+   reconciles missing stack deltas and unique rewards without duplication.
+3. Forward-jump validation now rejects jumps across necessary server-tracked
+   barriers; late reports require matching task type and a supported action;
+   unsupported server action types return `1202` instead of silently advancing.
+4. Integrated regression 4k uses task `11020`, terminal step `11020054`, time
+   360, drop `600011`, successors `[11023,11024,11025]`: verifies FINISH, exact
+   drop items, all successors, duplicate request and relog persistence. 4l tests
+   interrupted journal recovery; 4m tests barrier rejection.
+5. `tools/capture/checkpoint_manager.py` and `docs/CHECKPOINTS.md`: complete
+   account snapshot create/list/inspect/validate/clone/restore/delete/auto with
+   SHA-256 manifests, provenance, protected tester accounts and rollback backup.
+   Selftest PASS.
+
+Verification status: Rust tests 45 passing; integrated 22 synthetic accounts
+passing. Real-client verification for batches 2/3 is still pending and will use
+targeted checkpoints (`docs/TARGETED-VERIFICATION-PLAN.md`), not a fresh
+prologue replay.
+
+Remaining implementation work not yet done in this batch: lawful clue/case
+types 8/17 and task-stage types 34/36 need extracted case/clue/stage tables and
+official evidence; Mind Palace per-quest audit; temporary-team lifecycle and
+authoritative wall-clock rate/weather derivation.
+
 ## Next priorities from scanner data and independent review
 
 Priority 1 - progression integrity and main-story blockers:
 
-- Centralize step/task finalization so every trigger (10303, map enter/exit, 20012 clock, dungeon
-  clear, child subquest finish, login reconcile) grants finished-task drops, starts all parallel
-  successors, drains step achievements and synchronizes unlocks identically. Concrete failing
-  case: task `11020` terminal step `11020054` (type 26 time 360, reward `600011`, successors
-  `[11023,11024,11025]`).
-- Validate forward jumps and late reports: do not let server-tracked actions or skipped steps be
-  silently accepted; distinguish replayable client-only steps from unresolved server barriers.
-- `server_target_type 8` (grant authored clue ids; 179 actions, 137 quests) and `17` (wait clue
-  ownership; 140 actions, 27 quests): implement the clue/case ownership store and notifications
-  instead of accepting a client skip.
-- `server_target_type 34` (advance eligible task stage; 60 actions, 57 quests) and `36` (wait
-  stage completion; 38 actions, 18 quests): needs authored task-stage model and verification.
+- (Batch 3 completed shared finalization, terminal rewards, successors, barrier
+  validation and journal recovery.) Remaining: audit optional-only step
+  policies and decision branches across 117 optional-only steps.
 - Complete type 15 variants: already-active/already-finished child, duplicate parent reports,
   separate type 15 -> type 20 pairs such as `7010005200` -> `7010005400`.
 - `server_target_type 23` (187 actions, 2 quests), `54` (86 actions, 32 quests), `18` (31 actions,
@@ -95,6 +119,8 @@ Priority 2 - reusable lifecycle hardening:
   prerequisites; expose per-feature evidence in the scanner.
 - Implement development checkpoint system (GM dashboard / dev CLI) with list/create/clone/restore
   for designated test accounts only, preserving tester4 and all real accounts.
+  Status: CLI/script completed in Batch 5 (`tools/capture/checkpoint_manager.py`, selftest PASS);
+  GM dashboard integration remains optional.
 
 Priority 3 - verification infrastructure:
 
@@ -123,5 +149,4 @@ Priority 3 - verification infrastructure:
 - DeepSeek tasks: temporary-character generator (17 API calls / 879.26s) and read-only systemic
   architecture review (44 API calls / 556.25s), both on the deepseek route. Full delegation
   accounting: `docs/DELEGATION-2026-12-24.md`.
-- Batch 2 implemented type 15, reward gating, Lorin newcomer burst, attribute dedupe and map-enter
-  persisted clock. Rust tests 44 passing; integrated replay 19 synthetic accounts passing.
+- Batch 3 implemented shared task finalization, terminal reward/successor consistency, crash journal recovery, forward-jump/server-barrier validation. Batch 5 implemented checkpoint manager CLI with selftest. Rust tests 45 passing; integrated replay 22 synthetic accounts passing.
