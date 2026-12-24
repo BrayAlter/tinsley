@@ -338,8 +338,8 @@ whenever a system moves to a new status or a new difference is found.
   from their collection drop group around the container; children and regular chests pay from
   `p_droptable_system`; state persists in `collect_<account>.json` and `20101` restores it.
   Completed status follows `p_collectiontable` AutoDestroy: templates 200/201/202 (and children
-  `110xx`/`120xx`/`130xx`) enter COLLECTED 2 then are removed as DESTROYED 3, while persistent
-  template 301 stays at COLLECTED 2. Both completed states reject duplicate rewards.
+  `110xx`/`120xx`/`130xx`) complete directly as DESTROYED 3, while persistent template 301 stays
+  at COLLECTED 2. Both completed states reject duplicate rewards.
 - **Maze / static puzzle persistence:** the playable maze/puzzle engine runs in the client
   (`s_Common_PuzzleManager`: Blueprint physics conditions, `SetPuzzlePersistState` calls
   `InteractStateData` with type Puzzle=0 and `inst_id = PuzzleInstanceUID / 100`). The server
