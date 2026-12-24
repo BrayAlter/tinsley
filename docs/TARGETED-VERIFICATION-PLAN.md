@@ -32,10 +32,24 @@ checkpoint accounts for targeted milestones.
    - Checkpoint at step 11002033; verify unlock, time 1140 advance chain,
      map-enter clock, relog persistence and weather behavior (remaining weather
      derivation uncertainty requires official evidence).
-7. Persistence and reconnect
-   - Interrupt during reward/finalization where feasible; login should replay
-     the journal safely without duplicates or loss.
-8. Existing regression spot checks
+7. Temporary-team lifecycle gates
+   - Source activation/deactivation overlap, opaque source-scoped instance IDs
+     and relog stability; original multi-member team restored on cleanup;
+     10121/10132/10133/20800/20801/20802/23300-23303 consistency.
+8. World clock lifecycle gates
+   - Wall-clock progression rate, lock freeze/unlock resume, midnight wrap,
+     crossing-aware type-26 wait, 20014 align and relog persistence; weather
+     derivation and 20007 scripted trigger require additional official evidence.
+9. Server-wait dedicated matrix
+   - Types 3/6/31/41/52 satisfied/unsatisfied/persistence/duplicate checks
+     (automated in test_server_waits.py; real-client spot check at one step each).
+10. Gate 4 mechanics
+   - Affinity 41012 step 41012003 quota preparation and gift consumption;
+     Event=3 story letter 23002 on task receive; type 2 hand-in barrier/spend.
+11. Remaining evidence-gated rows
+   - Type 17 mode 2, 41 p2=0 (111001), 50 received-vs-read, 54/49 task-state,
+     27/51 collection mapping: keep pending barriers until captured evidence.
+12. Existing regression spot checks
    - Prologue, chests, red dots, guides, achievements, collection, shops and
      teleport flows only as targeted spot checks, not a full replay.
 

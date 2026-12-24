@@ -66,34 +66,52 @@
       "verification": "Rust tests; integrated map flow. Real-client return without black screen verified on tester4."
     },
     "3": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "gateway server_wait_satisfied/progress_server_waits: ownership wait using task_reward_present (bag, wallet, motive, equipment, auto-use character unlock such as 11041004 -> character 1004); evaluated on login, actions and relevant events before reactive 10303.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 3; official mitm-1797997335 1100206101; progression item table.",
-      "verification": "Compiled; existing integrated replay passes; dedicated integrated test pending."
+      "verification": "tools/capture/test_server_waits.py type3-bag and type3-char: unsatisfied login does not advance; satisfied bag item / roster character advances/finishes; reconnect persists; duplicate 10303 does not double-advance. Wallet/equipment fixture absent in tasks.json."
     },
     "6": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "gateway server_wait_satisfied: team_level >= server_param1 threshold; progress_server_waits completes gate tasks from state on login/action.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 6; official mitm-1797997335 999880100 p16.",
-      "verification": "Compiled; existing integrated replay passes; dedicated gate test pending."
+      "verification": "tools/capture/test_server_waits.py type6-teamlevel: team_level 15 does not advance; 16 finishes task 99988; reconnect persists; duplicate report ignored."
     },
     "31": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "gateway server_wait_satisfied: resolves NPC map from data/npcs.json; requires requested map (p1 if set) and NPC map to equal current map, then progress_server_waits auto-completes.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 31; 5 actions; predicate inferred from official step-entry completion.",
-      "verification": "Not yet dedicated-tested; semantics inferred."
+      "verification": "tools/capture/test_server_waits.py type31-npc and type31-map: wrong map pending; NPC map / real 10013+10015 arrival advances; reconnect persists; duplicate report ignored. Predicate semantics inferred."
     },
     "41": {
-      "status": "implemented_unverified",
-      "implementation": "gateway server_wait_satisfied: checks letters_replied for (letter_id, option_id); option 0 matches any reply for that letter (one authored caveat row).",
-      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 41; official mitm-1797997335 23005 reply 5001 -> 10302 4100500900.",
-      "verification": "Not yet dedicated-tested; story-letter Event=3 delivery trigger pending."
+      "status": "implemented_auto_tested",
+      "implementation": "gateway server_wait_satisfied checks letters_replied for exact (letter_id, option_id) with non-zero option; story_letters.rs delivers P_Letters Event=3 23002 when its trigger task becomes active; gateway 23005 reply hook evaluates waits in the same reply burst. p2=0 row 111001 stays a pending barrier (unconfirmed any-reply meaning).",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 41; official mitm-1797997335 23005 reply 5001 -> 10302 4100500900 and 23002 on 41005 receive.",
+      "verification": "tools/capture/test_server_waits.py type41-letter: wrong reply pending; exact reply emits 10302/10304 in same 23005 response; reconnect persists; duplicate report ignored. tools/capture/test_gate4_mechanics.py: 23002 Event=3 delivery once, no reconnect duplicate. 111001 p2=0 pending."
     },
     "52": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "State.shop_purchases records successful 10402 shop purchase per shop; gateway progress_server_waits completes type 52 when shop id count > 0.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 52; official mitm-1797997335 shop 202 buy coincides with 1100304000 completion.",
-      "verification": "Not yet dedicated-tested; semantics strongly circumstantial."
+      "verification": "tools/capture/test_server_waits.py type52-shop: before purchase pending; purchase 10402 shop 202 advances and persists shop_purchases['202']=1; reconnect persists; duplicate report ignored. Purchase-specific-good/threshold semantics still circumstantial."
+    },
+    "2": {
+      "status": "implemented_auto_tested",
+      "implementation": "item_spend.rs parses authored itemId#count pairs aggregated by id; gateway 10303 handler atomically deducts all components on the interactive action report, emits bag change, or returns 1202 barrier without mutation when any component is missing. Never auto-spends on login.",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 2 derived from QUEST-ACTIONS.md; no official capture observed (runtime_verified false).",
+      "verification": "Rust item_spend tests; tools/capture/test_gate4_mechanics.py type2: missing-items 1202 barrier/no advance/no mutation; owned item report completes and spends exactly; duplicate report no change."
+    },
+    "42": {
+      "status": "implemented_auto_tested",
+      "implementation": "affinity_quest.rs persists account-scoped quotas; type 42 satisfied only when a real 22306 gift for the authored recipient consumed an allowance from the active task quota; gateway 22306 reply hook evaluates waits immediately.",
+      "evidence": "recon/qyokala/docs/AFFINITY.md quest 41012; official mitm-1797997335 gift 21900006/21900001 -> 10302 4101200301 and advance 41012004.",
+      "verification": "Rust affinity_quest tests; tools/capture/test_gate4_mechanics.py affinity: gift advances 41012004, quota remaining 0 consumed 1, items consumed, reconnect no duplicate. runtime_verified false (local mapping derived)."
+    },
+    "53": {
+      "status": "implemented_auto_tested",
+      "implementation": "gateway prepare_affinity_step detects active type-53 action on the authored map region, prepares persisted quota once per action, and marks action progress 1 without completing the guide before a real gift.",
+      "evidence": "recon/qyokala/docs/AFFINITY.md quest 41012; official mitm-1797997335 4101200300 progress 1 on step 41012003 entry.",
+      "verification": "Rust affinity_quest tests; tools/capture/test_gate4_mechanics.py affinity: quota prepared remaining 1 original_count 1, type53 progress 1, task remains at 41012003 before gift, replay/relog does not recreate. runtime_verified false."
     },
     "7": {
       "status": "implemented_auto_tested",
@@ -152,8 +170,12 @@
     "notes": "Feature unlocks are driven by unlock.json features/conditions/events and the gateway feature-unlock burst. The scanner inventories feature sub-condition references but does not yet execute every unlock graph edge; treat feature availability as configuration identified unless separately tested."
   },
   "temporary_teams": {
-    "status": "partially_implemented",
-    "notes": "Temp team activation and profile lookup exist; profile coverage for every P_TmpCharacterTable id is tracked by the scanner's missing profile list. Combat-stat parity with official captures remains under investigation."
+    "status": "implemented_auto_tested",
+    "notes": "temp_team_state.rs persists source stack/refcount, source-scoped opaque instance IDs, original team restore, map-team sync, 10121/10132/10133/20800/20801/20802/23300-23303 and cleanup; 14 temp_team Rust tests cover overlap, multi-member restore, opaque IDs, reconnect persistence, cleanup, map switch and wire builders. Caveats: overlap ordering and map src_ext refresh inferred (no simultaneous-source capture); nonzero member liquid restore lacks a state source; reconnect serves queries but does not proactively re-push 23302."
+  },
+  "world_clock": {
+    "status": "implemented_auto_tested",
+    "notes": "Anchored wall clock (captured 0.249 game min/s => 15 game s/real s), lock freeze at slip/current, unlock resume, midnight modulo, crossing-aware type-26 waits, alignment (20014) and login anchor sync, and 20007 slip notification builder exist with Rust/progression and integrated 4g coverage. Evidence gaps: 20007 trigger source is unrecovered (builder exists, no automatic trigger), weather derivation table P_GameTimeTable/P_GameTimeParamConfig not extracted, rate is inferred from captures."
   },
   "mind_palace": {
     "status": "partially_implemented",

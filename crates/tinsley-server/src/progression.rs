@@ -827,6 +827,10 @@ pub struct State {
     pub world_time_locked: bool,
     #[serde(default)]
     pub world_time_anchor_ms: u64,
+    /// Persistent temporary-team state: active source stack, opaque instance-id
+    /// allocations keyed by role+source, and per-source template/member data.
+    #[serde(default)]
+    pub temp_team: crate::temp_team_state::TempTeamState,
     /// Quest server action ids whose server-target item reward has already
     /// been granted. Prevents duplicate rewards across relog and enables
     /// one-time migration of older saves that passed reward steps.
@@ -891,6 +895,7 @@ impl Default for State {
             world_weather: world_weather_default(),
             world_time_locked: false,
             world_time_anchor_ms: 0,
+            temp_team: crate::temp_team_state::TempTeamState::default(),
             task_rewards_claimed: Vec::new(),
             task_finish_claimed: Vec::new(),
         }
@@ -997,6 +1002,7 @@ impl State {
         if st.next_equip_id < equip_id_base() {
             st.next_equip_id = equip_id_base();
         }
+        st.temp_team.normalize();
         Some(st)
     }
     pub fn save(&self, data_dir: &Path, account: &str) -> std::io::Result<()> {

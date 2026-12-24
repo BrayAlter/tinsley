@@ -1,6 +1,7 @@
 //! tinsley-server: HTTP directory server + gateway skeleton.
 
 mod achievements;
+mod affinity_quest;
 mod attributes;
 mod battle_codec;
 mod cases;
@@ -8,6 +9,7 @@ mod config;
 mod gateway;
 mod handshake;
 mod http_dir;
+mod item_spend;
 mod mitm;
 mod progress;
 mod progression;
@@ -19,7 +21,9 @@ mod systems_gacha;
 mod systems_store;
 mod systems_world;
 mod systems_net;
+mod story_letters;
 mod tasks;
+mod temp_team_state;
 mod tmp_teams;
 mod unlock;
 

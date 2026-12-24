@@ -351,6 +351,14 @@ pub fn sc_schema_info_sync(login_id: u64) -> Vec<u8> {
 /// SC_Enter_Map (10014): result 0, role_id, map_id, map_info.
 /// current_gametime/weather come from the persisted world clock rather than
 /// fixed defaults so Time adjustment survives map transitions.
+/// SC_GameTime_Slip_Ntf (20007): story-scripted advance-to minute + weather.
+pub fn sc_gametime_slip_ntf(slip_to_time: u32, cur_weather: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, slip_to_time as u64);
+    put_varint_field(&mut b, 2, cur_weather as u64);
+    b
+}
+
 pub fn sc_enter_map(role_id: u64, map_id: u64, world_time: u32, weather: u32) -> Vec<u8> {
     let mut mi = Vec::new();
     put_varint_field(&mut mi, 1, world_time as u64); // current_gametime (minutes)
@@ -2137,6 +2145,7 @@ pub const CMD_CS_20014: u32 = 20014;
 pub const CMD_SC_20015: u32 = 20015;
 pub const CMD_CS_20012: u32 = 20012;
 pub const CMD_SC_20013: u32 = 20013;
+pub const CMD_SC_20007: u32 = 20007;
 pub const CMD_CS_22504: u32 = 22504;
 pub const CMD_SC_22505: u32 = 22505;
 pub const CMD_CS_22506: u32 = 22506;

@@ -12,9 +12,9 @@ Real-client verified, Partial, Unsupported, Deferred.
 | Forward jump and unsupported-action barriers | Implemented, automatically tested | 1202 barrier; Rust jump test; integrated 4m |
 | Mind Palace task/destination scoping | Implemented, automatically tested, real-client pending | task_concerns_map gating; unit test; integrated 4b re-check; login repair for completed side task |
 | Mind Palace nine-quest audit | Complete (research) | `docs/MIND-PALACE-AUDIT.md`; 910010-910016 are false positives |
-| Temporary-team lifecycle | In progress | awaiting evidence report; verification_pending |
-| World clock lifecycle | In progress | awaiting evidence report; current explicit slip/relog path auto tested |
-| Remaining main-story unsupported server actions | Partial | P0 waits 3/6/31/41/52 implemented unverified; 13 types still unsupported incl. 17 mode2, 42/53 affinity quota, 54/50/49/27/51/2; priority report `docs/UNSUPPORTED-TYPES-PRIORITY.md` |
+| Temporary-team lifecycle | Implemented, automatically tested, real-client pending | `temp_team_state.rs`; source stack/opaque IDs/restore/map sync/10121/10132/10133/20800/20801/20802/23300-23303/cleanup; 14 Rust tests; caveats: overlap ordering and map src_ext refresh inferred, nonzero liquid restore lacks source, reconnect does not proactively re-push 23302 |
+| World clock lifecycle | Implemented core, automatically tested; two evidence gaps | anchored wall clock, lock freeze/resume, midnight wrap, crossing-aware type-26 waits, 20014/login sync, 20007 builder; Rust + integrated 4g; gaps: 20007 trigger source unrecovered, weather derivation tables absent (P_GameTimeTable/P_GameTimeParamConfig), rate inferred |
+| Remaining main-story unsupported server actions | Partial | P0 waits 3/6/31/41/52 now automatically tested (`test_server_waits.py`); scanner lists 10 unsupported types (17 mode2, 23, 27, 33, 37, 43, 49, 50, 51, 54); lower-impact types deferred with documented evidence gaps |
 
 ## P1 - essential gameplay
 
@@ -25,17 +25,24 @@ Real-client verified, Partial, Unsupported, Deferred.
 | Lorin/newcomer presentation | Implemented, auto tested | 10107/23916/10206/10217; pending real client |
 | Character/team/motive/inventory reward persistence | Implemented, partial transaction coverage | journal for finalization; additional interruption cases pending |
 | Map/instance entry-exit-return | Implemented, partially real-client verified | tester4 early exit/city return; normal full Mind Palace pending |
-| World time adjustment | Implemented, auto tested | 20012/20013/20014/20015; pending real client |
+| World time adjustment and clock lifecycle | Implemented core, automatically tested, real-client pending | 20012/20013/20014/20015, anchored wall clock, lock freeze/resume, crossing-aware waits, midnight wrap, 20007 builder; 20007 trigger and weather derivation remain evidence-gapped |
+| Affinity quest quota types 42/53 | Implemented, automatically tested, real-client pending | persisted `affinity_quest` quota; 41012 step entry prepared once; real 22306 gift consumes and advances; Rust + `test_gate4_mechanics.py` |
+| Story letter Event=3 delivery (23002) | Implemented, automatically tested, real-client pending | `story_letters.rs`; delivered once on active trigger task, letter list includes unread delivered; Rust + `test_gate4_mechanics.py` |
+| Type 2 atomic item-pair hand-in | Implemented, automatically tested, derived (no capture) | `item_spend.rs`; 1202 barrier when missing, atomic deduction on owned hand-in, no login auto-spend; Rust + `test_gate4_mechanics.py` |
 | Temporary character attributes | 4 preserved, 2 official-derived, 215 approximation | pending combat verification |
-| Remaining unsupported types | 18 unsupported | see priority report once delivered |
+| Remaining unsupported types | 10 unsupported | 17 mode2, 23, 27, 33, 37, 43, 49, 50, 51, 54; see priority report |
 
 ## P2 - minor accuracy / non-blocking
 
-- Weather derivation without explicit evidence.
+- Weather derivation without explicit evidence (P_GameTimeTable/P_GameTimeParamConfig not extracted; request weather=0 keeps persisted weather).
+- 20007 scripted slip trigger source unrecovered; protocol builder exists with no automatic trigger.
 - Scenario 20027 internal interactions remain client driven.
 - Temporary profile numerical accuracy for derived rows.
 - Type 17 mode 2 condition unknown; currently honest barrier.
 - Type 18 semantics inferred as finished-stage wait; real-client check needed.
+- Type 41 row 111001 (p2=0) stays pending barrier; any-reply meaning unconfirmed.
+- Type 50 letter received-vs-read condition unconfirmed; stays pending barrier.
+- Types 54/49 task-state semantics and 27/51 collection-table mapping unconfirmed; stay pending barriers.
 
 ## P3 - deferred
 
@@ -46,7 +53,9 @@ Real-client verified, Partial, Unsupported, Deferred.
 
 ## Verification summary
 
-- Rust workspace tests: 46 passed, 0 failed.
-- Integrated synthetic replay: PASS across 30 synthetic accounts (cases 4n/4o, Mind Palace 4/4b/4f, finalization 4k/4l/4m).
+- Rust workspace tests: 62 passed, 0 failed.
+- Integrated synthetic replay: PASS across 30 synthetic accounts (cases 4n/4o, Mind Palace 4/4b/4f, finalization 4k/4l/4m, clock 4g).
+- Dedicated server-wait tests: PASS for types 3/6/31/41/52 across 7 `itestwait` accounts (`tools/capture/test_server_waits.py`).
+- Gate 4 mechanics tests: PASS for affinity 42/53 quota/gift, Event=3 letter delivery and type 2 atomic item spend (`tools/capture/test_gate4_mechanics.py`).
 - Checkpoint selftest PASS; protected tester4 snapshot read-only.
-- Real-client: tester4 preserved; no tester5/full replay requested.
+- Real-client: tester4 preserved; no tester5/full replay requested. Peer Astra review pending.

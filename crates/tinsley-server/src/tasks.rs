@@ -964,6 +964,35 @@ mod tests {
     }
 
     #[test]
+    fn world_time_advance_crossing_is_interval_aware() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        let steps = &engine.tables.task(11_002).unwrap().steps;
+        let idx = steps.iter().position(|s| s == "11002034").unwrap();
+        st.step_idx = idx;
+        st.progress.clear();
+        // Interval not containing 1140 must stay pending.
+        assert!(engine.on_world_time_advance(&mut st, 1145, 10).is_empty());
+        // Crossing midnight through 00:00 to 00:50 traverses 19:00 (1140)
+        // forward from 11:30 (1130), so it completes the target.
+        let frames = engine.on_world_time_advance(&mut st, 1130, 50);
+        assert!(!frames.is_empty());
+        assert_eq!(st.step_id(&engine.tables), Some(11002028));
+        // Single-minute exact crossing from 1139 to 1140 also works.
+        let mut st2 = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        st2.step_idx = idx;
+        st2.progress.clear();
+        let f2 = engine.on_world_time_advance(&mut st2, 1139, 1140);
+        assert!(!f2.is_empty());
+        assert_eq!(st2.step_id(&engine.tables), Some(11002028));
+    }
+
+    #[test]
     fn map_task_91001_side_enter_emits_official_step_sequence() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         if !dir.join("tasks.json").exists() {

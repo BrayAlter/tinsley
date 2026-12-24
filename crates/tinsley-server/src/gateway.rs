@@ -25,6 +25,7 @@ use crate::config::Config;
 use crate::handshake::{self, ServerKey, SessionKeys};
 use crate::proto;
 use crate::progress;
+use crate::temp_team_state as tts;
 use crate::unlock::{UnlockFacts, UnlockTables};
 use crate::tasks::{self, TaskEngine, TaskState};
 
@@ -2387,6 +2388,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
             let _ = TMP_TEAMS.set(None);
         }
     }
+    crate::story_letters::preload(&cfg.data_dir);
     match crate::tmp_teams::MapTmpTeams::load(&cfg.data_dir) {
         Some(t) => {
             info!("map temp team tables loaded: {} maps", t.len());
@@ -2495,18 +2497,13 @@ async fn session(
     // back instance tasks before encoding its 10016 snapshot.
     let mut pending_instance_exit = false;
     let mut last_instance_map_id: u64 = 0;
-    // Temp characters currently sent to the client (inst ids), so a team
-    // change can replace or delete them.
-    let mut tmp_chars: Vec<(u64, u32)> = Vec::new();
-    // Active official map-entry temporary team:
-    // (map_id, team_id, members (inst,cid), tmp_ids, using_slot).
-    let mut map_tmp: Option<(u64, u32, Vec<(u64, u32)>, Vec<u32>, u32)> = None;
+    // Temporary-team state is persisted inside pstate.temp_team (source stack,
+    // opaque instance-id allocations and active members), so reconnect
+    // recovery uses the same state as the live connection.
     // Award frames (bag change + award popup) that were produced while the
     // client was still loading a map. They are flushed with the next request
     // so the reward popup lands in gameplay instead of the loading screen.
     let mut pending_awards: Vec<(u32, Vec<u8>)> = Vec::new();
-    // Story source (task persistent id) that granted the active temp team.
-    let mut active_tmp_src: u64 = 0;
     loop {
         match socket.read(&mut buf).await {
             Ok(0) => break,
@@ -2736,7 +2733,7 @@ async fn session(
                                                     0
                                                 };
                                                 let mut replies = vec![
-                                                    (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(rid, map_id, pstate.world_time, pstate.world_weather)),
+                                                    (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(rid, map_id, pstate.world_now(unix_ms()), pstate.world_weather)),
                                                     (
                                                         proto::CMD_SC_MAP_READY_NTF,
                                                         proto::sc_map_ready_ntf(
@@ -2753,46 +2750,38 @@ async fn session(
                                                 // Official map-entry temporary team: the official
                                                 // server pushes 23302 (temp character 1006001 for
                                                 // Mind Palace) immediately after 10017, and pushes
-                                                // 23303 on leaving the map before the return 10017.
+                                                // 23303 on leaving the map. Team data comes from
+                                                // data/map_teams.json (configuration-driven).
+                                                if team.is_empty() {
+                                                    if roster.is_empty() {
+                                                        roster = load_roster(
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            proto::main_character_id(role_gender),
+                                                        );
+                                                    }
+                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                }
                                                 let map_team_res = MAP_TEAMS
                                                     .get()
                                                     .and_then(|o| o.as_ref())
                                                     .and_then(|t| t.resolve(map_id, role_gender));
-                                                if map_tmp.as_ref().map(|t| t.0) != Some(map_id) {
-                                                    if let Some((old_map, _, old_members, _, _)) = map_tmp.take() {
-                                                        let old_insts: Vec<u64> = old_members.iter().map(|&(i, _)| i).collect();
-                                                        if !old_insts.is_empty() {
-                                                            info!("#{n} map temp team leave map={old_map} remove={old_insts:?}");
-                                                            replies.push((
-                                                                proto::CMD_SC_TMP_CHARACTER_DEL_NTF,
-                                                                proto::sc_tmp_character_del_ntf(&old_insts),
-                                                            ));
-                                                        }
+                                                let role_id_eff = if role_id != 0 { role_id } else { role_id_for(&account) };
+                                                let (tmp_frames, temp_changed) = tts::sync_map_entry(
+                                                    &mut pstate,
+                                                    role_id_eff,
+                                                    map_id,
+                                                    map_team_res.as_ref(),
+                                                    &team,
+                                                    team_slot,
+                                                );
+                                                if temp_changed {
+                                                    if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                        warn!("#{n} temp team map save failed: {e}");
                                                     }
-                                                    if let Some((team_id, list, slot)) = map_team_res {
-                                                        let mut members = Vec::new();
-                                                        let mut tmp_ids = Vec::new();
-                                                        for (idx, &(tmp_id, cid)) in list.iter().enumerate() {
-                                                            let inst = proto::temp_character_inst_id(role_id, team_id, idx as u32);
-                                                            members.push((inst, cid));
-                                                            tmp_ids.push(tmp_id);
-                                                        }
-                                                        info!(
-                                                            "#{n} map temp team enter map={map_id} team={team_id} members={members:?} tmp_ids={tmp_ids:?} slot={slot}"
-                                                        );
-                                                        replies.push((
-                                                            proto::CMD_SC_TMP_CHARACTER_ADD_NTF,
-                                                            proto::sc_tmp_character_add_ntf(
-                                                                &members
-                                                                    .iter()
-                                                                    .map(|&(i, _)| i)
-                                                                    .zip(tmp_ids.iter().copied())
-                                                                    .collect::<Vec<_>>(),
-                                                            ),
-                                                        ));
-                                                        map_tmp = Some((map_id, team_id, members, tmp_ids, slot));
-                                                    }
+                                                    info!("#{n} map temp sync map={map_id} active={} pushed={}", pstate.temp_team.active.len(), pstate.temp_team.pushed_chars().len());
                                                 }
+                                                replies.extend(tmp_frames);
                                                 for (rcmd, rbody) in replies {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
                                                     if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
@@ -3021,6 +3010,7 @@ async fn session(
                                                 }
 
                                                 let mut newly_finished_ids: Vec<u32> = Vec::new();
+                                                let mut temp_cleanup_hit: Option<tts::TempSource> = None;
                                                 if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                     if task_state.is_none() {
                                                         task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
@@ -3066,12 +3056,65 @@ async fn session(
                                                         } else if already_done {
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
                                                         } else {
+                                                            // Type 2: atomic authored item-pair hand-in.
+                                                            // Deduct only on the client's interactive action
+                                                            // report; never on login. Missing components keep
+                                                            // the action pending at the 1202 barrier.
+                                                            let mut spend_fail = false;
+                                                            let mut spend_frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            if let Some(def) = action_def_pre {
+                                                                if def.server_target_type == 2 {
+                                                                    let cost = crate::item_spend::parse_cost(&def.server_param1);
+                                                                    if crate::item_spend::spend(&mut items, &cost).is_some() {
+                                                                        let mut lefts: Vec<(u32, u32)> = Vec::new();
+                                                                        for &(id, _) in &cost {
+                                                                            if !lefts.iter().any(|(i, _)| *i == id) {
+                                                                                lefts.push((id, crate::progression::bag_count(&items, id)));
+                                                                            }
+                                                                        }
+                                                                        spend_frames.push(crate::progression_net::bag_change_frame(31, &lefts));
+                                                                        let _ = crate::progression::save_bag(&cfg.data_dir, &account, &items);
+                                                                    } else {
+                                                                        spend_fail = true;
+                                                                    }
+                                                                }
+                                                            }
+                                                            if spend_fail {
+                                                                frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
+                                                            } else {
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
+                                                            if !spend_frames.is_empty() {
+                                                                let at = frames
+                                                                    .iter()
+                                                                    .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                    .unwrap_or(frames.len());
+                                                                frames.splice(at..at, spend_frames);
+                                                            }
+                                                            // A persistent object that grants a story temp
+                                                            // team ends when its task action newly completes.
+                                                            // Match by (action task_type, persistent object id)
+                                                            // in client_param1 and only on the 0->done
+                                                            // transition, never on repeated/irrelevant 10303s.
+                                                            if progress > 0 && !already_done {
+                                                                if let Some(def) = action_def_pre {
+                                                                    if st.progress.get(&action_id).copied().unwrap_or(0) >= progress.max(1) {
+                                                                        temp_cleanup_hit = tts::match_action_source(
+                                                                            &pstate.temp_team,
+                                                                            def.task_type,
+                                                                            &def.client_param1,
+                                                                        );
+                                                                    }
+                                                                }
+                                                            }
                                                             let action_def = action_def_pre;
                                                             {
                                                                 let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_server_waits(engine, st, &pstate, &items, &roster, current_map as u64, &mut wf) {
+                                                                if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
                                                                     frames.extend(wf);
+                                                                }
+                                                                let mut aframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                if prepare_affinity_step(&cfg.data_dir, &account, engine, st, current_map as u64, &mut aframes) {
+                                                                    frames.extend(aframes);
                                                                 }
                                                             }
                                                             if case_applied {
@@ -3171,6 +3214,7 @@ async fn session(
                                                                 }
                                                             }
                                                         }
+                                                        }
 
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
@@ -3194,6 +3238,16 @@ async fn session(
                                                                 n,
                                                             );
                                                             newly_finished_ids = finished_now;
+                                                        }
+                                                        {
+                                                            let mut aframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            if prepare_affinity_step(&cfg.data_dir, &account, engine, st, current_map as u64, &mut aframes) {
+                                                                frames.extend(aframes);
+                                                            }
+                                                            let mut lframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            if deliver_story_letters_active(&cfg.data_dir, &account, Some(st.task_id), &pstate, &mut lframes) {
+                                                                frames.extend(lframes);
+                                                            }
                                                         }
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
                                                     }
@@ -3304,41 +3358,34 @@ async fn session(
                                                         }
                                                     }
                                                 }
-                                                // Removing the persistent object that granted the active
-                                                // story temp team ends that team: restore the main team,
-                                                // the same transition the client's AreaControl disable path
-                                                // performs, so the next story team starts from the main
-                                                // detective.
-                                                if active_tmp_src != 0 {
-                                                    let is_remove_of_active = TASK_ENGINE
-                                                        .get()
-                                                        .and_then(|o| o.as_ref())
-                                                        .and_then(|e| e.tables.actions.get(&action_id.to_string()))
-                                                        .map(|d| d.target_type == 6 && d.client_param1.trim() == active_tmp_src.to_string())
-                                                        .unwrap_or(false);
-                                                    if is_remove_of_active {
-                                                        let cid = proto::main_character_id(role_gender);
-                                                        let mut pushes: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                        if !tmp_chars.is_empty() {
-                                                            let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
-                                                            pushes.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
-                                                            tmp_chars.clear();
-                                                        }
-                                                        pushes.push((
-                                                            proto::CMD_SC_SET_TMP_TEAM_RSP,
-                                                            proto::sc_set_tmp_team_rsp(0, 0, 0, 1, &[(cid as u64, cid)], &[], 1),
-                                                        ));
-                                                        active_tmp_src = 0;
-                                                        info!("#{n} temp team source removed (action {action_id}), restored main team {cid}");
-                                                        for (xcmd, xbody) in pushes {
-                                                            let envbytes = proto::build_envelope(xcmd, &xbody);
-                                                            if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
-                                                                tx_seq += 1;
-                                                                match socket.write_all(&fr).await {
-                                                                    Ok(()) => info!("#{n} sent app cmd={xcmd} ({} bytes)", fr.len()),
-                                                                    Err(e) => warn!("#{n} app push write failed: {e}"),
-                                                                }
+                                                // Removing the persistent object that granted an
+                                                // active story temp source ends that source: pop it
+                                                // and restore the next stacked source or the full
+                                                // saved normal team (10133 + 20802 per member).
+                                                let mut pushes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                if let Some(src) = temp_cleanup_hit {
+                                                    if team.is_empty() {
+                                                        refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    }
+                                                    if let Some(rsp) = tts::remove_active_source(&mut pstate, src, &team, team_slot) {
+                                                        if rsp.changed && !account.is_empty() {
+                                                            if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                                warn!("#{n} temp team cleanup save failed: {e}");
                                                             }
+                                                        }
+                                                        pushes.extend(rsp.before_reply);
+                                                        pushes.push((proto::CMD_SC_SET_TMP_TEAM_RSP, rsp.body));
+                                                        pushes.extend(rsp.after_reply);
+                                                        info!("#{n} temp team source removed (action {action_id} src={}:{}) active={}", src.team_type, src.src, pstate.temp_team.active.len());
+                                                    }
+                                                }
+                                                for (xcmd, xbody) in pushes {
+                                                    let envbytes = proto::build_envelope(xcmd, &xbody);
+                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        match socket.write_all(&fr).await {
+                                                            Ok(()) => info!("#{n} sent app cmd={xcmd} ({} bytes)", fr.len()),
+                                                            Err(e) => warn!("#{n} app push write failed: {e}"),
                                                         }
                                                     }
                                                 }
@@ -3762,8 +3809,59 @@ async fn session(
                                                         if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_server_waits(engine, st, &pstate, &items, &roster, current_map as u64, &mut wf) {
+                                                                if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
                                                                     extra.extend(wf);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                // Story letter replies (23005) and affinity gifts (22306)
+                                                // are server-state events too: evaluate pending server waits
+                                                // immediately so the reply and 10302/10304 share a burst.
+                                                if matches!(env.cmd, 23005 | 22306) {
+                                                    let reply_ok = prog_reply
+                                                        .as_ref()
+                                                        .and_then(|(_, b)| {
+                                                            let pf = proto::parse_fields(b);
+                                                            proto::field_varint(&pf, 1)
+                                                        })
+                                                        .unwrap_or(0)
+                                                        == 0;
+                                                    if reply_ok {
+                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            if let Some(st) = task_state.as_mut() {
+                                                                let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
+                                                                    extra.extend(wf);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
+                                                                let mut aframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                if prepare_affinity_step(&cfg.data_dir, &account, engine, st, current_map as u64, &mut aframes) {
+                                                                    extra.extend(aframes);
                                                                     save_progress(
                                                                         &cfg.data_dir,
                                                                         &account,
@@ -3985,8 +4083,41 @@ async fn session(
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                         if let Some(st) = task_state.as_mut() {
                                                             let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                            if progress_server_waits(engine, st, &pstate, &items, &roster, current_map as u64, &mut wf) {
+                                                            if progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut wf) {
                                                                 extra.extend(wf);
+                                                                save_progress(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    role_id,
+                                                                    role_gender,
+                                                                    &role_name,
+                                                                    &second_role_name,
+                                                                    role_named,
+                                                                    current_map,
+                                                                    &Some(st.clone()),
+                                                                    &items,
+                                                                );
+                                                            }
+                                                            let mut aframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            if prepare_affinity_step(&cfg.data_dir, &account, engine, st, current_map as u64, &mut aframes) {
+                                                                extra.extend(aframes);
+                                                                let _ = pstate.save(&cfg.data_dir, &account);
+                                                                save_progress(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    role_id,
+                                                                    role_gender,
+                                                                    &role_name,
+                                                                    &second_role_name,
+                                                                    role_named,
+                                                                    current_map,
+                                                                    &Some(st.clone()),
+                                                                    &items,
+                                                                );
+                                                            }
+                                                            let mut lframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            if deliver_story_letters_active(&cfg.data_dir, &account, Some(st.task_id), &pstate, &mut lframes) {
+                                                                extra.extend(lframes);
                                                                 save_progress(
                                                                     &cfg.data_dir,
                                                                     &account,
@@ -4034,9 +4165,16 @@ async fn session(
                                                         if jrec > 0 {
                                                             info!("#{n} login recovered {jrec} interrupted task finalization(s) for '{account}'");
                                                         }
+                                                        let login_prev_wt = pstate.world_time;
                                                         if let Some(st) = task_state.as_mut() {
+                                                            // Align the persisted wall-clock anchor on
+                                                            // reconnect and evaluate any crossed time wait
+                                                            // that became due while offline.
+                                                            let prev_wt = login_prev_wt;
+                                                            let cur_wt = pstate.world_sync_now(unix_ms());
+                                                            let _ = pstate.save(&cfg.data_dir, &account);
                                                             let prev_fin = st.finished.len();
-                                                            let tf = engine.on_world_time_set(st, pstate.world_time);
+                                                            let tf = engine.on_world_time_advance(st, prev_wt, cur_wt);
                                                             if !tf.is_empty() {
                                                                 let mut lframes: Vec<(u32, Vec<u8>)> = tf;
                                                                 if st.finished.len() > prev_fin {
@@ -4079,7 +4217,9 @@ async fn session(
                                                             let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
                                                             let mut ts = saved.to_state();
                                                             let prev_fin = ts.finished.len();
-                                                            let sf = engine.on_world_time_set(&mut ts, pstate.world_time);
+                                                            let cur_wt_login = pstate.world_time;
+                                                            let prev_wt_login = login_prev_wt;
+                                                            let sf = engine.on_world_time_advance(&mut ts, prev_wt_login, cur_wt_login);
                                                             if sf.is_empty() {
                                                                 continue;
                                                             }
@@ -4199,7 +4339,7 @@ async fn session(
                                                     let f = proto::parse_fields(env.body);
                                                     let role_id = proto::field_varint(&f, 1).unwrap_or(if role_id != 0 { role_id } else { ROLE_ID });
                                                     let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
-                                                    Some((proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id, pstate.world_time, pstate.world_weather)))
+                                                    Some((proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id, pstate.world_now(unix_ms()), pstate.world_weather)))
                                                 }
                                                 proto::CMD_CS_IDLE_STATE_REPORT_REQ => {
                                                     Some((proto::CMD_SC_IDLE_STATE_REPORT_RSP, Vec::new()))
@@ -4227,12 +4367,9 @@ async fn session(
                                                 }
                                                 proto::CMD_CS_CHARACTER_TEAMS => {
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
-                                                    let cur_opt = map_tmp.as_ref().map(|(mid, tid, members, tmp_ids, slot)| {
-                                                        (7u64, *mid, 0u64, *tid, members.as_slice(), tmp_ids.as_slice(), *slot)
-                                                    });
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_TEAMS,
-                                                        proto::sc_character_teams_full_with_cur(&team, team_slot, cur_opt),
+                                                        tts::sc_character_teams_body(&pstate, &team, team_slot),
                                                     ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_UPDATE_TEAM => {
@@ -4272,7 +4409,7 @@ async fn session(
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_CUR_TEAM_RSP,
-                                                        proto::sc_character_cur_team_full(&team, team_slot),
+                                                        tts::sc_character_cur_team_body(&pstate, &team, team_slot),
                                                     ))
                                                 }
                                                 proto::CMD_CS_SET_TMP_TEAM_REQ => {
@@ -4285,20 +4422,13 @@ async fn session(
                                                         src = proto::field_varint(&sf, 1).unwrap_or(0);
                                                         src_ext = proto::field_varint(&sf, 2).unwrap_or(0);
                                                     }
-                                                    // Story temp teams (team_type != 0) come from
-                                                    // the official tables: persistent src ->
-                                                    // P_TmpTeamTable -> P_TmpCharacterTable. Temp
-                                                    // characters are pushed first (the client builds
-                                                    // CharacterData from tmp_character_id and resolves
-                                                    // gender adaptive ids itself). team_type 0 restores
-                                                    // the main team and deletes the temp characters.
-                                                    //
+                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    let role_id_eff = if role_id != 0 { role_id } else { role_id_for(&account) };
+                                                    let source = tts::TempSource::new(team_type as u32, src, src_ext);
                                                     // A story team whose persistent object has already
-                                                    // ended (step_end <= current task step) is stale: for
-                                                    // example when resuming exactly at the switch step the
-                                                    // client still creates the previous area team. Treat
-                                                    // it as the main team so the partner does not become
-                                                    // the current character.
+                                                    // ended (step_end <= current task step) is stale:
+                                                    // when resuming exactly at the switch step the
+                                                    // client still creates the previous area team.
                                                     let stale = team_type != 0
                                                         && TMP_TEAMS
                                                             .get()
@@ -4318,107 +4448,63 @@ async fn session(
                                                                 end != 0 && cur.unwrap_or(false)
                                                             })
                                                             .unwrap_or(false);
-                                                    if stale {
-                                                        info!("#{n} tmp team src={src} is stale for the current step, restoring main team");
-                                                    }
-                                                    let team_type = if stale { 0 } else { team_type };
-                                                    let mut team_id = 1u32;
-                                                    let mut members: Vec<(u64, u32)> = Vec::new();
-                                                    let mut tmp_ids: Vec<u32> = Vec::new();
-                                                    let slot: u32;
-                                                    if team_type == 0 {
-                                                        let cid = proto::main_character_id(role_gender);
-                                                        members.push((cid as u64, cid));
-                                                        slot = 1;
+                                                    let rsp = if stale {
+                                                        info!("#{n} tmp team src={src} is stale for the current step, restoring current/saved team");
+                                                        tts::clear_source(&mut pstate, tts::TempSource::default(), &team, team_slot)
+                                                    } else if team_type == 0 {
+                                                        // Clear empty team_src: pop the current source (or
+                                                        // restore the next active stacked source / full
+                                                        // saved normal team).
+                                                        tts::clear_source(&mut pstate, source, &team, team_slot)
                                                     } else {
-                                                        let resolved = TMP_TEAMS
-                                                            .get()
-                                                            .and_then(|o| o.as_ref())
-                                                            .and_then(|t| t.resolve(src, role_gender));
+                                                        // Story/world sources resolve via tmp_teams.json;
+                                                        // LA/map teams (team_type 7) via map_teams.json.
+                                                        let resolved = if team_type == 7 {
+                                                            MAP_TEAMS
+                                                                .get()
+                                                                .and_then(|o| o.as_ref())
+                                                                .and_then(|t| t.resolve(src, role_gender))
+                                                        } else {
+                                                            TMP_TEAMS
+                                                                .get()
+                                                                .and_then(|o| o.as_ref())
+                                                                .and_then(|t| t.resolve(src, role_gender))
+                                                        };
                                                         match resolved {
-                                                            Some((rid_team, list, s)) => {
-                                                                team_id = rid_team;
-                                                                slot = s;
-                                                                for (idx, &(tmp_id, cid)) in list.iter().enumerate() {
-                                                                    // Instance ids are allocated per role/team/slot,
-                                                                    // never the P_TmpCharacterTable template id.
-                                                                    let inst = proto::temp_character_inst_id(role_id, team_id, idx as u32);
-                                                                    members.push((inst, cid));
-                                                                    tmp_ids.push(tmp_id);
-                                                                }
-                                                            }
+                                                            Some(res) => tts::activate_source(
+                                                                &mut pstate,
+                                                                role_id_eff,
+                                                                source,
+                                                                &res,
+                                                                &team,
+                                                                team_slot,
+                                                            ),
                                                             None => {
-                                                                warn!("#{n} tmp team src={src} not in tmp_teams.json, falling back to main");
-                                                                let cid = proto::main_character_id(role_gender);
-                                                                members.push((cid as u64, cid));
-                                                                slot = 1;
+                                                                warn!("#{n} tmp team src={src} type={team_type} has no configured source; rejecting without faking success");
+                                                                tts::reject_source(&pstate, source, &team, team_slot)
                                                             }
                                                         }
+                                                    };
+                                                    if rsp.changed && !account.is_empty() {
+                                                        if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                            warn!("#{n} temp team state save failed: {e}");
+                                                        }
                                                     }
-                                                    if team_type != 0 && !tmp_ids.is_empty() {
-                                                        // Replace any previously pushed temp characters.
-                                                        if !tmp_chars.is_empty() {
-                                                            let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
-                                                            extra.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
-                                                        }
-                                                        tmp_chars = members
-                                                            .iter()
-                                                            .zip(tmp_ids.iter())
-                                                            .map(|(&(inst, _), &tid)| (inst, tid))
-                                                            .collect();
-                                                        active_tmp_src = src;
-                                                        for &(inst, tid) in &tmp_chars {
-                                                            let maxhp = crate::attributes::temp_attributes(tid)
-                                                                .and_then(|a| a.iter().find(|x| x.attrib_type == 101).map(|x| x.total_base));
-                                                            match maxhp {
-                                                                Some(v) => info!("#{n} temp char push inst={inst} tid={tid} maxhp={v}"),
-                                                                None => warn!(
-                                                                    "#{n} temp char {tid} has no attribute profile (only the develop base is available); its stats will be the level-1 base"
-                                                                ),
-                                                            }
-                                                        }
-                                                        // Official sends one SC_TmpCharacter_Add_Ntf per temp
-                                                        // character (each carrying a single list entry).
-                                                        for &(inst, tid) in &tmp_chars {
-                                                            extra.push((
-                                                                proto::CMD_SC_TMP_CHARACTER_ADD_NTF,
-                                                                proto::sc_tmp_character_add_ntf(&[(inst, tid)]),
-                                                            ));
-                                                        }
-                                                        // Official order: 23302 list(s), 10133 response, then
-                                                        // 20802 outside attribute refresh for each temp member
-                                                        // followed by the main character.
-                                                        for &(inst, tid) in &tmp_chars {
-                                                            post_reply.push((
-                                                                proto::CMD_SC_OUTSIDE_ATTRIB_NTF,
-                                                                proto::sc_tmp_outside_attrib_ntf(inst, tid),
-                                                            ));
-                                                        }
-                                                        let main_cid = proto::main_character_id(role_gender);
-                                                        let main_inst = proto::owned_inst_id(main_cid);
-                                                        post_reply.extend(crate::progression_net::attrib_ntf_for_state(
-                                                            &pstate,
-                                                            &[main_inst],
-                                                        ));
-                                                    } else if team_type == 0 && !tmp_chars.is_empty() {
-                                                        let old: Vec<u64> = tmp_chars.iter().map(|&(i, _)| i).collect();
-                                                        extra.push((proto::CMD_SC_TMP_CHARACTER_DEL_NTF, proto::sc_tmp_character_del_ntf(&old)));
-                                                        tmp_chars.clear();
-                                                        active_tmp_src = 0;
-                                                    }
-                                                    info!("#{n} tmp team req type={team_type} src={src} ext={src_ext} team_id={team_id} -> members={members:?} tmp_ids={tmp_ids:?} slot={slot}");
-                                                    Some((proto::CMD_SC_SET_TMP_TEAM_RSP, proto::sc_set_tmp_team_rsp(team_type, src, src_ext, team_id, &members, &tmp_ids, slot)))
+                                                    // Wire order: 23303/23302 pushes, 10133 reply, 20802 refreshes.
+                                                    extra.extend(rsp.before_reply);
+                                                    post_reply.extend(rsp.after_reply);
+                                                    info!(
+                                                        "#{n} tmp team req type={team_type} src={src} ext={src_ext} result={} active={} pushed={}",
+                                                        rsp.result,
+                                                        pstate.temp_team.active.len(),
+                                                        pstate.temp_team.pushed_chars().len()
+                                                    );
+                                                    Some((proto::CMD_SC_SET_TMP_TEAM_RSP, rsp.body))
                                                 }
                                                 proto::CMD_CS_TMP_CHARACTER_LIST_REQ => {
-                                                    let mut list = tmp_chars.clone();
-                                                    if let Some((_, _, members, tmp_ids, _)) = &map_tmp {
-                                                        for (i, &(inst, _)) in members.iter().enumerate() {
-                                                            let tid = tmp_ids.get(i).copied().unwrap_or(0);
-                                                            if !list.iter().any(|&(x, _)| x == inst) {
-                                                                list.push((inst, tid));
-                                                            }
-                                                        }
-                                                    }
+                                                    // 23300/23301 reflects the active (top) temp source
+                                                    // persisted across reconnect; no map_tmp/story mix.
+                                                    let list = tts::active_tmp_chars(&pstate);
                                                     info!("#{n} tmp character list req -> {} chars", list.len());
                                                     Some((proto::CMD_SC_TMP_CHARACTER_LIST_RSP, proto::sc_tmp_character_list_rsp(&list)))
                                                 }
@@ -5320,11 +5406,105 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_23004, b))
                                                 }
                                                 proto::CMD_CS_20014 => {
-                                                    let now_ms = std::time::SystemTime::now()
-                                                        .duration_since(std::time::UNIX_EPOCH)
-                                                        .map(|d| d.as_millis() as u64)
-                                                        .unwrap_or(0);
+                                                    let now_ms = unix_ms();
+                                                    let prev_t = pstate.world_time;
                                                     let cur_t = pstate.world_now(now_ms);
+                                                    // Align responses also advance the persisted
+                                                    // anchor and evaluate crossing-aware waits.
+                                                    pstate.world_sync_now(now_ms);
+                                                    if cur_t != prev_t || pstate.world_time_anchor_ms != 0 {
+                                                        let _ = pstate.save(&cfg.data_dir, &account);
+                                                    }
+                                                    let mut tframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                    if cur_t != prev_t {
+                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            if let Some(st) = task_state.as_mut() {
+                                                                let prev_fin = st.finished.len();
+                                                                tframes.extend(engine.on_world_time_advance(st, prev_t, cur_t));
+                                                                if st.finished.len() > prev_fin {
+                                                                    let finished_now: Vec<u32> = st.finished[prev_fin..]
+                                                                        .iter()
+                                                                        .map(|(t, _)| *t)
+                                                                        .collect();
+                                                                    finalize_finished_tasks(
+                                                                        engine,
+                                                                        &mut pstate,
+                                                                        &mut items,
+                                                                        &mut roster,
+                                                                        &mut ach,
+                                                                        Some(&*st),
+                                                                        &finished_now,
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        &mut tframes,
+                                                                        &mut pending_awards,
+                                                                        n,
+                                                                    );
+                                                                }
+                                                                let mut pf = Vec::new();
+                                                                progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut pf);
+                                                                tframes.extend(pf);
+                                                            }
+                                                            let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
+                                                            for key in keys {
+                                                                let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
+                                                                let mut ts = saved.to_state();
+                                                                let prev_fin = ts.finished.len();
+                                                                let sf = engine.on_world_time_advance(&mut ts, prev_t, cur_t);
+                                                                if sf.is_empty() {
+                                                                    continue;
+                                                                }
+                                                                tframes.extend(sf);
+                                                                if ts.finished.len() > prev_fin {
+                                                                    if let Ok(tid) = key.parse::<u32>() {
+                                                                        pstate.side_tasks.remove(&key);
+                                                                        pstate.accepted_tasks.retain(|x| *x != tid);
+                                                                        if !pstate.completed_tasks.contains(&tid) {
+                                                                            pstate.completed_tasks.push(tid);
+                                                                        }
+                                                                        finalize_finished_tasks(
+                                                                            engine,
+                                                                            &mut pstate,
+                                                                            &mut items,
+                                                                            &mut roster,
+                                                                            &mut ach,
+                                                                            task_state.as_ref(),
+                                                                            &[tid],
+                                                                            &cfg.data_dir,
+                                                                            &account,
+                                                                            &mut tframes,
+                                                                            &mut pending_awards,
+                                                                            n,
+                                                                        );
+                                                                        if let Some(st) = task_state.as_mut() {
+                                                                            tframes.extend(engine.on_server_task_finished(st, tid));
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    let mut ns = crate::progression::SideTask::from_state(&ts);
+                                                                    if let Some(old) = pstate.side_tasks.get(&key) {
+                                                                        ns.subquest = old.subquest;
+                                                                    }
+                                                                    pstate.side_tasks.insert(key, ns);
+                                                                }
+                                                            }
+                                                        }
+                                                        if !tframes.is_empty() {
+                                                            save_progress(
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                role_id,
+                                                                role_gender,
+                                                                &role_name,
+                                                                &second_role_name,
+                                                                role_named,
+                                                                current_map,
+                                                                &task_state,
+                                                                &items,
+                                                            );
+                                                            extra.extend(tframes);
+                                                        }
+                                                    }
                                                     let mut b = Vec::new();
                                                     proto::put_varint_field(&mut b, 1, cur_t as u64);
                                                     proto::put_varint_field(&mut b, 2, pstate.world_weather as u64);
@@ -6051,10 +6231,20 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             _ => {}
                                                         }
                                                     }
-                                                    if ids.is_empty() {
-                                                        ids.push(proto::main_character_id(role_gender) as u64);
+                                                    if roster.is_empty() {
+                                                        roster = load_roster(
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            proto::main_character_id(role_gender),
+                                                        );
                                                     }
-                                                    Some((proto::CMD_SC_OUTSIDE_ATTRIB_QUERY, proto::sc_outside_attrib_query(&ids)))
+                                                    // Empty 20800 returns all owned roster characters
+                                                    // with real owned inst ids and profiles (never the
+                                                    // active temp character); explicit ids resolve temp
+                                                    // instances through their stored tmp id.
+                                                    let body = tts::sc_outside_attrib_query_body(&pstate, &roster, &ids, &team);
+                                                    info!("#{n} outside attrib query req={} ids={ids:?} active_tmp={}", ids.len(), pstate.temp_team.pushed_chars().len());
+                                                    Some((proto::CMD_SC_OUTSIDE_ATTRIB_QUERY, body))
                                                 }
                                                 proto::CMD_CS_TASK_LIST => {
                                                     let mut body = proto::sc_task_list();
@@ -6907,7 +7097,7 @@ fn server_action_type_supported(t: u32) -> bool {
     }
     matches!(t, 0 | 1 | 4 | 15 | 20 | 26 | 28 | 44 | 46)
         || (t == 18 && crate::cases::catalog().is_some())
-        || matches!(t, 3 | 6 | 31 | 41 | 52)
+        || matches!(t, 2 | 3 | 6 | 31 | 41 | 42 | 52 | 53)
 }
 
 fn parse_hash_u32s(s: &str) -> Vec<u32> {
@@ -6950,6 +7140,10 @@ fn server_wait_satisfied(
     roster: &[u32],
     def: &tasks::ActionDef,
     map_id: u64,
+    task_id: u32,
+    action_id: u64,
+    data_dir: &Path,
+    account: &str,
 ) -> bool {
     match def.server_target_type {
         3 => {
@@ -6981,15 +7175,32 @@ fn server_wait_satisfied(
         41 => {
             let letter = def.server_param1.trim().parse::<u32>().unwrap_or(0);
             let opt = def.server_param2.trim().parse::<u32>().unwrap_or(0);
+            // p2=0 (111001 / letter 31150009) is an authored-parameter caveat
+            // whose "any reply" meaning is unconfirmed; keep it as a pending
+            // barrier rather than guessing.
             letter != 0
+                && opt != 0
                 && pstate
                     .letters_replied
                     .iter()
-                    .any(|(l, o)| *l == letter && (opt == 0 || *o == opt))
+                    .any(|(l, o)| *l == letter && *o == opt)
+        }
+        42 => {
+            let recipient = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            let store = crate::affinity_quest::load(data_dir, account);
+            recipient != 0 && crate::affinity_quest::type42_satisfied(&store, task_id, recipient)
+        }
+        53 => {
+            let store = crate::affinity_quest::load(data_dir, account);
+            crate::affinity_quest::type53_satisfied(&store, action_id)
         }
         52 => {
             let shop = def.server_param1.trim().to_string();
             pstate.shop_purchases.get(&shop).copied().unwrap_or(0) > 0
+        }
+        2 => {
+            let cost = crate::item_spend::parse_cost(&def.server_param1);
+            crate::item_spend::owns_all(items, &cost)
         }
         _ => false,
     }
@@ -6998,13 +7209,97 @@ fn server_wait_satisfied(
 /// Complete pending server-wait actions on the current step from persisted
 /// state. Used for ownership waits (3), team-level gates (6), stage waits (18),
 /// map/NPC arrival (31), letter replies (41) and shop purchase waits (52).
+fn map_region(map: u64) -> u64 {
+    map / 1_000_000_000
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Prepare authored type-53 affinity gift quotas when their step becomes
+/// active and mark their progress once prepared. Replaying the step or
+/// reconnecting never creates another quota (persisted by action id).
+fn prepare_affinity_step(
+    data_dir: &Path,
+    account: &str,
+    engine: &tasks::TaskEngine,
+    st: &mut tasks::TaskState,
+    current_map: u64,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> bool {
+    let mut acts: Vec<(u64, u32, u32, u32, u64)> = Vec::new();
+    for aid in st.actions(&engine.tables) {
+        let Some(def) = engine.tables.action(aid) else { continue };
+        if def.server_target_type != 53 {
+            continue;
+        }
+        let recipient = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+        let count = def.server_param2.trim().parse::<u32>().unwrap_or(1).max(1);
+        acts.push((aid, 53, recipient, count, u64::from(def.map_id)));
+    }
+    if acts.is_empty() {
+        return false;
+    }
+    let mut store = crate::affinity_quest::load(data_dir, account);
+    let before = store.quotas.len();
+    let prepared = crate::affinity_quest::prepare_step(&mut store, st.task_id, map_region(current_map), &acts);
+    let _ = crate::affinity_quest::save(data_dir, account, &store);
+    let mut changed = prepared.len() != 0 || store.quotas.len() != before;
+    for aid in prepared {
+        if st.progress.get(&aid).copied().unwrap_or(0) < 1 {
+            let out = engine.on_action_update(st, aid, st.task_type, 1);
+            if !out.is_empty() {
+                frames.extend(out);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Deliver authored Event=3 story letters for every active task and side task
+/// exactly once per account.
+fn deliver_story_letters_active(
+    data_dir: &Path,
+    account: &str,
+    main_task: Option<u32>,
+    pstate: &crate::progression::State,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> bool {
+    let mut ids: Vec<u32> = Vec::new();
+    if let Some(tid) = main_task {
+        ids.push(tid);
+    }
+    for k in pstate.side_tasks.keys() {
+        if let Ok(id) = k.parse::<u32>() {
+            ids.push(id);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut changed = false;
+    for tid in ids {
+        let delivered = crate::story_letters::deliver_for_task(data_dir, account, tid, frames);
+        if !delivered.is_empty() {
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn progress_server_waits(
     engine: &tasks::TaskEngine,
     st: &mut tasks::TaskState,
     pstate: &crate::progression::State,
-    items: &[(u32, u32)],
+    items: &mut Vec<(u32, u32)>,
     roster: &[u32],
     map_id: u64,
+    data_dir: &Path,
+    account: &str,
     frames: &mut Vec<(u32, Vec<u8>)>,
 ) -> bool {
     let mut changed = false;
@@ -7013,20 +7308,31 @@ fn progress_server_waits(
         let mut did = false;
         for aid in acts {
             let Some(def) = engine.tables.action(aid) else { continue };
-            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 52) {
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 42 | 52 | 53) {
                 continue;
             }
             if st.progress.get(&aid).copied().unwrap_or(0) >= 1 {
                 continue;
             }
-            if server_wait_satisfied(pstate, items, roster, def, map_id) {
-                let out = engine.on_action_update(st, aid, st.task_type, 1);
-                if !out.is_empty() {
-                    frames.extend(out);
-                    changed = true;
-                    did = true;
-                    break;
-                }
+            if !server_wait_satisfied(
+                pstate,
+                items,
+                roster,
+                def,
+                map_id,
+                st.task_id,
+                aid,
+                data_dir,
+                account,
+            ) {
+                continue;
+            }
+            let out = engine.on_action_update(st, aid, st.task_type, 1);
+            if !out.is_empty() {
+                frames.extend(out);
+                changed = true;
+                did = true;
+                break;
             }
         }
         if !did {

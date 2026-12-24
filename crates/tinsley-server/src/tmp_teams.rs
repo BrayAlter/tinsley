@@ -38,7 +38,15 @@ pub struct TmpTeam {
     #[serde(default)]
     pub select_main: u32,
     #[serde(default)]
+    pub step_start: u64,
+    #[serde(default)]
     pub step_end: u64,
+    #[serde(default)]
+    pub task_id: u32,
+    #[serde(default)]
+    pub map_id: u64,
+    #[serde(default)]
+    pub map_team_id: u32,
     pub members: Vec<TmpMember>,
 }
 
@@ -122,6 +130,20 @@ impl TmpTeams {
     /// Last task step of the persistent object that grants this story team.
     pub fn step_end(&self, src: u64) -> Option<u64> {
         self.teams.get(&src).map(|t| t.step_end)
+    }
+
+    /// First task step / owning task id of the persistent object (from
+    /// data/tmp_teams.json; previously dropped by deserialization).
+    pub fn step_start(&self, src: u64) -> Option<u64> {
+        self.teams.get(&src).map(|t| t.step_start)
+    }
+
+    pub fn task_id(&self, src: u64) -> Option<u32> {
+        self.teams.get(&src).map(|t| t.task_id)
+    }
+
+    pub fn map_id(&self, src: u64) -> Option<u64> {
+        self.teams.get(&src).map(|t| t.map_id)
     }
 
     /// Resolve the story source to (team_id, members, using slot). Each member

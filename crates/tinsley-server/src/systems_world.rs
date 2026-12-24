@@ -887,8 +887,17 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     put_varint_field(&mut ntf, 3, exp_gain as u64);
     frames.push((22303, ntf));
     let total_remaining = affinity_total_remaining_state(&st, &ctx.roster);
+    // Consume the authored affinity quest gift allowance, if the exact quest
+    // step prepared one for this recipient. Persist only after the gift commit
+    // succeeds; rejected gifts never consume a quota.
+    let active_task = ctx.task_state.as_ref().map(|t| t.task_id).unwrap_or(0);
+    let mut quota_store = crate::affinity_quest::load(ctx.data_dir, ctx.account);
+    let quota_use = crate::affinity_quest::consume_gift(&mut quota_store, active_task, cid);
     if !pn::commit(ctx, st, items, ctx.roster.clone(), frames, true) {
         return reply_err(6);
+    }
+    if quota_use.is_some() {
+        let _ = crate::affinity_quest::save(ctx.data_dir, ctx.account, &quota_store);
     }
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
@@ -1523,6 +1532,11 @@ fn letters_list(ctx: &mut Ctx) -> Vec<u8> {
     // Show letters whose replies/ids are relevant; keep the list bounded to
     // progressed letters plus the first few authored letters.
     let mut ids: Vec<u32> = ctx.state.letters_read.iter().copied().collect();
+    for &id in &crate::story_letters::load(ctx.data_dir, ctx.account).delivered {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
     for &(id, _) in &ctx.state.letters_replied {
         if !ids.contains(&id) {
             ids.push(id);

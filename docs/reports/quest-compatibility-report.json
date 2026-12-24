@@ -707,7 +707,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 3913,
+          "line": 4011,
           "op": "==",
           "text": "if def.server_target_type == 20 {"
         },
@@ -725,7 +725,7 @@
         },
         {
           "file": "tasks.rs",
-          "line": 742,
+          "line": 790,
           "op": "!=",
           "text": "if def.server_target_type != 20 {"
         }
@@ -821,7 +821,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 3092,
+          "line": 3135,
           "op": "==",
           "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 15).unwrap_or(false) {"
         }
@@ -1353,7 +1353,7 @@
         },
         {
           "file": "tasks.rs",
-          "line": 707,
+          "line": 755,
           "op": "!=",
           "text": "if def.server_target_type != 44 && def.server_target_type != 46 {"
         }
@@ -1481,25 +1481,25 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 1353,
+          "line": 1354,
           "op": "!=",
           "text": "if def.server_target_type != 1 {"
         },
         {
           "file": "gateway.rs",
-          "line": 1424,
+          "line": 1425,
           "op": "==",
           "text": ".map(|d| d.server_target_type == 1)"
         },
         {
           "file": "gateway.rs",
-          "line": 2925,
+          "line": 2914,
           "op": "==",
           "text": ".map(|d| d.server_target_type == 1)"
         },
         {
           "file": "gateway.rs",
-          "line": 3126,
+          "line": 3169,
           "op": "==",
           "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 1).unwrap_or(false) {"
         }
@@ -1634,7 +1634,7 @@
         },
         {
           "file": "tasks.rs",
-          "line": 707,
+          "line": 755,
           "op": "!=",
           "text": "if def.server_target_type != 44 && def.server_target_type != 46 {"
         }
@@ -1760,7 +1760,13 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 666,
+          "line": 676,
+          "op": "!=",
+          "text": "if def.server_target_type != 26 {"
+        },
+        {
+          "file": "tasks.rs",
+          "line": 714,
           "op": "!=",
           "text": "if def.server_target_type != 26 {"
         }
@@ -1864,10 +1870,10 @@
       "source_refs": []
     },
     "3": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "gateway server_wait_satisfied/progress_server_waits: ownership wait using task_reward_present (bag, wallet, motive, equipment, auto-use character unlock such as 11041004 -> character 1004); evaluated on login, actions and relevant events before reactive 10303.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 3; official mitm-1797997335 1100206101; progression item table.",
-      "verification": "Compiled; existing integrated replay passes; dedicated integrated test pending.",
+      "verification": "tools/capture/test_server_waits.py type3-bag and type3-char: unsatisfied login does not advance; satisfied bag item / roster character advances/finishes; reconnect persists; duplicate 10303 does not double-advance. Wallet/equipment fixture absent in tasks.json.",
       "action_count": 7,
       "quest_count": 7,
       "quest_ids": [
@@ -1900,10 +1906,10 @@
       "source_refs": []
     },
     "6": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "gateway server_wait_satisfied: team_level >= server_param1 threshold; progress_server_waits completes gate tasks from state on login/action.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 6; official mitm-1797997335 999880100 p16.",
-      "verification": "Compiled; existing integrated replay passes; dedicated gate test pending.",
+      "verification": "tools/capture/test_server_waits.py type6-teamlevel: team_level 15 does not advance; 16 finishes task 99988; reconnect persists; duplicate report ignored.",
       "action_count": 7,
       "quest_count": 7,
       "quest_ids": [
@@ -1935,10 +1941,10 @@
       "source_refs": []
     },
     "41": {
-      "status": "implemented_unverified",
-      "implementation": "gateway server_wait_satisfied: checks letters_replied for (letter_id, option_id); option 0 matches any reply for that letter (one authored caveat row).",
-      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 41; official mitm-1797997335 23005 reply 5001 -> 10302 4100500900.",
-      "verification": "Not yet dedicated-tested; story-letter Event=3 delivery trigger pending.",
+      "status": "implemented_auto_tested",
+      "implementation": "gateway server_wait_satisfied checks letters_replied for exact (letter_id, option_id) with non-zero option; story_letters.rs delivers P_Letters Event=3 23002 when its trigger task becomes active; gateway 23005 reply hook evaluates waits in the same reply burst. p2=0 row 111001 stays a pending barrier (unconfirmed any-reply meaning).",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 41; official mitm-1797997335 23005 reply 5001 -> 10302 4100500900 and 23002 on 41005 receive.",
+      "verification": "tools/capture/test_server_waits.py type41-letter: wrong reply pending; exact reply emits 10302/10304 in same 23005 response; reconnect persists; duplicate report ignored. tools/capture/test_gate4_mechanics.py: 23002 Event=3 delivery once, no reconnect duplicate. 111001 p2=0 pending.",
       "action_count": 7,
       "quest_count": 7,
       "quest_ids": [
@@ -2011,10 +2017,10 @@
       ]
     },
     "31": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "gateway server_wait_satisfied: resolves NPC map from data/npcs.json; requires requested map (p1 if set) and NPC map to equal current map, then progress_server_waits auto-completes.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 31; 5 actions; predicate inferred from official step-entry completion.",
-      "verification": "Not yet dedicated-tested; semantics inferred.",
+      "verification": "tools/capture/test_server_waits.py type31-npc and type31-map: wrong map pending; NPC map / real 10013+10015 arrival advances; reconnect persists; duplicate report ignored. Predicate semantics inferred.",
       "action_count": 5,
       "quest_count": 4,
       "quest_ids": [
@@ -2063,10 +2069,10 @@
       "source_refs": []
     },
     "2": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_auto_tested",
+      "implementation": "item_spend.rs parses authored itemId#count pairs aggregated by id; gateway 10303 handler atomically deducts all components on the interactive action report, emits bag change, or returns 1202 barrier without mutation when any component is missing. Never auto-spends on login.",
+      "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 2 derived from QUEST-ACTIONS.md; no official capture observed (runtime_verified false).",
+      "verification": "Rust item_spend tests; tools/capture/test_gate4_mechanics.py type2: missing-items 1202 barrier/no advance/no mutation; owned item report completes and spends exactly; duplicate report no change.",
       "action_count": 3,
       "quest_count": 3,
       "quest_ids": [
@@ -2084,7 +2090,14 @@
         "21400012#1",
         "21400015#1"
       ],
-      "source_refs": []
+      "source_refs": [
+        {
+          "file": "gateway.rs",
+          "line": 3066,
+          "op": "==",
+          "text": "if def.server_target_type == 2 {"
+        }
+      ]
     },
     "27": {
       "status": "not_implemented",
@@ -2188,10 +2201,10 @@
       "source_refs": []
     },
     "42": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_auto_tested",
+      "implementation": "affinity_quest.rs persists account-scoped quotas; type 42 satisfied only when a real 22306 gift for the authored recipient consumed an allowance from the active task quota; gateway 22306 reply hook evaluates waits immediately.",
+      "evidence": "recon/qyokala/docs/AFFINITY.md quest 41012; official mitm-1797997335 gift 21900006/21900001 -> 10302 4101200301 and advance 41012004.",
+      "verification": "Rust affinity_quest tests; tools/capture/test_gate4_mechanics.py affinity: gift advances 41012004, quota remaining 0 consumed 1, items consumed, reconnect no duplicate. runtime_verified false (local mapping derived).",
       "action_count": 1,
       "quest_count": 1,
       "quest_ids": [
@@ -2224,10 +2237,10 @@
       "source_refs": []
     },
     "52": {
-      "status": "implemented_unverified",
+      "status": "implemented_auto_tested",
       "implementation": "State.shop_purchases records successful 10402 shop purchase per shop; gateway progress_server_waits completes type 52 when shop id count > 0.",
       "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 52; official mitm-1797997335 shop 202 buy coincides with 1100304000 completion.",
-      "verification": "Not yet dedicated-tested; semantics strongly circumstantial.",
+      "verification": "tools/capture/test_server_waits.py type52-shop: before purchase pending; purchase 10402 shop 202 advances and persists shop_purchases['202']=1; reconnect persists; duplicate report ignored. Purchase-specific-good/threshold semantics still circumstantial.",
       "action_count": 1,
       "quest_count": 1,
       "quest_ids": [
@@ -2242,10 +2255,10 @@
       "source_refs": []
     },
     "53": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_auto_tested",
+      "implementation": "gateway prepare_affinity_step detects active type-53 action on the authored map region, prepares persisted quota once per action, and marks action progress 1 without completing the guide before a real gift.",
+      "evidence": "recon/qyokala/docs/AFFINITY.md quest 41012; official mitm-1797997335 4101200300 progress 1 on step 41012003 entry.",
+      "verification": "Rust affinity_quest tests; tools/capture/test_gate4_mechanics.py affinity: quota prepared remaining 1 original_count 1, type53 progress 1, task remains at 41012003 before gift, replay/relog does not recreate. runtime_verified false.",
       "action_count": 1,
       "quest_count": 1,
       "quest_ids": [
@@ -2257,7 +2270,14 @@
       "params_sample": [
         "1004"
       ],
-      "source_refs": []
+      "source_refs": [
+        {
+          "file": "gateway.rs",
+          "line": 7237,
+          "op": "!=",
+          "text": "if def.server_target_type != 53 {"
+        }
+      ]
     }
   },
   "unsupported_server_target_types": [
@@ -2266,14 +2286,11 @@
     "54",
     "49",
     "50",
-    "2",
     "27",
     "51",
     "33",
     "37",
-    "42",
-    "43",
-    "53"
+    "43"
   ],
   "target_types_inventory": {
     "0": {
@@ -3064,9 +3081,7 @@
         "26": 1,
         "46": 2
       },
-      "unsupported_server_target_types": [
-        3
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 4,
         "1": 10,
@@ -3091,7 +3106,7 @@
         "1021": 1
       },
       "mind_palace": true,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11003",
@@ -3105,9 +3120,7 @@
         "18": 1,
         "52": 1
       },
-      "unsupported_server_target_types": [
-        52
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "1": 9,
@@ -3123,7 +3136,7 @@
         "47": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11004",
@@ -3139,9 +3152,7 @@
         "31": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        31
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 5,
         "1": 6,
@@ -3161,7 +3172,7 @@
         "1034": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11005",
@@ -3287,9 +3298,7 @@
         "31": 2,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        31
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 4,
         "1": 5,
@@ -3300,7 +3309,7 @@
         "1006": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11010",
@@ -3619,14 +3628,12 @@
       "server_target_types": {
         "6": 1
       },
-      "unsupported_server_target_types": [
-        6
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "99988",
@@ -3637,16 +3644,14 @@
         "0": 4,
         "6": 1
       },
-      "unsupported_server_target_types": [
-        6
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "32": 3
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "99989",
@@ -3657,15 +3662,13 @@
         "0": 2,
         "6": 1
       },
-      "unsupported_server_target_types": [
-        6
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "32": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31001",
@@ -3677,9 +3680,7 @@
         "3": 1,
         "26": 1
       },
-      "unsupported_server_target_types": [
-        3
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "1": 7,
@@ -3694,7 +3695,7 @@
         "1018": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31002",
@@ -3770,9 +3771,7 @@
         "1": 4,
         "2": 1
       },
-      "unsupported_server_target_types": [
-        2
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 9,
         "10": 1,
@@ -3786,7 +3785,7 @@
         "70": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31017",
@@ -3798,9 +3797,7 @@
         "1": 1,
         "2": 1
       },
-      "unsupported_server_target_types": [
-        2
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 1,
         "10": 1,
@@ -3816,7 +3813,7 @@
         "1010": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31025",
@@ -4170,9 +4167,7 @@
         "31": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        31
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "1": 2,
@@ -4185,7 +4180,7 @@
         "1021": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11023",
@@ -4199,9 +4194,7 @@
         "31": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        31
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "1": 4,
@@ -4217,7 +4210,7 @@
         "1002": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11024",
@@ -4286,15 +4279,13 @@
         "0": 2,
         "6": 1
       },
-      "unsupported_server_target_types": [
-        6
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "32": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "99992",
@@ -4305,15 +4296,13 @@
         "0": 1,
         "6": 1
       },
-      "unsupported_server_target_types": [
-        6
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "99993",
@@ -4324,15 +4313,13 @@
         "0": 2,
         "6": 1
       },
-      "unsupported_server_target_types": [
-        6
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "32": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31100",
@@ -4952,9 +4939,7 @@
         "0": 16,
         "41": 1
       },
-      "unsupported_server_target_types": [
-        41
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -4965,7 +4950,7 @@
         "70": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "99972",
@@ -5080,9 +5065,7 @@
         "0": 26,
         "3": 1
       },
-      "unsupported_server_target_types": [
-        3
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 9,
@@ -5096,7 +5079,7 @@
         "1001": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31032",
@@ -5654,9 +5637,7 @@
         "0": 8,
         "41": 1
       },
-      "unsupported_server_target_types": [
-        41
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -5665,7 +5646,7 @@
         "32": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "41006",
@@ -5787,8 +5768,7 @@
         "41": 1
       },
       "unsupported_server_target_types": [
-        27,
-        41
+        27
       ],
       "target_types": {
         "0": 2,
@@ -5831,9 +5811,7 @@
         "1": 1,
         "41": 1
       },
-      "unsupported_server_target_types": [
-        41
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -5843,7 +5821,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "41012",
@@ -5855,10 +5833,7 @@
         "42": 1,
         "53": 1
       },
-      "unsupported_server_target_types": [
-        42,
-        53
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 4,
@@ -5866,7 +5841,7 @@
         "63": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "41014",
@@ -5898,9 +5873,7 @@
         "8": 1,
         "26": 1
       },
-      "unsupported_server_target_types": [
-        3
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "1": 9,
@@ -5916,7 +5889,7 @@
         "1010": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31136",
@@ -5948,9 +5921,7 @@
         "1": 1,
         "2": 1
       },
-      "unsupported_server_target_types": [
-        2
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 9,
         "12": 5,
@@ -5963,7 +5934,7 @@
         "1012": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "1010405",
@@ -6100,7 +6071,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        3,
         49
       ],
       "target_types": {
@@ -6149,7 +6119,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        3,
         49
       ],
       "target_types": {
@@ -6221,9 +6190,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        3
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "13": 1,
@@ -6232,7 +6199,7 @@
         "47": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80108",
@@ -7386,9 +7353,7 @@
         "26": 1,
         "41": 1
       },
-      "unsupported_server_target_types": [
-        41
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "1": 6,
@@ -7399,7 +7364,7 @@
         "70": 3
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "21137",
@@ -7442,9 +7407,7 @@
         "0": 12,
         "41": 1
       },
-      "unsupported_server_target_types": [
-        41
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "6": 1,
@@ -7457,7 +7420,7 @@
         "1034": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "22125",
@@ -7740,9 +7703,7 @@
         "44": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        41
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 3,
         "1": 1,
@@ -7756,7 +7717,7 @@
         "1034": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "111019",
@@ -9657,15 +9618,13 @@
         "0": 2,
         "6": 1
       },
-      "unsupported_server_target_types": [
-        6
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "32": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11036",
@@ -12710,8 +12669,8 @@
   ],
   "matrix_notes": {
     "temporary_teams": {
-      "status": "partially_implemented",
-      "notes": "Temp team activation and profile lookup exist; profile coverage for every P_TmpCharacterTable id is tracked by the scanner's missing profile list. Combat-stat parity with official captures remains under investigation."
+      "status": "implemented_auto_tested",
+      "notes": "temp_team_state.rs persists source stack/refcount, source-scoped opaque instance IDs, original team restore, map-team sync, 10121/10132/10133/20800/20801/20802/23300-23303 and cleanup; 14 temp_team Rust tests cover overlap, multi-member restore, opaque IDs, reconnect persistence, cleanup, map switch and wire builders. Caveats: overlap ordering and map src_ext refresh inferred (no simultaneous-source capture); nonzero member liquid restore lacks a state source; reconnect serves queries but does not proactively re-push 23302."
     },
     "mind_palace": {
       "status": "partially_implemented",
