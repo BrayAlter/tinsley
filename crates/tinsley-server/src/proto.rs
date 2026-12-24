@@ -640,11 +640,21 @@ pub fn sc_item_bag_change_ntf(reason: u32, items: &[(u32, u32)]) -> Vec<u8> {
 /// SC_Award_Show_Ntf (10217): repeated ShowAwardInfo { item_id, item_count },
 /// type (EnmAwardShowType), source (EnmItemReason).
 pub fn sc_award_show_ntf(items: &[(u32, u32)], show_type: u32, source: u32) -> Vec<u8> {
+    let flagged: Vec<(u32, u32, bool)> = items.iter().map(|&(i, c)| (i, c, false)).collect();
+    sc_award_show_ntf_flags(&flagged, show_type, source)
+}
+
+/// 10217 with optional per-item `is_new` (field 3), matching official
+/// 1797940676 #1006 where the first Motive reward carries is_new true.
+pub fn sc_award_show_ntf_flags(items: &[(u32, u32, bool)], show_type: u32, source: u32) -> Vec<u8> {
     let mut b = Vec::new();
-    for &(item_id, count) in items {
+    for &(item_id, count, is_new) in items {
         let mut e = Vec::new();
         put_varint_field(&mut e, 1, item_id as u64);
         put_varint_field(&mut e, 2, count as u64);
+        if is_new {
+            put_varint_field(&mut e, 3, 1);
+        }
         put_bytes_field(&mut b, 1, &e);
     }
     put_varint_field(&mut b, 2, show_type as u64);

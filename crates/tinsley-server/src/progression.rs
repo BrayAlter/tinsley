@@ -789,9 +789,24 @@ pub struct State {
     pub migrated: u32,
     #[serde(default)]
     pub gm_seq: u64,
+    /// Persistent world clock state shared by 20012/20013/20014/20015 and
+    /// time-dependent task actions (server_target_type 26).
+    #[serde(default = "world_time_default")]
+    pub world_time: u32,
+    #[serde(default = "world_weather_default")]
+    pub world_weather: u32,
+    #[serde(default)]
+    pub world_time_locked: bool,
+    /// Quest server action ids whose server-target item reward has already
+    /// been granted. Prevents duplicate rewards across relog and enables
+    /// one-time migration of older saves that passed reward steps.
+    #[serde(default)]
+    pub task_rewards_claimed: Vec<String>,
 }
 fn motive_id_base() -> u64 { 8_000_000_000_000_000_000 }
 fn equip_id_base() -> u64 { 9_000_000_000_000_000_000 }
+fn world_time_default() -> u32 { 401 }
+fn world_weather_default() -> u32 { 1 }
 
 impl Default for State {
     fn default() -> Self {
@@ -837,6 +852,10 @@ impl Default for State {
             exchanges_done: Vec::new(),
             migrated: 0,
             gm_seq: 0,
+            world_time: world_time_default(),
+            world_weather: world_weather_default(),
+            world_time_locked: false,
+            task_rewards_claimed: Vec::new(),
         }
     }
 }
@@ -1222,7 +1241,7 @@ pub fn grant_items(
 ) {
     use crate::proto::*;
     let mut bag_changed: Vec<(u32, u32)> = Vec::new();
-    let mut award: Vec<(u32, u32)> = Vec::new();
+    let mut award: Vec<(u32, u32, bool)> = Vec::new();
     let mut motive_elems: Vec<Vec<u8>> = Vec::new();
     let mut equip_elems: Vec<Vec<u8>> = Vec::new();
     let mut redpoint_new_items: Vec<u64> = Vec::new();
@@ -1232,7 +1251,11 @@ pub fn grant_items(
             continue;
         }
         let ut = tb.item_use_type(iid);
-        award.push((iid, cnt));
+        let was_new = match ut {
+            6 | 7 | 13 => true,
+            _ => bag_count(items, iid) == 0,
+        };
+        award.push((iid, cnt, was_new));
         match ut {
             9 => {
                 let mt = tb.money_type_for_item(iid).or_else(|| tb.item_param(iid).first().copied()).unwrap_or(1);
@@ -1323,7 +1346,7 @@ pub fn grant_items(
         frames.push((22008, proto::sc_equipment_add_ntf(&equip_elems)));
     }
     if !award.is_empty() {
-        frames.push((CMD_SC_AWARD_SHOW_NTF, sc_award_show_ntf(&award, show_type, reason)));
+        frames.push((CMD_SC_AWARD_SHOW_NTF, sc_award_show_ntf_flags(&award, show_type, reason)));
     }
 }
 

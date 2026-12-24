@@ -254,6 +254,23 @@ impl TaskEngine {
         true
     }
 
+    /// Server-tracked exit-instance actions (server_target_type 44) are
+    /// auto-progressed when their step becomes current. Official 1797940676
+    /// #747-748 sends step 91001009 with action 9100100900 progress 1 and
+    /// immediately advances to step 91001010; without this the final exit
+    /// objective remains unfinished and exit-menu bypasses it.
+    fn auto_complete_step_entry(&self, st: &mut TaskState) -> bool {
+        let mut changed = false;
+        for aid in st.actions(&self.tables) {
+            let Some(def) = self.tables.action(aid) else { continue };
+            if def.server_target_type == 44 && *st.progress.get(&aid).unwrap_or(&0) < 1 {
+                st.progress.insert(aid, 1);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Move to the next step or task. Returns the notification bodies to push
     /// (each is an SC_Task_ProgressUpdate_Ntf payload).
     ///
@@ -274,6 +291,7 @@ impl TaskEngine {
                 }
                 st.step_idx += 1;
                 st.progress.clear();
+                self.auto_complete_step_entry(st);
                 out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL));
                 if self.step_done(st) {
                     continue;
@@ -302,6 +320,7 @@ impl TaskEngine {
                     st.task_type = def.task_type;
                     st.step_idx = 0;
                     st.progress.clear();
+                    self.auto_complete_step_entry(st);
                     out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NEW));
                     next_started = true;
                     break;
@@ -480,11 +499,14 @@ impl TaskEngine {
         }
         let max = 1u32;
         let p = progress.min(max);
-        if p > *st.progress.get(&action_id).unwrap_or(&0) {
-            st.progress.insert(action_id, p);
-        }
+        // Resolve a forward jump first: jump_to_action_step clears progress,
+        // so the action reported in this same packet must be recorded after
+        // the jump or a client that is one step ahead stalls forever.
         if let Some(ntf) = self.jump_to_action_step(st, action_id) {
             out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+        }
+        if p > *st.progress.get(&action_id).unwrap_or(&0) {
+            st.progress.insert(action_id, p);
         }
         out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(action_id, task_type, p, max)));
         if self.step_done(st) {
@@ -553,6 +575,43 @@ impl TaskEngine {
         if !out.is_empty() && self.step_done(st) {
             for ntf in self.advance(st) {
                 out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+            }
+        }
+        out
+    }
+
+    /// World-time-dependent server actions (server_target_type 26) complete
+    /// when the current world time reaches server_param1 (minutes). Official
+    /// 1797940676 #1260-1262: setting time 1140 for step 11002034 sends 20013
+    /// and immediately two 10302 frames: the current step with action
+    /// 1100203400 progress 1, then the next step 11002028.
+    pub fn on_world_time_set(&self, st: &mut TaskState, world_time: u32) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut changed = false;
+        for aid in st.actions(&self.tables) {
+            let Some(def) = self.tables.action(aid) else { continue };
+            if def.server_target_type != 26 {
+                continue;
+            }
+            let target = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            if target == 0 || target != world_time {
+                continue;
+            }
+            if *st.progress.get(&aid).unwrap_or(&0) >= 1 {
+                continue;
+            }
+            st.progress.insert(aid, 1);
+            changed = true;
+        }
+        if changed {
+            out.push((
+                CMD_SC_TASK_PROGRESS_NTF,
+                sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL),
+            ));
+            if self.step_done(st) {
+                for ntf in self.advance(st) {
+                    out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+                }
             }
         }
         out
@@ -648,6 +707,102 @@ mod tests {
         assert!(ok, "should rewind");
         assert_eq!(st.step_idx, 63);
     }
+    #[test]
+    fn jump_action_update_keeps_progress_and_advances() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        // Pretend the server is on the previous EmptyActionFast step while the
+        // client reports action 1100203300 of step 11002033.
+        let steps = &engine.tables.task(11_002).unwrap().steps;
+        let idx33 = steps.iter().position(|s| s == "11002033").unwrap();
+        st.step_idx = idx33 - 1;
+        st.progress.clear();
+        let frames = engine.on_action_update(&mut st, 1_100_203_300, 1, 1);
+        assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_ACTION_UPDATE));
+        assert_eq!(st.step_id(&engine.tables), Some(11002034));
+        assert!(frames
+            .iter()
+            .any(|(c, b)| *c == CMD_SC_TASK_PROGRESS_NTF
+                && proto::parse_fields(b)
+                    .iter()
+                    .any(|f| matches!(f, proto::Field::Bytes(1, td)
+                        if proto::parse_fields(td).iter().any(|x| matches!(x, proto::Field::Bytes(3, stb)
+                            if proto::parse_fields(stb).iter().any(|y| matches!(y, proto::Field::Varint(1, 11002034)))))))));
+    }
+
+    #[test]
+    fn map_task_exit_step_auto_progresses_to_return_step() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 91_001).expect("task 91001");
+        st.step_idx = 8; // 91001008: last investigation action 9100100800
+        st.progress.clear();
+        let frames = engine.on_action_update(&mut st, 910_010_080_0, 1, 1);
+        let nf: Vec<Vec<u8>> = frames
+            .iter()
+            .filter(|(c, _)| *c == CMD_SC_TASK_PROGRESS_NTF)
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(nf.len() >= 2, "exit step and return step notifications");
+        let step_of = |b: &[u8]| -> Option<u64> {
+            let f = proto::parse_fields(b);
+            let td = proto::field_bytes(&f, 1)?;
+            let tdf = proto::parse_fields(td);
+            let stb = proto::field_bytes(&tdf, 3)?;
+            let stf = proto::parse_fields(stb);
+            proto::field_varint(&stf, 1)
+        };
+        assert_eq!(step_of(&nf[0]), Some(91001009));
+        assert_eq!(step_of(&nf[1]), Some(91001010));
+        assert_eq!(st.step_id(&engine.tables), Some(91001010));
+        // The exit action is already marked complete in the first frame.
+        let f0 = proto::parse_fields(&nf[0]);
+        let td0 = proto::parse_fields(proto::field_bytes(&f0, 1).unwrap());
+        let st0 = proto::parse_fields(proto::field_bytes(&td0, 3).unwrap());
+        let acts: Vec<&[u8]> = st0
+            .iter()
+            .filter_map(|x| match x {
+                proto::Field::Bytes(2, b) => Some(*b),
+                _ => None,
+            })
+            .collect();
+        assert!(acts
+            .iter()
+            .any(|ab| proto::parse_fields(ab).iter().any(|x| matches!(x, proto::Field::Varint(1, 9100100900)))
+                && proto::parse_fields(ab)
+                    .iter()
+                    .any(|x| matches!(x, proto::Field::Varint(2, 1)))));
+    }
+
+    #[test]
+    fn world_time_target_completes_step_11002034_and_advances() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11_002).expect("task 11002");
+        let steps = &engine.tables.task(11_002).unwrap().steps;
+        let idx = steps.iter().position(|s| s == "11002034").unwrap();
+        st.step_idx = idx;
+        st.progress.clear();
+        let wrong = engine.on_world_time_set(&mut st, 1020);
+        assert!(wrong.is_empty(), "1020 must not complete a 1140 target");
+        let frames = engine.on_world_time_set(&mut st, 1140);
+        assert_eq!(frames.len(), 2, "current-step progress + next-step notifications");
+        assert_eq!(st.step_id(&engine.tables), Some(11002028));
+    }
+
     #[test]
     fn map_task_91001_side_enter_emits_official_step_sequence() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");

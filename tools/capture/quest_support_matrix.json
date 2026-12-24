@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "notes": "Support status for the quest compatibility scanner. 'implementation' and 'verification' are deliberately separate: a handler existing in Rust does not prove a quest is playable. Update this file when a system is implemented, automatically verified, or verified on the real client.",
+  "status_values": [
+    "not_implemented",
+    "partially_implemented",
+    "implemented_unverified",
+    "implemented_auto_tested",
+    "implemented_real_client_verified",
+    "not_applicable_client_driven",
+    "insufficient_evidence"
+  ],
+  "server_target_types": {
+    "0": {
+      "status": "not_applicable_client_driven",
+      "implementation": "Client reports action progress through CS_Task_Action_Update (10303); server accepts progress and advances the step.",
+      "evidence": "recon/scripts_src/s_Common_TS_TaskInfoSystem.lua; tasks.rs on_action_update",
+      "verification": "Automated tests and synthetic integrated progression. Not every quest using type 0 has been played."
+    },
+    "1": {
+      "status": "implemented_auto_tested",
+      "implementation": "gateway.rs reward_task_server_action: parses server_param1 'itemId#count', grants through progression::grant_items reason 10, emits 20166 motive add / 10217 award / bag change before the 10304 echo, records task_rewards_claimed.",
+      "evidence": "Official 1797940676 #999-1007 (step 11002018 action 1100201800 grants Motive 12031001); data/tasks.json server_param1.",
+      "verification": "Rust tests; integrated test sections 4h/4i (first Motive, equip/unequip, legacy recovery). Real-client pending tester5."
+    },
+    "4": {
+      "status": "implemented_auto_tested",
+      "implementation": "tasks.rs on_enter_map_side emits the two-frame official 10302 sequence for arrive-map actions; gateway 10015 hook.",
+      "evidence": "Official 1797940676 #590-591; tester4 recording.",
+      "verification": "Rust test map_task_91001_side_enter_emits_official_step_sequence; integrated section 4. Real-client re-entry verified on tester4; full completion pending tester5."
+    },
+    "20": {
+      "status": "implemented_auto_tested",
+      "implementation": "tasks.rs completes server_target_type 20 action when the referenced side task finishes; gateway side-task finish hook.",
+      "evidence": "tasks.rs complete_server_target_actions; data/tasks.json 1100200900 param 91001.",
+      "verification": "Automated tests and integrated section 4; full Mind Palace end-to-end real-client verification pending."
+    },
+    "26": {
+      "status": "implemented_auto_tested",
+      "implementation": "tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; login repairs from persisted clock.",
+      "evidence": "Official recording 20012 -> 20013 unlock echo and 10302 frames; data/tasks.json 1100203400 target 1140.",
+      "verification": "Rust test jump_action_update_keeps_progress_and_advances; integrated section 4g (lock/unlock/persist/relog). Real-client pending tester5."
+    },
+    "28": {
+      "status": "implemented_auto_tested",
+      "implementation": "progression_net.rs breakthrough/dungeon clear handling matches server_target_type 28 and server_param1 dungeon id.",
+      "evidence": "progression_net.rs breakthrough steps comment and handler.",
+      "verification": "Existing automated tests; no per-quest full progression real-client sweep."
+    },
+    "44": {
+      "status": "implemented_auto_tested",
+      "implementation": "tasks.rs exit-instance server action; gateway 10015 instance-exit hook closes 10304 and advances rollback/return steps.",
+      "evidence": "tasks.rs server_target_type 44; tester4 early exit recording.",
+      "verification": "Rust tests; integrated section 4/4b; tester4 real-client early exit verified."
+    },
+    "46": {
+      "status": "implemented_auto_tested",
+      "implementation": "tasks.rs handles return/map-open server_target_type 46 map target and completes it on return.",
+      "evidence": "tasks.rs on_map_open / enter handling; data/tasks.json 1100200801.",
+      "verification": "Rust tests; integrated map flow. Real-client return without black screen verified on tester4."
+    }
+  },
+  "condition_types": {
+    "1": {"status": "implemented_auto_tested", "implementation": "Client-reported accept condition; progression.rs tracks client_accept_conds."},
+    "2": {"status": "implemented_auto_tested", "implementation": "Client-reported accept condition; progression.rs tracks client_accept_conds."},
+    "3": {"status": "implemented_auto_tested", "implementation": "Client-reported accept condition; progression.rs tracks client_accept_conds."},
+    "4": {"status": "implemented_auto_tested", "implementation": "Team level >= param0 (progression.rs accept_cond_met)."},
+    "5": {"status": "implemented_auto_tested", "implementation": "All referenced task ids completed (progression.rs accept_cond_met)."},
+    "6": {"status": "not_implemented", "implementation": "accept_cond_met returns false for type 6 (UnlockConditionID reference not resolved).", "verification": "Known gap: tasks gated on type 6 will not appear in accept list."},
+    "7": {"status": "implemented_auto_tested", "implementation": "Server time window start/end (progression.rs accept_cond_met)."}
+  },
+  "feature_unlock_conditions": {
+    "status": "partially_implemented",
+    "notes": "Feature unlocks are driven by unlock.json features/conditions/events and the gateway feature-unlock burst. The scanner inventories feature sub-condition references but does not yet execute every unlock graph edge; treat feature availability as configuration identified unless separately tested."
+  },
+  "temporary_teams": {
+    "status": "partially_implemented",
+    "notes": "Temp team activation and profile lookup exist; profile coverage for every P_TmpCharacterTable id is tracked by the scanner's missing profile list. Combat-stat parity with official captures remains under investigation."
+  },
+  "mind_palace": {
+    "status": "partially_implemented",
+    "notes": "Entry/re-entry, investigation side-task frames, exit/rollback and completion hook are implemented and auto-tested. Every quest using Mind Palace still needs per-quest scenario/objective evidence; the scanner lists all referencing quests."
+  }
+}

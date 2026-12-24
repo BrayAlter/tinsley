@@ -146,6 +146,23 @@ def task_updates(row):
     return out
 
 
+def task_update_actions(row):
+    """List of (task_id, step_id, [(action_id, progress)]) from 10302 replies."""
+    out = []
+    for b in replies_of(row, 10302):
+        f = parse_fields(b)
+        td = parse_fields(get_bytes_from(f, 1))
+        st = parse_fields(get_bytes_from(td, 3))
+        acts = []
+        for fnum, wt, ab in st:
+            if fnum != 2 or wt != 2:
+                continue
+            af = parse_fields(ab)
+            acts.append((get_var_from(af, 1), get_var_from(af, 2) or 0))
+        out.append((get_var_from(td, 1), get_var_from(st, 1), acts))
+    return out
+
+
 def unpack_varints(b):
     out = []
     i = 0
@@ -418,9 +435,18 @@ def main():
     check(91001003 in act_steps, f"91001 did not advance to step 91001003: {act_steps}")
     leave13 = rows[-2]
     leave15 = rows[-1]
+    end_action = rows[-3]
+    # Official 1797940676 #747-748: after the last investigation action
+    # 9100100800, step 91001009 arrives with 9100100900 progress 1 and step
+    # 91001010 is pushed immediately; no unfinished exit objective remains.
+    end_upd = task_update_actions(end_action)
+    exit_upd = [(s, acts) for t, s, acts in end_upd if t == 91001]
+    check(any(s == 91001009 and (9100100900, 1) in acts for s, acts in exit_upd),
+          f"9100100900 must auto-progress on entering exit step: {exit_upd}")
+    check(any(s == 91001010 for s, _ in exit_upd),
+          f"step 91001010 must follow 91001009: {exit_upd}")
     leave_upd = task_updates(leave15)
     leave_act = [get_var(b, 2) for b in replies_of(leave15, 10304)]
-    check(9100100900 in leave_act, f"exit instance action 9100100900 not closed: {leave_act}")
     check(9100101001 in leave_act, f"return-city map action 9100101001 not closed: {leave_act}")
     check(1100200900 in leave_act, f"main task action 1100200900 not completed by 91001: {leave_act}")
     final_task_steps = [s for t, s, _ in leave_upd if t == 11002]
@@ -649,6 +675,166 @@ def main():
     if ready:
         tp = get_bytes(ready[0], 7)
         check(bool(tp) and 11112401 in unpack_varints(tp[0]), f"unlocked teleport not in 10017: {tp}")
+
+    # --- 4g. Time adjustment: unlock echo, persisted clock, target 1140 ----
+    acct = f"itesttime{stamp}"
+    accounts.append(acct)
+    steps11002 = json.loads((data_dir / "tasks.json").read_text())["tasks"]["11002"]["steps"]
+    idx_3334 = steps11002.index("11002033")
+    seed_progress(data_dir, acct, task={"task_id": 11002, "task_type": 1, "step_idx": idx_3334,
+                                        "progress": [], "finished": [[10001, 1], [11001, 1]]})
+    rows = rp.run(acct, login(acct) + [
+        (10303, fv(1, 1100203300) + fv(2, 1) + fv(3, 1)),
+        (20012, fv(1, 1020) + fv(2, 3) + fv(3, 1)),
+        (20014, b""),
+        (20012, fv(1, 1020) + fv(2, 3) + fv(4, 1)),
+        (20012, fv(1, 1140)),
+        (10303, fv(1, 1100203400) + fv(2, 1) + fv(3, 1)),
+        (10303, fv(1, 1100202800) + fv(2, 1) + fv(3, 1)),
+        (20014, b""),
+    ])
+    a33 = rows[5]
+    a33_upd = task_updates(a33)
+    check(any(t == 11002 and s == 11002034 for t, s, _ in a33_upd),
+          f"1100203300 did not advance to 11002034: {a33_upd}")
+    lock_rsp = replies_of(rows[6], 20013)
+    check(bool(lock_rsp), "20013 lock response missing")
+    if lock_rsp:
+        lf = parse_fields(lock_rsp[0])
+        check(get_var_from(lf, 2) == 1020 and get_var_from(lf, 3) == 3 and get_var_from(lf, 4) == 1,
+              f"20013 lock echo wrong: {[(f, v) for f, wt, v in lf]}")
+    align = replies_of(rows[7], 20015)
+    check(bool(align) and get_var(align[0], 1) == 1020 and get_var(align[0], 2) == 3,
+          f"20014 did not return persisted 1020/3: {align[0].hex() if align else None}")
+    unlock_rsp = replies_of(rows[8], 20013)
+    check(bool(unlock_rsp), "20013 unlock response missing")
+    if unlock_rsp:
+        uf = parse_fields(unlock_rsp[0])
+        check(get_var_from(uf, 2) == 1020 and get_var_from(uf, 5) == 1,
+              f"20013 unlock#5 is not echoed: {[(f, v) for f, wt, v in uf]}")
+        check(get_var_from(uf, 4) in (None, 0), "unlock response must not set lock#4")
+    check(not any(t == 11002 and s != 11002034 for t, s, _ in task_updates(rows[8])),
+          "unlock request at time 1020 must not advance time target 1140")
+    set_rsp = replies_of(rows[9], 20013)
+    check(bool(set_rsp), "20013 slip 1140 response missing")
+    if set_rsp:
+        sf = parse_fields(set_rsp[0])
+        check(get_var_from(sf, 2) == 1140, f"20013 did not echo slip 1140: {[(f, v) for f, wt, v in sf]}")
+    time_cmds = [c for c, _ in rows[9]["decoded"]]
+    check(time_cmds and time_cmds[0] == 20013,
+          f"20013 must precede task frames: {time_cmds}")
+    t_upd = task_update_actions(rows[9])
+    check(any(s == 11002034 and (1100203400, 1) in acts for t, s, acts in t_upd if t == 11002),
+          f"time 1140 did not mark 1100203400 progress 1: {t_upd}")
+    check(any(s == 11002028 for t, s, _ in task_updates(rows[9]) if t == 11002),
+          f"time 1140 did not advance to 11002028: {task_updates(rows[9])}")
+    late_rsp = replies_of(rows[10], 10304)
+    check(bool(late_rsp) and get_var(late_rsp[0], 1) in (None, 0)
+          and get_var(late_rsp[0], 2) == 1100203400,
+          f"late 10303 1100203400 must be acknowledged: {late_rsp[0].hex() if late_rsp else None}")
+    next_upd = task_updates(rows[11])
+    check(any(t == 11002 and s == 11002035 for t, s, _ in next_upd),
+          f"1100202800 did not advance to 11002035: {next_upd}")
+    align2 = replies_of(rows[12], 20015)
+    check(bool(align2) and get_var(align2[0], 1) == 1140,
+          f"20014 did not return persisted time 1140: {align2[0].hex() if align2 else None}")
+    prog_file = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check(prog_file.get("world_time") == 1140 and prog_file.get("world_weather") == 3,
+          f"world time state not persisted: {prog_file.get('world_time')}/{prog_file.get('world_weather')}")
+    rows = rp.run(acct, login(acct) + [(20014, b"")])
+    relog_align = replies_of(rows[-1], 20015)
+    check(bool(relog_align) and get_var(relog_align[0], 1) == 1140,
+          "world time did not persist across relog")
+
+    # --- 4h. first Motive reward, query, equip and unequip ----------------
+    acct = f"itestmotive{stamp}"
+    accounts.append(acct)
+    idx_18 = steps11002.index("11002018")
+    seed_progress(data_dir, acct, task={"task_id": 11002, "task_type": 1, "step_idx": idx_18,
+                                        "progress": [], "finished": [[10001, 1], [11001, 1]]})
+    rows = rp.run(acct, login(acct) + [
+        (10303, fv(1, 1100201800) + fv(2, 1) + fv(3, 1)),
+        (20162, fv(1, 1)),
+    ])
+    act = rows[5]
+    motive_add = replies_of(act, 20166)
+    check(bool(motive_add), "20166 motive add missing for step 11002018")
+    uniq = 0
+    if motive_add:
+        mf = parse_fields(motive_add[0])
+        check(get_var_from(mf, 1) == 10, f"20166 reason should be 10: {get_var_from(mf, 1)}")
+        me = [v for f, wt, v in mf if f == 2 and wt == 2]
+        check(bool(me), "20166 motive_elems missing")
+        if me:
+            md = parse_fields(me[0])
+            check(get_var_from(md, 8) == 12031001, f"motive_id should be 12031001: {get_var_from(md, 8)}")
+            uniq = get_var_from(md, 1) or 0
+    awards = replies_of(act, 10217)
+    award_ok = False
+    for b in awards:
+        if get_var(b, 3) == 10 and get_var(b, 2) == 1:
+            for ib in get_bytes(b, 1):
+                it = parse_fields(ib)
+                if get_var_from(it, 1) == 12031001 and get_var_from(it, 2) == 1 and get_var_from(it, 3) == 1:
+                    award_ok = True
+    check(award_ok, "10217 motive award item 12031001 is_new true missing")
+    act_cmds = [c for c, _ in act["decoded"]]
+    if 20166 in act_cmds and 10217 in act_cmds and 10304 in act_cmds:
+        check(act_cmds.index(20166) < act_cmds.index(10217) < act_cmds.index(10304),
+              f"reward order wrong: {act_cmds}")
+    upd18 = task_updates(act)
+    check(any(t == 11002 and s == 11002019 for t, s, _ in upd18),
+          f"step 11002018 did not advance to 11002019: {upd18}")
+    query = replies_of(rows[6], 20163)
+    check(bool(query) and len(get_bytes(query[0], 4)) == 1,
+          "20163 motive query should list the granted motive")
+    check(uniq != 0, "motive uniq id missing for equip test")
+    main_inst = 0
+    for b in replies_of(rows[2], 10102):
+        for cb in get_bytes(b, 2):
+            cf = parse_fields(cb)
+            if main_inst == 0 and get_var_from(cf, 1):
+                main_inst = get_var_from(cf, 1)
+    check(main_inst != 0, "main character inst id missing")
+    if uniq and main_inst:
+        rows = rp.run(acct, login(acct) + [
+            (20150, fv(1, uniq) + fv(2, main_inst)),
+            (20160, fv(1, uniq) + fv(2, main_inst)),
+        ])
+        eq = replies_of(rows[-2], 20151)
+        check(bool(eq) and get_var(eq[0], 1) in (None, 0) and get_var(eq[0], 2) == uniq
+              and get_var(eq[0], 3) == main_inst,
+              f"motive equip 20151 failed: {eq[0].hex() if eq else None}")
+        uq = replies_of(rows[-1], 20161)
+        check(bool(uq), "motive unequip 20161 missing")
+        prog_after = json.loads((data_dir / f"prog_{acct}.json").read_text())
+        char_after = (prog_after.get("chars") or {}).get(str(main_inst)) or {}
+        check(char_after.get("motive_uniq_id") in (None, 0),
+              f"motive unequip not persisted: {char_after}")
+
+    # --- 4i. legacy save recovery grants missed Motive once ----------------
+    acct = f"itestrecover{stamp}"
+    accounts.append(acct)
+    idx_33 = steps11002.index("11002033")
+    seed_progress(data_dir, acct, task={"task_id": 11002, "task_type": 1, "step_idx": idx_33,
+                                        "progress": [], "finished": [[10001, 1], [11001, 1]]},
+                  items=[[11201003, 17], [12240001, 10]])
+    rows = rp.run(acct, login(acct) + [(20162, fv(1, 1))])
+    q = replies_of(rows[-1], 20163)
+    elems = get_bytes(q[0], 4) if q else []
+    check(len(elems) == 1 and get_var_from(parse_fields(elems[0]), 8) == 12031001,
+          f"login recovery did not grant missed Motive 12031001: {len(elems)}")
+    prog_rec = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check("1100201800" in (prog_rec.get("task_rewards_claimed") or []),
+          "login recovery did not record claimed reward action")
+    prog_bag = json.loads((data_dir / f"progress_{acct}.json").read_text())
+    bag = {i: c for i, c in prog_bag.get("items", [])}
+    check(bag.get(11201003) == 17 and bag.get(12240001) == 10,
+          f"login recovery duplicated pre-existing bag items: {bag}")
+    rows = rp.run(acct, login(acct) + [(20162, fv(1, 1))])
+    q2 = replies_of(rows[-1], 20163)
+    elems2 = get_bytes(q2[0], 4) if q2 else []
+    check(len(elems2) == 1, f"login recovery duplicated motive on relog: {len(elems2)}")
 
     # --- 5. friend setting response is a submessage ----------------------
     acct = f"itestfriend{stamp}"

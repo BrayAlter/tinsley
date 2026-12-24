@@ -1292,6 +1292,161 @@ fn grant_reward_list(
     frames
 }
 
+/// Reward list encoded in server_target_type 1 actions (`"itemId#count"`,
+/// optionally several `|`-separated entries).
+fn task_server_reward_list(param: &str) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for part in param.split(['|', ';', ',']) {
+        let mut it = part.trim().split('#');
+        let id = it.next().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
+        let count = it.next().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(1);
+        if id != 0 && count != 0 {
+            out.push((id, count));
+        }
+    }
+    out
+}
+
+/// True when an old save already holds the reward item (or its storage
+/// equivalent: motive by motive_id, character by roster, currency by wallet)
+/// so legacy recovery never duplicates what earlier server paths granted.
+fn task_reward_present(
+    tb: &crate::progression::Tables,
+    pstate: &crate::progression::State,
+    items: &[(u32, u32)],
+    roster: &[u32],
+    iid: u32,
+) -> bool {
+    let param = tb.item_param(iid).first().copied().unwrap_or(0);
+    match tb.item_use_type(iid) {
+        6 => param != 0 && roster.contains(&param),
+        7 => pstate.motives.values().any(|m| m.motive_id == param),
+        13 => pstate.equipment.values().any(|e| e.tid == param),
+        9 => {
+            let mt = tb
+                .money_type_for_item(iid)
+                .or_else(|| tb.item_param(iid).first().copied())
+                .unwrap_or(1);
+            pstate.wallet(mt) > 0
+        }
+        10 => pstate.team_level > 1 || pstate.team_exp > 0,
+        _ => crate::progression::bag_count(items, iid) > 0,
+    }
+}
+
+/// Execute the server-target reward of one completed task action (official
+/// 1797940676 #999-1007: step 11002018 action 1100201800 grants motive
+/// 12031001 with reason 10 and emits 20166 then 10217). Returns notification
+/// frames and records the action id in the account claim ledger.
+fn reward_task_server_action(
+    engine: &tasks::TaskEngine,
+    action_id: u64,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    data_dir: &std::path::Path,
+    account: &str,
+    missing_only: bool,
+) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    let Some(def) = engine.tables.action(action_id) else { return out };
+    if def.server_target_type != 1 {
+        return out;
+    }
+    let key = action_id.to_string();
+    if pstate.task_rewards_claimed.iter().any(|x| x == &key) {
+        return out;
+    }
+    let mut list = task_server_reward_list(&def.server_param1);
+    if list.is_empty() {
+        return out;
+    }
+    if missing_only {
+        if let Some(tb) = crate::progression::tables() {
+            list.retain(|&(iid, _)| !task_reward_present(tb, pstate, items, roster, iid));
+            if list.is_empty() {
+                pstate.task_rewards_claimed.push(key);
+                if let Err(e) = pstate.save(data_dir, account) {
+                    tracing::warn!("task reward ledger save failed: {e}");
+                }
+                return out;
+            }
+        }
+    }
+    if let Some(tb) = crate::progression::tables() {
+        crate::progression::grant_items(tb, pstate, items, roster, &list, 10, 1, &mut out);
+    }
+    pstate.task_rewards_claimed.push(key);
+    if let Err(e) = pstate.save(data_dir, account) {
+        tracing::warn!("task reward progression save failed: {e}");
+    }
+    if let Err(e) = crate::progression::save_bag(data_dir, account, items) {
+        tracing::warn!("task reward bag save failed: {e}");
+    }
+    let _ = crate::progression::save_roster_file(data_dir, account, roster);
+    out
+}
+
+/// One-time recovery for older saves that passed server reward steps before
+/// the reward handler existed (tester4 reached 11002033 without the first
+/// Motive from step 11002018). Table-driven over every step earlier than the
+/// current step of the active main task; grants each unclaimed reward once.
+fn recover_missed_task_rewards(
+    engine: &tasks::TaskEngine,
+    st: &tasks::TaskState,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    data_dir: &std::path::Path,
+    account: &str,
+) -> usize {
+    let Some(task) = engine.tables.task(st.task_id) else { return 0 };
+    let mut action_ids: Vec<u64> = Vec::new();
+    for (idx, sid) in task.steps.iter().enumerate() {
+        if idx >= st.step_idx {
+            break;
+        }
+        if let Ok(step_id) = sid.parse::<u64>() {
+            if let Some(step) = engine.tables.step(step_id) {
+                for aid in &step.actions {
+                    if let Ok(a) = aid.parse::<u64>() {
+                        if engine
+                            .tables
+                            .action(a)
+                            .map(|d| d.server_target_type == 1)
+                            .unwrap_or(false)
+                        {
+                            action_ids.push(a);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut recovered = 0usize;
+    for aid in action_ids {
+        let key = aid.to_string();
+        if pstate.task_rewards_claimed.iter().any(|x| x == &key) {
+            continue;
+        }
+        let frames = reward_task_server_action(
+            engine,
+            aid,
+            pstate,
+            items,
+            roster,
+            data_dir,
+            account,
+            true,
+        );
+        if !frames.is_empty() || pstate.task_rewards_claimed.iter().any(|x| x == &key) {
+            recovered += 1;
+            info!("recovered missed task reward action {aid} for {account}");
+        }
+    }
+    recovered
+}
+
 /// Grants a world-collection reward list through the shared progression
 /// pipeline (handles stack items, currencies, team exp and characters) and
 /// persists the account state before returning. Reason 12 = world collection.
@@ -2768,6 +2923,30 @@ async fn session(
                                                             let finished = ts.finished.len() > prev_fin
                                                                 && ts.finished.iter().any(|(t, _)| *t == tid);
                                                             let mut pst = pstate.clone();
+                                                            if engine
+                                                                .tables
+                                                                .action(action_id)
+                                                                .map(|d| d.server_target_type == 1)
+                                                                .unwrap_or(false)
+                                                            {
+                                                                let rfs = reward_task_server_action(
+                                                                    engine,
+                                                                    action_id,
+                                                                    &mut pst,
+                                                                    &mut items,
+                                                                    &mut roster,
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    false,
+                                                                );
+                                                                if !rfs.is_empty() {
+                                                                    let at = sframes
+                                                                        .iter()
+                                                                        .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                        .unwrap_or(sframes.len());
+                                                                    sframes.splice(at..at, rfs);
+                                                                }
+                                                            }
                                                             if finished {
                                                                 pst.side_tasks.remove(&tid.to_string());
                                                                 pst.accepted_tasks.retain(|x| *x != tid);
@@ -2837,7 +3016,12 @@ async fn session(
                                                         let late = pos.map(|p| p < st.step_idx).unwrap_or(false);
                                                         let already_done = st.progress.get(&action_id).copied().unwrap_or(0) >= progress.max(1);
                                                         if late {
-                                                            frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
+                                                            // Official accepts a late report for the
+                                                            // step the client just left (e.g.
+                                                            // 1100203400 after time completion or
+                                                            // 9100100900 after the exit step) with a
+                                                            // normal progress echo and no state change.
+                                                            frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update(action_id, task_type, progress.max(1), 1))];
                                                         } else if !valid {
                                                             // 1202 invalid action for the active task/step.
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
@@ -2845,6 +3029,35 @@ async fn session(
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
                                                         } else {
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
+                                                            // Execute server-target item rewards
+                                                            // (server_target_type 1) and insert them
+                                                            // before the 10304 echo, matching
+                                                            // official 1797940676 #1005-1007.
+                                                            if engine
+                                                                .tables
+                                                                .action(action_id)
+                                                                .map(|d| d.server_target_type == 1)
+                                                                .unwrap_or(false)
+                                                            {
+                                                                let rfs = reward_task_server_action(
+                                                                    engine,
+                                                                    action_id,
+                                                                    &mut pstate,
+                                                                    &mut items,
+                                                                    &mut roster,
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    false,
+                                                                );
+                                                                if !rfs.is_empty() {
+                                                                    wallet = pstate.wallet(1);
+                                                                    let at = frames
+                                                                        .iter()
+                                                                        .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                        .unwrap_or(frames.len());
+                                                                    frames.splice(at..at, rfs);
+                                                                }
+                                                            }
                                                         }
 
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
@@ -3603,6 +3816,42 @@ async fn session(
                                                                         }
                                                                     }
                                                                 }
+                                                            }
+                                                        }
+                                                    }
+                                                    if let (Some(engine), Some(st)) = (
+                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                        task_state.as_ref(),
+                                                    ) {
+                                                        let nrec = recover_missed_task_rewards(
+                                                            engine,
+                                                            st,
+                                                            &mut pstate,
+                                                            &mut items,
+                                                            &mut roster,
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                        );
+                                                        if nrec > 0 {
+                                                            info!("#{n} login recovered {nrec} missed task server reward(s) for '{account}'");
+                                                        }
+                                                    }
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        if let Some(st) = task_state.as_mut() {
+                                                            let tf = engine.on_world_time_set(st, pstate.world_time);
+                                                            if !tf.is_empty() {
+                                                                save_progress(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    role_id,
+                                                                    role_gender,
+                                                                    &role_name,
+                                                                    &second_role_name,
+                                                                    role_named,
+                                                                    current_map,
+                                                                    &Some(st.clone()),
+                                                                    &items,
+                                                                );
                                                             }
                                                         }
                                                     }
@@ -4810,8 +5059,8 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 }
                                                 proto::CMD_CS_20014 => {
                                                     let mut b = Vec::new();
-                                                    proto::put_varint_field(&mut b, 1, 401);
-                                                    proto::put_varint_field(&mut b, 2, 1);
+                                                    proto::put_varint_field(&mut b, 1, pstate.world_time as u64);
+                                                    proto::put_varint_field(&mut b, 2, pstate.world_weather as u64);
                                                     Some((proto::CMD_SC_20015, b))
                                                 }
                                                 proto::CMD_CS_20012 => {
@@ -4819,10 +5068,91 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let slip = proto::field_varint(&f, 1).unwrap_or(0);
                                                     let weather = proto::field_varint(&f, 2).unwrap_or(0);
                                                     let lock = proto::field_varint(&f, 3).unwrap_or(0);
+                                                    let unlock = proto::field_varint(&f, 4).unwrap_or(0);
+                                                    if slip > 0 {
+                                                        pstate.world_time = slip.min(1440) as u32;
+                                                    }
+                                                    if weather > 0 {
+                                                        pstate.world_weather = weather as u32;
+                                                    }
+                                                    if lock != 0 {
+                                                        pstate.world_time_locked = true;
+                                                    }
+                                                    if unlock != 0 {
+                                                        pstate.world_time_locked = false;
+                                                    }
+                                                    let resp_slip = if slip > 0 { slip } else { pstate.world_time as u64 };
+                                                    let resp_weather = pstate.world_weather as u64;
                                                     let mut b = Vec::new();
-                                                    proto::put_varint_field(&mut b, 2, slip);
-                                                    proto::put_varint_field(&mut b, 3, weather);
-                                                    proto::put_varint_field(&mut b, 4, lock);
+                                                    proto::put_varint_field(&mut b, 2, resp_slip);
+                                                    proto::put_varint_field(&mut b, 3, resp_weather);
+                                                    if lock != 0 {
+                                                        proto::put_varint_field(&mut b, 4, lock);
+                                                    }
+                                                    if unlock != 0 {
+                                                        proto::put_varint_field(&mut b, 5, unlock);
+                                                    }
+                                                    if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                        warn!("#{n} gametime save failed: {e}");
+                                                    }
+                                                    if slip > 0 {
+                                                        let wt = pstate.world_time;
+                                                        let mut tframes: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                        let mut changed = false;
+                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            if let Some(st) = task_state.as_mut() {
+                                                                let mf = engine.on_world_time_set(st, wt);
+                                                                if !mf.is_empty() {
+                                                                    tframes.extend(mf);
+                                                                    changed = true;
+                                                                }
+                                                            }
+                                                            let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
+                                                            for key in keys {
+                                                                let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
+                                                                let mut ts = saved.to_state();
+                                                                let prev_fin = ts.finished.len();
+                                                                let sf = engine.on_world_time_set(&mut ts, wt);
+                                                                if sf.is_empty() {
+                                                                    continue;
+                                                                }
+                                                                tframes.extend(sf);
+                                                                changed = true;
+                                                                if ts.finished.len() > prev_fin {
+                                                                    if let Ok(tid) = key.parse::<u32>() {
+                                                                        pstate.side_tasks.remove(&key);
+                                                                        if !pstate.completed_tasks.contains(&tid) {
+                                                                            pstate.completed_tasks.push(tid);
+                                                                        }
+                                                                        if let Some(st) = task_state.as_mut() {
+                                                                            tframes.extend(engine.on_server_task_finished(st, tid));
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    pstate.side_tasks.insert(key, crate::progression::SideTask::from_state(&ts));
+                                                                }
+                                                            }
+                                                        }
+                                                        if changed {
+                                                            let _ = pstate.save(&cfg.data_dir, &account);
+                                                            save_progress(
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                role_id,
+                                                                role_gender,
+                                                                &role_name,
+                                                                &second_role_name,
+                                                                role_named,
+                                                                current_map,
+                                                                &task_state,
+                                                                &items,
+                                                            );
+                                                            post_reply.extend(tframes);
+                                                        }
+                                                        info!("#{n} gametime setup slip={} weather={} lock={} unlock={} task_frames={}", slip, weather, lock, unlock, extra.len());
+                                                    } else {
+                                                        info!("#{n} gametime setup slip={} weather={} lock={} unlock={}", slip, weather, lock, unlock);
+                                                    }
                                                     Some((proto::CMD_SC_20013, b))
                                                 }
                                                 proto::CMD_CS_22504 => {
