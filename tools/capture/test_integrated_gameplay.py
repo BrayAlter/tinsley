@@ -340,6 +340,8 @@ def main():
     reqs += [
         (10013, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2) + fv(6, 1)),
         (10015, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2)),
+        # The client reports the map-entry action for the active side task 91001.
+        (10303, fv(1, 9100100100) + fv(2, 1) + fv(3, 1)),
     ]
     for action in [
         9100100200, 9100100300, 9100100400, 9100100500,
@@ -352,6 +354,7 @@ def main():
     rows = rp.run(acct, reqs)
     enter13 = rows[5]
     enter15 = rows[6]
+    enter_action = rows[7]
     # 10017 after 10013 for the instance: born type 2, savepoints present.
     ready = replies_of(enter13, 10017)
     check(bool(ready), "10013 did not send 10017")
@@ -360,18 +363,35 @@ def main():
         check(get_var(b, 5) == 2, f"instance 10017 born_pos_type expected 2, got {get_var(b, 5)}")
         sp = get_bytes(b, 6)
         check(bool(sp) and unpack_varints(sp[0]) == [1101, 12020003], f"10017 savepoints missing: {sp}")
-    # 10015 map 212 activates 91001 and auto-completes step 91001001.
+    # 10015 map 212 snapshot carries active side task 91001 at step 1.
     mt_tasks = []
     mt_steps = []
-    for b in replies_of(enter15, 10302):
+    snap10016 = replies_of(enter15, 10016)
+    check(bool(snap10016), "10015 did not send 10016")
+    if snap10016:
+        td118 = snap10016[0]
+        pb = get_bytes(td118, 9)
+        pdata = pb[0] if pb else b""
+        for raw_td in get_bytes(pdata, 2):
+            st_parts = get_bytes(raw_td, 3)
+            if st_parts:
+                st = parse_fields(st_parts[0])
+                mt_tasks.append(get_var(raw_td, 1))
+                mt_steps.append(get_var_from(st, 1))
+    check(91001 in mt_tasks, f"Mind Palace task 91001 missing from 10016 snapshot: {mt_tasks}")
+    check(91001001 in mt_steps, f"Mind Palace task 91001 should be at step 1 before map-enter action: {mt_steps}")
+    # 10303 map-enter action advances 91001 to step 2.
+    act_tasks = []
+    act_steps = []
+    for b in replies_of(enter_action, 10302):
         td = parse_fields(get_bytes(b, 1)[0])
         st = parse_fields(get_bytes_from(td, 3))
-        mt_tasks.append(get_var_from(td, 1))
-        mt_steps.append(get_var_from(st, 1))
-    check(91001 in mt_tasks, f"map task 91001 not pushed on map enter: {mt_tasks}")
-    act_ids = [get_var(b, 2) for b in replies_of(enter15, 10304)]
-    check(9100100100 in act_ids, f"map task 91001 step 1 not auto-completed: {act_ids}")
-    check(91001002 in mt_steps, f"map task step 2 update missing: {mt_steps}")
+        act_tasks.append(get_var_from(td, 1))
+        act_steps.append(get_var_from(st, 1))
+    check(91001 in act_tasks, f"map task 91001 not pushed on map-enter action: {act_tasks}")
+    act_ids = [get_var(b, 2) for b in replies_of(enter_action, 10304)]
+    check(9100100100 in act_ids, f"map task 91001 step 1 not completed: {act_ids}")
+    check(91001002 in act_steps, f"map task step 2 update missing: {act_steps}")
     leave = rows[-1]
     leave_cmds = [(c, parse_fields(b)) for c, b in leave["decoded"]]
     leave_act = [get_var(b, 2) for c, b in leave["decoded"] if c == 10304]
@@ -397,7 +417,7 @@ def main():
         tp = get_bytes(b, 7)
         check(bool(tp) and 1001 in unpack_varints(tp[0]), f"city 10017 teleports wrong: {tp}")
 
-    # --- 4b. early instance abandon rewinds main task to map entry ------
+    # --- 4b. early instance abandon leaves investigation objectives intact --
     acct = f"itestabandon{stamp}"
     accounts.append(acct)
     seed_progress(data_dir, acct)
@@ -414,7 +434,13 @@ def main():
             td = parse_fields(get_bytes(b, 1)[0])
             st = parse_fields(get_bytes_from(td, 3))
             rewound.append((get_var_from(td, 1), get_var_from(st, 1)))
-    check((11002, 11002008) in rewound, f"early leave did not rewind to 11002008: {rewound}")
+    check(not any(tid == 11002 for tid, _ in rewound), f"early leave fabricated a main-task step update: {rewound}")
+    prog = json.loads((data_dir / f"progress_{acct}.json").read_text())
+    task = prog.get("task") or {}
+    check(task.get("task_id") == 11002 and task.get("step_idx") == 8,
+          f"early leave changed the waiting main task unexpectedly: {task}")
+    side = (prog.get("side_tasks") or {}).get("91001") or {}
+    check(side.get("step_idx", 0) == 0, f"early leave skipped 91001 objectives: {side}")
 
     # --- 4c. no spurious reputation push on map enter + no duplicate 20454
     acct = f"itestreput{stamp}"

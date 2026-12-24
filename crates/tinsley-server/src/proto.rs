@@ -374,6 +374,8 @@ pub fn sc_fin_enter_map(
     task_data: &[u8],
     level: (u32, u32, u32, u32),
     money: &[(u32, u64)],
+    world_map_id: u64,
+    last_location: Option<[i32; 3]>,
     born_pos_type: u32,
     name_code: i32,
 ) -> Vec<u8> {
@@ -441,7 +443,11 @@ pub fn sc_fin_enter_map(
             put_varint_field(&mut b, 5, *sp);
         }
     }
-    put_bytes_field_always(&mut b, 6, &[]);
+    if let Some(loc) = last_location {
+        put_vec3_int(&mut b, 6, loc);
+    } else {
+        put_bytes_field_always(&mut b, 6, &[]);
+    }
     if current_savepoint != 0 {
         put_varint_field(&mut b, 7, current_savepoint);
     }
@@ -451,7 +457,11 @@ pub fn sc_fin_enter_map(
     if !task_data.is_empty() {
         put_bytes_field(&mut b, 9, task_data);
     }
-    put_varint_field(&mut b, 10, WORLD_MAP_ID);
+    // Official 10016.world_map_id is the host world map id: the same as map_id
+    // for an ordinary world, and the player's last host map/sub-region while
+    // inside an instance. The client uses this field to choose the Leave
+    // destination (s_MP_MP_MindPalaceSystem / s_CSM_WR_EnterMapCore).
+    put_varint_field(&mut b, 10, if world_map_id != 0 { world_map_id } else { map_id });
     for tp in teleports {
         if *tp != 0 {
             put_varint_field(&mut b, 11, *tp);
@@ -1514,7 +1524,14 @@ fn collection_item_msg(
         put_varint_field(&mut rv, 1, r.0);
         put_varint_field(&mut rv, 2, r.1);
         put_varint_field(&mut rv, 3, r.2);
-        put_bytes_field(&mut e, 7, &rv);
+        put_bytes_field_always(&mut e, 7, &rv);
+    } else {
+        // The client's lt_BW_CO_Instance dereferences ItemInfo.rotation.pitch/
+        // yaw/roll while creating a dynamic collection object. Omit the field
+        // and it crashes with "attempt to index a nil value (field
+        // 'SpawnDirection')", so dynamic children/balls never spawn. Official
+        // 20101/20103/20104 frames always carry field 7 (empty when zero).
+        put_bytes_field_always(&mut e, 7, &[]);
     }
     if from_id != 0 {
         put_varint_field(&mut e, 8, 2);
@@ -1976,6 +1993,59 @@ pub const CMD_CS_20910: u32 = 20910;
 pub const CMD_SC_20911: u32 = 20911;
 pub const CMD_CS_21200: u32 = 21200;
 pub const CMD_SC_21201: u32 = 21201;
+
+/// 21204 SC_Unlock_Sub_Region_Ntf.
+pub fn sc_unlock_sub_region_ntf(sub_region_id: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, sub_region_id);
+    b
+}
+
+/// 21205 SC_Sub_Region_Update_Ntf with the discovered sub-region data.
+pub fn sc_sub_region_update_ntf(region_id: u32, sub_region_id: u64, security_level: u32) -> Vec<u8> {
+    let mut sd = Vec::new();
+    put_varint_field(&mut sd, 1, sub_region_id);
+    if security_level != 0 {
+        put_varint_field(&mut sd, 5, security_level as u64);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, region_id as u64);
+    put_bytes_field_always(&mut b, 2, &sd);
+    b
+}
+
+/// 21201 SC_Res_Region_Progress with already-discovered sub-regions grouped by
+/// region id. Progress counters stay empty (the extracted tables contain only
+/// one sequence row); discovery alone restores the minimap tiles.
+pub fn sc_region_progress_rsp(discovered: &[(u32, u64)]) -> Vec<u8> {
+    let mut grouped: Vec<(u32, Vec<u64>)> = Vec::new();
+    for &(region, sub) in discovered {
+        if sub == 0 {
+            continue;
+        }
+        if let Some((_, list)) = grouped.iter_mut().find(|(r, _)| *r == region) {
+            if !list.contains(&sub) {
+                list.push(sub);
+            }
+        } else {
+            grouped.push((region, vec![sub]));
+        }
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    for (region, subs) in grouped {
+        let mut rp = Vec::new();
+        put_varint_field(&mut rp, 1, region as u64);
+        for sub in subs {
+            let mut sr = Vec::new();
+            put_varint_field(&mut sr, 1, sub);
+            put_varint_field(&mut sr, 5, 1);
+            put_bytes_field_always(&mut rp, 2, &sr);
+        }
+        put_bytes_field_always(&mut b, 2, &rp);
+    }
+    b
+}
 pub const CMD_CS_21300: u32 = 21300;
 pub const CMD_SC_21301: u32 = 21301;
 pub const CMD_CS_21400: u32 = 21400;
@@ -2181,6 +2251,8 @@ pub fn sc_collection_data_ntf(
     put_varint_field(&mut e, 4, time);
     put_varint_field(&mut e, 5, block);
     put_bytes_field(&mut e, 6, &l);
+    // Always present for full collection items; see collection_item_msg.
+    put_bytes_field_always(&mut e, 7, &[]);
     put_varint_field(&mut e, 8, 2);
     put_varint_field(&mut e, 9, from_id);
     if let Some(fl) = from_loc {
@@ -2431,7 +2503,7 @@ mod attr_zero_tests {
 
     #[test]
     fn fin_enter_map_keeps_zero_player_attr_values_on_wire() {
-        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 0, 1001);
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 900001001001, None, 0, 1001);
         let outer = parse_fields(&b);
         let role_info = field_bytes(&outer, 4).expect("role_info");
         let ri = parse_fields(role_info);
@@ -2672,5 +2744,59 @@ mod map_ready_tests {
         let fl_b = bytes_field(&item_b[0], 10);
         let fl = parse_fields(&fl_b[0]);
         assert_eq!(field_varint(&fl, 1), Some(137_707));
+    }
+
+    #[test]
+    fn collection_full_items_always_have_rotation_field() {
+        let item = collection_item_msg(
+            1_000_000_014,
+            12010,
+            3,
+            1_797_931_000,
+            1_000_010_010_01,
+            (137_642, 31_512, 32_145),
+            None,
+            0,
+            None,
+        );
+        let f = parse_fields(&item);
+        assert!(
+            f.iter().any(|x| matches!(x, Field::Bytes(7, _))),
+            "rotation#7 must be present even when zero (client SpawnDirection crash)"
+        );
+        // A non-zero rotation is preserved.
+        let rotated = collection_item_msg(
+            1_000_000_015,
+            12010,
+            3,
+            1_797_931_000,
+            1_000_010_010_01,
+            (137_642, 31_512, 32_145),
+            Some((1, 2, 3)),
+            0,
+            None,
+        );
+        let rf = parse_fields(&rotated);
+        let rot = bytes_field(&rotated, 7);
+        assert!(rf.iter().any(|x| matches!(x, Field::Bytes(7, _))));
+        assert_eq!(field_varint(&parse_fields(&rot[0]), 1), Some(1));
+    }
+
+    #[test]
+    fn region_progress_rsp_groups_discovered_subregions() {
+        let b = sc_region_progress_rsp(&[
+            (100_001_001, 100_001_001_002),
+            (100_001_001, 100_001_001_001),
+            (100_001_002, 100_001_002_001),
+        ]);
+        let f = parse_fields(&b);
+        assert_eq!(field_varint(&f, 1).unwrap_or(0), 0);
+        let regions = bytes_field(&b, 2);
+        assert_eq!(regions.len(), 2);
+        let r1 = parse_fields(&regions[0]);
+        assert_eq!(field_varint(&r1, 1), Some(100_001_001));
+        let subs = bytes_field(&regions[0], 2);
+        assert_eq!(subs.len(), 2);
+        assert_eq!(field_varint(&parse_fields(&subs[0]), 1), Some(100_001_001_002));
     }
 }

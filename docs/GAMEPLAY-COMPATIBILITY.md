@@ -17,9 +17,11 @@ whenever a system moves to a new status or a new difference is found.
 
 ## Evidence sources used in this document
 
-- Recordings (`data/logs/mitm-*.log`, gitignored): `mitm-1797912105-1.log` (prologue),
+- Recordings (`data/logs/mitm-*.log`, gitignored; preserved per-session archives under
+  `data/logs/session-*/`): `mitm-1797912105-1.log` (prologue),
   `mitm-1797929621-1.log` (fresh account through the return quest), `mitm-1797940676-1.log`
-  (Wallborne Maze, motive equip, case-file story).
+  (official Mind Palace entry, investigation completion, city return and later story),
+  `mitm-1798043742-1.log` (tester2), `mitm-1798084526-1.log` / `mitm-1798085953-2.log` (tester3).
 - Replay conformance: `tinsley-tools replay` against a local gate plus
   `tools/capture/compare_replay.py`. Latest reports: `data/replay_report5.json`,
   `data/replay_report6.json` (770 requests, 989 replies from the prologue recording).
@@ -32,21 +34,22 @@ whenever a system moves to a new status or a new difference is found.
 | --- | --- | --- |
 | Authentication and account management | Functionally Working | Login, fresh account, prologue gate flow verified in game |
 | Character data and progression | Partially Working | Real level up, break, break reward, dynamic attributes, team level/exp and world level breakthrough implemented and replay-verified; talents/constellations missing; in-game acceptance pending |
-| Quests and missions | Partially Working | Main story verified in game; Lost in Thoughts map task 91001 auto map-enter/exit/main-task linkage implemented and replay-tested; side task accept conditions for types 1 to 7 implemented; other side task types not implemented |
-| Inventory and items | Partially Working | UseType reward routing, bag separation, team exp use, item use (buff and select award) and buff sync implemented and replay-verified; in-game acceptance pending |
+| Quests and missions | Partially Working | Main story verified in game through The Return; Mind Palace parallel task 91001 now starts with 11001 and survives relog (automated; real-client retest pending); side task accept conditions 1-7 implemented |
+| Inventory and items | Partially Working | UseType reward routing, bag separation, team exp use, item use (buff and select award) and buff sync implemented and replay-verified; inventory persistence passed tester3 |
 | Equipment and upgrades | Partially Working | Motive equip/level/break/refine and main/sub equipment wear, unwear, lock and refine implemented; natural early equipment from the world breakthrough dungeon; enchant/decompose missing |
-| Open-world exploration | Partially Working | Maps, expose lists, savepoints and teleports implemented; subregion updates partial |
+| Open-world exploration | Partially Working | Maps, expose lists, savepoints and teleports verified in game; sub-region discovery now driven by UDP 20002 and 21204/21205/21201 (automated; real-client retest pending) |
 | Monsters and battles | Partially Working | Battle rows recovered from recordings; clone fallback for unknown ids |
 | Gacha and summoning | Not Investigated | No implementation or capture decoding yet |
-| Achievements | Partially Working | Engine, 233 entries, claims and relog persistence fixed; many event types still blocked |
-| Mail and rewards | Partially Working | List, claim, delete and 20612 push with persistence; full relog flow replay-verified |
+| Achievements | Partially Working | Engine, 233 entries, claims and relog persistence verified in game (manual 20452 claim, 10217 source 16); many event types still blocked |
+| Mail and rewards | Partially Working | List, claim, delete and 20612 push with persistence; full relog flow replay-verified; mail red dot 2002 state-driven |
+| Red-dot notifications | Partially Working | Hardcoded static list removed; 10741/10742/10743/10744 now state-driven for mail 2002, achievements 2004 and level rewards 28001; other official dynamic systems not yet mapped (automated only) |
 | Activity tasks and events | Partially Working | 23200-23205 implemented; progress matches official on 5 recorded activities; claim persists |
 | Shops and purchases | Partially Working | Table-driven goods, single/multi list, buy validation, quotas and persistence implemented and replay-verified; premium charge/store missing; in-game acceptance pending |
 | Motives (character weapons) | Partially Working | Instances, equip/unequip, level up, break, refine, lock, decompose and attributes implemented and replay-verified; in-game acceptance pending |
 | Multiplayer and social features | Not Investigated | No implementation |
 | Rookie guide and UI tutorials | Partially Working | Guide state persists; official completion rewards (770002 x1) and story-step feature unlocks implemented and replay-tested; real-client tutorial 10103 check pending |
 | Newbie progress (beginner stages) | Partially Working | 10850-10856 wired, state-derived events and claims replay-verified; many event types unsupported |
-| Collection, chests and minigames | Partially Working | Containers 200/201/301, maze children, chest rewards, persistence and duplicate safety replay-tested; lock pick unresolved |
+| Collection, chests and minigames | Partially Working | Container/chest rewards passed tester3; dynamic Wallbourne Maze children failed in game (`rotation#7` omitted -> client `SpawnDirection` nil crash), fixed and automated-tested, real-client retest pending; lock pick unresolved |
 | Reputation (team) level | Partially Working | Team level/exp from P_TeamLevelTable; spurious map-enter 10117 removed; story floors follow finished tasks; replay-tested, in-game acceptance pending |
 | Teleport points and savepoints | Functionally Working | Unlocks tracked per account and sent in 10016/10017; 20010 teleport echo/persistence fixed |
 | Battle data codec and rows | Partially Working | Codec works; rows extracted from recordings with extract_battle_rows.py |
@@ -340,6 +343,10 @@ whenever a system moves to a new status or a new difference is found.
   Completed status follows `p_collectiontable` AutoDestroy: templates 200/201/202 (and children
   `110xx`/`120xx`/`130xx`) complete directly as DESTROYED 3, while persistent template 301 stays
   at COLLECTED 2. Both completed states reject duplicate rewards.
+  Full collection items now always carry `rotation#7` (an empty submessage when zero); official
+  `20101`/`20103`/`20104` always include it. Tester3 crashed in
+  `lt_BW_CO_Instance.lua:229` on `SpawnDirection` because the field was absent, so dynamic
+  children (Wallbourne Maze balls) never spawned. The field is now emitted for every full item.
 - **Maze / static puzzle persistence:** the playable maze/puzzle engine runs in the client
   (`s_Common_PuzzleManager`: Blueprint physics conditions, `SetPuzzlePersistState` calls
   `InteractStateData` with type Puzzle=0 and `inst_id = PuzzleInstanceUID / 100`). The server
@@ -558,31 +565,88 @@ The session exercised the following activity families (commands are client reque
 | Map task mis-detection | `map_task_for` matched exit/return actions naming the host city, re-activating task `91001` on the way out | Match only `server_target_type 4` map-enter actions for tasks `91000..91999` | Automatically tested |
 | Drop table precedence | `recon/extract_drops.py` checked integer id against string keys, so `p_droptable` overwrote `p_droptable_system` (e.g. 600001 gave 2250 team exp instead of 800) | Fixed key comparison and regenerated `data/drops.json` | Verified in generated data and tests |
 
+### tester3 real-client verification and follow-up fixes (2026-12-24)
+
+#### Verified in game by tester3
+
+| Mechanic | Result |
+| --- | --- |
+| Prologue, character appearance and boss spawning | PASS, naturally playable |
+| Reputation level-up notification timing | PASS, naturally playable |
+| Lorin tutorial after obtaining the character | PASS, naturally playable |
+| Partners menu available before the Werewolf fight | PASS, naturally playable |
+| Lorin added to team and used in combat | PASS, naturally playable |
+| Tutorial completion grants Reactor Crystal | PASS, naturally playable |
+| Achievement rewards claimed manually | PASS, naturally playable |
+| Progression, inventory and rewards persist after relog | PASS, naturally playable |
+
+#### Failed in tester3 and fixes applied
+
+| Issue | Confirmed root cause | Fix implemented | Status |
+| --- | --- | --- | --- |
+| Missing red-dot notifications for claimable rewards | `static_redpoints()` was hardcoded `[4002,2017,60007,2018]`; `compute_redpoints` emitted unrelated ids; dynamic field encoding was not packed; 10742 stored only point ids; `10744` was never pushed | State-driven `10741`: mail 2002 when unclaimed attachments exist, achievements 2004 when completed and unclaimed, dynamic 28001 with unclaimed level business ids minus read ids; packed dynamic ids; 10742 persists `(point, business_id)` reads and returns only newly read entries; claim/delete/completion paths push 10744 add/remove updates. Hardcoded ids removed. Other official systems (19001/19002, activity tasks, sign-in, 4002/2017/60007/2018) remain unmapped rather than permanently enabled | Automatically tested; real-client retest pending |
+| Mind Palace loads with no investigation objectives | Task table `11001` lists six successors (`11002,41014,91001,91003,99972,111002`); `TaskEngine::advance` started only the first and dropped the rest; the old map-task workaround was separate, unserialized in snapshots, unpersisted and tied to `10015` | When a main task finishes, the other `QUEST_MAIN` successors start as persistent `side_tasks` and are included in 10013/10015/10016/10301 snapshots and relog. Existing accounts backfill missing successors of finished main tasks at login. Actions on side tasks (e.g. `91001001..91001010`) resolve through pstate side tasks, emit 10302/10304, and completing a side task advances waiting type-20 main actions (`11002009 -> 11002027`). Leaving an instance closes side-task exit/return steps. Old map_task runtime removed | Automatically tested; real-client retest pending |
+| City blackscreen after leaving Mind Palace | `10016.world_map_id` was hardcoded `101001001001` (`QuestMain_P_Free`); the client uses it to choose Leave destination, so leaving `MindPalaceFinal_P` loaded the wrong level. Official host was `100001001002` (`SP_OW_Main`, world 100) | `sc_fin_enter_map` now takes a real `world_map_id`. UDP location sync tracks the last host map/sub-region and position; instance `10016` carries the host map id (fallback `100001001001` for old saves) and return `10016`/`10017` carry the saved host position with born type 1 when it matches the destination world. Savepoint `12020003` is preserved, not replaced | Automatically tested; real-client retest pending |
+| City minimap stays black after The Return / Case Files | UDP `20002` CS_LocationSync (decrypted as `[1][CS_Udp_Msg_Pkg body#2]`) was logged but ignored; `21201` always empty and no 21204/21205 were ever sent | UDP handler parses map id and Vector3 position; first visit to a configured sub-region (`region = sub/1000`, `100001001/002/004`) is persisted in `world_<account>.json`, queued as `21204` + `21205` and pushed over TCP on the next keepalive; `21200` reconstructs `21201` for discovered sub-regions grouped by region with security level 1. Instance map ids do not overwrite host context or grant discovery. Progress counters remain empty rather than fabricated | Automatically tested; real-client retest pending |
+| Wallbourne Maze dynamic children/balls never spawn | Official 20101/20103/20104 full items always carry `rotation#7`; tinsley omitted it; client `lt_BW_CO_Instance.lua:229` indexed nil `SpawnDirection` and crashed in `DynamicCollectionSystem` | All full collection items (`collection_item_msg` and `sc_collection_data_ntf`) always emit field 7 (empty submessage when zero); non-zero rotation preserved | Automatically tested; real-client retest pending |
+| Missing chest rewards / collection behavior in tester3 | Container/chest rewards were previously auto-tested but the real session still reported gaps; dynamic children were blocked by the rotation crash, and automatic tests did not cover real client spawning | Rotation fix above; existing state/duplicate/AutoDestroy tests remain; integrated replay covers containers and chest drops | Failed real-client verification in tester3; automated tests pass; real-client retest pending |
+
+Astra's independent read-only review also confirmed the official Mind Palace recording
+`mitm-1797940676-1.log` (entry, full investigation `91001002..91001010`, successful city return and
+later `11002027`). It identified remaining official initialization not yet implemented: map-specific
+temporary team `6` (`1006001`, map team id 3 from `p_mapdatatable[212001001001]` via
+`p_mapteamtable[3].InitTmpTeam=6`), and table-driven abandonment rollback
+(`11002009.fail_action=1100200950`, `rollback_step_when_fail=11002006`) instead of the removed
+heuristic rewind.
+
 ### Status summary (requested scale)
 
-| Capability | Not implemented | Under investigation | Implemented | Automatically tested | In-game verified | Naturally playable |
-| --- | --- | --- | --- | --- | --- | --- |
-| Reputation notification correctness | | | yes | yes | pending | pending |
-| Story-step feature unlocks (`10912`/`10913`) | | | yes | yes | pending | pending |
-| Tutorial/guide completion rewards | | | yes | yes | pending | pending |
-| Achievement claim rewards and relog persistence | | | yes | yes | pending | pending |
-| Map ready spawn/savepoint/teleport data | | | yes | yes | pending | pending |
-| Lost in Thoughts map task lifecycle | | | yes | yes | pending | pending |
-| Collection containers, maze children, chests and persistence | | | yes | yes | pending | pending |
-| Teleport unlock request handling | | | yes | yes | pending | pending |
-| Lock-pick minigame | yes | | | | | |
-| Other guide reward ids beyond the observed official set | | yes | | | | |
+| Capability | Not implemented | Under investigation | Implemented | Automatically tested | Failed real-client verification | Passed real-client verification | Naturally playable |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Prologue, appearance and boss spawning | | | yes | yes | | yes (tester3) | yes |
+| Reputation level-up timing | | | yes | yes | | yes (tester3) | yes |
+| Lorin tutorial and Partners unlock before Werewolf | | | yes | yes | | yes (tester3) | yes |
+| Lorin team/combat and Reactor Crystal reward | | | yes | yes | | yes (tester3) | yes |
+| Achievement manual claim and relog persistence | | | yes | yes | | yes (tester3) | yes |
+| Progression/inventory/reward persistence | | | yes | yes | | yes (tester3) | yes |
+| Red-dot notification system (mail/achievement/level) | | | yes | yes | yes (tester3, before fix) | retest pending | retest pending |
+| Mind Palace investigation objectives (parallel task 91001) | | | yes | yes | yes (tester3, before fix) | retest pending | retest pending |
+| City return after leaving Mind Palace | | | yes | yes | yes (tester3, before fix) | retest pending | retest pending |
+| Minimap sub-region discovery (UDP 20002, 21204/21205/21201) | | | yes | yes | yes (tester3, before fix) | retest pending | retest pending |
+| Wallbourne Maze dynamic children (rotation#7) | | | yes | yes | yes (tester3, before fix) | retest pending | retest pending |
+| Collection containers/chests | | | yes | yes | yes (tester3 gaps) | retest pending | retest pending |
+| Mind Palace map-specific temporary team 6 | yes | | | | | | |
+| Table-driven abandonment rollback (11002006) | yes | | | | | | |
+| Remaining red-dot systems (19001/19002 etc.) | yes | | | | | | |
+| Lock-pick minigame | yes | | | | | | |
+| Other guide reward ids beyond the observed official set | | yes | | | | | |
 
 ### Automated regression coverage added
 
-- Rust unit tests: 34 passing (`cargo test --workspace`), including `proto::map_ready_tests` (10017 fields, packed unlock conditions, full collection item), `tasks` map-task map-enter auto completion, exit/return completion, main task advancement on map task finish and map-wait rewind.
-- `tools/capture/test_integrated_gameplay.py`: 10 synthetic accounts covering guide reward source 34 and dedupe/relog, achievement claim source 16 and duplicate claim rejection, feature `4` at step `11001001` and feature `44` at step `1100106`, Lorin `10107` grant, 10017 savepoint/born-type/teleport fields, full map task 91001 sequence and main task advance to 11002027, early-leave rewind, spurious 10117 suppression, duplicate 20454 suppression, 24035 submessage shape, `20010` teleport echo/persistence, container spawns for templates 200/201/301, child/chest rewards, duplicate prevention and 20101 relog restore.
+- Rust unit tests: 38 passing (`cargo test --workspace`), including `proto::map_ready_tests`
+  (10017 fields, packed unlock conditions, full collection item, collection `rotation#7`
+  always present, region progress grouping), `systems_extras` state-driven red points and
+  dynamic-read filtering, `tasks` map-task map-enter completion, exit/return completion, main
+  task advancement on map task finish and map-wait rewind, and `proto` parallel temp-team tests.
+- `tools/capture/test_integrated_gameplay.py`: 11 synthetic accounts covering guide reward source
+  34 and dedupe/relog, achievement claim source 16 and duplicate claim rejection, feature `4` at
+  step `11001001` and feature `44` at step `1100106`, Lorin `10107` grant, 10017
+  savepoint/born-type/teleport fields, parallel side task `91001` present in the `10016` snapshot,
+  its map-enter action advancing to step 2, full 91001 sequence and main task advance to
+  `11002027`, early-leave preservation of objectives, spurious 10117 suppression, duplicate 20454
+  suppression, 24035 submessage shape, `20010` teleport echo/persistence, container spawns for
+  templates 200/201/301, child/chest rewards, duplicate prevention and 20101 relog restore.
 - `tools/capture/test_prologue_flow.py`: both genders pass.
 - `tools/capture/test_gameplay_systems.py`: 86 requests, 86 grouped replies pass.
 
 ### Remaining uncertainties and evidence needs
 
-- Real-client verification is still required for: tutorial `10103` appearing after Lorin, Partners menu availability during the Werewolf fight, city restoration after leaving Lost in Thoughts, maze board visuals/positions and chest reward popups.
+- Real-client verification is still required for the tester3 follow-up fixes: red dots on mail/achievement/level menus, Mind Palace investigation objectives and scenario `20027`, return from Mind Palace loading `SP_OW_Main` instead of `QuestMain_P_Free`, minimap sub-region masks in the city, Wallbourne Maze dynamic children and chest reward popups.
+- Mind Palace map-specific temporary team `6` (`1006001`) is not implemented; the parallel task fix restores objectives, but the official avatar/team swap in the instance still needs to be added from `p_mapdatatable` -> `p_mapteamtable` -> `p_tmpteamtable`.
+- Abandonment rollback is not yet table-driven: `11002009.fail_action=1100200950` and `rollback_step_when_fail=11002006` were identified, but the extractor still drops those fields and early Leave currently leaves the waiting step intact rather than rolling back. Verify official manual-abandon behaviour before enabling it.
+- Mind Palace map-entry action `9100100100` is expected to be reported by the client from the task snapshot (as in official `1797940676`); the synthetic test sends it explicitly. Confirm the real client sends it in the next session.
+- Red-dot state is derived only from systems whose claimability is stored: mail 2002, achievements 2004 and unclaimed level rewards 28001. Other official dynamic/static systems (19001/19002 activity tabs, 7001 task panel, sign-in, 4002/2017/60007/2018) need their business-id semantics and state sources mapped; they are not permanently enabled.
+- Region progress counters (`p_regionprogresstable`/`p_regionsequencetable`) were extracted with only one row each, so `21201`/`21205` restore discovered tiles with empty progress and security level 1 rather than fabricated percentages.
 - Container child positions are generated from the board yaw and scatter distance; official recordings show board-specific offset patterns (including longer trails for some boards). Gameplay works with nearby placement, but exact official pattern is not fully recovered.
 - The lock-pick minigame (`23960`) is still not implemented and needs a recording where it is played.
 - Guide reward list is the set observed in official recordings; other guides may have rewards that were never observed. No blanket reward is granted.
@@ -592,6 +656,15 @@ The session exercised the following activity families (commands are client reque
 
 ## Change log
 
+- 2026-12-24 (tester3): preserved tester3 session, analyzed official Mind Palace recording
+  `mitm-1797940676-1.log` with independent Astra review, and fixed: parallel main-quest
+  successors persisted as side tasks (Mind Palace `91001` objectives), `10016.world_map_id`
+  host context (city blackscreen), UDP `20002` location discovery with `21204`/`21205`/`21201`
+  minimap unlock, collection `rotation#7` always present (Wallbourne Maze dynamic children),
+  and state-driven red dots with dynamic read persistence and `10744` claim updates. Removed the
+  hardcoded red-dot list and old map-task runtime; added login backfill for existing accounts.
+  Rust tests 38 passing; integrated replay 11 accounts passing. Documented tester3 real-client
+  PASS results and remaining real-client retests.
 - 2026-12-24: integrated gameplay analysis of tester2 recording plus player report. Fixed spurious
   reputation pushes, story-step unlock notifications, guide completion rewards, achievement login
   persistence and claims, map ready spawn/savepoint data, Lost in Thoughts map task progression and

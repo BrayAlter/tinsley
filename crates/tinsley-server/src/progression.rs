@@ -692,6 +692,9 @@ pub struct RedPointState {
     pub read: Vec<u32>,
     #[serde(default)]
     pub static_read: Vec<u32>,
+    /// Dynamic red-point business ids the player has marked read: (point id, business id).
+    #[serde(default)]
+    pub dynamic_read: Vec<(u32, u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

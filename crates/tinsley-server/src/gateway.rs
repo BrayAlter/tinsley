@@ -700,6 +700,11 @@ struct WorldState {
     savepoints: Vec<u64>,
     current_savepoint: u64,
     teleports: Vec<u64>,
+    /// Last valid host (non-instance) map/sub-region seen over UDP 20002.
+    host_map_id: u64,
+    host_pos: [i32; 3],
+    /// Discovered sub-regions, in first-visit order (from UDP CS_LocationSync).
+    discovered_subregions: Vec<u64>,
 }
 
 fn load_world_state(data_dir: &std::path::Path, account: &str) -> WorldState {
@@ -718,6 +723,21 @@ fn load_world_state(data_dir: &std::path::Path, account: &str) -> WorldState {
                 .get("current_savepoint")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(0);
+            out.host_map_id = v
+                .get("host_map_id")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let pos = |key: &str| -> [i32; 3] {
+                let p = v.get(key).and_then(|x| x.as_array());
+                let get = |i: usize| -> i32 {
+                    p.and_then(|a| a.get(i))
+                        .and_then(|x| x.as_i64())
+                        .unwrap_or(0) as i32
+                };
+                [get(0), get(1), get(2)]
+            };
+            out.host_pos = pos("host_pos");
+            out.discovered_subregions = arr("discovered_subregions");
         }
     }
     out
@@ -728,8 +748,54 @@ fn save_world_state(data_dir: &std::path::Path, account: &str, w: &WorldState) {
         "savepoints": w.savepoints,
         "current_savepoint": w.current_savepoint,
         "teleports": w.teleports,
+        "host_map_id": w.host_map_id,
+        "host_pos": w.host_pos,
+        "discovered_subregions": w.discovered_subregions,
     });
     let _ = std::fs::write(data_dir.join(format!("world_{account}.json")), v.to_string());
+}
+
+/// Static C_MapRegionInfo_SP / C_RegionData mapping shipped by the client:
+/// sub-region id = region id * 1000 + local index.
+fn region_for_subregion(sub: u64) -> Option<u32> {
+    let region = sub / 1000;
+    if matches!(region, 100_001_001 | 100_001_002 | 100_001_004) && sub % 1000 != 0 {
+        Some(region as u32)
+    } else {
+        None
+    }
+}
+
+fn is_instance_map(map_id: u64, map_type: u32) -> bool {
+    map_type == 2 || map_id == 212_001_001_001
+}
+
+static PENDING_SUBREGION_FRAMES: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<String, Vec<(u32, Vec<u8>)>>>,
+> = std::sync::OnceLock::new();
+
+fn pending_subregion_frames() -> &'static std::sync::Mutex<HashMap<String, Vec<(u32, Vec<u8>)>>> {
+    PENDING_SUBREGION_FRAMES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn queue_subregion_frame(account: &str, cmd: u32, body: Vec<u8>) {
+    if account.is_empty() {
+        return;
+    }
+    pending_subregion_frames()
+        .lock()
+        .unwrap()
+        .entry(account.to_string())
+        .or_default()
+        .push((cmd, body));
+}
+
+fn take_pending_subregion_frames(account: &str) -> Vec<(u32, Vec<u8>)> {
+    pending_subregion_frames()
+        .lock()
+        .unwrap()
+        .remove(account)
+        .unwrap_or_default()
 }
 
 // ---- newbie + activity task event engine ---------------------------------
@@ -1302,6 +1368,15 @@ fn mail_available(
         .collect()
 }
 
+/// True when at least one delivered mailbox mail still has unclaimed
+/// attachments. Drives static red point 2002 (MainMenu_Mail).
+pub(crate) fn mail_has_claimable(data_dir: &std::path::Path, account: &str) -> bool {
+    let st = load_mail_state(data_dir, account);
+    mailbox().into_iter().any(|(id, items, ..)| {
+        !items.is_empty() && !st.deleted.contains(&id) && !st.claimed.contains(&id)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn claim_mail_items(
     data_dir: &std::path::Path,
@@ -1433,12 +1508,19 @@ fn ach_on_steps(
     for sid in steps {
         done.extend(ach.on_event(ae, 5, Some(sid), 1));
     }
+    let had_done = !done.is_empty();
     for aid in done {
         if !ach.claimed.contains(&aid) {
             out.push((
                 proto::CMD_SC_ACHIEVEMENT_COMPLETE,
                 proto::sc_achievement_complete(aid, 1, now_ms),
             ));
+        }
+    }
+    if had_done && ach.completed.iter().any(|id| !ach.claimed.contains(id)) {
+        let already = out.iter().any(|(c, _)| *c == crate::systems_extras::CMD_SC_REDPOINT_NTF);
+        if !already {
+            out.extend(crate::systems_extras::redpoint_notify_frames(1, &[2004], &[]));
         }
     }
     ach.save(data_dir, account);
@@ -1943,6 +2025,7 @@ struct UdpSess {
     tx_counter: u64,
     rx_counter: Option<u64>,
     addr: Option<std::net::SocketAddr>,
+    account: String,
 }
 
 static UDP_SESS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, UdpSess>>> =
@@ -2191,6 +2274,7 @@ async fn session(
     // loaded when the account logs in. A connection starts with a fresh role
     // until then, so an account without a save file gets the prologue.
     let mut account: String = String::new();
+    let mut my_conn_id: Option<u64> = None;
     let mut role_id: u64 = 0;
     let mut items: Vec<(u32, u32)> = Vec::new();
     let mut roster: Vec<u32> = Vec::new();
@@ -2215,6 +2299,7 @@ async fn session(
     let mut second_role_name: Vec<u8> = Vec::new();
     let mut role_named = false;
     let mut current_map: u64 = 0;
+    let mut last_map_was_instance = false;
     // Temp characters currently sent to the client (inst ids), so a team
     // change can replace or delete them.
     let mut tmp_chars: Vec<(u64, u32)> = Vec::new();
@@ -2266,6 +2351,7 @@ async fn session(
                             };
                             let k = ServerKey::generate();
                             let conn_id = rand_conn_id();
+                            my_conn_id = Some(conn_id);
                             let sh_payload = handshake::server_hello_payload(&k, conn_id, cfg.gate_port);
                             let sk = handshake::derive_keys(&client_pk, &k, &frame.payload, &sh_payload);
                             let _ = handshake::save_handshake(&log_dir, n, &client_pk, &k, conn_id, &sk);
@@ -2287,7 +2373,7 @@ async fn session(
                             {
                                 let mut m = udp_sessions().lock().unwrap();
                                 let sk2 = keys.as_ref().unwrap();
-                                m.insert(conn_id, UdpSess { k_c2s: sk2.c2s_udp, k_s2c: sk2.s2c_udp, tx_counter: 0, rx_counter: None, addr: None });
+                                m.insert(conn_id, UdpSess { k_c2s: sk2.c2s_udp, k_s2c: sk2.s2c_udp, tx_counter: 0, rx_counter: None, addr: None, account: String::new() });
                             }
                         }
                         handshake::MT_CLIENT_FINISHED => {
@@ -2352,14 +2438,26 @@ async fn session(
                                         b2.extend_from_slice(&now_ms.to_be_bytes());
                                         b2.extend_from_slice(&0u32.to_be_bytes());
                                         for body in [b1, b2] {
-                                            if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, handshake::MT_DATA, tx_seq, &body) {
-                                                tx_seq += 1;
-                                                match socket.write_all(&f).await {
-                                                    Ok(()) => info!("#{n} sent tcp hb ack seq={} body={}", tx_seq - 1, hex(&body)),
-                                                    Err(e) => warn!("#{n} tcp hb ack write failed: {e}"),
-                                                }
-                                            }
-                                        }
+                                                                if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, handshake::MT_DATA, tx_seq, &body) {
+                                                                    tx_seq += 1;
+                                                                    match socket.write_all(&f).await {
+                                                                        Ok(()) => info!("#{n} sent tcp hb ack seq={} body={}", tx_seq - 1, hex(&body)),
+                                                                        Err(e) => warn!("#{n} tcp hb ack write failed: {e}"),
+                                                                    }
+                                                                }
+                                                            }
+                                                            if !account.is_empty() {
+                                                                for (rcmd, rbody) in take_pending_subregion_frames(&account) {
+                                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                                        tx_seq += 1;
+                                                                        match socket.write_all(&fr).await {
+                                                                            Ok(()) => info!("#{n} pushed sub-region cmd={rcmd} ({} bytes)", fr.len()),
+                                                                            Err(e) => warn!("#{n} sub-region push failed: {e}"),
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                     }
                                 }
                                 None => warn!("#{n} data DECRYPT FAILED (len={})", frame.payload.len()),
@@ -2422,14 +2520,30 @@ async fn session(
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let map_type = proto::field_varint(&f, 3).unwrap_or(0) as u32;
                                                 let ws = load_world_state(&cfg.data_dir, &account);
-                                                let born_pos_type = if map_type == 2 || ws.current_savepoint == 0 { 2 } else { 0 };
+                                                let last_loc = if !is_instance_map(map_id, map_type)
+                                                    && ws.host_map_id != 0
+                                                    && ws.host_map_id / 1000 == map_id / 1000
+                                                {
+                                                    Some(ws.host_pos)
+                                                } else {
+                                                    None
+                                                };
+                                                let born_pos_type = if is_instance_map(map_id, map_type) {
+                                                    2
+                                                } else if last_loc.is_some() {
+                                                    1
+                                                } else if ws.current_savepoint == 0 {
+                                                    2
+                                                } else {
+                                                    0
+                                                };
                                                 let replies = [
                                                     (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(rid, map_id)),
                                                     (
                                                         proto::CMD_SC_MAP_READY_NTF,
                                                         proto::sc_map_ready_ntf(
                                                             map_id,
-                                                            None,
+                                                            last_loc,
                                                             ws.current_savepoint,
                                                             born_pos_type,
                                                             &ws.savepoints,
@@ -2494,6 +2608,7 @@ async fn session(
                                                             }
                                                         }
                                                         current_map = map_id;
+                                                        last_map_was_instance = is_instance_map(map_id, map_type);
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
                                                         {
                                                             let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[]);
@@ -2567,6 +2682,22 @@ async fn session(
                                                             sframes.extend(sync);
                                                             if finished {
                                                                 sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
+                                                                if let Some(st) = task_state.as_mut() {
+                                                                    let mf = engine.on_server_task_finished(st, tid);
+                                                                    sframes.extend(mf);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
                                                                 info!("#{n} side task {tid} finished");
                                                             }
                                                             if let Err(e) = pst.save(&cfg.data_dir, &account) {
@@ -2595,59 +2726,7 @@ async fn session(
                                                     continue;
                                                 }
 
-                                                if map_task.is_some() && (9_100_000_000u64..9_200_000_000u64).contains(&action_id) {
-                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                        if let Some(mt) = map_task.as_mut() {
-                                                            let prev_fin = mt.finished.len();
-                                                            frames = engine.on_action_update(mt, action_id, task_type, progress);
-                                                            if mt.finished.len() > prev_fin {
-                                                                let new_fin: Vec<u32> =
-                                                                    mt.finished[prev_fin..].iter().map(|(t, _)| *t).collect();
-                                                                if let Some(st) = task_state.as_mut() {
-                                                                    for tid in new_fin {
-                                                                        frames.extend(engine.on_server_task_finished(st, tid));
-                                                                    }
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                                let ul = unlock_diff_frames(
-                                                                    &mut known_conditions,
-                                                                    &mut known_features,
-                                                                    &task_state,
-                                                                    &pstate,
-                                                                );
-                                                                frames.extend(ul);
-                                                            }
-                                                        }
-                                                    }
-                                                    if frames.is_empty() {
-                                                        frames.push((
-                                                            tasks::CMD_SC_TASK_ACTION_UPDATE,
-                                                            tasks::sc_task_action_update(action_id, task_type, progress, progress.max(1)),
-                                                        ));
-                                                    }
-                                                    for (rcmd, rbody) in frames {
-                                                        let fb = proto::build_envelope(rcmd, &rbody);
-                                                        if let Some(f) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &fb) {
-                                                            tx_seq += 1;
-                                                            match socket.write_all(&f).await {
-                                                                Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", f.len()),
-                                                                Err(e) => warn!("#{n} map task write failed: {e}"),
-                                                            }
-                                                        }
-                                                    }
-                                                    continue;
-                                                }
+                                                let mut newly_finished_ids: Vec<u32> = Vec::new();
                                                 if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                     if task_state.is_none() {
                                                         task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
@@ -2703,6 +2782,25 @@ async fn session(
                                                             }
                                                         }
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, current_map, &Some(st.clone()), &items);
+                                                        if st.finished.len() > prev_finished {
+                                                            newly_finished_ids = st.finished[prev_finished..]
+                                                                .iter()
+                                                                .map(|(t, _)| *t)
+                                                                .collect();
+                                                        }
+                                                    }
+                                                }
+                                                if !newly_finished_ids.is_empty() {
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        start_parallel_successors(
+                                                            engine,
+                                                            task_state.as_ref(),
+                                                            &mut pstate,
+                                                            &newly_finished_ids,
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            &mut frames,
+                                                        );
                                                     }
                                                 }
                                                 if task_state.is_some() {
@@ -2842,7 +2940,32 @@ async fn session(
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let map_type = proto::field_varint(&f, 3).unwrap_or(0) as u32;
                                                 let ws = load_world_state(&cfg.data_dir, &account);
-                                                let born_pos_type = if map_type == 2 || ws.current_savepoint == 0 { 2 } else { 0 };
+                                                let last_loc = if !is_instance_map(map_id, map_type)
+                                                    && ws.host_map_id != 0
+                                                    && ws.host_map_id / 1000 == map_id / 1000
+                                                {
+                                                    Some(ws.host_pos)
+                                                } else {
+                                                    None
+                                                };
+                                                let born_pos_type = if is_instance_map(map_id, map_type) {
+                                                    2
+                                                } else if last_loc.is_some() {
+                                                    1
+                                                } else if ws.current_savepoint == 0 {
+                                                    2
+                                                } else {
+                                                    0
+                                                };
+                                                let world_map_id = if is_instance_map(map_id, map_type) {
+                                                    if ws.host_map_id != 0 {
+                                                        ws.host_map_id
+                                                    } else {
+                                                        100_001_001_001
+                                                    }
+                                                } else {
+                                                    map_id
+                                                };
                                                 let sync_frames = if task_state.is_some() {
                                                     sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[])
                                                 } else {
@@ -2878,6 +3001,8 @@ async fn session(
                                                             &td_now,
                                                             level_snap,
                                                             &money_snap,
+                                                            world_map_id,
+                                                            last_loc,
                                                             born_pos_type,
                                                             34407,
                                                         ),
@@ -2886,7 +3011,7 @@ async fn session(
                                                         proto::CMD_SC_MAP_READY_NTF,
                                                         proto::sc_map_ready_ntf(
                                                             map_id,
-                                                            None,
+                                                            last_loc,
                                                             ws.current_savepoint,
                                                             born_pos_type,
                                                             &ws.savepoints,
@@ -2928,49 +3053,72 @@ async fn session(
                 replies.push(fr);
             }
         }
+        // Leaving an instance back to the open world closes
+        // exit/return steps on active side tasks (e.g.
+        // 91001009/91001010) and lets the waiting main step
+        // (11002009 -> 11002027) advance, matching the old
+        // map-task contract without the separate state.
+        if map_type == 0 && last_map_was_instance {
+            current_map = map_id;
+            last_map_was_instance = false;
+            if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                let tids: Vec<u32> = pstate
+                    .side_tasks
+                    .keys()
+                    .filter_map(|k| k.parse::<u32>().ok())
+                    .collect();
+                let mut changed = false;
+                for tid in tids {
+                    let Some(saved) = pstate
+                        .side_tasks
+                        .get(&tid.to_string())
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let mut ts = saved.to_state();
+                    let prev_fin = ts.finished.len();
+                    let ef = engine.on_exit_instance_map(&mut ts);
+                    if ef.is_empty() && ts.finished.len() == prev_fin {
+                        continue;
+                    }
+                    replies.extend(ef);
+                    changed = true;
+                    if ts.finished.len() > prev_fin {
+                        pstate.side_tasks.remove(&tid.to_string());
+                        if !pstate.completed_tasks.contains(&tid) {
+                            pstate.completed_tasks.push(tid);
+                        }
+                        if let Some(st) = task_state.as_mut() {
+                            let mf = engine.on_server_task_finished(st, tid);
+                            replies.extend(mf);
+                            save_progress(
+                                &cfg.data_dir,
+                                &account,
+                                role_id,
+                                role_gender,
+                                &role_name,
+                                &second_role_name,
+                                role_named,
+                                map_id,
+                                &Some(st.clone()),
+                                &items,
+                            );
+                        }
+                    } else {
+                        pstate.side_tasks.insert(
+                            tid.to_string(),
+                            crate::progression::SideTask::from_state(&ts),
+                        );
+                    }
+                }
+                if changed {
+                    let _ = pstate.save(&cfg.data_dir, &account);
+                }
+            }
+        }
 
-                                                let mut map_task_finished: Vec<u32> = Vec::new();
-                                                let mut map_task_abandoned = false;
-                                                if let Some(map_task_id) = map_task_for(&cfg.data_dir, map_id) {
-                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                        map_task = TaskState::start(&engine.tables, map_task_id);
-                                                        if let Some(mt) = map_task.as_mut() {
-                                                            let td = mt.encode_task_data(&engine.tables);
-                                                            replies.push((
-                                                                tasks::CMD_SC_TASK_PROGRESS_NTF,
-                                                                tasks::sc_task_progress_ntf(&td, tasks::UPDATE_NEW),
-                                                            ));
-                                                            let mf = engine.on_enter_map(mt, map_id);
-                                                            replies.extend(mf);
-                                                            for (tid, _) in &mt.finished {
-                                                                if !map_task_finished.contains(tid) {
-                                                                    map_task_finished.push(*tid);
-                                                                }
-                                                            }
-                                                            info!("#{n} map task {map_task_id} activated on entering map {map_id}");
-                                                        }
-                                                    }
-                                                } else if let Some(mt) = map_task.as_mut() {
-                                                    if map_type == 0 {
-                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                            let ef = engine.on_exit_instance_map(mt);
-                                                            replies.extend(ef);
-                                                            for (tid, _) in &mt.finished {
-                                                                if !map_task_finished.contains(tid) {
-                                                                    map_task_finished.push(*tid);
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    if map_type == 0 {
-                                                        if map_task_finished.is_empty() {
-                                                            map_task_abandoned = true;
-                                                        }
-                                                        info!("#{n} map task left map {map_id}");
-                                                        map_task = None;
-                                                    }
-                                                }
-                                                for (rcmd, rbody) in replies {
+        for (rcmd, rbody) in replies {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
                                                     if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
                                                         tx_seq += 1;
@@ -2987,17 +3135,6 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         let mut frames = engine.on_enter_map(st, map_id);
-                                                        for mtid in &map_task_finished {
-                                                            frames.extend(engine.on_server_task_finished(st, *mtid));
-                                                        }
-                                                        if map_task_abandoned && engine.rewind_to_map_wait_step(st) {
-                                                            let td = st.encode_task_data(&engine.tables);
-                                                            frames.push((
-                                                                tasks::CMD_SC_TASK_PROGRESS_NTF,
-                                                                tasks::sc_task_progress_ntf(&td, tasks::UPDATE_NORMAL),
-                                                            ));
-                                                            info!("#{n} map task abandoned: rewound main task to map entry step");
-                                                        }
 
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
@@ -3112,6 +3249,11 @@ async fn session(
                                                     let f = proto::parse_fields(env.body);
                                                     let userid = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
                                                     account = String::from_utf8_lossy(&userid).to_string();
+                                                    if let Some(cid) = my_conn_id {
+                                                        if let Some(s) = udp_sessions().lock().unwrap().get_mut(&cid) {
+                                                            s.account = account.clone();
+                                                        }
+                                                    }
                                                     // Load this account's progress; an account with no
                                                     // save file starts fresh (prologue, detective select,
                                                     // naming).
@@ -3153,9 +3295,6 @@ async fn session(
                                                         if engine.rewind_to_battle_step(st) {
                                                             info!("#{n} battle report step without a running battle: rewound to step_idx={} step={:?}", st.step_idx, st.step_id(&engine.tables));
                                                         }
-                                                        if engine.rewind_to_map_wait_step(st) {
-                                                            info!("#{n} map-wait step without a running map task: rewound to step_idx={} step={:?}", st.step_idx, st.step_id(&engine.tables));
-                                                        }
                                                     }
                                                     roster = load_roster(
                                                         &cfg.data_dir,
@@ -3165,6 +3304,7 @@ async fn session(
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
                                                     let legacy_level = account_level(&task_state);
                                                     pstate = crate::progression::load_or_migrate(&cfg.data_dir, &account, &mut items, &mut roster, legacy_level);
+                                                    claimed_levels = pstate.claimed_levels.clone();
                                                     wallet = pstate.wallet(1);
                                                     ach = crate::achievements::State::load(&cfg.data_dir, &account);
                                                     char_state = pstate
@@ -3180,6 +3320,26 @@ async fn session(
                                                             .unwrap_or_default();
                                                         let _ = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &fins);
                                                         wallet = pstate.wallet(1);
+                                                    }
+                                                    if let (Some(engine), Some(st)) = (
+                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                        task_state.as_ref(),
+                                                    ) {
+                                                        let finished: Vec<u32> = st
+                                                            .finished
+                                                            .iter()
+                                                            .map(|(t, _)| *t)
+                                                            .collect();
+                                                        let mut tmp_frames = Vec::new();
+                                                        start_parallel_successors(
+                                                            engine,
+                                                            Some(st),
+                                                            &mut pstate,
+                                                            &finished,
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            &mut tmp_frames,
+                                                        );
                                                     }
                                                     let (kc, kf) = unlock_snapshot(&task_state, &pstate);
                                                     known_conditions = kc;
@@ -3834,6 +3994,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
                                                     claim_mail_items(&cfg.data_dir, &account, &[mail_id], &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
+                                                    if !mail_has_claimable(&cfg.data_dir, &account) {
+                                                        extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
+                                                    }
                                                     info!("#{n} mail {mail_id} attachments claimed (single)");
                                                     Some((proto::CMD_SC_MAIL_RECV_ONE, proto::sc_mail_recv_one(mail_id)))
                                                 }
@@ -3844,6 +4007,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if mail_id != 0 && !mst.deleted.contains(&mail_id) {
                                                         mst.deleted.push(mail_id);
                                                         save_mail_state(&cfg.data_dir, &account, &mst);
+                                                        if !mail_has_claimable(&cfg.data_dir, &account) {
+                                                            extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
+                                                        }
                                                     }
                                                     extra.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del(&[], &[mail_id])));
                                                     Some((proto::CMD_SC_MAIL_DEL, proto::sc_mail_del(mail_id)))
@@ -3860,6 +4026,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if !dels.is_empty() {
                                                         save_mail_state(&cfg.data_dir, &account, &mst);
                                                         extra.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del(&[], &dels)));
+                                                        if !mail_has_claimable(&cfg.data_dir, &account) {
+                                                            extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
+                                                        }
                                                     }
                                                     Some((proto::CMD_SC_MAIL_DEL_ALL_READ, Vec::new()))
                                                 }
@@ -3867,6 +4036,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
                                                     let ids: Vec<u64> = mail_available(&mst).iter().map(|(id, ..)| *id).filter(|id| !mst.claimed.contains(id)).collect();
                                                     let newly = claim_mail_items(&cfg.data_dir, &account, &ids, &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
+                                                    if !newly.is_empty() && !mail_has_claimable(&cfg.data_dir, &account) {
+                                                        extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
+                                                    }
                                                     Some((proto::CMD_SC_MAIL_RECV_ALL, proto::sc_mail_recv_all(&newly)))
                                                 }
                                                 proto::CMD_CS_NEWBIE_GET_DATA => {
@@ -4075,8 +4247,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_20911, proto::sc_clear_battle_data_rsp(remaining)))
                                                 }
                                                 proto::CMD_CS_21200 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_21201, b))
+                                                    let ws = load_world_state(&cfg.data_dir, &account);
+                                                    let discovered: Vec<(u32, u64)> = ws
+                                                        .discovered_subregions
+                                                        .iter()
+                                                        .filter_map(|s| {
+                                                            region_for_subregion(*s)
+                                                                .map(|r| (r, *s))
+                                                        })
+                                                        .collect();
+                                                    Some((
+                                                        proto::CMD_SC_21201,
+                                                        proto::sc_region_progress_rsp(&discovered),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_21300 => {
                                                     let b: Vec<u8> = Vec::new();
@@ -4745,6 +4928,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             }
                                                         }
                                                         ach.save(&cfg.data_dir, &account);
+                                                        if !ach.completed.iter().any(|id| !ach.claimed.contains(id)) {
+                                                            extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2004], &[]));
+                                                        }
                                                     }
                                                     info!("#{n} achievement claim: {} ids, {} groups accepted", ok_ids.len(), ok_groups.len());
                                                     Some((
@@ -4791,7 +4977,14 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         }
                                                     }
                                                     claimed_levels.extend(claim.iter().copied());
+                                                    pstate.claimed_levels = claimed_levels.clone();
                                                     if !claim.is_empty() {
+                                                        let dyn_ids: Vec<u64> = claim.iter().map(|lv| u64::from(*lv)).collect();
+                                                        extra.extend(crate::systems_extras::redpoint_notify_frames(
+                                                            2,
+                                                            &[],
+                                                            &[(28001, dyn_ids)],
+                                                        ));
                                                         info!("#{n} level reward claim, levels {claim:?}");
                                                         let mut bag: Vec<(u32, u32)> = Vec::new();
                                                         let mut award: Vec<(u32, u32)> = Vec::new();
@@ -5218,12 +5411,12 @@ async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Resu
                 Some(s) => {
                     s.addr = Some(from);
                     s.rx_counter = Some(counter);
-                    Some((s.k_c2s, s.k_s2c, s.tx_counter))
+                    Some((s.k_c2s, s.k_s2c, s.tx_counter, s.account.clone()))
                 }
                 None => None,
             }
         };
-        let (k_c2s, k_s2c, tx_counter) = match key {
+        let (k_c2s, k_s2c, tx_counter, udp_account) = match key {
             Some(v) => v,
             None => {
                 info!("udp unknown connid {conn_id}");
@@ -5245,6 +5438,60 @@ async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Resu
             }
         };
         info!("udp pt connid={conn_id} counter={counter} pt={}", hex(&pt));
+        if pt.first() == Some(&1) && !udp_account.is_empty() {
+            // Gameplay UDP packet: [1][protobuf CS_Udp_Msg_Pkg]
+            // CS_Udp_Msg_Pkg.body (field 2) carries CS_LocationSync (20002):
+            // map_id#2 is the current world/sub-region id, location#1 is a
+            // Vector3Int (x#1,y#2,z#3). Official discovery unlocks the
+            // sub-region on the first visit and persists it. Entering an
+            // instance (212...) does not overwrite the host context.
+            let outer = proto::parse_fields(&pt[1..]);
+            if let Some(body) = proto::field_bytes(&outer, 2) {
+                let lf = proto::parse_fields(body);
+                let map_id = proto::field_varint(&lf, 2).unwrap_or(0);
+                if map_id != 0 {
+                    if let Some(loc_b) = proto::field_bytes(&lf, 1) {
+                        let loc = proto::parse_fields(loc_b);
+                        let x = proto::field_varint(&loc, 1).unwrap_or(0) as i32;
+                        let y = proto::field_varint(&loc, 2).unwrap_or(0) as i32;
+                        let z = proto::field_varint(&loc, 3).unwrap_or(0) as i32;
+                        let mut ws = load_world_state(&cfg.data_dir, &udp_account);
+                        let mut dirty = false;
+                        if let Some(region) = region_for_subregion(map_id) {
+                            ws.host_map_id = map_id;
+                            ws.host_pos = [x, y, z];
+                            dirty = true;
+                            if !ws.discovered_subregions.contains(&map_id) {
+                                ws.discovered_subregions.push(map_id);
+                                queue_subregion_frame(
+                                    &udp_account,
+                                    21204,
+                                    proto::sc_unlock_sub_region_ntf(map_id),
+                                );
+                                queue_subregion_frame(
+                                    &udp_account,
+                                    21205,
+                                    proto::sc_sub_region_update_ntf(region, map_id, 1),
+                                );
+                                info!(
+                                    "udp location: new sub-region {map_id} (region {region}) for {udp_account} pos=({x},{y},{z})"
+                                );
+                            }
+                        } else if map_id / 1_000_000_000 == 100
+                            || map_id / 1_000_000_000 == 101
+                            || map_id / 1_000_000_000 == 211
+                        {
+                            ws.host_map_id = map_id;
+                            ws.host_pos = [x, y, z];
+                            dirty = true;
+                        }
+                        if dirty {
+                            save_world_state(&cfg.data_dir, &udp_account, &ws);
+                        }
+                    }
+                }
+            }
+        }
         if pt.len() >= 9 && pt[0] == 2 {
             // heartbeat: [u8 2][u64 BE sentMs][8 bytes]
             let sent = u64::from_be_bytes(pt[1..9].try_into().unwrap());
@@ -5334,6 +5581,65 @@ async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Re
 /// The player level the live service reports. A new account is level 1 during
 /// the prologue and level 3 by the time the first chapter opens, and the live
 /// server sends no level-up notification, so it is derived from story progress.
+/// When a main quest finishes, the task table can list several active
+/// successors (e.g. 11001 -> 11002, 41014, 91001, 91003, 99972, 111002). The
+/// engine promotes one to the canonical main task; start the rest as persistent
+/// side tasks so their objectives (Mind Palace investigation 91001) exist in
+/// the 10016/10301 task snapshots and survive relog.
+fn start_parallel_successors(
+    engine: &tasks::TaskEngine,
+    main: Option<&TaskState>,
+    pstate: &mut crate::progression::State,
+    finished_ids: &[u32],
+    data_dir: &std::path::Path,
+    account: &str,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) {
+    let mut changed = false;
+    for tid in finished_ids {
+        let next = engine
+            .tables
+            .task(*tid)
+            .map(|t| t.next.clone())
+            .unwrap_or_default();
+        for nid in next {
+            if nid == 0 || main.map(|m| m.task_id) == Some(nid) {
+                continue;
+            }
+            if pstate.side_tasks.contains_key(&nid.to_string())
+                || pstate.completed_tasks.contains(&nid)
+                || pstate.accepted_tasks.contains(&nid)
+            {
+                continue;
+            }
+            let Some(def) = engine.tables.task(nid) else {
+                continue;
+            };
+            if def.task_type != tasks::QUEST_MAIN || def.steps.is_empty() {
+                continue;
+            }
+            let Some(ts) = TaskState::start(&engine.tables, nid) else {
+                continue;
+            };
+            pstate
+                .side_tasks
+                .insert(nid.to_string(), crate::progression::SideTask::from_state(&ts));
+            let td = ts.encode_task_data(&engine.tables);
+            frames.push((
+                tasks::CMD_SC_TASK_PROGRESS_NTF,
+                tasks::sc_task_progress_ntf(&td, tasks::UPDATE_NEW),
+            ));
+            info!("parallel successor task {nid} started from finished {tid}");
+            changed = true;
+        }
+    }
+    if changed {
+        if let Err(e) = pstate.save(data_dir, account) {
+            warn!("parallel successor save failed: {e}");
+        }
+    }
+}
+
 fn encode_player_task_data_with_side(
     main: &TaskState,
     pstate: &crate::progression::State,
