@@ -18,7 +18,7 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 |---|---|---:|---:|---|---|
 | 0 | not_applicable_client_driven | 5216 | 452 | Client reports action progress through CS_Task_Action_Update (10303); server accepts progress and advances the step. | Automated tests and synthetic integrated progression. Not every quest using type 0 has been played. |
 | 20 | implemented_auto_tested | 219 | 157 | tasks.rs completes server_target_type 20 action when the referenced side task finishes; gateway side-task finish hook. | Automated tests and integrated section 4; full Mind Palace end-to-end real-client verification pending. |
-| 15 | not_implemented | 191 | 50 |  |  |
+| 15 | implemented_auto_tested | 191 | 50 | gateway.rs main task handler: server_target_type 15 starts the authored child task as a persisted subquest side task, emits 10302 NEW child before parent 10304 and parent next step; child completion emits 10302 FINISH without 10315. | Integrated section 4j (parent NEW/ACK ordering, child persistence and FINISH, no 10315). Real-client pending. |
 | 23 | not_implemented | 187 | 2 |  |  |
 | 8 | not_implemented | 179 | 137 |  |  |
 | 17 | not_implemented | 140 | 27 |  |  |
@@ -26,11 +26,11 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 34 | not_implemented | 60 | 57 |  |  |
 | 46 | implemented_auto_tested | 55 | 49 | tasks.rs handles return/map-open server_target_type 46 map target and completes it on return. | Rust tests; integrated map flow. Real-client return without black screen verified on tester4. |
 | 36 | not_implemented | 38 | 18 |  |  |
-| 1 | implemented_auto_tested | 37 | 25 | gateway.rs reward_task_server_action: parses server_param1 'itemId#count', grants through progression::grant_items reason 10, emits 20166 motive add / 10217 award / bag change before the 10304 echo, records task_rewards_claimed. | Rust tests; integrated test sections 4h/4i (first Motive, equip/unequip, legacy recovery). Real-client pending tester5. |
+| 1 | implemented_auto_tested | 37 | 25 | gateway.rs reward_task_server_action: parses server_param1 'itemId#count', grants through progression::grant_items reason 10, emits 20166 motive add / 10217 award / bag change before the 10304 echo, records task_rewards_claimed. | Rust tests; integrated test sections 3, 4h, 4h0, 4i (Lorin newcomer burst, first Motive, zero-progress rejection, equip/unequip, legacy recovery). Real-client pending tester5. |
 | 18 | not_implemented | 31 | 23 |  |  |
 | 44 | implemented_auto_tested | 26 | 25 | tasks.rs exit-instance server action; gateway 10015 instance-exit hook closes 10304 and advances rollback/return steps. | Rust tests; integrated section 4/4b; tester4 real-client early exit verified. |
 | 7 | not_implemented | 25 | 23 |  |  |
-| 26 | implemented_auto_tested | 19 | 19 | tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; login repairs from persisted clock. | Rust test jump_action_update_keeps_progress_and_advances; integrated section 4g (lock/unlock/persist/relog). Real-client pending tester5. |
+| 26 | implemented_auto_tested | 19 | 19 | tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; SC_Enter_Map returns persisted clock/weather; login repairs from persisted clock. | Rust test jump_action_update_keeps_progress_and_advances; integrated section 4g (lock/unlock/persist/relog). Real-client pending tester5. |
 | 4 | implemented_auto_tested | 13 | 13 | tasks.rs on_enter_map_side emits the two-frame official 10302 sequence for arrive-map actions; gateway 10015 hook. | Rust test map_task_91001_side_enter_emits_official_step_sequence; integrated section 4. Real-client re-entry verified on tester4; full completion pending tester5. |
 | 49 | not_implemented | 10 | 10 |  |  |
 | 3 | not_implemented | 7 | 7 |  |  |
@@ -50,7 +50,7 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 52 | not_implemented | 1 | 1 |  |  |
 | 53 | not_implemented | 1 | 1 |  |  |
 
-Unsupported/unverified server target types: 15, 23, 8, 17, 54, 34, 36, 18, 7, 49, 3, 6, 41, 31, 50, 2, 27, 51, 33, 35, 37, 42, 43, 52, 53
+Unsupported/unverified server target types: 23, 8, 17, 54, 34, 36, 18, 7, 49, 3, 6, 41, 31, 50, 2, 27, 51, 33, 35, 37, 42, 43, 52, 53
 
 ## Accept condition types
 

@@ -26,6 +26,25 @@ Implemented and automatically verified:
    marked in provenance metadata.
 7. Reusable quest compatibility scanner + support matrix + generated JSON/Markdown reports.
 
+## Batch 2 (2026-12-24, after delegation results): type 15 and review fixes
+
+Implemented and automatically verified:
+
+1. `server_target_type 15` child subquest lifecycle from official `1797929621` events 4609-4614 /
+   4662-4664: starts child `11000` as a persisted subquest side task, emits `10302 NEW` before
+   parent `10304` and parent next step, child finish emits `10302 FINISH` without `10315`.
+   Integrated section 4j covers action `110010600` -> child `11000` and `110010000` -> FINISH.
+2. Type 1 reward gating: zero-progress reports no longer grant or advance (integrated 4h0); side
+   path rewards only after real progress; payload saves before receipt; reward helper requires
+   tables.
+3. Lorin newcomer regression fixed: type 1 action `1100100100` defers to `story_newcomers`, which
+   emits `10107`, `23916` head icon `22210007`, `10206`, and two-item `is_new` `10217` before
+   `10304` (integrated section 3).
+4. Temporary attribute `1150` no longer duplicated; uniqueness assertion added.
+5. `SC_Enter_Map` returns persisted clock/weather instead of fixed 480/3.
+6. Delegation outputs archived in `docs/DELEGATION-2026-12-24.md` and
+   `docs/ASTRA-REVIEW-2026-12-24.md`.
+
 Remaining immediate verification:
 
 - Tester5 real-client run from a fresh account through Mind Palace completion, first Motive
@@ -33,18 +52,24 @@ Remaining immediate verification:
 - Confirm the generated derived temporary-character profiles are close enough to official stats
   for non-prologue teams; capture official `23302` for another team if needed.
 
-## Next priorities from scanner data
+## Next priorities from scanner data and independent review
 
-Priority 1 - main-story blockers and high-quest-count gaps:
+Priority 1 - progression integrity and main-story blockers:
 
-- `server_target_type 15` (start authored main subquest; 191 actions, 50 quests): currently client
-  reports can advance the parent without a child-quest lifecycle. Investigate against official
-  evidence and implement start/wait semantics with configuration-driven child task handling.
+- Centralize step/task finalization so every trigger (10303, map enter/exit, 20012 clock, dungeon
+  clear, child subquest finish, login reconcile) grants finished-task drops, starts all parallel
+  successors, drains step achievements and synchronizes unlocks identically. Concrete failing
+  case: task `11020` terminal step `11020054` (type 26 time 360, reward `600011`, successors
+  `[11023,11024,11025]`).
+- Validate forward jumps and late reports: do not let server-tracked actions or skipped steps be
+  silently accepted; distinguish replayable client-only steps from unresolved server barriers.
 - `server_target_type 8` (grant authored clue ids; 179 actions, 137 quests) and `17` (wait clue
   ownership; 140 actions, 27 quests): implement the clue/case ownership store and notifications
   instead of accepting a client skip.
 - `server_target_type 34` (advance eligible task stage; 60 actions, 57 quests) and `36` (wait
   stage completion; 38 actions, 18 quests): needs authored task-stage model and verification.
+- Complete type 15 variants: already-active/already-finished child, duplicate parent reports,
+  separate type 15 -> type 20 pairs such as `7010005200` -> `7010005400`.
 - `server_target_type 23` (187 actions, 2 quests), `54` (86 actions, 32 quests), `18` (31 actions,
   23 quests), `7` (25 actions, 23 quests), `6`, `3`, `2`: inventory exact quests/steps from report
   and collect official evidence where available.
@@ -53,8 +78,19 @@ Priority 1 - main-story blockers and high-quest-count gaps:
 
 Priority 2 - reusable lifecycle hardening:
 
+- Account transaction/journal across task state, bag, wallet, roster, motives and clock; current
+  saves span multiple independent files. Separate confirmed unique recovery from ambiguous
+  fungible stack history.
+- Authoritative WorldClock: wall-clock anchor/rate, lock precedence, weather derivation, midnight
+  and invalid range handling; time conditions as predicates evaluated on step entry/login as well
+  as explicit slips. Keep wall-clock accept condition 7 separate from game minutes.
+- Scope map-entry/exit/rollback to owning task and destination; replay natural Mind Palace exit
+  with interleaved client `9100101001`/`9100101000` reports before `10015`.
+- Temporary team lifecycle: source-scoped inst ids, persist/restore real saved multi-member party
+  on team clear, keep task/map/step lifetime fields, answer 20800/20801 consistently, validate
+  world-level profile selection.
 - Generalize reward execution to remaining reward-bearing action types and resource sources, with
-  atomic rollback and duplicate-request tests.
+  atomic rollback and duplicate-request tests; resolve `server_param2` semantics (7 actions).
 - Complete feature unlock graph evaluation (420 conditions / 91 features) and tutorial
   prerequisites; expose per-feature evidence in the scanner.
 - Implement development checkpoint system (GM dashboard / dev CLI) with list/create/clone/restore
@@ -81,5 +117,11 @@ Priority 3 - verification infrastructure:
 - DeepSeek worker: temporary-character generator (completed): created
   `tools/capture/gen_temporary_characters.py`, regenerated `data/temporary_characters.json`
   (225 profiles; 4 prologue preserved, 2 official exact, 215 derived).
-- Astra authorized: 2; used so far: 1 (read-only systemic architecture review dispatched, result
-  pending); remaining: 1. No Astra usage-limit retries; DeepSeek remains primary implementer.
+- Astra authorized: 2; used: 1 (read-only systemic architecture review `deleg_d108b0ad`,
+  completed 20 API calls / 481.91s, summary in `docs/ASTRA-REVIEW-2026-12-24.md`); remaining: 1.
+  No Astra usage-limit retries; DeepSeek remains primary implementer.
+- DeepSeek tasks: temporary-character generator (17 API calls / 879.26s) and read-only systemic
+  architecture review (44 API calls / 556.25s), both on the deepseek route. Full delegation
+  accounting: `docs/DELEGATION-2026-12-24.md`.
+- Batch 2 implemented type 15, reward gating, Lorin newcomer burst, attribute dedupe and map-enter
+  persisted clock. Rust tests 44 passing; integrated replay 19 synthetic accounts passing.

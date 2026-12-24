@@ -972,6 +972,7 @@ fn task_accept_req(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             step_idx: 0,
             progress: Vec::new(),
             finished: Vec::new(),
+            subquest: false,
         },
     );
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();

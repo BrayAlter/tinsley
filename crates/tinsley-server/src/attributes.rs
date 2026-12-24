@@ -89,21 +89,26 @@ pub struct TempAttr {
 /// add/multi parts too.
 pub fn temp_attributes(tmp_character_id: u32) -> Option<Vec<TempAttr>> {
     let rows = TEMP_PROFILES.get()?.get(&tmp_character_id)?;
-    let mut out: Vec<TempAttr> = rows
-        .iter()
-        .map(|&(t, base, add, multi)| TempAttr {
+    let mut out: Vec<TempAttr> = Vec::new();
+    for &(t, base, add, multi) in rows {
+        if out.iter().any(|x| x.attrib_type == t) {
+            continue;
+        }
+        out.push(TempAttr {
             attrib_type: t,
             total_base: base,
             total_add: add,
             total_multi: multi,
-        })
-        .collect();
-    out.push(TempAttr {
-        attrib_type: ATTR_PERMANENT_LIQUID,
-        total_base: TEMP_PERMANENT_LIQUID as i64,
-        total_add: 0,
-        total_multi: 0,
-    });
+        });
+    }
+    if !out.iter().any(|x| x.attrib_type == ATTR_PERMANENT_LIQUID) {
+        out.push(TempAttr {
+            attrib_type: ATTR_PERMANENT_LIQUID,
+            total_base: TEMP_PERMANENT_LIQUID as i64,
+            total_add: 0,
+            total_multi: 0,
+        });
+    }
     Some(out)
 }
 
@@ -121,6 +126,8 @@ mod tests {
         init(&dir);
         let a = temp_attributes(1011001).expect("prologue main profile");
         let get = |t: u32| a.iter().find(|x| x.attrib_type == t).map(|x| x.total_base as u64);
+        let types: std::collections::HashSet<u32> = a.iter().map(|x| x.attrib_type).collect();
+        assert_eq!(types.len(), a.len(), "temp attributes must not repeat attrib_type");
         assert_eq!(get(ATTR_MAXHP), Some(43_524_744));
         assert_eq!(get(102), Some(5_082_323));
         assert_eq!(get(103), Some(3_348_897));

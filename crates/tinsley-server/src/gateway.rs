@@ -1362,28 +1362,36 @@ fn reward_task_server_action(
         return out;
     }
     if missing_only {
-        if let Some(tb) = crate::progression::tables() {
-            list.retain(|&(iid, _)| !task_reward_present(tb, pstate, items, roster, iid));
-            if list.is_empty() {
-                pstate.task_rewards_claimed.push(key);
-                if let Err(e) = pstate.save(data_dir, account) {
-                    tracing::warn!("task reward ledger save failed: {e}");
-                }
-                return out;
+        let Some(tb) = crate::progression::tables() else { return out };
+        list.retain(|&(iid, _)| !task_reward_present(tb, pstate, items, roster, iid));
+        if list.is_empty() {
+            pstate.task_rewards_claimed.push(key);
+            if let Err(e) = pstate.save(data_dir, account) {
+                tracing::warn!("task reward ledger save failed: {e}");
             }
+            return out;
         }
     }
-    if let Some(tb) = crate::progression::tables() {
-        crate::progression::grant_items(tb, pstate, items, roster, &list, 10, 1, &mut out);
+    let Some(tb) = crate::progression::tables() else { return out };
+    crate::progression::grant_items(tb, pstate, items, roster, &list, 10, 1, &mut out);
+    // Persist granted payload before the receipt so a crash cannot leave a
+    // claimed-but-unpaid reward (reconcile can safely re-check the ledger).
+    let bag_ok = match crate::progression::save_bag(data_dir, account, items) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("task reward bag save failed: {e}");
+            false
+        }
+    };
+    if crate::progression::save_roster_file(data_dir, account, roster).is_err() {
+        tracing::warn!("task reward roster save failed");
     }
-    pstate.task_rewards_claimed.push(key);
-    if let Err(e) = pstate.save(data_dir, account) {
-        tracing::warn!("task reward progression save failed: {e}");
+    if bag_ok {
+        pstate.task_rewards_claimed.push(key);
+        if let Err(e) = pstate.save(data_dir, account) {
+            tracing::warn!("task reward progression save failed: {e}");
+        }
     }
-    if let Err(e) = crate::progression::save_bag(data_dir, account, items) {
-        tracing::warn!("task reward bag save failed: {e}");
-    }
-    let _ = crate::progression::save_roster_file(data_dir, account, roster);
     out
 }
 
@@ -2727,7 +2735,7 @@ async fn session(
                                                     0
                                                 };
                                                 let mut replies = vec![
-                                                    (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(rid, map_id)),
+                                                    (proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(rid, map_id, pstate.world_time, pstate.world_weather)),
                                                     (
                                                         proto::CMD_SC_MAP_READY_NTF,
                                                         proto::sc_map_ready_ntf(
@@ -2916,14 +2924,16 @@ async fn session(
                                                         if let Some(saved) = pstate.side_tasks.get(&tid.to_string()).cloned() {
                                                             let mut ts = saved.to_state();
                                                             let prev_fin = ts.finished.len();
+                                                            let prev_prog = ts.progress.get(&action_id).copied().unwrap_or(0);
                                                             let eff_type = if task_type == 0 { ts.task_type } else { task_type };
                                                             let mut sframes = engine.on_action_update(&mut ts, action_id, eff_type, progress);
+                                                            let progressed = progress > 0 && ts.progress.get(&action_id).copied().unwrap_or(0) > prev_prog;
                                                             let passed: Vec<String> = ts.steps_passed.drain(..).collect();
                                                             ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                             let finished = ts.finished.len() > prev_fin
                                                                 && ts.finished.iter().any(|(t, _)| *t == tid);
                                                             let mut pst = pstate.clone();
-                                                            if engine
+                                                            if progressed && engine
                                                                 .tables
                                                                 .action(action_id)
                                                                 .map(|d| d.server_target_type == 1)
@@ -2954,12 +2964,16 @@ async fn session(
                                                                     pst.completed_tasks.push(tid);
                                                                 }
                                                             } else {
-                                                                pst.side_tasks.insert(tid.to_string(), crate::progression::SideTask::from_state(&ts));
+                                                                let mut next_saved = crate::progression::SideTask::from_state(&ts);
+                                                                next_saved.subquest = saved.subquest;
+                                                                pst.side_tasks.insert(tid.to_string(), next_saved);
                                                             }
                                                             let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pst, &task_state, &[]);
                                                             sframes.extend(sync);
                                                             if finished {
-                                                                sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
+                                                                if !saved.subquest {
+                                                                    sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
+                                                                }
                                                                 if let Some(st) = task_state.as_mut() {
                                                                     let mf = engine.on_server_task_finished(st, tid);
                                                                     sframes.extend(mf);
@@ -3029,33 +3043,90 @@ async fn session(
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
                                                         } else {
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
+                                                            let action_def = engine.tables.action(action_id);
+                                                            // server_target_type 15 starts an authored subquest
+                                                            // (official 1797929621 #4612-4614: 10302 NEW child,
+                                                            // 10304 parent ack, 10302 parent next step).
+                                                            if progress > 0 && action_def.map(|d| d.server_target_type == 15).unwrap_or(false) {
+                                                                if let Some(child_id) = action_def
+                                                                    .and_then(|d| d.server_param1.trim().parse::<u32>().ok())
+                                                                {
+                                                                    let ckey = child_id.to_string();
+                                                                    if !pstate.side_tasks.contains_key(&ckey)
+                                                                        && !pstate.completed_tasks.contains(&child_id)
+                                                                    {
+                                                                        if let Some(cts) = tasks::TaskState::start(&engine.tables, child_id) {
+                                                                            let ntf = tasks::sc_task_progress_ntf(
+                                                                                &cts.encode_task_data(&engine.tables),
+                                                                                tasks::UPDATE_NEW,
+                                                                            );
+                                                                            pstate.side_tasks.insert(
+                                                                                ckey,
+                                                                                crate::progression::SideTask::from_state_subquest(&cts),
+                                                                            );
+                                                                            if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                                                warn!("#{n} subquest {child_id} save failed: {e}");
+                                                                            }
+                                                                            let at = frames
+                                                                                .iter()
+                                                                                .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                                .unwrap_or(frames.len());
+                                                                            frames.insert(at, (tasks::CMD_SC_TASK_PROGRESS_NTF, ntf));
+                                                                            info!("#{n} subquest {child_id} started by action {action_id}");
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                             // Execute server-target item rewards
                                                             // (server_target_type 1) and insert them
                                                             // before the 10304 echo, matching
                                                             // official 1797940676 #1005-1007.
-                                                            if engine
-                                                                .tables
-                                                                .action(action_id)
-                                                                .map(|d| d.server_target_type == 1)
-                                                                .unwrap_or(false)
-                                                            {
-                                                                let rfs = reward_task_server_action(
-                                                                    engine,
-                                                                    action_id,
-                                                                    &mut pstate,
-                                                                    &mut items,
-                                                                    &mut roster,
-                                                                    &cfg.data_dir,
-                                                                    &account,
-                                                                    false,
-                                                                );
-                                                                if !rfs.is_empty() {
-                                                                    wallet = pstate.wallet(1);
-                                                                    let at = frames
+                                                            if progress > 0 && action_def.map(|d| d.server_target_type == 1).unwrap_or(false) {
+                                                                let defer_newcomer = {
+                                                                    let nc = story_newcomers(engine, st);
+                                                                    action_def
+                                                                        .map(|d| task_server_reward_list(&d.server_param1))
+                                                                        .unwrap_or_default()
                                                                         .iter()
-                                                                        .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
-                                                                        .unwrap_or(frames.len());
-                                                                    frames.splice(at..at, rfs);
+                                                                        .any(|(iid, _)| {
+                                                                            crate::progression::tables()
+                                                                                .map(|tb| {
+                                                                                    tb.item_use_type(*iid) == 6
+                                                                                        && tb.item_param(*iid)
+                                                                                            .first()
+                                                                                            .map(|cid| nc.contains(cid))
+                                                                                            .unwrap_or(false)
+                                                                                })
+                                                                                .unwrap_or(false)
+                                                                        })
+                                                                };
+                                                                if defer_newcomer {
+                                                                    // Story newcomer presentation (10107, 10206,
+                                                                    // marked 10217 pair) is emitted by the
+                                                                    // dedicated story_newcomers path below.
+                                                                    pstate.task_rewards_claimed.push(action_id.to_string());
+                                                                    if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                                        warn!("#{n} newcomer reward ledger save failed: {e}");
+                                                                    }
+                                                                } else {
+                                                                    let rfs = reward_task_server_action(
+                                                                        engine,
+                                                                        action_id,
+                                                                        &mut pstate,
+                                                                        &mut items,
+                                                                        &mut roster,
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        false,
+                                                                    );
+                                                                    if !rfs.is_empty() {
+                                                                        wallet = pstate.wallet(1);
+                                                                        let at = frames
+                                                                            .iter()
+                                                                            .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                            .unwrap_or(frames.len());
+                                                                        frames.splice(at..at, rfs);
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -3149,7 +3220,14 @@ async fn session(
                                                             roster.push(cid_new);
                                                             save_roster(&cfg.data_dir, &account, &roster);
                                                             info!("#{n} story newcomer granted: character {cid_new}");
-                                                            frames.extend(newcomer_frames(cid_new));
+                                                            let nf = newcomer_frames(cid_new);
+                                                            let at = frames
+                                                                .iter()
+                                                                .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                .unwrap_or(frames.len());
+                                                            for (off, frame) in nf.into_iter().enumerate() {
+                                                                frames.insert(at + off, frame);
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -3937,7 +4015,7 @@ async fn session(
                                                     let f = proto::parse_fields(env.body);
                                                     let role_id = proto::field_varint(&f, 1).unwrap_or(if role_id != 0 { role_id } else { ROLE_ID });
                                                     let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
-                                                    Some((proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id)))
+                                                    Some((proto::CMD_SC_ENTER_MAP, proto::sc_enter_map(role_id, map_id, pstate.world_time, pstate.world_weather)))
                                                 }
                                                 proto::CMD_CS_IDLE_STATE_REPORT_REQ => {
                                                     Some((proto::CMD_SC_IDLE_STATE_REPORT_RSP, Vec::new()))
@@ -6515,10 +6593,17 @@ fn newcomer_frames(character: u32) -> Vec<(u32, Vec<u8>)> {
         proto::sc_character_newcomer(character, inst, 1),
     )];
     if character == 1006 {
+        // Official 1797929621 #5373-5376: 10107, 23916 head icon 22210007,
+        // 10206 precious award, then a two-item is_new 10217.
+        frames.push((23916, proto::sc_profile_head_icon_unlock(&[22_210_007])));
         frames.push((proto::CMD_SC_PRECIOUS_AWARD, proto::sc_precious_award(&[11_041_006], 10)));
         frames.push((
             proto::CMD_SC_AWARD_SHOW_NTF,
-            proto::sc_award_show_ntf(&[(11_041_006, 1), (22_210_007, 1)], 1, 10),
+            proto::sc_award_show_ntf_flags(
+                &[(11_041_006, 1, true), (22_210_007, 1, true)],
+                1,
+                10,
+            ),
         ));
     }
     frames

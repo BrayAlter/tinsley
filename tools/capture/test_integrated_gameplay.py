@@ -358,6 +358,17 @@ def main():
         for sub in get_bytes(b, 1):
             nc_ids.append(get_var(sub, 2))
     check(1006 in nc_ids, f"Lorin 1006 newcomer missing: {nc_ids}")
+    check(bool(replies_of(act, 23916)), "Lorin head icon 23916 missing after step 11001001")
+    check(bool(replies_of(act, 10206)), "Lorin precious award 10206 missing after step 11001001")
+    award_ok = False
+    for b in replies_of(act, 10217):
+        got = []
+        for ib in get_bytes(b, 1):
+            it = parse_fields(ib)
+            got.append((get_var_from(it, 1), get_var_from(it, 3)))
+        if (11041006, 1) in got and (22210007, 1) in got:
+            award_ok = True
+    check(award_ok, "Lorin newcomer 10217 must carry 11041006 and 22210007 with is_new")
 
     # Feature 44 (team formation) unlocks at step 1100106 instead.
     acct = f"itestunlock44{stamp}"
@@ -746,6 +757,20 @@ def main():
     check(bool(relog_align) and get_var(relog_align[0], 1) == 1140,
           "world time did not persist across relog")
 
+    # --- 4h0. zero-progress reward report must not grant or advance -----
+    acct = f"itestzero{stamp}"
+    accounts.append(acct)
+    idx_18 = steps11002.index("11002018")
+    seed_progress(data_dir, acct, task={"task_id": 11002, "task_type": 1, "step_idx": idx_18,
+                                        "progress": [], "finished": [[10001, 1], [11001, 1]]})
+    rows = rp.run(acct, login(acct) + [
+        (10303, fv(1, 1100201800) + fv(2, 1) + fv(3, 0)),
+    ])
+    zact = rows[-1]
+    check(not replies_of(zact, 20166), "zero-progress report must not grant Motive")
+    check(not any(t == 11002 and s == 11002019 for t, s, _ in task_updates(zact)),
+          f"zero-progress report must not advance step 11002018: {task_updates(zact)}")
+
     # --- 4h. first Motive reward, query, equip and unequip ----------------
     acct = f"itestmotive{stamp}"
     accounts.append(acct)
@@ -835,6 +860,46 @@ def main():
     q2 = replies_of(rows[-1], 20163)
     elems2 = get_bytes(q2[0], 4) if q2 else []
     check(len(elems2) == 1, f"login recovery duplicated motive on relog: {len(elems2)}")
+
+    # --- 4j. server_target_type 15 starts child subquest 11000 ----------
+    acct = f"itestsubquest{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 11001, "task_type": 1, "step_idx": 6,
+                                        "progress": [], "finished": [[10001, 1]]})
+    rows = rp.run(acct, login(acct) + [
+        (10303, fv(1, 110010600) + fv(2, 1) + fv(3, 1)),
+    ])
+    parent_act = rows[-1]
+    pu = task_updates(parent_act)
+    check(any(t == 11000 and s == 1100100 and ut == 1 for t, s, ut in pu),
+          f"type 15 did not emit 10302 NEW child 11000/1100100: {pu}")
+    check(any(t == 11001 and s == 1100160 for t, s, _ in pu),
+          f"type 15 parent did not advance to 1100160: {pu}")
+    new_idx = ack_idx = None
+    for i, (c, b) in enumerate(parent_act["decoded"]):
+        if c == 10302:
+            f = parse_fields(b)
+            td = parse_fields(get_bytes_from(f, 1))
+            if get_var_from(td, 1) == 11000:
+                new_idx = i
+        if c == 10304 and get_var(b, 2) == 110010600:
+            ack_idx = i
+    check(new_idx is not None and ack_idx is not None and new_idx < ack_idx,
+          f"10302 NEW child must precede parent 10304: new={new_idx} ack={ack_idx}")
+    prog_sq = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    sq_entry = (prog_sq.get("side_tasks") or {}).get("11000") or {}
+    check(bool(sq_entry.get("subquest")), f"child 11000 not persisted as subquest: {sq_entry}")
+    rows = rp.run(acct, login(acct) + [
+        (10303, fv(1, 110010000) + fv(2, 1) + fv(3, 1)),
+    ])
+    child_act = rows[-1]
+    cu = task_updates(child_act)
+    check(any(t == 11000 and ut == 2 for t, s, ut in cu),
+          f"child 11000 completion must send 10302 FINISH: {cu}")
+    check(not replies_of(child_act, 10315), "subquest completion must not send 10315 accept ntf")
+    prog_sq = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check(11000 in (prog_sq.get("completed_tasks") or []), "finished child 11000 not recorded")
+    check("11000" not in (prog_sq.get("side_tasks") or {}), "child 11000 remained active after finish")
 
     # --- 5. friend setting response is a submessage ----------------------
     acct = f"itestfriend{stamp}"

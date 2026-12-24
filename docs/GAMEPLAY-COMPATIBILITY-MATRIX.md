@@ -31,8 +31,9 @@ Source: `docs/reports/quest-compatibility-report.md`
 - Mind Palace referencing quests: 9 (`11002`, `91001`, `910010`..`910016`)
 - Temporary characters referenced by map/tmp teams: 28; profiles generated: 225 entries covering
   221 `P_TmpCharacterTable` ids; missing referenced profiles: 0
-- Quest actions with unsupported `server_target_type` values: 25 distinct types, covering most
-  non-client-driven actions in later quests. The highest-impact gaps are listed in the roadmap.
+- Quest actions with unsupported `server_target_type` values: 24 distinct types remaining after
+  batch 2 implemented type 15 (child subquest lifecycle from official `1797929621`). The
+  highest-impact gaps are listed in the roadmap.
 - No broken next-task, step, action or reward-item references were detected in the extracted tables.
 
 ## System-level matrix
@@ -43,13 +44,16 @@ Source: `docs/reports/quest-compatibility-report.md`
 | Time adjustment state (`20012`/`20013`/`20014`/`20015`) | Yes: official 1797940676 unlock/time flows | Yes: lock/unlock echo, weather/time persistence, relog | Rust test + integrated 4g | Pending tester5 | Automatically tested |
 | Time-dependent quest actions (`server_target_type 26`) | Yes: 19 actions, 19 quests | Yes: on_world_time_set + post-reply 10302 ordering | Rust test + integrated 4g | Pending tester5 | Automatically tested |
 | Mind Palace map entry / side task (`21001`/`91001`, type 4/20/44/46) | Yes: 9 quests reference Mind Palace | Yes: two-frame entry, exit auto-progress, rollback FAIL, completion hook | Rust tests + integrated 4/4b | Entry, exit rollback and city return passed tester4; natural full completion pending tester5 | Implemented; partial real-client |
-| First Motive reward, query, equip/unequip | Yes: step 11002018 -> item 12031001 | Yes: use-type 7 grant, 20166 + 10217 with is_new, query/equip/unequip | Rust + integrated 4h/4i | Pending tester5 | Automatically tested |
-| Temporary character profiles | Yes: 221 P_TmpCharacterTable rows; 28 referenced | Yes: `gen_temporary_characters.py`; 4 preserved prologue, 2 exact official capture, 215 derived approximation | Generator validation + official capture tests | Pending combat/team test by tester5 | Partially implemented (derived stats need real-client/capture confirmation) |
-| Quest action coverage beyond 0/1/4/20/26/28/44/46 | Yes: scanner lists 25 unsupported types | Mostly absent; some may be tolerated only because client reports 10303, which is not proof of correct lifecycle | None | None | Not implemented / under investigation |
+| First Motive reward, query, equip/unequip | Yes: step 11002018 -> item 12031001 | Yes: use-type 7 grant, 20166 + 10217 with is_new, query/equip/unequip; zero-progress rejected; payload saved before receipt | Rust + integrated 4h/4h0/4i | Pending tester5 | Automatically tested |
+| Lorin story newcomer presentation | Yes: action 1100100100 -> UseType 6 item 11041006 | Yes: defers to `story_newcomers`; 10107, 23916 head icon, 10206, two-item is_new 10217 before 10304 | Integrated section 3 | Lorin unlock earlier passed in game; exact burst pending | Automatically tested |
+| Map-enter world clock | Yes: 10014 map_info clock/weather | Yes: returns persisted clock/weather instead of fixed 480/3 | Integrated 4g/relog; map enter value covered indirectly | Pending | Implemented |
+| Temporary character profiles | Yes: 221 P_TmpCharacterTable rows; 28 referenced | Yes: `gen_temporary_characters.py`; 4 preserved prologue, 2 exact official capture, 215 derived approximation; duplicate 1150 removed | Generator validation + official capture tests + uniqueness assertion | Pending combat/team test by tester5 | Partially implemented (derived stats need real-client/capture confirmation) |
+| Quest action coverage beyond 0/1/4/15/20/26/28/44/46 | Yes: scanner lists 24 unsupported types | Mostly absent; some may be tolerated only because client reports 10303, which is not proof of correct lifecycle | None | None | Not implemented / under investigation |
 | Accept conditions | Yes: 73 definitions, types 1/3/4/5/7 present | 1-3, 4, 5, 7 implemented; type 6 returns false if present | Rust tests for accept list | Partial via gameplay | Implemented; type 6 gap not currently used in extracted table |
 | Feature unlocks / tutorials | Yes: 91 features, 420 conditions, event graph | Story burst and some sub conditions implemented | Replay/unit coverage for known story milestones | Some passed in game | Partially implemented; full graph not executed |
 | Case / clue actions (types 7, 8, 17, 35) | Yes: many quests | Missing clue ownership/removal lifecycle | None | None | Not implemented |
-| Subquest start / wait (types 15, 20, 31, 34, 36, 37, 41, 49, 50, 54) | Yes | Only type 20 is implemented; type 15 currently relies on permissive client action acceptance, not child-quest lifecycle | Type 20 tested; type 15 needs audit | None | Under investigation / partially implemented |
+| Subquest start (`server_target_type 15`) | Yes: 191 actions, 50 quests, 188 child definitions | Yes: persisted subquest side task, NEW child before parent ack, FINISH on child completion | Integrated 4j (11001/11000 official sequence); variants pending | Pending | Automatically tested |
+| Subquest start / wait other types (20 handled; 31, 34, 36, 37, 41, 49, 50, 54) | Yes | Only type 20 beyond type 15 implemented | Type 20 tested; others pending | None | Under investigation / partially implemented |
 | Item cost / ownership actions (types 2, 3, 6) | Yes: few actions | Missing validation/rollback | None | None | Not implemented |
 
 ## Quest-level status (summary)

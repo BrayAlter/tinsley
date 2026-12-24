@@ -701,7 +701,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 3764,
+          "line": 3842,
           "op": "==",
           "text": "if def.server_target_type == 20 {"
         },
@@ -720,10 +720,10 @@
       ]
     },
     "15": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_auto_tested",
+      "implementation": "gateway.rs main task handler: server_target_type 15 starts the authored child task as a persisted subquest side task, emits 10302 NEW child before parent 10304 and parent next step; child completion emits 10302 FINISH without 10315.",
+      "evidence": "Official 1797929621 #4609-4614, #4662-4664 (action 110010600 starts child 11000 at step 1100100, parent advances to 1100160; child action 110010000 finishes 11000).",
+      "verification": "Integrated section 4j (parent NEW/ACK ordering, child persistence and FINISH, no 10315). Real-client pending.",
       "action_count": 191,
       "quest_count": 50,
       "quest_ids": [
@@ -806,7 +806,14 @@
         "30307",
         "30308"
       ],
-      "source_refs": []
+      "source_refs": [
+        {
+          "file": "gateway.rs",
+          "line": 3050,
+          "op": "==",
+          "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 15).unwrap_or(false) {"
+        }
+      ]
     },
     "23": {
       "status": "not_implemented",
@@ -1401,7 +1408,7 @@
       "status": "implemented_auto_tested",
       "implementation": "gateway.rs reward_task_server_action: parses server_param1 'itemId#count', grants through progression::grant_items reason 10, emits 20166 motive add / 10217 award / bag change before the 10304 echo, records task_rewards_claimed.",
       "evidence": "Official 1797940676 #999-1007 (step 11002018 action 1100201800 grants Motive 12031001); data/tasks.json server_param1.",
-      "verification": "Rust tests; integrated test sections 4h/4i (first Motive, equip/unequip, legacy recovery). Real-client pending tester5.",
+      "verification": "Rust tests; integrated test sections 3, 4h, 4h0, 4i (Lorin newcomer burst, first Motive, zero-progress rejection, equip/unequip, legacy recovery). Real-client pending tester5.",
       "action_count": 37,
       "quest_count": 25,
       "quest_ids": [
@@ -1468,21 +1475,21 @@
         },
         {
           "file": "gateway.rs",
-          "line": 1416,
+          "line": 1424,
           "op": "==",
           "text": ".map(|d| d.server_target_type == 1)"
         },
         {
           "file": "gateway.rs",
-          "line": 2929,
+          "line": 2939,
           "op": "==",
           "text": ".map(|d| d.server_target_type == 1)"
         },
         {
           "file": "gateway.rs",
-          "line": 3039,
+          "line": 3084,
           "op": "==",
-          "text": ".map(|d| d.server_target_type == 1)"
+          "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 1).unwrap_or(false) {"
         }
       ]
     },
@@ -1685,7 +1692,7 @@
     },
     "26": {
       "status": "implemented_auto_tested",
-      "implementation": "tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; login repairs from persisted clock.",
+      "implementation": "tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; SC_Enter_Map returns persisted clock/weather; login repairs from persisted clock.",
       "evidence": "Official recording 20012 -> 20013 unlock echo and 10302 frames; data/tasks.json 1100203400 target 1140.",
       "verification": "Rust test jump_action_update_keeps_progress_and_advances; integrated section 4g (lock/unlock/persist/relog). Real-client pending tester5.",
       "action_count": 19,
@@ -1985,7 +1992,7 @@
       "source_refs": [
         {
           "file": "progression_net.rs",
-          "line": 1232,
+          "line": 1233,
           "op": "!=",
           "text": "if ad.server_target_type != 28 || ad.server_param1.trim() != did_s {"
         }
@@ -2242,7 +2249,6 @@
     }
   },
   "unsupported_server_target_types": [
-    "15",
     "23",
     "8",
     "17",
@@ -3030,9 +3036,7 @@
         "15": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        15
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 9,
         "5": 2,
@@ -3048,7 +3052,7 @@
         "1021": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11002",
@@ -4570,7 +4574,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         18,
         23,
@@ -5410,7 +5413,6 @@
         "46": 1
       },
       "unsupported_server_target_types": [
-        15,
         18,
         34
       ],
@@ -5486,9 +5488,7 @@
         "15": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        15
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "11": 1,
         "12": 4,
@@ -5500,7 +5500,7 @@
         "1002": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "70116",
@@ -6335,14 +6335,12 @@
       "server_target_types": {
         "15": 5
       },
-      "unsupported_server_target_types": [
-        15
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 5
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "31117",
@@ -6796,8 +6794,7 @@
         "46": 1
       },
       "unsupported_server_target_types": [
-        8,
-        15
+        8
       ],
       "target_types": {
         "0": 8,
@@ -7571,9 +7568,7 @@
         "0": 8,
         "15": 3
       },
-      "unsupported_server_target_types": [
-        15
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 3,
@@ -7584,7 +7579,7 @@
         "1034": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80301",
@@ -7602,7 +7597,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         18,
         34,
@@ -7847,7 +7841,6 @@
         "46": 1
       },
       "unsupported_server_target_types": [
-        15,
         41
       ],
       "target_types": {
@@ -7918,7 +7911,6 @@
         "50": 1
       },
       "unsupported_server_target_types": [
-        15,
         50
       ],
       "target_types": {
@@ -7968,7 +7960,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         34,
         36
@@ -8004,7 +7995,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         18
       ],
@@ -8101,7 +8091,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         18,
         34,
@@ -8176,7 +8165,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         18,
         34,
@@ -8416,7 +8404,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -8445,7 +8432,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -8691,7 +8677,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         18,
         34,
@@ -8725,7 +8710,6 @@
         "54": 3
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -8754,7 +8738,6 @@
         "54": 3
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -9009,7 +8992,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         18,
         34,
@@ -9125,7 +9107,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -9154,7 +9135,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -9340,7 +9320,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         18,
         34,
@@ -9370,7 +9349,6 @@
         "54": 5
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -9401,7 +9379,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         34,
         36
@@ -9504,7 +9481,6 @@
         "18": 2
       },
       "unsupported_server_target_types": [
-        15,
         17,
         18
       ],
@@ -9746,7 +9722,6 @@
         "18": 2
       },
       "unsupported_server_target_types": [
-        15,
         17,
         18
       ],
@@ -9978,7 +9953,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -10006,7 +9980,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -10054,7 +10027,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         34,
         36
@@ -10126,8 +10098,7 @@
         "15": 1
       },
       "unsupported_server_target_types": [
-        8,
-        15
+        8
       ],
       "target_types": {
         "27": 3,
@@ -10208,7 +10179,6 @@
         "54": 6
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -10290,7 +10260,6 @@
         "54": 6
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -10401,15 +10370,13 @@
         "15": 4,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        15
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 4
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80351",
@@ -10428,7 +10395,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         34,
         36
@@ -10459,7 +10425,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         36
       ],
@@ -10571,7 +10536,6 @@
         "54": 2
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -10852,7 +10816,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         34,
         36
@@ -11091,7 +11054,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         34,
         36
@@ -11122,7 +11084,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        15,
         17,
         34,
         36
@@ -11343,8 +11304,7 @@
         "15": 2
       },
       "unsupported_server_target_types": [
-        8,
-        15
+        8
       ],
       "target_types": {
         "27": 4,
@@ -11631,7 +11591,6 @@
         "54": 5
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -11796,7 +11755,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         34,
         36
@@ -11825,7 +11783,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -11853,7 +11810,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        15,
         34,
         54
       ],
@@ -12036,8 +11992,7 @@
         "15": 3
       },
       "unsupported_server_target_types": [
-        8,
-        15
+        8
       ],
       "target_types": {
         "12": 1,
@@ -12148,7 +12103,6 @@
       "unsupported_server_target_types": [
         7,
         8,
-        15,
         17,
         34,
         36
@@ -12583,7 +12537,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        15,
         54
       ],
       "target_types": {
@@ -12604,7 +12557,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        15,
         54
       ],
       "target_types": {
@@ -12625,7 +12577,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        15,
         54
       ],
       "target_types": {

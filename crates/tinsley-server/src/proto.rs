@@ -349,10 +349,12 @@ pub fn sc_schema_info_sync(login_id: u64) -> Vec<u8> {
 }
 
 /// SC_Enter_Map (10014): result 0, role_id, map_id, map_info.
-pub fn sc_enter_map(role_id: u64, map_id: u64) -> Vec<u8> {
+/// current_gametime/weather come from the persisted world clock rather than
+/// fixed defaults so Time adjustment survives map transitions.
+pub fn sc_enter_map(role_id: u64, map_id: u64, world_time: u32, weather: u32) -> Vec<u8> {
     let mut mi = Vec::new();
-    put_varint_field(&mut mi, 1, 480); // current_gametime (minutes)
-    put_varint_field(&mut mi, 2, 3); // weather (official daytime clear)
+    put_varint_field(&mut mi, 1, world_time as u64); // current_gametime (minutes)
+    put_varint_field(&mut mi, 2, weather as u64); // weather
     let mut b = Vec::new();
     put_varint_field(&mut b, 2, role_id);
     put_varint_field(&mut b, 3, map_id);
@@ -642,6 +644,15 @@ pub fn sc_item_bag_change_ntf(reason: u32, items: &[(u32, u32)]) -> Vec<u8> {
 pub fn sc_award_show_ntf(items: &[(u32, u32)], show_type: u32, source: u32) -> Vec<u8> {
     let flagged: Vec<(u32, u32, bool)> = items.iter().map(|&(i, c)| (i, c, false)).collect();
     sc_award_show_ntf_flags(&flagged, show_type, source)
+}
+
+/// 23916 SC_Profile_Head_Icon_Unlock_Ntf: repeated unlocked_head_icon_list.
+pub fn sc_profile_head_icon_unlock(ids: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &id in ids {
+        put_varint_field(&mut b, 1, id as u64);
+    }
+    b
 }
 
 /// 10217 with optional per-item `is_new` (field 3), matching official

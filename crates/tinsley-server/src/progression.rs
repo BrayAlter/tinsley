@@ -434,6 +434,10 @@ pub struct SideTask {
     pub progress: Vec<(u64, u32)>,
     #[serde(default)]
     pub finished: Vec<(u32, u32)>,
+    /// True for a main-quarter subquest started by a server_target_type 15
+    /// action. Subquests finish with 10302 FINISH only (no 10315 accept ntf).
+    #[serde(default)]
+    pub subquest: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -1396,7 +1400,13 @@ impl SideTask {
             step_idx: ts.step_idx,
             progress: ts.progress.iter().map(|(k, v)| (*k, *v)).collect(),
             finished: ts.finished.clone(),
+            subquest: false,
         }
+    }
+    pub fn from_state_subquest(ts: &crate::tasks::TaskState) -> SideTask {
+        let mut s = SideTask::from_state(ts);
+        s.subquest = true;
+        s
     }
     pub fn to_state(&self) -> crate::tasks::TaskState {
         crate::tasks::TaskState {
