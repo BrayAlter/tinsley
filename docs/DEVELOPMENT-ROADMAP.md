@@ -120,7 +120,11 @@ Priority 2 - reusable lifecycle hardening:
 - Implement development checkpoint system (GM dashboard / dev CLI) with list/create/clone/restore
   for designated test accounts only, preserving tester4 and all real accounts.
   Status: CLI/script completed in Batch 5 (`tools/capture/checkpoint_manager.py`, selftest PASS);
-  GM dashboard integration remains optional.
+  GM dashboard integration remains optional. Catalog of available legitimate
+  historical checkpoints is `docs/CHECKPOINT-CATALOG.md`; current tester4 read-only
+  snapshot is `tester4_current_20261224`, archived saves cover steps
+  11002006/11002008/11002009/11002033. Missing milestones are explicitly listed,
+  not fabricated.
 
 Priority 3 - verification infrastructure:
 

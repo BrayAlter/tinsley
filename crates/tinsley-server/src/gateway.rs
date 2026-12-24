@@ -2876,6 +2876,7 @@ async fn session(
                                                 let task_type = proto::field_varint(&f, 2).unwrap_or(0) as u32;
                                                 let progress = proto::field_varint(&f, 3).unwrap_or(0) as u32;
                                                 let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                let mut pending_newcomer_action: Option<u64> = None;
 
                                                 let mut side_tid: Option<u32> = None;
                                                 if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
@@ -3110,10 +3111,9 @@ async fn session(
                                                                     // Story newcomer presentation (10107, 10206,
                                                                     // marked 10217 pair) is emitted by the
                                                                     // dedicated story_newcomers path below.
-                                                                    pstate.task_rewards_claimed.push(action_id.to_string());
-                                                                    if let Err(e) = pstate.save(&cfg.data_dir, &account) {
-                                                                        warn!("#{n} newcomer reward ledger save failed: {e}");
-                                                                    }
+                                                                    // Record the receipt only after the roster
+                                                                    // save succeeds.
+                                                                    pending_newcomer_action = Some(action_id);
                                                                 } else {
                                                                     let rfs = reward_task_server_action(
                                                                         engine,
@@ -3205,6 +3205,15 @@ async fn session(
                                                             for (off, frame) in nf.into_iter().enumerate() {
                                                                 frames.insert(at + off, frame);
                                                             }
+                                                        }
+                                                    }
+                                                    if let Some(naid) = pending_newcomer_action {
+                                                        let key = naid.to_string();
+                                                        if !pstate.task_rewards_claimed.iter().any(|x| x == &key) {
+                                                            pstate.task_rewards_claimed.push(key);
+                                                        }
+                                                        if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                            warn!("#{n} newcomer reward ledger save failed: {e}");
                                                         }
                                                     }
                                                 }

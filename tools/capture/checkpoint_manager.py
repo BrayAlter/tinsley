@@ -57,7 +57,10 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def snapshot_summary(files: dict[str, Path]) -> dict:
+def snapshot_summary(files: dict[str, Path], account: str = "") -> dict:
+    safe = safe_account(account) if account else ""
+    progress_name = f"progress_{safe}.json" if safe else ""
+    prog_name = f"prog_{safe}.json" if safe else ""
     summary = {
         "files": sorted(files),
         "task_id": None,
@@ -71,7 +74,7 @@ def snapshot_summary(files: dict[str, Path]) -> dict:
         "story_finished_tasks": [],
     }
     for name, path in files.items():
-        if name.startswith("progress_") and "_chars" not in name and not name.endswith(".bak"):
+        if name == progress_name:
             try:
                 p = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
@@ -84,7 +87,7 @@ def snapshot_summary(files: dict[str, Path]) -> dict:
             summary["step_idx"] = t.get("step_idx")
             summary["story_finished_tasks"] = [x[0] if isinstance(x, list) else x for x in (t.get("finished") or [])]
             summary["item_stack_count"] = len(p.get("items") or [])
-        if name.startswith("prog_") and not name.endswith(".bak"):
+        if name == prog_name:
             try:
                 p = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
@@ -166,7 +169,7 @@ def cmd_create(args):
         shutil.copy2(src, dst)
         staged[dst.name] = dst
         file_entries.append({"name": src.name, "size": src.stat().st_size, "sha256": sha256_file(src)})
-    summary = snapshot_summary(staged)
+    summary = snapshot_summary(staged, account)
     summary["step_id"] = find_step_id(data_dir, summary.get("task_id"), summary.get("step_idx"))
     kind = args.kind
     if kind == "auto":
