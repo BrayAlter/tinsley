@@ -25,6 +25,8 @@ Real-client verified, Partial, Unsupported, Deferred.
 | Case/clue/stage catalog and types 7/8/17/18/34/35/36 | Implemented: types 7/8/18/34/35/36 auto tested; type 17 partial mode2 | integrated 4n/4o; `test_evidence_board.py` PASS; real-client pending |
 | First Motive grant/equip/unequip | Implemented, auto tested, real-client retest pending | `P_MotiveTable.Identity` exported and compared instead of `MotiveType`; new-char/empty-slot/replace/transfer tests; first-time equipment wear audited |
 | Acquaintances trust rewards | Implemented, auto tested, real-client retest pending | `claimed_reward_level` field 7; positive-Exp level thresholds; claim-all-unlocked once with persistence; `test_affinity_trust.py` PASS |
+| Partner Debut / UpCharacterTrial activity 1008 | Implemented, automatically tested, real-client retest pending | Official 21701 row with feature_lock 17; 4 trial tasks; SubType 10 dungeon finish progress; reward claim and idempotence; temp team 23302 on trial entry, preserved on trial map entry, 23303 cleanup on leave; `test_partner_debut.py` PASS; 1012 Red Rose schedule evidence-gated |
+| Open-world hostile NPC patrol transforms | Implemented, automatically tested, real-client retest pending | Extracted `p_patrolmonsterclustertable`; `data/patrol_monsters.json` 313 clusters/22 blocks with exact official 21504 transforms; `21503`/`21504` block filtering; `test_patrol_monsters.py` PASS; 21502 cooldown and per-account visibility filter evidence-gated |
 | Lorin/newcomer presentation | Implemented, auto tested | 10107/23916/10206/10217; pending real client |
 | Character/team/motive/inventory reward persistence | Implemented, partial transaction coverage | journal for finalization; additional interruption cases pending |
 | Map/instance entry-exit-return | Implemented, partially real-client verified | tester4 early exit/city return; normal full Mind Palace pending |
@@ -45,7 +47,11 @@ Real-client verified, Partial, Unsupported, Deferred.
 - Type 18 semantics inferred as finished-stage wait; real-client check needed.
 - Type 41 row 111001 (p2=0) stays pending barrier; any-reply meaning unconfirmed.
 - Type 50 letter received-vs-read condition unconfirmed; stays pending barrier.
-- Types 54/49 task-state semantics and 27/51 collection-table mapping unconfirmed; stay pending barriers.
+- Type 54/49 task-state semantics and 27/51 collection-table mapping unconfirmed; stay pending barriers.
+- Wallborne Maze physics ball: latest capture has no maze visit; native puzzle tables (`c_puzzleinteractingobjecttable`, `p_puzzleinstancetable`, `c_puzzlesystemconfig`) not extracted; targeted real-client board visit recording required.
+- 20909 combat attribute scaling: opaque encrypted battle rows and missing `C_FixedAttributeTable`/growth conversion; targeted in-battle attribute recording required.
+- Activity 1012 Red Rose schedule has no official 21701 row; not guessed.
+- Patrol monster 21502 cooldown/kill tracking and per-account 21504 visibility filter unresolved.
 
 ## P3 - deferred
 
@@ -56,8 +62,9 @@ Real-client verified, Partial, Unsupported, Deferred.
 
 ## Verification summary
 
-- Rust workspace tests: 93 passed, 0 failed.
+- Rust workspace tests: 111 passed, 0 failed.
 - Integrated synthetic replay: PASS across 30 synthetic accounts (cases 4n/4o, Mind Palace 4/4b/4f, finalization 4k/4l/4m, clock 4g).
+- Evidence Board suite: PASS (`tools/capture/test_evidence_board.py`); shop/motive suite: PASS (`test_shop_motive.py`); affinity trust suite: PASS (`test_affinity_trust.py`); Partner Debut suite: PASS (`test_partner_debut.py`); patrol monsters suite: PASS (`test_patrol_monsters.py`); existing NPC, Wallborne Maze, Revelation, server-wait, Gate4 and integrated suites all PASS.
 - Dedicated NPC lifecycle test: PASS (`tools/capture/test_npc_lifecycle.py`): table-derived cafe NPC 17010100, 24461/24462 transform, 24500-24503 interaction record persistence, 10303 cafe action, shop 202 ordering and reconnect.
 - Wallborne Maze / collection lifecycle test: PASS (`tools/capture/test_wallborne_maze.py`): official 20104 child fields, block_list and skip_dynamic filtering without mutation, minimal static 20101 rows, 20100 delete_uid + status=1 reset push order, active-child preservation, direct completed reoperate without 20100, 104039 battle-win unlock, field 12/23 metadata mapping, replay no double pay.
 - Dedicated server-wait tests: PASS for types 3/6/31/41/52 across 7 `itestwait` accounts (`tools/capture/test_server_waits.py`).

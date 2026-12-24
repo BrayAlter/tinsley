@@ -585,17 +585,27 @@ fn put_vec3_int(out: &mut Vec<u8>, field: u32, v: [i32; 3]) {
     put_bytes_field_always(out, field, &b);
 }
 
-/// SC_Npc_Pos_Res (24461): result 0, repeated NpcPos { id, pos, rot }.
-/// Positions and rotations are fixed-point x100 integers (Vector3Int).
-pub fn sc_npc_pos_res(npcs: &[(u64, [i32; 3], [i32; 3])]) -> Vec<u8> {
-    let mut b = Vec::new();
-    for &(id, pos, rot) in npcs {
+/// SC_Npc_Pos_Res (24461) and SC_Patrol_Monster_Pos_Res (21504):
+/// result 0, repeated { id, pos, rot } entries with fixed-point x100 integers.
+pub fn put_pos_rot_entries(out: &mut Vec<u8>, entries: &[(u64, [i32; 3], [i32; 3])]) {
+    for &(id, pos, rot) in entries {
         let mut e = Vec::new();
         put_varint_field(&mut e, 1, id);
         put_vec3_int(&mut e, 2, pos);
         put_vec3_int(&mut e, 3, rot);
-        put_bytes_field(&mut b, 2, &e);
+        put_bytes_field_always(out, 2, &e);
     }
+}
+
+pub fn sc_npc_pos_res(npcs: &[(u64, [i32; 3], [i32; 3])]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_pos_rot_entries(&mut b, npcs);
+    b
+}
+
+pub fn sc_patrol_monster_pos_res(monsters: &[(u64, [i32; 3], [i32; 3])]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_pos_rot_entries(&mut b, monsters);
     b
 }
 

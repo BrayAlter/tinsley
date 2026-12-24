@@ -5696,8 +5696,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_21401, b))
                                                 }
                                                 proto::CMD_CS_21500 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_21501, b))
+                                                   Some((proto::CMD_SC_21501, crate::patrol::patrol_monster_res()))
                                                 }
                                                 proto::CMD_CS_21600 => {
                                                     let b: Vec<u8> = Vec::new();
@@ -6387,8 +6386,8 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_21207, b))
                                                 }
                                                 proto::CMD_CS_21503 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_21504, b))
+                                                    let resp = crate::patrol::patrol_monster_pos_res(env.body);
+                                                    Some((proto::CMD_SC_21504, resp))
                                                 }
                                                 proto::CMD_CS_21700 => {
                                                     let mut infos = Vec::new();

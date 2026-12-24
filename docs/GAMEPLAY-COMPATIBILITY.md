@@ -39,13 +39,13 @@ whenever a system moves to a new status or a new difference is found.
 | Quests and missions | Partially Working | Main story real-client verified through 11002 and into 11003; Evidence Board clue placement/deduction now completes stage 1002103 and wait 1100322000 (automated, real-client pending); type-3 tutorial wait and shop-202 type-52 wait verified; cafe NPC 17010100 restored (automated, real-client pending); Mind Palace parallel task 91001, map temp team 6 and rollback implemented |
 | Inventory and items | Partially Working | UseType reward routing, bag separation, team exp use, item use (buff and select award) and buff sync implemented and replay-verified; inventory persistence passed tester3 |
 | Equipment and upgrades | Partially Working | Motive equip/unequip/level/break/refine and main/sub equipment wear, unwear, lock and refine implemented; first-time Motive equip fixed (Identity vs MotiveType mismatch; equipment first-time wear audited); real-client leveling/refine/display verified, first-time equip retest pending; enchant/decompose missing |
-| Open-world exploration | Partially Working | Maps, expose lists, savepoints, teleports, sub-regions and functional NPC positions verified in game; NPC table regenerated from live split client tables plus official 24461 transforms (1227 NPCs across 21 maps including cafe 17010100); 24462/24463 by-id query added; 126 positionless rows remain documented |
+| Open-world exploration | Partially Working | Maps, expose lists, savepoints, teleports, sub-regions and functional NPC positions verified in game; NPC table regenerated from live split client tables plus official 24461 transforms (1227 NPCs across 21 maps including cafe 17010100); 24462/24463 by-id query added; patrol monster 21503/21504 now serves 313 extracted clusters with exact official transforms (automated, real-client retest pending); 126 positionless rows remain documented; 21502 cooldowns pending |
 | Monsters and battles | Partially Working | Battle rows recovered from recordings; clone fallback for unknown ids |
 | Gacha and summoning | Partially Working | Revelation single/ten pulls grant characters/motives with 10206 presentation, 10217, 10721 and cost 10212; real-client pull animation/result screen verified; tutorial ownership wait auto-completes 11002; full pool/banner catalog and pity recovery incomplete |
 | Achievements | Partially Working | Engine, 233 entries, claims and relog persistence verified in game (manual 20452 claim, 10217 source 16); many event types still blocked |
 | Mail and rewards | Partially Working | List, claim, delete and 20612 push with persistence; full relog flow replay-verified; mail red dot 2002 state-driven |
 | Red-dot notifications | Partially Working | State-driven 10741/10742/10743/10744 for mail 2002/5001, achievements 2004, level rewards 28001, active tasks 7001, activities 19001/19002, new bag items 3004 and new characters 11001; read persistence and automatic 10744 diffs; official 4002/2017/60007/2018 and other ids still unmapped |
-| Activity tasks and events | Partially Working | 23200-23205 implemented; progress matches official on 5 recorded activities; claim persists |
+| Activity tasks and events | Partially Working | 23200-23205 implemented; progress matches official on 5 recorded activities; claim persists; Partner Debut activity 1008 (UpCharacterTrial) listed with feature_lock 17, trial dungeon SubType 10 progress, reward claim and temp-team cleanup automated-tested; real-client retest pending; activity 1012 schedule evidence-gated |
 | Shops and purchases | Partially Working | Separate authored Item (P_ShopGoodsTable) and Buff (P_ShopBuffTable) catalogs resolved by shop Type; product identity/quantity/authored price automated-tested for shops 201/202; premium charge/store missing; real-client retest pending |
 | Motives (character weapons) | Partially Working | Instances, equip/unequip, level up to 20, refine, lock, decompose and attributes; real-client leveling/refine/display verified; break world-level off-by-one and first-time equip identity mismatch fixed and automated-tested (real-client retest pending) |
 | Acquaintances and affinity | Partially Working | Affinity info, gifts, read stages, memoir/photo reads and trust-level reward claims; claimed_reward_level field 7 exposed, level derived from positive Exp thresholds, claim-all-unlocked once with persistence (automated, real-client retest pending) |
@@ -153,22 +153,34 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Open-world exploration
 
-- **Status:** Partially Working.
+- **Status:** Partially Working (maps, savepoints, teleports, sub-regions, functional NPC positions and static patrol-monster transforms automated-tested; real-client retest pending).
 - **Official behaviour:** enter map (`10013`/`10014`), finish enter map (`10015`/`10016`),
   subregion updates (`21204`/`21205`), savepoints (`20000`/`20005`), teleport unlocks
   (`10900` event 101), expose lists (`20008`/`20009`), collection and maze minigames
-  (`20102`-`20104`), NPC positions (`24461`).
+  (`20102`-`20104`), NPC positions (`24461`), patrol monster cooldown `21500`/`21501`,
+  patrol monster transforms `21503`/`21504` (repeated `{id, pos, rot}` fixed-point x100)
+  and cooldown notify `21502`.
 - **Tinsley behaviour:** map enter/finish, world map id, `expose.json` built from tables and
   the `20009` reply validated against 37/37 recorded official responses; savepoint and
   teleport storage in `world_<account>.json` now included in `10016`/`10017`; maze board
   spawn and collectible payouts; subregion update notify; NPC positions from `npcs.json`.
-- **Known issues:** `21205` subregion update payload is approximate; `10016` sometimes adds the
-  world map id field where one official sample omitted it; exploration percentages not tracked;
-  lock picking minigame has no action capture yet.
+  `21503` parses packed or unpacked `block_list` and returns only requested blocks from
+  `data/patrol_monsters.json` (313 clusters across 22 blocks: ids/BlockIDs from the extracted
+  `p_patrolmonsterclustertable`, exact fixed-point pos/rot from official 21504 capture
+  `mitm-1797807700-1`); `21500` returns empty `cd_monsters` for fresh accounts.
+- **Known issues:** `21502` cooldown notify, killed-cluster tracking and the per-account
+  official `21504` filter (fresh prologue returned 45 clusters vs later sessions 313 for the
+  same blocks) are not recovered; `21205` subregion update payload is approximate; `10016`
+  sometimes adds the world map id field where one official sample omitted it; exploration
+  percentages not tracked; lock picking minigame has no action capture yet.
 - **Evidence:** replay after `3227d4b` shows `10016` matching official savepoint/task fields;
-  37/37 `20009` comparison; in-game maze and teleport logic from the earlier session work.
-- **Next steps:** decode `21205` fully from the third recording; add exploration tracking for
-  `GES_Exploration` and newbie table conditions.
+  37/37 `20009` comparison; tester4 client log has 110 `ClusterWorldTransform is missing`
+  errors covering 28 static clusters, all present in the 313-cluster official response and
+  now served; Rust `patrol::tests` (2) and `tools/capture/test_patrol_monsters.py` assert all
+  313 exact transforms and block filtering.
+- **Next steps:** retest city hostiles in the real client; capture a patrol battle kill and a
+  later relog to derive cooldown and `21502` timing; decode `21205` fully from the third
+  recording; add exploration tracking for `GES_Exploration` and newbie table conditions.
 
 ### Monsters and battles
 
@@ -249,34 +261,43 @@ whenever a system moves to a new status or a new difference is found.
 
 ### Activity tasks and events
 
-- **Status:** Partially Working (core data path, claims and persistence replay-verified).
+- **Status:** Partially Working (core data path, claims, persistence and Partner Debut activity 1008 replay-verified; real-client acceptance pending).
 - **Official behaviour:** `CS_Task_Activity_Data_Req 23200 {activity_id}` answers `23201` with the
   activity id and `TaskActivityData {activity_task_id, progress, is_finished, has_claimed}`; reward
   claim `23202`/`23203` returns the reward items; claim all `23204`/`23205` returns claimed task ids;
   periodic reset notify `23206`. Task conditions use the same GlobalEventSub event model as
   achievements (from `p_activitytasktable` field 5 subtype, field 6 need, field 7 args, field 8
-  rewards).
+  rewards). Activity list `21700`/`21701` carries `feature_lock` field 17; state 4 is COMPLETED
+  once all activity tasks are finished and claimed. Partner Debut is UpCharacterTrial activity
+  `1008` (Cinderella, Type 6, ClientSystemType 318, SortID 85, FeatureLock 17; official row
+  start 1790395200 / end 1799035199) and `1012` (Red Rose, same UI; no official 21701 schedule captured).
 - **Tinsley behaviour:** `data/activity_tasks.json` generated by `tools/capture/gen_activity_tasks.py`
-  from `p_activitytasktable` and `p_activitytaskgrouptable` (14 activities, 45 tasks); `23200`/`23202`/
-  `23204` implemented with per-account `acttask_<account>.json` holding progress, finished and claimed
-  flags; rewards go through `grant_reward_list` (money id 1 to wallet, other ids to the bag with
-  bag change and award show); progress is derived from current server state for event subtypes that
-  tinsley can compute: RoleLvUp (1), WorldLv (2), PlayerLv (3), Task (4), TaskStep (5), TeleportPoint
-  (27), UnlockSubRegionTeleportPoint (42), item count (67), item show type (166) and login days (138).
-- **Known issues:** event subtypes outside that set report 0 progress (for example affinity 70/72,
-  wanted/poster 28, hunt 64, Balatro 94, coffee 106, task tag 107, intel center 65, abyss 144, daily
-  mission active point 145, stamina cost 22); task order in `23201` is table order while official used
-  a different order on activity 1002 (values identical); reset notify `23206` not sent.
-- **Evidence:** replay report 8 no longer lists `23201`; comparing the 8 recorded `23200` exchanges:
-  activities 1003, 1011, 1031, 1010 and 1022 match official responses field for field (including
-  `10201 progress 1 is_finished`), activity 1002 returns the same five tasks with the same progress 6
-  in a different order, activity 1006 returns the same 10 tasks with official progress missing only
-  on the unsupported subtype tasks. Crafted replay: `23202` for 10201 returns reward
-  `11041006=1`, bag/award frames appear, a second `23200` shows `has_claimed`, and a relog replay
-  (same account) still shows `has_claimed`.
-- **Next steps:** add the remaining event subtypes as their systems land; verify in game that the
-  activity task panel renders and that claiming updates the task state; implement `23206` when a
-  reset boundary matters.
+  from `p_activitytasktable` and `p_activitytaskgrouptable`; `23200`/`23202`/`23204` live in
+  `systems_extras.rs` on the current gameplay tables with per-account task state (progress, finished,
+  claimed); progress is derived from current server state for RoleLvUp (1), WorldLv (2), PlayerLv (3),
+  Task (4), TaskStep (5), TeleportPoint (27), UnlockSubRegionTeleportPoint (42), item count (67), item
+  show type (166), login days (138) and GES_DungeonCount (10, persisted
+  `dungeon.finish_counts[dungeon_id]`). `data/activity_list.json` and `gen_activity_list.py` include
+  the observed official 1008 row with `feature_lock` 17 and encode field 17 in `21701`. `20202` trial
+  dungeon entry preloads the authored `TmpTeamID` members as a persistent map temp-team source (23302),
+  map entry of `203001001001` preserves it, `20204` finish increments dungeon count, `23202` claims
+  authored rewards once, and leaving for another map expires the source with 23303 so 23300/23301 is empty.
+- **Known issues:** activity 1012 schedule is not guessed (no official 21701 row); event subtypes
+  outside the supported set report 0 progress (for example affinity 70/72, wanted/poster 28, hunt 64,
+  Balatro 94, coffee 106, task tag 107, intel center 65, abyss 144, daily mission active point 145,
+  stamina cost 22); task order in `23201` is table order while official used a different order on
+  activity 1002 (values identical); reset notify `23206` not sent; SystemJump table 10410-10417
+  is not extracted (client resolves JumpSys directly; dungeon ids match task Args 310001-310008).
+- **Evidence:** replay report 8 no longer lists `23201`; activities 1003, 1011, 1031, 1010 and 1022
+  match official 23201 field for field; official 21701 in `mitm-1797807599-1`/`mitm-1797807700-1`
+  contains 1008 with feature_lock 17, state 4 for the completed account; new Rust test
+  `up_character_trial_1008_activity_exposes_feature_lock_and_dungeon_count` and protocol test
+  `tools/capture/test_partner_debut.py` cover list, unlock, 4 tasks, trial entry, map entry,
+  finish progress, reward claim (770002=20, 14300002=3), duplicate rejection, persistence, temp-team
+  23302/23303 cleanup and empty 23301.
+- **Next steps:** verify Partner Debut in the real client (activity card, trial list, jump into
+  dungeon 310001, settlement and reward claim); capture an official 1012 schedule row before listing
+  Red Rose; add remaining event subtypes and `23206`.
 
 ### Affinity
 
@@ -418,7 +439,15 @@ whenever a system moves to a new status or a new difference is found.
   data; quest progress from finishing a puzzle still arrives as normal `10303` task actions.
 - **Known issues:** lock pick minigame still needs a recording where it is played; container
   child offsets are generated along the board yaw and scatter distance rather than exact
-  board-specific trails.
+  board-specific trails. Wallborne Maze physics ball: latest tester4 capture contains no maze
+  visit (no `20102`/`20104` for `102050`, no `22504` puzzle update, no `LittleGameOrb` log),
+  so the post-fix ball cannot be confirmed. The board remains interactable (`20102 102050`
+  spawns children and `20103`), static collection object `102050` is built client-side from
+  `p_collectiontable` (template 201, UUID 5002), and the client puzzle/ball creation lives in
+  native assets/config (`USPPuzzleSystem`, `c_puzzleinteractingobjecttable`,
+  `p_puzzleinstancetable`, `c_puzzlesystemconfig`, not yet extracted). Persisted-Finish puzzle
+  state is ruled out. A targeted real-client board visit with `SilverPalace.log` and capture is
+  required before changing reset/state behavior.
 - **Evidence:** third recording maze sequence (`424603` create, `427299`/`427391` collects,
   `427565` reward batch); official `22503` captures with persisted puzzle state in
   `mitm-1797807599-1`/`mitm-1797807700-1`; user confirmed maze works in game.
@@ -461,11 +490,17 @@ whenever a system moves to a new status or a new difference is found.
   rows from recorded official responses; 18 rows currently loaded from
   `data/battle_attributes.json`.
 - **Known issues:** rows only for attribute ids seen in recordings; `clone_row_for` covers
-  same-family fallbacks but not new families.
+  same-family fallbacks but not new families; tester4 observed `20909` rows `attr_id=36004`/`42001`
+  whose payloads are opaque encrypted `P_SyncBattleDataSystem` rows and any progression/character
+  attribute scaling rule into those rows is still unrecovered (`C_FixedAttributeTable` and growth
+  conversion data missing). No fabricated scaling is applied; the server serves recovered rows and
+  sibling clones so battles start.
 - **Evidence:** recovered row 30001 (MAXHP 279, ATK 33) and 30003 (MAXHP 465) directly from
-  `mitm-1797929621-1.log`; replay report 6 without `20909` mismatch.
-- **Next steps:** run the extractor across every future recording automatically as part of the
-  analysis step.
+  `mitm-1797929621-1.log`; replay report 6 without `20909` mismatch; official capture
+  `mitm-1797997335-1` holds 60 `20908`/`20909` exchanges for formula recovery.
+- **Next steps:** decode official `20909` rows against known official character/equipment stats;
+  if no mapping is derivable, record one battle where the player opens character attributes on the
+  same character without changing gear, then map progression into the row payload.
 
 ## Recording needs versus reconstructable work
 
@@ -766,6 +801,7 @@ only on the current step, explaining the prepare-without-play log line.
 
 ## Change log
 
+- 2026-12-25 (tester4 expanded audit follow-up): extracted `p_patrolmonsterclustertable`, `p_npcmonsterrefreshtable`, `c_npcmonsterconfig`, `c_npcmonstershowinfotable`, `p_newactivitytable` and `c_systemjumptable` from client BaseTable layer 7; generated `data/patrol_monsters.json` (313 clusters, 22 blocks; ids/blocks from the table, exact fixed-point transforms from official 21504 capture) and implemented `21503`/`21504` block-filtered patrol responses plus `21500`/`21501` empty cooldown for fresh accounts; `21502`/kill tracking/account progress filter documented gaps. Partner Debut/UpCharacterTrial: added observed official activity 1008 (start 1790395200, end 1799035199, sort 85, feature_lock 17) to `data/activity_list.json`/`gen_activity_list.py`, encode `feature_lock` field 17 and COMPLETED state 4 when all tasks claimed, implemented SubType 10 GES_DungeonCount from persisted dungeon finishes, and made `20202` trial entry preload/persist its map temp team (23302) so entering trial map keeps it and leaving to host map expires it with 23303 (23300/23301 empty); added Rust `patrol::tests` + `up_character_trial_1008_activity_exposes_feature_lock_and_dungeon_count` and protocol tests `test_patrol_monsters.py` + `test_partner_debut.py`; all workspace Rust tests (111) and 11 protocol/integrated suites PASS. Wallborne Maze physics ball root cause remains evidence-gated (latest capture had no maze visit; native puzzle tables unextracted; targeted board-visit recording request documented). 20909 combat scaling remains evidence-gated (opaque encrypted rows; `C_FixedAttributeTable`/growth conversion missing; targeted in-battle attribute recording request documented).
 - 2026-12-25 (tester4 expanded audit pass): Evidence Board P0 fixed (`CS_Case_Clue_Put` omitted `on_slot` is a put, not a removal; non-multi-ending clues auto-deduce; Auto stage sync + `10709` before `10703`; `10702`/`10712`/`10772` re-evaluate server waits in the same burst). Shop transaction integrity P0 fixed: `P_ShopTable.Type` selects separate `shop_goods` (`P_ShopGoodsTable`) or `shop_buff_goods` (`P_ShopBuffTable`) catalogs for list/buy, removed the hardcoded shop-202 reconciliation that swapped products/prices, scoped quotas by shop+goods; regenerated `data/progression.json` (`p_shopgoodstable` 364, `p_shopbufftable` 15). First-time Motive equip P1 fixed: generator exports `P_MotiveTable.Identity`, server compares character identity to motive identity instead of `MotiveType`; first-time main/sub equipment wear audited. Acquaintances trust rewards P1 fixed: `claimed_reward_level` field 7 serialized, eligibility uses derived positive-Exp level thresholds and `claimed < Level <= level`, high-water mark persisted once; red-point read stage untouched. New Rust tests for evidence board, shop identity/price/quantity, cross-catalog rejection, new-char motive equip/unequip/replace/transfer, identity mismatch, equipment first-time wear and affinity (workspace 108 passing); new `test_evidence_board.py`, `test_shop_motive.py`, `test_affinity_trust.py`; `test_server_waits.py` updated to authored shop-202 item/price; `test_integrated_gameplay.py` accepts `--data-dir/--tools-exe`. Partner Debut/events, open-world hostiles, Wallborne Maze physics ball and 20909 combat attribute scaling remain under investigation/evidence-gated.
 - 2026-12-25 (tester4 cafe/ascension/maze pass): regenerated `data/npcs.json` from live client split BaseTableData tables (`p_functionalnpc_com/main/qd/com_qd`, 1353 merged rows) with official 24461 transforms backfilled (1119 fills, 0 conflicts; 1227 NPCs across 21 maps including cafe NPC 17010100 type 102 template 102038 at pos [13983752,3287555,3214152]); added `24462/24463` by-id NPC position query and `24500-24503` NPC interact-record persistence/echo (fixes client RequestingStatesMap stuck after first interaction). Fixed current-vs-next `BreakLevel` off-by-one in character/motive ascension (use `break_limit(cur_break)` / `motive_break_limit(cur_break)`), added max-break guards and cumulative bag-cost check; 4 Rust regression tests. Wallborne Maze / collection: corrected `p_collectiontable` field mapping (field 12 RadarID, field 23 CollectionCategory) and exported RefreshConfigID/RewardLimitID plus world unlock_type/unlock_param; `20101` now filters by decoded `block_list`, treats `skip_dynamic` as a non-mutating statistics query, emits minimal `{uniq_id,status}` static rows and full active dynamic rows only; `20100` pushes `20104` delete_uid (static board + stale children) then minimal status=1 reset before `20101` scoped to requested blocks; `20102` routes static containers before stored-child rows, preserves active boards, deletes stale dynamic children on completed replay; battle-win `20902` with `battle_play_id` unlocks configured collection worlds (`104039`/`11120701`) with persisted state and 20104 status=1. Rust tests 93; NPC lifecycle, extended Wallborne Maze, Revelation, integrated replay, server-wait and gate4 tests PASS.
 - 2026-12-24 (tester4 real-client pass): fixed Revelation gacha lifecycle (`10206` precious award with per-draw is_new/repeat_convert/extra_items before `10217`/`10721`, cost reason `46`, gacha reply hook completing type-3 tutorial waits with finalization); added `20806`/`20807` detailed attribute query handler backed by the same table-driven attribute calculation as the overview; made Wallborne Maze/radar boards resettable from `p_collectiontable` metadata (20100 normalization + 20102 fresh children, replay reward gating). Rust tests 89; `test_revelation_lifecycle.py`, `test_wallborne_maze.py`, integrated replay, server-wait and gate4 tests PASS; tester4 checkpoint recovery PASS.

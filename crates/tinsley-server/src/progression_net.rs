@@ -1050,7 +1050,7 @@ fn dungeon_enter(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             if tid != 0 {
                 if let Some(gpt) = crate::systems::tables() {
                     if let Some(team) = gpt.row("p_tmpteamtable", tid) {
-                        let mut members: Vec<(u64, u32)> = Vec::new();
+                        let mut resolved: Vec<(u32, u32)> = Vec::new();
                         let ids = crate::systems::listv(team, "TmpCharacters");
                         for tc in ids {
                             if let Some(tr) = gpt.row("p_tmpcharactertable", tc) {
@@ -1060,12 +1060,22 @@ fn dungeon_enter(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
                                     _ => crate::systems::u32v(tr, "CharacterID"),
                                 };
                                 if cid != 0 {
-                                    members.push((u64::from(tc), cid));
+                                    resolved.push((tc as u32, cid));
                                 }
                             }
                         }
-                        if !members.is_empty() {
-                            ctx.extra.push((proto::CMD_SC_TMP_CHARACTER_ADD_NTF, proto::sc_tmp_character_add_ntf(&members)));
+                        if !resolved.is_empty() {
+                            let map_id = dcfg.get("map_id").and_then(|x| x.as_u64()).unwrap_or(0);
+                            let role_id = ctx.role_id.max(1);
+                            let (frames, _) = crate::temp_team_state::preload_dungeon_map_team(
+                                &mut st,
+                                role_id,
+                                map_id,
+                                tid as u32,
+                                1,
+                                &resolved,
+                            );
+                            ctx.extra.extend(frames);
                         }
                     }
                 }

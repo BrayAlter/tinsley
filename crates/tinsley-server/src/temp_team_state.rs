@@ -910,6 +910,54 @@ pub fn remove_active_source(
     Some(remove_active_index(state, idx, saved_team, saved_slot, 0))
 }
 
+/// Preload the temporary team for a repeatable/character-trial dungeon map
+/// before its 10015 map entry. Returns the 23303/23302 frames to send now; the
+/// persisted map source survives entry of `map_id` and is expired with 23303
+/// by `sync_map_entry(None)` when the player returns to another map.
+pub fn preload_dungeon_map_team(
+    state: &mut crate::progression::State,
+    role_id: u64,
+    map_id: u64,
+    team_id: u32,
+    using_slot: u32,
+    resolved: &[(u32, u32)],
+) -> (Vec<(u32, Vec<u8>)>, bool) {
+    if map_id == 0 || resolved.is_empty() {
+        return (Vec::new(), false);
+    }
+    let source = TempSource::new(7, map_id, 0);
+    let shape = (team_id, resolved.to_vec(), using_slot);
+    if let Some(top) = state.temp_team.current().cloned() {
+        if top.source == source && same_tmp_shape(&top, &shape) {
+            return (Vec::new(), false);
+        }
+    }
+    let prev_top = state.temp_team.current().cloned();
+    // Replace stale map-entry sources; story sources underneath stay stacked.
+    state.temp_team.active.retain(|t| !t.source.is_map());
+    let members = allocate_members(state, role_id, source, resolved);
+    let team = ActiveTempTeam {
+        source,
+        team_id,
+        using_slot,
+        members,
+        activation_seq: state.temp_team.next_seq(),
+    };
+    let mut frames = Vec::new();
+    if let Some(pt) = &prev_top {
+        if pt.source != source {
+            for m in &pt.members {
+                frames.push(del_frame(m.inst_id));
+            }
+        }
+    }
+    for m in &team.members {
+        frames.push(add_frame(m.inst_id, m.tmp_char_id));
+    }
+    state.temp_team.active.push(team);
+    (frames, true)
+}
+
 /// Official map-entry/leave lifecycle: 23302 only on entry, 23303 only on
 /// leave with no 10133 (unless an underlying story source must be restored).
 pub fn sync_map_entry(
@@ -974,6 +1022,17 @@ pub fn sync_map_entry(
             (frames, true)
         }
         None => {
+            // A trial/dungeon team preloaded for this exact map (by 20202
+            // dungeon_enter) is kept on entering that map; leaving for any
+            // other map expires it below.
+            if state
+                .temp_team
+                .current()
+                .map(|t| t.source.is_map() && t.source.src == map_id)
+                .unwrap_or(false)
+            {
+                return (Vec::new(), false);
+            }
             // Leaving the map expires every active map-entry source, no matter
             // where it sits in the source stack. A story source activated above
             // the map must not keep the departed map team alive to be restored

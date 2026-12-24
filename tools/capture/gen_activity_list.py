@@ -11,6 +11,11 @@ import json
 import os
 
 ACTIVITIES = [
+    # UpCharacterTrial "Partner Debut: Cinderella", observed in official 21701
+    # (mitm-1797807599-1 / mitm-1797807700-1): activity 1008, type 6, sort 85,
+    # feature_lock 17. 1012 (Red Rose) has client table/tasks but no observed
+    # official 21701 schedule row, so its times are not guessed here.
+    {"activity_id": 1008, "activity_type": 6, "start_time": 1790395200, "end_time": 1799035199, "sort_id": 85, "feature_lock": 17},
     {"activity_id": 1022, "activity_type": 6, "start_time": 1797192000, "end_time": 1800827999, "sort_id": 69, "show_level": 1, "open_level": 1, "lock_display": 1},
     {"activity_id": 1019, "activity_type": 3, "start_time": 1797192000, "end_time": 1800734399, "sort_id": 88, "show_level": 1, "open_level": 1, "lock_display": 1},
     {"activity_id": 1001, "activity_type": 3, "sort_id": 89, "show_level": 1, "open_level": 1, "permanent": True, "lock_display": 1},

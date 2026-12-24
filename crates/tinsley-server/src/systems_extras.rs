@@ -76,7 +76,7 @@ pub fn event_add(st: &mut State, subtype: u32, amount: u32) {
     *st.activity.daily.progress.entry(subtype.to_string()).or_insert(0) += amount;
 }
 
-pub fn event_value(st: &State, ctx: &Ctx, subtype: u32, _args: &[String]) -> u32 {
+pub fn event_value(st: &State, ctx: &Ctx, subtype: u32, args: &[String]) -> u32 {
     match subtype {
         3 => st.team_level.max(1),
         21 => 1,
@@ -87,6 +87,13 @@ pub fn event_value(st: &State, ctx: &Ctx, subtype: u32, _args: &[String]) -> u32
             .map(|t| t.finished.len() as u32 + st.side_tasks.values().filter(|x| !x.finished.is_empty()).count() as u32)
             .unwrap_or(0),
         11 => st.team_level.max(1),
+        // 10 GES_DungeonCount: count persisted finishes of the authored
+        // dungeon id (UpCharacterTrial tasks 10601-10604 / 10901-10904).
+        10 => args
+            .first()
+            .and_then(|a| a.trim().parse::<u64>().ok())
+            .and_then(|did| st.dungeon.finish_counts.get(&did.to_string()).copied())
+            .unwrap_or(0),
         _ => st
             .activity
             .daily
@@ -114,6 +121,7 @@ struct ActivityCfg {
     show_level: u32,
     open_level: u32,
     lock_display: u32,
+    feature_lock: u32,
     permanent: bool,
     required_tasks: Vec<(u32, u32)>,
 }
@@ -147,6 +155,7 @@ fn activity_cfgs() -> &'static Vec<ActivityCfg> {
                 show_level: u32v(&a, "show_level"),
                 open_level: u32v(&a, "open_level"),
                 lock_display: u32v(&a, "lock_display"),
+                feature_lock: u32v(&a, "feature_lock"),
                 permanent: a.get("permanent").and_then(|x| x.as_bool()).unwrap_or(false),
                 required_tasks: required,
             });
@@ -179,6 +188,19 @@ fn activity_state(st: &State, ctx: &Ctx, a: &ActivityCfg) -> u32 {
         }
     }
     if st.activity.claimed.contains(&a.activity_id) {
+        return 4;
+    }
+    // Activity state COMPLETED (4) once every authored task is both complete
+    // and claimed (e.g. an official 1008 row captured in state 4).
+    let ts = task_state_for(st, a.activity_id);
+    let rows = activity_tasks(a.activity_id);
+    if !rows.is_empty()
+        && rows.iter().all(|(tid, row)| {
+            let need = u32v(row, "NeedCount").max(1);
+            ts.claimed.contains(tid)
+                && task_row_progress(st, ctx, a.activity_id, *tid, row) >= need
+        })
+    {
         4
     } else {
         3
@@ -216,6 +238,9 @@ fn encode_activity(a: &ActivityCfg, st: &State, ctx: &Ctx) -> Vec<u8> {
     }
     if a.lock_display != 0 {
         put_varint_field(&mut b, 16, a.lock_display as u64);
+    }
+    if a.feature_lock != 0 {
+        put_varint_field(&mut b, 17, a.feature_lock as u64);
     }
     b
 }
@@ -1054,5 +1079,85 @@ mod redpoint_tests {
         let snap = active_redpoints(&st, &dir, account, None);
         assert!(snap.0.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn up_character_trial_1008_activity_exposes_feature_lock_and_dungeon_count() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        crate::systems::init(&root);
+        let cfg = activity_cfgs()
+            .iter()
+            .find(|a| a.activity_id == 1008)
+            .cloned()
+            .expect("observed official UpCharacterTrial activity 1008");
+        assert_eq!(cfg.activity_type, 6);
+        assert_eq!(cfg.start_time, 1_790_395_200);
+        assert_eq!(cfg.end_time, 1_799_035_199);
+        assert_eq!(cfg.sort_id, 85);
+        assert_eq!(cfg.feature_lock, 17);
+        assert!(activity_cfgs().iter().all(|a| a.activity_id != 1012),
+            "1012 schedule is not evidenced and must not be guessed");
+
+        let mut st = State::default();
+        st.dungeon.finish_counts.insert("310001".to_string(), 1);
+        let mut items = Vec::new();
+        let mut roster = Vec::new();
+        let mut extra = Vec::new();
+        let task_state = None;
+        let dir = std::env::temp_dir();
+        let enc = {
+            let ctx = Ctx {
+                data_dir: &dir,
+                account: "act_test",
+                state: &mut st,
+                items: &mut items,
+                roster: &mut roster,
+                role_gender: 1,
+                role_id: 1,
+                role_name: Vec::new(),
+                role_named: true,
+                task_state: &task_state,
+                engine: None,
+                extra: &mut extra,
+            };
+            assert_eq!(event_value(ctx.state, &ctx, 10, &["310001".to_string()]), 1);
+            assert_eq!(event_value(ctx.state, &ctx, 10, &["310002".to_string()]), 0);
+            encode_activity(&cfg, ctx.state, &ctx)
+        };
+        let f = parse_fields(&enc);
+        assert_eq!(field_varint(&f, 1), Some(1008));
+        assert_eq!(field_varint(&f, 2), Some(6));
+        assert_eq!(field_varint(&f, 17), Some(17), "feature_lock field 17");
+        let tdata = activity_task_data(
+            &[0x08, 0xf0, 0x07],
+            &mut Ctx {
+                data_dir: &dir,
+                account: "act_test",
+                state: &mut st,
+                items: &mut items,
+                roster: &mut roster,
+                role_gender: 1,
+                role_id: 1,
+                role_name: Vec::new(),
+                role_named: true,
+                task_state: &task_state,
+                engine: None,
+                extra: &mut extra,
+            },
+        );
+        let tf = parse_fields(&tdata);
+        let tasks: Vec<&[u8]> = tf
+            .iter()
+            .filter_map(|x| match x {
+                Field::Bytes(3, b) => Some(*b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tasks.len(), 4, "activity 1008 has four trial tasks 10601-10604");
+        let has_progress = tasks.iter().any(|t| {
+            let f = parse_fields(t);
+            field_varint(&f, 1) == Some(10601) && field_varint(&f, 2) == Some(1)
+        });
+        assert!(has_progress, "finished dungeon 310001 advances task 10601");
     }
 }
