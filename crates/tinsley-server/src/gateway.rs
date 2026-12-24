@@ -291,6 +291,10 @@ struct CollectWorld {
     drops: Vec<u32>,
     pos: [i64; 3],
     dir: f64,
+    /// P_WorldCollectObjTable unlock gate: 0 = always available, 1 = win battle
+    /// with battle_play_id == unlock_param (official 104039 case).
+    unlock_type: u32,
+    unlock_param: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -339,6 +343,8 @@ fn load_collect_runtime(data_dir: &std::path::Path) -> CollectRuntime {
                         .unwrap_or_default(),
                     pos: [coord(0), coord(1), coord(2)],
                     dir: e.get("dir").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                    unlock_type: e.get("unlock_type").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                    unlock_param: e.get("unlock_param").and_then(|x| x.as_u64()).unwrap_or(0),
                 },
             );
         }
@@ -368,10 +374,11 @@ fn load_collect_runtime(data_dir: &std::path::Path) -> CollectRuntime {
                 let ad = e.get("auto_destroy").and_then(|x| x.as_u64()).unwrap_or(0) != 0;
                 out.auto_destroy.insert(cfg, ad);
                 let radar = e.get("radar_id").and_then(|x| x.as_u64()).unwrap_or(0);
+                let category = e.get("category").and_then(|x| x.as_u64()).unwrap_or(0);
                 let reset = e
                     .get("reset")
                     .and_then(|x| x.as_bool())
-                    .unwrap_or(radar > 0);
+                    .unwrap_or(category > 0 || radar > 0);
                 out.reset.insert(cfg, reset);
             }
         }
@@ -392,8 +399,9 @@ fn collect_completed_status(rt: &CollectRuntime, cfg: u32, fallback: u32) -> u32
 
 /// Remove a completed resettable maze/radar board and its dynamic children
 /// from persisted collection state, remembering which child cfgs already paid
-/// their one-time reward so a replay cannot double-pay.
-fn purge_resettable_maze_parent(cst: &mut CollectState, parent_uniq: u64) -> bool {
+/// their one-time reward so a replay cannot double-pay. Returns the removed
+/// dynamic child uniq ids so the caller can send delete_uid notifications.
+fn purge_resettable_maze_parent(cst: &mut CollectState, parent_uniq: u64) -> Vec<u64> {
     let children: Vec<CollectItem> = cst
         .items
         .iter()
@@ -406,6 +414,7 @@ fn purge_resettable_maze_parent(cst: &mut CollectState, parent_uniq: u64) -> boo
         .cloned()
         .unwrap_or_default();
     let mut remove: Vec<u64> = vec![parent_uniq];
+    let mut removed_children: Vec<u64> = Vec::new();
     for ch in &children {
         let has_drop = COLLECT_CFG_DROPS
             .get()
@@ -416,40 +425,59 @@ fn purge_resettable_maze_parent(cst: &mut CollectState, parent_uniq: u64) -> boo
             claimed.push(ch.cfg);
         }
         remove.push(ch.uniq);
+        if ch.uniq >= 1_000_000_000 {
+            removed_children.push(ch.uniq);
+        }
     }
     cst.maze_claimed.insert(parent_uniq.to_string(), claimed);
     cst.items.retain(|it| !remove.contains(&it.uniq));
-    true
+    removed_children
 }
 
 /// Normalize persisted collection state before the 20101 list: completed
 /// resettable maze/radar boards are dropped so the client sees the fresh
 /// world object and can spawn new movable children on the next 20102 operate.
+/// Returns (static board ids reset to status 1, removed dynamic child ids) so
+/// the handler can push official-style 20104 reset/delete notifications before
+/// the 20101 reply; omission alone cannot restore a board already destroyed in
+/// a running client session.
 fn reset_completed_mazes_for_list(
     data_dir: &std::path::Path,
     account: &str,
     cst: &mut CollectState,
     rt: Option<&CollectRuntime>,
-) -> bool {
-    let Some(rt) = rt else { return false };
-    let parents: Vec<u64> = cst
-        .items
-        .iter()
-        .filter(|it| {
-            it.from_id == 0
-                && it.status >= 2
-                && rt.reset.get(&it.cfg).copied().unwrap_or(false)
-        })
-        .map(|it| it.uniq)
-        .collect();
-    if parents.is_empty() {
-        return false;
+    requested_blocks: &[u64],
+) -> (Vec<u64>, Vec<u64>) {
+    let Some(rt) = rt else { return (Vec::new(), Vec::new()) };
+    let mut parents: Vec<u64> = Vec::new();
+    for it in cst.items.iter() {
+        if it.from_id == 0
+            && it.status >= 2
+            && (requested_blocks.is_empty() || requested_blocks.contains(&it.block))
+            && rt.reset.get(&it.cfg).copied().unwrap_or(false)
+        {
+            // A board keeps status 3 from the moment it spawns its movable
+            // children; only reset it once every child is completed (no active
+            // child remains), otherwise a map switch/relog would discard an
+            // in-progress puzzle.
+            let active_child = cst
+                .items
+                .iter()
+                .any(|ch| ch.from_id == it.uniq && ch.status < 2);
+            if !active_child {
+                parents.push(it.uniq);
+            }
+        }
     }
-    for p in parents {
-        purge_resettable_maze_parent(cst, p);
+    if parents.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut delete_children = Vec::new();
+    for p in &parents {
+        delete_children.extend(purge_resettable_maze_parent(cst, *p));
     }
     save_collect_state(data_dir, account, cst);
-    true
+    (parents, delete_children)
 }
 
 /// Persisted per-account collection objects (spawned container children,
@@ -477,6 +505,14 @@ struct CollectState {
     /// paid before the board was reset for replay.
     #[serde(default)]
     maze_claimed: HashMap<String, Vec<u32>>,
+    /// World collection object uniq ids unlocked by a configured battle win
+    /// (P_WorldCollectObjTable unlock_type=1 + unlock_param battle_play_id).
+    #[serde(default)]
+    unlocked_world: Vec<u64>,
+}
+
+fn collect_world_unlocked(cst: &CollectState, uniq: u64, w: &CollectWorld) -> bool {
+    w.unlock_type == 0 || cst.unlocked_world.contains(&uniq)
 }
 
 fn collect_state_path(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
@@ -573,6 +609,59 @@ fn interact_state_remove(
     if st.items.len() != before {
         save_interact_state(data_dir, account, &st);
     }
+}
+
+/// Per-account NPC interact records (24500-24503): started(1)/finished(2)
+/// states for configured dispatch NPCs (shopkeepers, quest NPCs and service
+/// NPCs). The client suppresses duplicate reports in RequestingStatesMap until
+/// a matching trigger response with the record arrives, so echoing and
+/// persisting the final state is required for interactions to stay available.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct NpcInteractRecord {
+    npc_id: u64,
+    interact_state: u32,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, Default)]
+struct NpcInteractStore {
+    #[serde(default)]
+    records: Vec<NpcInteractRecord>,
+}
+
+fn npc_interact_path(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+    let safe: String = account
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    data_dir.join(format!("npc_interact_{safe}.json"))
+}
+
+fn load_npc_interact_records(data_dir: &std::path::Path, account: &str) -> NpcInteractStore {
+    std::fs::read(npc_interact_path(data_dir, account))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<NpcInteractStore>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn set_npc_interact_record(
+    data_dir: &std::path::Path,
+    account: &str,
+    npc_id: u64,
+    state: u32,
+) {
+    let mut st = load_npc_interact_records(data_dir, account);
+    if let Some(r) = st.records.iter_mut().find(|r| r.npc_id == npc_id) {
+        r.interact_state = state;
+    } else {
+        st.records.push(NpcInteractRecord {
+            npc_id,
+            interact_state: state,
+        });
+    }
+    let _ = std::fs::write(
+        npc_interact_path(data_dir, account),
+        serde_json::to_vec(&st).unwrap_or_default(),
+    );
 }
 
 fn collect_pick_child(list: &[(u32, u32, u32)], group: u32, seed: u64) -> Option<u32> {
@@ -1907,6 +1996,14 @@ fn collection_operate(
     let runtime = COLLECT_RUNTIME.get();
 
     // 1) A spawned child belonging to a container (or any previously opened object).
+    // Static container UIDs route to the container branch below even when a
+    // persisted parent row exists, so a completed board can replay directly.
+    let container_gid = runtime.and_then(|rt| {
+        rt.world
+            .get(&uniq)
+            .and_then(|w| w.drops.iter().copied().find(|d| rt.groups.contains_key(d)))
+    });
+    if container_gid.is_none() {
     if let Some(idx) = cst.items.iter().position(|it| it.uniq == uniq) {
         let mut it = cst.items[idx].clone();
         if it.status >= 2 {
@@ -1972,16 +2069,33 @@ fn collection_operate(
         );
         return Some((proto::CMD_SC_COLLECTION_OPERATE, reply));
     }
+    }
 
     // 2) A static world collectible present in the runtime table.
     if let Some(rt) = runtime {
         if let Some(w) = rt.world.get(&uniq) {
+            if !collect_world_unlocked(&cst, uniq, w) {
+                info!(
+                    "#{n} collection operate uniq={uniq} rejected: locked (unlock_type={} param={})",
+                    w.unlock_type, w.unlock_param
+                );
+                return Some((
+                    proto::CMD_SC_COLLECTION_OPERATE,
+                    proto::sc_collection_operate(uniq, 0),
+                ));
+            }
             // 2a) Container that spawns child collectibles from a drop group.
             let group_id = w.drops.iter().copied().find(|d| rt.groups.contains_key(d));
             if let Some(gid) = group_id {
                 if let Some(parent) = cst.items.iter().find(|it| it.uniq == uniq).cloned() {
                     let resettable = rt.reset.get(&w.template).copied().unwrap_or(false);
-                    if !(resettable && parent.status >= 2) {
+                    let completed = resettable
+                        && parent.status >= 2
+                        && !cst
+                            .items
+                            .iter()
+                            .any(|ch| ch.from_id == uniq && ch.status < 2);
+                    if !completed {
                         return Some((
                             proto::CMD_SC_COLLECTION_OPERATE,
                             proto::sc_collection_operate(uniq, parent.status),
@@ -1990,7 +2104,13 @@ fn collection_operate(
                     // Completed resettable maze/radar board: drop the stale
                     // parent and destroyed children, remember paid rewards,
                     // then fall through and spawn a fresh set of children.
-                    purge_resettable_maze_parent(&mut cst, uniq);
+                    let old_children = purge_resettable_maze_parent(&mut cst, uniq);
+                    if !old_children.is_empty() {
+                        extra.push((
+                            proto::CMD_SC_COLLECTION_DATA_NTF,
+                            proto::sc_collection_delete_uid(&old_children),
+                        ));
+                    }
                     save_collect_state(data_dir, account, &cst);
                 }
                 let glist = &rt.groups[&gid];
@@ -4819,7 +4939,49 @@ async fn session(
                                                     let battle_type = proto::field_varint(&f, 2).unwrap_or(0);
                                                     let battle_field_id = proto::field_varint(&f, 3).unwrap_or(0);
                                                     let result = proto::field_varint(&f, 4).unwrap_or(0);
-                                                    info!("#{n} leave battle uid={uid} type={battle_type} field={battle_field_id} result={result}");
+                                                    let battle_inst_id = proto::field_varint(&f, 8).unwrap_or(0);
+                                                    let mut play_id = proto::field_varint(&f, 15).unwrap_or(0);
+                                                    if play_id == 0 {
+                                                        play_id = battle_inst_id;
+                                                    }
+                                                    info!("#{n} leave battle uid={uid} type={battle_type} field={battle_field_id} result={result} play={play_id}");
+                                                    // Configured collection unlock: winning battle
+                                                    // play id unlocks matching P_WorldCollectObjTable
+                                                    // objects (unlock_type=1, unlock_param=play_id),
+                                                    // then pushes official-style minimal 20104 status=1.
+                                                    if result == 1 && play_id != 0 {
+                                                        if let Some(rt) = COLLECT_RUNTIME.get() {
+                                                            let mut cst =
+                                                                load_collect_state(&cfg.data_dir, &account);
+                                                            let mut newly: Vec<u64> = Vec::new();
+                                                            for (&w_uid, w) in &rt.world {
+                                                                if w.unlock_type == 1
+                                                                    && w.unlock_param == play_id
+                                                                    && !cst.unlocked_world.contains(&w_uid)
+                                                                {
+                                                                    cst.unlocked_world.push(w_uid);
+                                                                    newly.push(w_uid);
+                                                                }
+                                                            }
+                                                            if !newly.is_empty() {
+                                                                newly.sort_unstable();
+                                                                save_collect_state(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                    &cst,
+                                                                );
+                                                                info!(
+                                                                    "#{n} battle play={play_id} unlocked collection worlds {newly:?}"
+                                                                );
+                                                                extra.push((
+                                                                    proto::CMD_SC_COLLECTION_DATA_NTF,
+                                                                    proto::sc_collection_reset_list_ntf(
+                                                                        &newly, 1,
+                                                                    ),
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
                                                     Some((proto::CMD_SC_LEAVE_BATTLE, proto::sc_leave_battle(uid, battle_type, battle_field_id, result)))
                                                 }
                                                 proto::CMD_CS_GET_BATTLE_DATA_REQ => {
@@ -5403,15 +5565,58 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_20028, b))
                                                 }
                                                 proto::CMD_CS_20100 => {
+                                                    // Decode block_list and skip_dynamic before any
+                                                    // mutation: skip_dynamic is a statistics-only
+                                                    // query and must not reset state or push 20104.
+                                                    let f20100 = proto::parse_fields(env.body);
+                                                    let mut requested_blocks: Vec<u64> = Vec::new();
+                                                    for x in &f20100 {
+                                                        match x {
+                                                            proto::Field::Varint(1, v) => {
+                                                                requested_blocks.push(*v)
+                                                            }
+                                                            proto::Field::Bytes(1, b) => {
+                                                                let mut i = 0;
+                                                                while let Some(v) = proto::get_varint(b, &mut i) {
+                                                                    requested_blocks.push(v);
+                                                                }
+                                                            }
+                                                            _ => {}
+                                                        }
+                                                    }
+                                                    let skip_dynamic =
+                                                        proto::field_varint(&f20100, 2).unwrap_or(0) != 0;
                                                     let mut cst = load_collect_state(&cfg.data_dir, &account);
-                                                    let purged = reset_completed_mazes_for_list(
-                                                        &cfg.data_dir,
-                                                        &account,
-                                                        &mut cst,
-                                                        COLLECT_RUNTIME.get(),
-                                                    );
-                                                    if purged {
-                                                        info!("#{n} collection list: reset completed resettable maze boards");
+                                                    let (reset_static, delete_children) = if skip_dynamic {
+                                                        (Vec::new(), Vec::new())
+                                                    } else {
+                                                        reset_completed_mazes_for_list(
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            &mut cst,
+                                                            COLLECT_RUNTIME.get(),
+                                                            &requested_blocks,
+                                                        )
+                                                    };
+                                                    if !reset_static.is_empty() {
+                                                        info!(
+                                                            "#{n} collection list: reset {} completed resettable maze boards, {} stale children (blocks={:?})",
+                                                            reset_static.len(),
+                                                            delete_children.len(),
+                                                            requested_blocks
+                                                        );
+                                                        let mut delete_ids = delete_children.clone();
+                                                        delete_ids.extend(reset_static.iter().copied());
+                                                        if !delete_ids.is_empty() {
+                                                            extra.push((
+                                                                proto::CMD_SC_COLLECTION_DATA_NTF,
+                                                                proto::sc_collection_delete_uid(&delete_ids),
+                                                            ));
+                                                        }
+                                                        extra.push((
+                                                            proto::CMD_SC_COLLECTION_DATA_NTF,
+                                                            proto::sc_collection_reset_list_ntf(&reset_static, 1),
+                                                        ));
                                                     }
                                                     let rows: Vec<(
                                                         u64,
@@ -5425,13 +5630,22 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     )> = cst
                                                         .items
                                                         .iter()
+                                                        .filter(|it| {
+                                                            (requested_blocks.is_empty()
+                                                                || requested_blocks.contains(&it.block))
+                                                                && (!skip_dynamic || it.from_id == 0)
+                                                        })
                                                         .map(|it| {
                                                             let loc = (it.loc[0] as u64, it.loc[1] as u64, it.loc[2] as u64);
                                                             let fl = it.from_loc.map(|f| (f[0] as u64, f[1] as u64, f[2] as u64));
                                                             (it.uniq, it.cfg, it.status, it.status_time, it.block, loc, it.from_id, fl)
                                                         })
                                                         .collect();
-                                                    info!("#{n} collection list: {} saved items", rows.len());
+                                                    info!(
+                                                        "#{n} collection list: {} saved items (blocks={:?}, skip_dynamic={skip_dynamic})",
+                                                        rows.len(),
+                                                        requested_blocks
+                                                    );
                                                     Some((proto::CMD_SC_20101, proto::sc_collection_get_list(&rows)))
                                                 }
                                                 proto::CMD_CS_20310 => {
@@ -5573,8 +5787,42 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_24304, b))
                                                 }
                                                 proto::CMD_CS_24500 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_24501, b))
+                                                    let st = load_npc_interact_records(&cfg.data_dir, &account);
+                                                    let rows: Vec<(u64, u32)> = st
+                                                        .records
+                                                        .iter()
+                                                        .map(|r| (r.npc_id, r.interact_state))
+                                                        .collect();
+                                                    info!(
+                                                        "#{n} npc interact records: {} saved",
+                                                        rows.len()
+                                                    );
+                                                    Some((
+                                                        proto::CMD_SC_24501,
+                                                        proto::sc_npc_interact_record_get_data(&rows),
+                                                    ))
+                                                }
+                                                proto::CMD_CS_24502 => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let rec = proto::field_bytes(&f, 1).unwrap_or(&[]);
+                                                    let rf = proto::parse_fields(rec);
+                                                    let npc_id = proto::field_varint(&rf, 1).unwrap_or(0);
+                                                    let state =
+                                                        proto::field_varint(&rf, 2).unwrap_or(0) as u32;
+                                                    if npc_id != 0 && (state == 1 || state == 2) {
+                                                        set_npc_interact_record(
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                            npc_id,
+                                                            state,
+                                                        );
+                                                    }
+                                                    Some((
+                                                        proto::CMD_SC_24503,
+                                                        proto::sc_npc_interact_record_trigger(
+                                                            npc_id, state,
+                                                        ),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_10316 => {
                                                     let f = proto::parse_fields(env.body);
@@ -6682,6 +6930,32 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     }
                                                     info!("#{n} npc pos: maps={:?} -> {} npcs", maps, list.len());
                                                     Some((proto::CMD_SC_NPC_POS_RES, proto::sc_npc_pos_res(&list)))
+                                                }
+                                                proto::CMD_CS_NPC_POS_BY_ID_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let mut ids: Vec<u64> = Vec::new();
+                                                    for x in &f {
+                                                        match x {
+                                                            proto::Field::Varint(1, v) => ids.push(*v),
+                                                            proto::Field::Bytes(1, b) => {
+                                                                let mut i = 0;
+                                                                while let Some(v) = proto::get_varint(b, &mut i) {
+                                                                    ids.push(v);
+                                                                }
+                                                            }
+                                                            _ => {}
+                                                        }
+                                                    }
+                                                    let mut list: Vec<(u64, [i32; 3], [i32; 3])> = Vec::new();
+                                                    if let Some(all) = NPCS.get() {
+                                                        for (id, _map_id, pos, rot) in all {
+                                                            if ids.is_empty() || ids.contains(id) {
+                                                                list.push((*id, *pos, *rot));
+                                                            }
+                                                        }
+                                                    }
+                                                    info!("#{n} npc pos by id: ids={:?} -> {} npcs", ids, list.len());
+                                                    Some((proto::CMD_SC_NPC_POS_BY_ID_RES, proto::sc_npc_pos_res(&list)))
                                                 }
                                                 proto::CMD_CS_UNLOCK_DATA_GET => {
                                                     let mut conds: Vec<u32> = Vec::new();

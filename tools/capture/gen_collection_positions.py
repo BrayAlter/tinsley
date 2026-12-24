@@ -46,6 +46,8 @@ def main():
         pos[str(wid)] = {
             "pos": [num(r.get(5)), num(r.get(6)), num(r.get(7))],
             "dir": num(r.get(8)),
+            "unlock_type": num(r.get(11), 0),
+            "unlock_param": num(r.get(12), 0),
         }
     col["world_pos"] = pos
     for wid, rec in world.items():
@@ -53,6 +55,8 @@ def main():
         if p:
             rec["pos"] = p["pos"]
             rec["dir"] = p["dir"]
+            rec["unlock_type"] = p["unlock_type"]
+            rec["unlock_param"] = p["unlock_param"]
 
     groups = {}
     for r in eu.load_rows("p_collectiondroptable"):
@@ -76,9 +80,11 @@ def main():
             "radius": num(r.get(11), 200),
             "uuid": num(r.get(3)),
             "auto_destroy": num(r.get(8), 0),
-            "radar_id": num(r.get(23), 0),
+            "radar_id": num(r.get(12), 0),
+            "category": num(r.get(23), 0),
             "reset": num(r.get(23), 0) > 0,
-            "category": num(r.get(12), 0),
+            "refresh_config_id": num(r.get(5), 0),
+            "reward_limit_id": num(r.get(6), 0),
         }
     col["collection_meta"] = scatter
 

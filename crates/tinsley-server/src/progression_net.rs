@@ -585,6 +585,9 @@ fn character_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut items = ctx.items.clone();
     let cs = st.char_get(inst).cloned().unwrap_or_default();
     let cur_break = cs.break_level;
+    if cur_break >= tb.max_break_level() {
+        return sc_break_reply(1, &[]);
+    }
     let max_level = tb
         .get("level_template", cur_break)
         .and_then(|m| m.as_object())
@@ -594,7 +597,10 @@ fn character_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         return sc_break_reply(1, &[]);
     }
     let target_break = cur_break + 1;
-    let need_world = tb.break_limit(target_break);
+    // P_BreakLimitTable rows are BreakLevel -> NeedWorldLevel for leaving that
+    // break level (row 0 -> world 1, row 1 -> world 2, ...), so the gate is
+    // the current break level's row, not the target's.
+    let need_world = tb.break_limit(cur_break);
     if st.world_level_max < need_world {
         return sc_break_reply(1, &[]);
     }
@@ -622,7 +628,11 @@ fn character_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     }
     let mut changes = Vec::new();
     for &(id, cnt) in &cost_items {
-        let left = pg::bag_count(&items, id) - cnt;
+        let have = pg::bag_count(&items, id);
+        if have < cnt {
+            return sc_break_reply(1, &[]);
+        }
+        let left = have - cnt;
         pg::bag_set_count(&mut items, id, left);
         changes.push((id, left));
     }
@@ -1866,6 +1876,10 @@ fn motive_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let Some(target) = ctx.state.motive_by_id(uniq).cloned() else { return reply(1, uniq, 0, 0) };
     let Some(mcfg) = tb.motive(target.motive_id) else { return reply(1, uniq, target.break_level, target.break_level) };
     let cur_break = target.break_level;
+    let tmpl = json_u32(mcfg.get("break_template"), 0);
+    if cur_break >= tb.motive_max_break_level(tmpl) {
+        return reply(1, uniq, cur_break, cur_break);
+    }
     let max_level = tb
         .get("motive_level_template", cur_break)
         .and_then(|m| m.as_object())
@@ -1875,10 +1889,11 @@ fn motive_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         return reply(1, uniq, cur_break, cur_break);
     }
     let next_break = cur_break + 1;
-    if ctx.state.world_level_max < tb.motive_break_limit(next_break) {
+    // P_MotiveBreakLimitTable rows are BreakLevel -> NeedWorldLevel for leaving
+    // that break level, so check the current break level's requirement.
+    if ctx.state.world_level_max < tb.motive_break_limit(cur_break) {
         return reply(1, uniq, cur_break, cur_break);
     }
-    let tmpl = json_u32(mcfg.get("break_template"), 0);
     let Some(row) = tb.motive_break_template(tmpl, cur_break) else {
         return reply(1, uniq, cur_break, cur_break);
     };
@@ -1910,7 +1925,11 @@ fn motive_break(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     }
     let mut changes = Vec::new();
     for &(id, cnt) in &cost_items {
-        let left = pg::bag_count(&items, id) - cnt;
+        let have = pg::bag_count(&items, id);
+        if have < cnt {
+            return reply(1, uniq, cur_break, cur_break);
+        }
+        let left = have - cnt;
         pg::bag_set_count(&mut items, id, left);
         changes.push((id, left));
     }
@@ -2424,4 +2443,453 @@ fn gm_command(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         return text("gm command failed to persist".to_string());
     }
     text(format!("ok: {msg}"))
+}
+
+// ---------------------------------------------------------------------------
+// Ascension / break regression tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const TEST_ACCOUNT_SAFE: &str = "w4";
+
+    fn ensure_tables() -> &'static pg::Tables {
+        if pg::tables().is_none() {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            assert!(dir.join("progression.json").exists(), "data/progression.json missing");
+            assert!(pg::init(&dir), "progression tables failed to load");
+        }
+        pg::tables().expect("progression tables")
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_{TEST_ACCOUNT_SAFE}_{tag}_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    struct TestEnv {
+        dir: PathBuf,
+        account: String,
+        state: State,
+        items: Vec<(u32, u32)>,
+        roster: Vec<u32>,
+        extra: Vec<(u32, Vec<u8>)>,
+    }
+
+    impl TestEnv {
+        fn new(tag: &str, state: State, items: Vec<(u32, u32)>, roster: Vec<u32>) -> Self {
+            let dir = temp_dir(tag);
+            let account = format!("{TEST_ACCOUNT_SAFE}_{tag}");
+            state.save(&dir, &account).unwrap();
+            pg::save_bag(&dir, &account, &items).unwrap();
+            pg::save_roster_file(&dir, &account, &roster).unwrap();
+            TestEnv { dir, account, state, items, roster, extra: Vec::new() }
+        }
+
+        fn send(&mut self, cmd: u32, body: &[u8]) -> (u32, Vec<u8>) {
+            let task_state: Option<crate::tasks::TaskState> = None;
+            let mut extra = Vec::new();
+            let (rcmd, resp) = {
+                let mut ctx = Ctx {
+                    data_dir: &self.dir,
+                    account: &self.account,
+                    state: &mut self.state,
+                    items: &mut self.items,
+                    roster: &mut self.roster,
+                    role_gender: 0,
+                    role_id: 0,
+                    role_name: Vec::new(),
+                    role_named: false,
+                    task_state: &task_state,
+                    engine: None,
+                    extra: &mut extra,
+                };
+                handle(cmd, body, &mut ctx).expect("handler returned None")
+            };
+            self.extra = extra;
+            (rcmd, resp)
+        }
+
+        fn snapshot(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+            (
+                std::fs::read(pg::state_file(&self.dir, &self.account)).ok(),
+                std::fs::read(
+                    self.dir
+                        .join(crate::progress::Progress::file_for(&self.account)),
+                )
+                .ok(),
+            )
+        }
+    }
+
+    fn motive_state(
+        motive_id: u32,
+        break_level: u32,
+        level: u32,
+        world_level_max: u32,
+        money: u64,
+    ) -> (State, u64, u64) {
+        let inst = proto::owned_inst_id(1002);
+        let uniq = 8_000_000_000_000_000_022u64;
+        let mut st = State::default();
+        st.world_level = 1;
+        st.world_level_max = world_level_max;
+        st.team_level = 1;
+        {
+            let cs = st.char_mut(inst);
+            cs.level = 20;
+            cs.break_level = 0;
+            cs.motive_uniq_id = uniq;
+        }
+        st.motives.insert(
+            uniq.to_string(),
+            Motive {
+                uniq_id: uniq,
+                motive_id,
+                level,
+                exp: 0,
+                refine: 3,
+                break_level,
+                lock_state: false,
+                claim_time: 0,
+                skin_id: 0,
+                owner: inst,
+            },
+        );
+        st.set_wallet(1, money);
+        (st, inst, uniq)
+    }
+
+    fn char_state(break_level: u32, level: u32, world_level_max: u32, money: u64) -> (State, u64) {
+        let inst = proto::owned_inst_id(1002);
+        let mut st = State::default();
+        st.world_level = 1;
+        st.world_level_max = world_level_max;
+        st.team_level = 1;
+        {
+            let cs = st.char_mut(inst);
+            cs.level = level;
+            cs.break_level = break_level;
+        }
+        st.set_wallet(1, money);
+        (st, inst)
+    }
+
+    fn id_body(id: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, id);
+        b
+    }
+
+    fn reply_fields(resp: &[u8]) -> (u64, u64, u64, u64) {
+        let f = parse_fields(resp);
+        (
+            field_varint(&f, 1).unwrap_or(0),
+            field_varint(&f, 2).unwrap_or(0),
+            field_varint(&f, 3).unwrap_or(0),
+            field_varint(&f, 4).unwrap_or(0),
+        )
+    }
+
+    fn attr_row(rows: &[(u32, u64, u64, u64)], id: u32) -> (u64, u64, u64) {
+        rows.iter()
+            .find(|r| r.0 == id)
+            .map(|r| (r.1, r.2, r.3))
+            .unwrap_or_else(|| panic!("missing attr {id}"))
+    }
+
+    #[test]
+    fn motive_break_at_level_20_with_world_level_1_succeeds_and_persists() {
+        let tb = ensure_tables();
+        let (st, inst, uniq) = motive_state(12031003, 0, 20, 1, 134_740);
+        let mut env = TestEnv::new("motive_ok", st, vec![(11401001, 6)], vec![1002]);
+        let before_attrs = pg::attrs_for_inst(tb, &env.state, inst);
+        let before_hp = attr_row(&before_attrs, 101);
+        let before_atk = attr_row(&before_attrs, 102);
+
+        let (rcmd, resp) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_eq!(rcmd, CMD_SC_MOTIVE_BREAK);
+        let (result, ruid, old, new) = reply_fields(&resp);
+        assert_eq!(result, 0, "motive break must succeed at world level 1");
+        assert_eq!(ruid, uniq);
+        assert_eq!(old, 0);
+        assert_eq!(new, 1);
+
+        let tm = env.state.motive_by_id(uniq).expect("motive exists");
+        assert_eq!(tm.break_level, 1);
+        assert_eq!(pg::bag_count(&env.items, 11401001), 2);
+        assert_eq!(env.state.wallet(1), 132_740);
+
+        // Persisted account state and bag.
+        let loaded = State::load(&env.dir, &env.account).expect("saved state");
+        assert_eq!(loaded.motive_by_id(uniq).unwrap().break_level, 1);
+        assert_eq!(loaded.wallet(1), 132_740);
+        let prog = crate::progress::Progress::load_for(&env.dir, &env.account).expect("saved bag");
+        assert_eq!(pg::bag_count(&prog.items, 11401001), 2);
+
+        // Notifications: money, bag, motive update, attribute refresh.
+        assert!(env.extra.iter().any(|(c, _)| *c == 20166));
+        assert!(env.extra.iter().any(|(c, _)| *c == proto::CMD_SC_ITEM_BAG_CHANGE_NTF));
+        assert!(env.extra.iter().any(|(c, _)| *c == proto::CMD_SC_MONEY_UPDATE));
+        assert!(env.extra.iter().any(|(c, _)| *c == proto::CMD_SC_OUTSIDE_ATTRIB_NTF));
+
+        // Attributes switch to motive break tier 1 scales at level 20.
+        let after_attrs = pg::attrs_for_inst(tb, &env.state, inst);
+        let after_hp = attr_row(&after_attrs, 101);
+        let after_atk = attr_row(&after_attrs, 102);
+        let mcfg = tb.motive(12031003).unwrap();
+        let b0 = tb.motive_level_template(0, 20).unwrap();
+        let b1 = tb.motive_level_template(1, 20).unwrap();
+        let exp_hp = json_u64(mcfg.get("maxhp"), 0)
+            * (json_u64(b1.get("MAXHP"), 0) - json_u64(b0.get("MAXHP"), 0));
+        let exp_atk = json_u64(mcfg.get("atk"), 0)
+            * (json_u64(b1.get("ATK"), 0) - json_u64(b0.get("ATK"), 0));
+        assert_eq!(after_hp.0 - before_hp.0, exp_hp);
+        assert_eq!(after_atk.0 - before_atk.0, exp_atk);
+        assert_eq!(after_atk.1, before_atk.1, "refine multi must be unchanged by break");
+
+        // Duplicate request right after the break (level 20 < break-1 cap 30) is rejected.
+        let snap = env.snapshot();
+        let (_rcmd, resp2) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_ne!(reply_fields(&resp2).0, 0);
+        assert!(env.extra.is_empty(), "rejected break must not emit frames");
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().break_level, 1);
+        assert_eq!(pg::bag_count(&env.items, 11401001), 2);
+        assert_eq!(env.state.wallet(1), 132_740);
+        assert_eq!(env.snapshot(), snap, "rejected duplicate must not mutate saved files");
+    }
+
+    #[test]
+    fn motive_break_rejections_do_not_mutate_state() {
+        ensure_tables();
+
+        // Not at the current break tier's level cap.
+        let (st, _, uniq) = motive_state(12031003, 0, 19, 1, 10_000);
+        let mut env = TestEnv::new("motive_lowlevel", st, vec![(11401001, 6)], vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().break_level, 0);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Insufficient material.
+        let (st, _, uniq) = motive_state(12031003, 0, 20, 1, 10_000);
+        let mut env = TestEnv::new("motive_nomat", st, vec![(11401001, 3)], vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().break_level, 0);
+        assert_eq!(pg::bag_count(&env.items, 11401001), 3);
+        assert_eq!(env.state.wallet(1), 10_000);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Insufficient currency.
+        let (st, _, uniq) = motive_state(12031003, 0, 20, 1, 1_999);
+        let mut env = TestEnv::new("motive_nomoney", st, vec![(11401001, 6)], vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().break_level, 0);
+        assert_eq!(pg::bag_count(&env.items, 11401001), 6);
+        assert_eq!(env.state.wallet(1), 1_999);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Leaving break 1 requires world level 2 (table row 1 -> 2); world 1 rejects.
+        let (st, _, uniq) = motive_state(12031003, 1, 30, 1, 100_000);
+        let mut env = TestEnv::new("motive_world2", st, vec![(11401002, 4)], vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().break_level, 1);
+        assert_eq!(pg::bag_count(&env.items, 11401002), 4);
+        assert_eq!(env.state.wallet(1), 100_000);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Max break for template 301 (rows 0..7): break level 7 must reject even
+        // though row 7 exists with no cost and no world-level requirement.
+        let (st, _, uniq) = motive_state(12031003, 7, 80, 7, 100_000);
+        let mut env = TestEnv::new("motive_maxbreak", st, vec![(11401001, 100)], vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().break_level, 7);
+        assert_eq!(pg::bag_count(&env.items, 11401001), 100);
+        assert_eq!(env.state.wallet(1), 100_000);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Per-template cap: template 212 has rows 0..6, so break level 6 is max.
+        let (st, _, uniq) = motive_state(12042004, 6, 80, 7, 100_000);
+        let mut env = TestEnv::new("motive_maxbreak6", st, vec![(11401001, 100)], vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_MOTIVE_BREAK, &id_body(uniq));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.motive_by_id(uniq).unwrap().break_level, 6);
+        assert_eq!(pg::bag_count(&env.items, 11401001), 100);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+    }
+
+    #[test]
+    fn character_break_at_level_20_with_world_level_1_succeeds_and_persists() {
+        let tb = ensure_tables();
+        let (st, inst) = char_state(0, 20, 1, 10_000);
+        let items = vec![
+            (11740004, 1),
+            (41030001, 3),
+            (14020001, 3),
+            (11201003, 2),
+        ];
+        let mut env = TestEnv::new("char_ok", st, items, vec![1002]);
+        let before_attrs = pg::attrs_for_inst(tb, &env.state, inst);
+        let before_hp = attr_row(&before_attrs, 101);
+        let before_atk = attr_row(&before_attrs, 102);
+        let before_def = attr_row(&before_attrs, 103);
+
+        let (rcmd, resp) = env.send(CMD_CS_CHARACTER_LEVEL_BREAK, &id_body(inst));
+        assert_eq!(rcmd, CMD_SC_CHARACTER_LEVEL_BREAK);
+        let (result, _, _, _) = reply_fields(&resp);
+        assert_eq!(result, 0, "character break must succeed at world level 1");
+        assert!(field_bytes(&parse_fields(&resp), 2).is_some(), "break reply carries character data");
+
+        let cs = env.state.char_get(inst).expect("character state");
+        assert_eq!(cs.break_level, 1);
+        for id in [11740004u32, 41030001, 14020001] {
+            assert_eq!(pg::bag_count(&env.items, id), 0, "cost item {id} deducted once");
+        }
+        assert_eq!(pg::bag_count(&env.items, 11201003), 2, "unrelated item untouched");
+        assert_eq!(env.state.wallet(1), 4_000);
+
+        // Persisted account state and bag.
+        let loaded = State::load(&env.dir, &env.account).expect("saved state");
+        assert_eq!(loaded.char_get(inst).unwrap().break_level, 1);
+        assert_eq!(loaded.wallet(1), 4_000);
+        let prog = crate::progress::Progress::load_for(&env.dir, &env.account).expect("saved bag");
+        for id in [11740004u32, 41030001, 14020001] {
+            assert_eq!(pg::bag_count(&prog.items, id), 0);
+        }
+        assert_eq!(pg::bag_count(&prog.items, 11201003), 2);
+
+        // Notifications: money, bag, attribute refresh.
+        assert!(env.extra.iter().any(|(c, _)| *c == proto::CMD_SC_ITEM_BAG_CHANGE_NTF));
+        assert!(env.extra.iter().any(|(c, _)| *c == proto::CMD_SC_MONEY_UPDATE));
+        assert!(env.extra.iter().any(|(c, _)| *c == proto::CMD_SC_OUTSIDE_ATTRIB_NTF));
+
+        // Attributes switch to level_template tier 1 scales at level 20.
+        let after_attrs = pg::attrs_for_inst(tb, &env.state, inst);
+        let after_hp = attr_row(&after_attrs, 101);
+        let after_atk = attr_row(&after_attrs, 102);
+        let after_def = attr_row(&after_attrs, 103);
+        let dev = tb.develop(1002).unwrap();
+        let b0 = tb.level_template(0, 20).unwrap();
+        let b1 = tb.level_template(1, 20).unwrap();
+        for (id, field, before, after) in [
+            (101u32, "MAXHP", before_hp, after_hp),
+            (102, "ATK", before_atk, after_atk),
+            (103, "DEF", before_def, after_def),
+        ] {
+            let raw = json_u64(dev.get(field), 0);
+            let exp = raw * (json_u64(b1.get(field), 0) - json_u64(b0.get(field), 0));
+            assert_eq!(after.0 - before.0, exp, "attr {id} must use break tier 1 scale");
+        }
+
+        // Duplicate request at break 1 while level 20 < cap 30 is rejected.
+        let snap = env.snapshot();
+        let (_rcmd, resp2) = env.send(CMD_CS_CHARACTER_LEVEL_BREAK, &id_body(inst));
+        assert_ne!(reply_fields(&resp2).0, 0);
+        assert!(env.extra.is_empty(), "rejected break must not emit frames");
+        assert_eq!(env.state.char_get(inst).unwrap().break_level, 1);
+        assert_eq!(env.state.wallet(1), 4_000);
+        assert_eq!(env.snapshot(), snap);
+    }
+
+    #[test]
+    fn character_break_rejections_do_not_mutate_state() {
+        ensure_tables();
+
+        let full_items = vec![
+            (11740004, 10),
+            (41030001, 10),
+            (14020001, 10),
+            (14030001, 10),
+        ];
+
+        // Not at current tier level cap.
+        let (st, inst) = char_state(0, 19, 1, 100_000);
+        let mut env = TestEnv::new("char_lowlevel", st, full_items.clone(), vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_CHARACTER_LEVEL_BREAK, &id_body(inst));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().break_level, 0);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Insufficient material.
+        let (st, inst) = char_state(0, 20, 1, 100_000);
+        let mut env = TestEnv::new(
+            "char_nomat",
+            st,
+            vec![(11740004, 1), (41030001, 2), (14020001, 3)],
+            vec![1002],
+        );
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_CHARACTER_LEVEL_BREAK, &id_body(inst));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().break_level, 0);
+        assert_eq!(pg::bag_count(&env.items, 41030001), 2);
+        assert_eq!(env.state.wallet(1), 100_000);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Insufficient currency.
+        let (st, inst) = char_state(0, 20, 1, 5_999);
+        let mut env = TestEnv::new("char_nomoney", st, full_items.clone(), vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_CHARACTER_LEVEL_BREAK, &id_body(inst));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().break_level, 0);
+        assert_eq!(pg::bag_count(&env.items, 11740004), 10);
+        assert_eq!(env.state.wallet(1), 5_999);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Leaving break 1 requires world level 2; world level 1 rejects.
+        let (st, inst) = char_state(1, 30, 1, 100_000);
+        let mut env = TestEnv::new("char_world2", st, full_items.clone(), vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_CHARACTER_LEVEL_BREAK, &id_body(inst));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().break_level, 1);
+        assert_eq!(pg::bag_count(&env.items, 11740004), 10);
+        assert_eq!(env.state.wallet(1), 100_000);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+
+        // Max break is 6 (P_BreakLimitTable max BreakLevel). Break level 6 must
+        // reject even though template row 6 exists with empty cost.
+        let (st, inst) = char_state(6, 80, 7, 0);
+        let mut env = TestEnv::new("char_maxbreak", st, Vec::new(), vec![1002]);
+        let snap = env.snapshot();
+        let (_, resp) = env.send(CMD_CS_CHARACTER_LEVEL_BREAK, &id_body(inst));
+        assert_ne!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.char_get(inst).unwrap().break_level, 6);
+        assert!(env.extra.is_empty());
+        assert_eq!(env.snapshot(), snap);
+    }
 }

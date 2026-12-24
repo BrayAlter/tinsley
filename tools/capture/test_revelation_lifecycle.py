@@ -148,6 +148,17 @@ def main():
             check(11002 in (prog.get("task_finish_claimed") or []),
                   "revelation: tutorial finish not recorded in ledger")
             break
+        # This test exercises the gacha presentation, not the 50-draw daily
+        # cap; reset the per-account daily counter so a bad roll streak does
+        # not turn the 160-pull search into a flaky failure.
+        pp = data_dir / f"prog_{acct}.json"
+        if pp.exists():
+            pr = json.loads(pp.read_text())
+            g4001 = (pr.get("gacha") or {}).get("4001")
+            if isinstance(g4001, dict):
+                g4001["daily_draws"] = 0
+                g4001["daily_key"] = ""
+                pp.write_text(json.dumps(pr))
     check(hit, f"revelation: character 1004 not obtained after {pulls} multi pulls")
     # Reconnect must not duplicate 10206 or re-deduct currency.
     bag_before = {int(i): int(c) for i, c in w.read_progress(data_dir, acct).get("items", [])}

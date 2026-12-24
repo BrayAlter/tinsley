@@ -175,6 +175,15 @@ impl Tables {
     pub fn level_template(&self, break_level: u32, level: u32) -> Option<&Value> {
         self.get("level_template", break_level)?.get(level.to_string())
     }
+    /// Highest reachable character break level (`P_BreakLimitTable` max
+    /// BreakLevel); matches the client's `CharacterData.MAX_BREAK_LEVEL`.
+    pub fn max_break_level(&self) -> u32 {
+        self.map("break_limit")
+            .map(|m| m.keys().filter_map(|k| k.parse::<u32>().ok()).max().unwrap_or(0))
+            .unwrap_or(0)
+    }
+    /// `P_BreakLimitTable.NeedWorldLevel` for leaving `break_level` (the row is
+    /// keyed by the current break level, not the target break level).
     pub fn break_limit(&self, break_level: u32) -> u32 {
         json_u32(self.get("break_limit", break_level), 1)
     }
@@ -196,6 +205,16 @@ impl Tables {
     pub fn motive_level_template(&self, break_level: u32, level: u32) -> Option<&Value> {
         self.get("motive_level_template", break_level)?.get(level.to_string())
     }
+    /// Highest break level row in `P_MotiveBreakTemplateTable` for `tmpl`;
+    /// matches the client's per-template `MaxBreakLevel` cap.
+    pub fn motive_max_break_level(&self, tmpl: u32) -> u32 {
+        self.get("motive_break_template", tmpl)
+            .and_then(|v| v.as_object())
+            .map(|m| m.keys().filter_map(|k| k.parse::<u32>().ok()).max().unwrap_or(0))
+            .unwrap_or(0)
+    }
+    /// `P_MotiveBreakLimitTable.NeedWorldLevel` for leaving `break_level` (the
+    /// row is keyed by the current break level, not the next one).
     pub fn motive_break_limit(&self, break_level: u32) -> u32 {
         json_u32(self.get("motive_break_limit", break_level), 1)
     }

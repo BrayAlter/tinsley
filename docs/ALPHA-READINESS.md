@@ -53,9 +53,11 @@ Real-client verified, Partial, Unsupported, Deferred.
 
 ## Verification summary
 
-- Rust workspace tests: 89 passed, 0 failed.
+- Rust workspace tests: 93 passed, 0 failed.
 - Integrated synthetic replay: PASS across 30 synthetic accounts (cases 4n/4o, Mind Palace 4/4b/4f, finalization 4k/4l/4m, clock 4g).
+- Dedicated NPC lifecycle test: PASS (`tools/capture/test_npc_lifecycle.py`): table-derived cafe NPC 17010100, 24461/24462 transform, 24500-24503 interaction record persistence, 10303 cafe action, shop 202 ordering and reconnect.
+- Wallborne Maze / collection lifecycle test: PASS (`tools/capture/test_wallborne_maze.py`): official 20104 child fields, block_list and skip_dynamic filtering without mutation, minimal static 20101 rows, 20100 delete_uid + status=1 reset push order, active-child preservation, direct completed reoperate without 20100, 104039 battle-win unlock, field 12/23 metadata mapping, replay no double pay.
 - Dedicated server-wait tests: PASS for types 3/6/31/41/52 across 7 `itestwait` accounts (`tools/capture/test_server_waits.py`).
 - Gate 4 mechanics tests: PASS for affinity 42/53 quota/gift, Event=3 letter delivery and type 2 atomic item spend (`tools/capture/test_gate4_mechanics.py`).
 - Checkpoint selftest PASS; protected tester4 snapshot read-only.
-- Real-client: tester4 latest session (2026-12-24 22:10) confirmed natural main-story progress to the Revelation tutorial; Revelation 10206/10721 lifecycle, detailed attribute 20806/20807, and resettable Wallborne Maze board fixes are implemented and automatically tested (see `docs/TESTER4-REVELATION-ATTRIBUTE-MAZE-20261224.md`); real-client retest pending. Checkpoint `pre_revelation_20261224` preserved.
+- Real-client: tester4 confirmed Revelation pull animation/result screen, detailed 20806/20807 attributes, character upgrades refreshing displayed attributes, motive leveling to 20 and natural main-story progression into 11003 at the cafe ordering step. Cafe NPC table/transform and interaction-record fixes, motive/character ascension world-level off-by-one fixes and the Wallborne Maze reset/config fixes are implemented and automatically tested (see `docs/TESTER4-CAFE-ASCENSION-MAZE-20261225.md`); real-client retest pending. Checkpoint `pre_cafe_20261224_2330` preserved.

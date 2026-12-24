@@ -1639,8 +1639,19 @@ pub fn sc_collection_get_list(
 ) -> Vec<u8> {
     let mut b = Vec::new();
     for &(uniq, cfg, status, time, block, loc, from_id, from_loc) in items {
-        let e = collection_item_msg(uniq, cfg, status, time, block, loc, None, from_id, from_loc);
-        put_bytes_field_always(&mut b, 2, &e);
+        if from_id == 0 {
+            // Official 20101 sends static world objects as minimal
+            // {uniq_id, status} entries only.
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, uniq);
+            put_varint_field(&mut e, 3, status as u64);
+            put_bytes_field_always(&mut b, 2, &e);
+        } else if status < 2 {
+            // Full rows are only needed for surviving active dynamic children;
+            // collected/destroyed dynamic children are omitted from 20101.
+            let e = collection_item_msg(uniq, cfg, status, time, block, loc, None, from_id, from_loc);
+            put_bytes_field_always(&mut b, 2, &e);
+        }
     }
     b
 }
@@ -1674,6 +1685,30 @@ pub fn sc_interact_state_update(state_bytes: &[u8]) -> Vec<u8> {
 pub fn sc_interact_state_delete() -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 4703);
+    b
+}
+
+/// 24501 SC_NPC_INTERACT_RECORD_GET_DATA: result 0 and all persisted records.
+pub fn sc_npc_interact_record_get_data(records: &[(u64, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field_always(&mut b, 1, 0);
+    for &(npc_id, state) in records {
+        let mut r = Vec::new();
+        put_varint_field(&mut r, 1, npc_id);
+        put_varint_field(&mut r, 2, state as u64);
+        put_bytes_field(&mut b, 2, &r);
+    }
+    b
+}
+
+/// 24503 SC_NPC_INTERACT_RECORD_TRIGGER: result 0 and the echoed final record.
+pub fn sc_npc_interact_record_trigger(npc_id: u64, state: u32) -> Vec<u8> {
+    let mut r = Vec::new();
+    put_varint_field(&mut r, 1, npc_id);
+    put_varint_field(&mut r, 2, state as u64);
+    let mut b = Vec::new();
+    put_varint_field_always(&mut b, 1, 0);
+    put_bytes_field(&mut b, 2, &r);
     b
 }
 
@@ -2200,6 +2235,10 @@ pub const CMD_CS_24303: u32 = 24303;
 pub const CMD_SC_24304: u32 = 24304;
 pub const CMD_CS_24500: u32 = 24500;
 pub const CMD_SC_24501: u32 = 24501;
+pub const CMD_CS_24502: u32 = 24502;
+pub const CMD_SC_24503: u32 = 24503;
+pub const CMD_CS_NPC_POS_BY_ID_REQ: u32 = 24462;
+pub const CMD_SC_NPC_POS_BY_ID_RES: u32 = 24463;
 pub const CMD_CS_10316: u32 = 10316;
 pub const CMD_SC_10317: u32 = 10317;
 pub const CMD_CS_10900: u32 = 10900;
@@ -2379,6 +2418,33 @@ pub fn sc_collection_data_ntf(
     }
     let mut b = Vec::new();
     put_bytes_field(&mut b, 2, &e);
+    b
+}
+
+/// 20104 reset helper: ntf_list entries with only uniq_id + status=1, as the
+/// official server sends when resetting static collection objects.
+pub fn sc_collection_reset_list_ntf(ids: &[u64], status: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &id in ids {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id);
+        put_varint_field(&mut e, 3, status as u64);
+        put_bytes_field(&mut b, 2, &e);
+    }
+    b
+}
+
+/// 20104 delete helper: packed delete_uid field 1, used for removed dynamic
+/// maze children during a reset.
+pub fn sc_collection_delete_uid(uids: &[u64]) -> Vec<u8> {
+    let mut packed = Vec::new();
+    for &u in uids {
+        put_varint(&mut packed, u);
+    }
+    let mut b = Vec::new();
+    if !packed.is_empty() {
+        put_bytes_field_always(&mut b, 1, &packed);
+    }
     b
 }
 

@@ -1222,6 +1222,9 @@ def main():
     check((41030001, 1) in chest_items, f"chest 1104045 reward missing: {chest_items}")
     check(not any(get_var(b, 3) == 12 for b in replies_of(init_rows[9], 10217)), "chest reward granted twice")
     # Template 200 container and template 201 board spawn 4 children each.
+    # 104039 is battle-gated (unlock_type=1, play id 11120701): win first.
+    leave = fv(1, 123456) + fv(2, 2) + fv(3, 109100401) + fv(4, 1) + fv(8, 11120701) + fv(15, 11120701)
+    rp.run(acct, login(acct) + [(20902, leave)])
     for wid, expected in [(106030, {11010, 11020, 11030, 11040}), (104039, {12010, 12020, 12031, 12032, 12041, 12042})]:
         r = rp.run(acct, login(acct) + [(20102, fv(1, wid) + fv(3, 1))])
         ntf = []
@@ -1236,12 +1239,15 @@ def main():
             want_status = 2 if wid == 204004 else 3
             check(get_var(item_b, 3) == want_status,
                   f"container {wid} parent status should be {want_status}: {get_var(item_b, 3)}")
-    # Persistence: relog and 20101 still contains the collected child.
+    # Persistence: relog 20101 returns the completed static parent 204004
+    # (status 2); destroyed dynamic children are intentionally omitted.
     rows = rp.run(acct, login(acct) + [(20100, b"")])
     list_rsp = replies_of(rows[-1], 20101)
-    if list_rsp and child:
-        uniqs = [get_var(it, 1) for it in get_bytes(list_rsp[0], 2)]
-        check(child in uniqs, "collection state not restored after relog")
+    if list_rsp:
+        lst_items = get_bytes(list_rsp[0], 2)
+        by_uid = {get_var(it, 1): get_var(it, 3) for it in lst_items}
+        check(by_uid.get(204004) == 2, f"collection state not restored after relog: {by_uid}")
+        check(child not in by_uid, f"destroyed dynamic child must not be replayed: {by_uid}")
 
     # --- 7. interact-state (maze/puzzle + reset point) persistence --------
     acct = f"itestinteract{stamp}"
