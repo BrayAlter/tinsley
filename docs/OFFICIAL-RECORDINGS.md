@@ -49,6 +49,13 @@ Archived for regression comparison; never overwrite or delete when starting a ne
 | tester1 (direct) | `data/logs/session-20261223-235713-direct/` |
 | tester2 | `data/logs/session-20261224-003542-tester2/`, `mitm-1798043742-1.log` |
 | tester3 | `data/logs/session-20261224-042326-tester3/`, `mitm-1798084526-1.log`, `mitm-1798085953-2.log` |
+| tester4 (real client, all three connections) | `data/logs/session-20261224-1451-tester4/` with `README.txt`, `MANIFEST.sha256`, `server/` (three `mitm` logs, `server_ps.log`, `recorder.log`, gate streams), `client/SilverPalace.log`, and `account-state/`; generated timelines `captures/mitm-1798094084-1.timeline.*`, `captures/mitm-1798095142-2.timeline.*`, `captures/mitm-1798095513-3.timeline.*` |
+
+Tester4 reconstruction notes: the real client sends `10013` to the host map and then `10015`;
+`1798095142-2` #1389-1390 shows the missing server side-task advancement on `10015` (task
+`91001` remained at `91001001`; official `1797940676-1` #591-596 advances to `91001002` before
+`10016`). The early exit at #1553-1557 clears the old instance flag before `10015`, so the
+`11002006` rollback was not sent and later `10301`/`10016` snapshots still reported `11002009`.
 
 ## Notes for future investigations
 

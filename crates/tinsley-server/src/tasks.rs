@@ -26,6 +26,10 @@ pub const CMD_SC_TASK_ACTION_UPDATE: u32 = 10304;
 pub const UPDATE_NORMAL: u32 = 0;
 pub const UPDATE_NEW: u32 = 1;
 pub const UPDATE_FINISH: u32 = 2;
+/// Rebuild/rollback update type (ETASK_ACTION_UPDATE_TYPE_FAIL). Lua only
+/// accepts NORMAL for the immediate next step; backward abandonment rollback
+/// must use FAIL so the client rebuilds the task at the rollback step.
+pub const UPDATE_FAIL: u32 = 3;
 
 /// First quest task of a fresh role.
 pub const FIRST_TASK_ID: u32 = 10001;
@@ -443,7 +447,7 @@ impl TaskEngine {
         }
         st.step_idx = idx;
         st.progress.clear();
-        Some(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL))
+        Some(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_FAIL))
     }
 
     /// Re-sync a saved task state: when the saved progress contains actions of
@@ -512,6 +516,39 @@ impl TaskEngine {
             }
             st.progress.insert(aid, 1);
             out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(aid, st.task_type, 1, 1)));
+        }
+        if !out.is_empty() && self.step_done(st) {
+            for ntf in self.advance(st) {
+                out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+            }
+        }
+        out
+    }
+
+    /// Server map-entry advancement for a persistent side task. Official
+    /// 1797940676 #590-591 sends 10302 for the completing map-entry step (with
+    /// action progress 1) and then 10302 for the next step (91001002, whose
+    /// action target_type 11 / client_param1 20027 starts the investigation
+    /// scenario). It does not send 10304 for this server-only action.
+    pub fn on_enter_map_side(&self, st: &mut TaskState, map_id: u64) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mid = map_id.to_string();
+        for aid in st.actions(&self.tables) {
+            let Some(def) = self.tables.action(aid) else { continue };
+            // Only the server-tracked arrive-map action belongs to map entry;
+            // exit-instance (44) and return/map-open (46) actions are closed
+            // by on_exit_instance_map or reported by the client.
+            if def.server_target_type != 4 || def.server_param1 != mid {
+                continue;
+            }
+            if *st.progress.get(&aid).unwrap_or(&0) >= 1 {
+                continue;
+            }
+            st.progress.insert(aid, 1);
+            out.push((
+                CMD_SC_TASK_PROGRESS_NTF,
+                sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL),
+            ));
         }
         if !out.is_empty() && self.step_done(st) {
             for ntf in self.advance(st) {
@@ -612,6 +649,24 @@ mod tests {
         assert_eq!(st.step_idx, 63);
     }
     #[test]
+    fn map_task_91001_side_enter_emits_official_step_sequence() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 91_001).expect("task 91001");
+        let frames = engine.on_enter_map_side(&mut st, 212_001_001_001);
+        assert_eq!(frames.len(), 2, "side map enter emits two 10302 frames");
+        assert!(frames.iter().all(|(c, _)| *c == CMD_SC_TASK_PROGRESS_NTF));
+        let first = proto::parse_fields(&frames[0].1);
+        assert_eq!(proto::field_varint(&first, 2).unwrap_or(0), u64::from(UPDATE_NORMAL));
+        assert_eq!(st.step_idx, 1);
+        assert_eq!(st.step_id(&engine.tables), Some(91001002));
+    }
+
+    #[test]
     fn map_task_91001_auto_completes_map_enter_step() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         if !dir.join("tasks.json").exists() {
@@ -687,10 +742,14 @@ mod tests {
         st.step_idx = 8; // 11002009 fail_action=1100200950 rollback=11002006
         let ntf = engine.rollback_on_abandon(&mut st).expect("rollback");
         assert!(!ntf.is_empty());
+        let f = proto::parse_fields(&ntf);
+        assert_eq!(proto::field_varint(&f, 2), Some(u64::from(UPDATE_FAIL)));
         assert_eq!(st.step_id(&engine.tables), Some(11002006));
         let mut side = TaskState::start(&engine.tables, 91_001).expect("task 91001");
         side.step_idx = 2; // 91001002 rollback=91001001
-        assert!(engine.rollback_on_abandon(&mut side).is_some());
+        let side_ntf = engine.rollback_on_abandon(&mut side).expect("side rollback");
+        let sf = proto::parse_fields(&side_ntf);
+        assert_eq!(proto::field_varint(&sf, 2), Some(u64::from(UPDATE_FAIL)));
         assert_eq!(side.step_id(&engine.tables), Some(91001001));
     }
 

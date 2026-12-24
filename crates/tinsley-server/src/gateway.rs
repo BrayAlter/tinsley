@@ -2326,6 +2326,11 @@ async fn session(
     let mut role_named = false;
     let mut current_map: u64 = 0;
     let mut last_map_was_instance = false;
+    // The real client exits an instance with CS_Enter_Map (10013) to the host
+    // map, then CS_Finish_Enter_Map (10015). The 10013 handler sees the
+    // instance -> host transition and records it here so 10015 can close/roll
+    // back instance tasks before encoding its 10016 snapshot.
+    let mut pending_instance_exit = false;
     // Temp characters currently sent to the client (inst ids), so a team
     // change can replace or delete them.
     let mut tmp_chars: Vec<(u64, u32)> = Vec::new();
@@ -2679,8 +2684,30 @@ async fn session(
                                                                 }
                                                             }
                                                         }
+                                                        if st.finished.len() > prev_finished {
+                                                            let finished_ids: Vec<u32> = st.finished[prev_finished..]
+                                                                .iter()
+                                                                .map(|(t, _)| *t)
+                                                                .collect();
+                                                            start_parallel_successors(
+                                                                engine,
+                                                                Some(st),
+                                                                &mut pstate,
+                                                                &finished_ids,
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                &mut frames,
+                                                            );
+                                                        }
                                                         current_map = map_id;
-                                                        last_map_was_instance = is_instance_map(map_id, map_type);
+                                                        let now_instance = is_instance_map(map_id, map_type);
+                                                        if !now_instance && last_map_was_instance {
+                                                            pending_instance_exit = true;
+                                                        }
+                                                        if now_instance {
+                                                            pending_instance_exit = false;
+                                                        }
+                                                        last_map_was_instance = now_instance;
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
                                                         {
                                                             let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[]);
@@ -3038,6 +3065,149 @@ async fn session(
                                                 } else {
                                                     map_id
                                                 };
+                                                let mut early_frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                // Official 10015 flow: active side tasks receive
+                                                // their server map-entry advancement before the
+                                                // 10016 snapshot (1797940676 #590-595). For Mind
+                                                // Palace this moves 91001 91001001 -> 91001002 and
+                                                // pushes 10302, activating the client task action
+                                                // PlayScenarioAndWaitingToEnd(20027).
+                                                if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                    let tids: Vec<u32> = pstate
+                                                        .side_tasks
+                                                        .keys()
+                                                        .filter_map(|k| k.parse::<u32>().ok())
+                                                        .collect();
+                                                    let mut side_changed = false;
+                                                    for tid in tids {
+                                                        let Some(saved) = pstate.side_tasks.get(&tid.to_string()).cloned() else { continue };
+                                                        let mut ts = saved.to_state();
+                                                        let prev_fin = ts.finished.len();
+                                                        let mut sframes = engine.on_enter_map_side(&mut ts, map_id);
+                                                        if sframes.is_empty() {
+                                                            continue;
+                                                        }
+                                                        let passed: Vec<String> = ts.steps_passed.drain(..).collect();
+                                                        ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
+                                                        let finished = ts.finished.len() > prev_fin
+                                                            && ts.finished.iter().any(|(t, _)| *t == tid);
+                                                        if finished {
+                                                            pstate.side_tasks.remove(&tid.to_string());
+                                                            pstate.accepted_tasks.retain(|x| *x != tid);
+                                                            if !pstate.completed_tasks.contains(&tid) {
+                                                                pstate.completed_tasks.push(tid);
+                                                            }
+                                                            sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
+                                                            if let Some(st) = task_state.as_mut() {
+                                                                let mf = engine.on_server_task_finished(st, tid);
+                                                                sframes.extend(mf);
+                                                            }
+                                                            info!("#{n} side task {tid} finished on map enter {map_id}");
+                                                        } else {
+                                                            pstate.side_tasks.insert(tid.to_string(), crate::progression::SideTask::from_state(&ts));
+                                                        }
+                                                        side_changed = true;
+                                                        info!(
+                                                            "#{n} side task {tid} map-enter map={map_id} step={:?} frames={}",
+                                                            ts.step_id(&engine.tables),
+                                                            sframes.len()
+                                                        );
+                                                        early_frames.extend(sframes);
+                                                    }
+                                                    if side_changed {
+                                                        if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                            warn!("#{n} side map-enter save failed: {e}");
+                                                        }
+                                                    }
+                                                }
+                                                // Leaving an instance back to the open world closes
+                                                // exit/return steps on active side tasks and lets the
+                                                // waiting main step advance, or applies the table-driven
+                                                // abandonment rollback. Runs before 10016 so the snapshot
+                                                // already carries the restored steps.
+                                                if map_type == 0 && (last_map_was_instance || pending_instance_exit) {
+                                                    current_map = map_id;
+                                                    last_map_was_instance = false;
+                                                    pending_instance_exit = false;
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        let tids: Vec<u32> = pstate
+                                                            .side_tasks
+                                                            .keys()
+                                                            .filter_map(|k| k.parse::<u32>().ok())
+                                                            .collect();
+                                                        let mut changed = false;
+                                                        for tid in tids {
+                                                            let Some(saved) = pstate
+                                                                .side_tasks
+                                                                .get(&tid.to_string())
+                                                                .cloned()
+                                                            else {
+                                                                continue;
+                                                            };
+                                                            let mut ts = saved.to_state();
+                                                            let prev_fin = ts.finished.len();
+                                                            let mut ef = engine.on_exit_instance_map(&mut ts);
+                                                            if ts.finished.len() == prev_fin {
+                                                                if let Some(rb) = engine.rollback_on_abandon(&mut ts) {
+                                                                    ef.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
+                                                                }
+                                                            }
+                                                            if ef.is_empty() && ts.finished.len() == prev_fin {
+                                                                continue;
+                                                            }
+                                                            early_frames.extend(ef);
+                                                            changed = true;
+                                                            if ts.finished.len() > prev_fin {
+                                                                pstate.side_tasks.remove(&tid.to_string());
+                                                                if !pstate.completed_tasks.contains(&tid) {
+                                                                    pstate.completed_tasks.push(tid);
+                                                                }
+                                                                if let Some(st) = task_state.as_mut() {
+                                                                    let mf = engine.on_server_task_finished(st, tid);
+                                                                    early_frames.extend(mf);
+                                                                }
+                                                            } else {
+                                                                pstate.side_tasks.insert(
+                                                                    tid.to_string(),
+                                                                    crate::progression::SideTask::from_state(&ts),
+                                                                );
+                                                            }
+                                                        }
+                                                        if changed {
+                                                            let _ = pstate.save(&cfg.data_dir, &account);
+                                                        }
+                                                        // Main step 11002009 carries fail_action/rollback
+                                                        // 11002006. Normal completion has already moved to
+                                                        // 11002027 (no rollback fields), so this is a no-op
+                                                        // then and a FAIL-typed rollback on early abandon.
+                                                        if let Some(st) = task_state.as_mut() {
+                                                            if let Some(rb) = engine.rollback_on_abandon(st) {
+                                                                info!("#{n} main task rolled back on instance exit: step={:?}", st.step_id(&engine.tables));
+                                                                early_frames.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
+                                                                changed = true;
+                                                            }
+                                                        }
+                                                        if changed {
+                                                            save_progress(
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                role_id,
+                                                                role_gender,
+                                                                &role_name,
+                                                                &second_role_name,
+                                                                role_named,
+                                                                map_id,
+                                                                &task_state,
+                                                                &items,
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                current_map = map_id;
+                                                last_map_was_instance = is_instance_map(map_id, map_type);
+                                                if is_instance_map(map_id, map_type) {
+                                                    pending_instance_exit = false;
+                                                }
                                                 let sync_frames = if task_state.is_some() {
                                                     sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[])
                                                 } else {
@@ -3057,41 +3227,33 @@ async fn session(
                                                     .filter_map(|(k, v)| k.parse::<u32>().ok().map(|mt| (mt, *v)))
                                                     .filter(|(_, v)| *v != 0)
                                                     .collect();
-                                                let mut replies: Vec<(u32, Vec<u8>)> = vec![
-                                                    (
-                                                        proto::CMD_SC_FIN_ENTER_MAP,
-                                                        proto::sc_fin_enter_map(
-                                                            rid,
-                                                            map_id,
-                                                            &role_name,
-                                                            &second_role_name,
-                                                            role_gender,
-                                                            role_named,
-                                                            &ws.savepoints,
-                                                            ws.current_savepoint,
-                                                            &ws.teleports,
-                                                            &td_now,
-                                                            level_snap,
-                                                            &money_snap,
-                                                            world_map_id,
-                                                            last_loc,
-                                                            born_pos_type,
-                                                            34407,
-                                                        ),
+                                                // Official order: task progress/failure frames
+                                                // (side map-enter / exit or rollback) precede the
+                                                // 10016 snapshot. 10013 already sent 10017, so 10015
+                                                // sends only 10016.
+                                                let mut replies: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                replies.extend(early_frames);
+                                                replies.push((
+                                                    proto::CMD_SC_FIN_ENTER_MAP,
+                                                    proto::sc_fin_enter_map(
+                                                        rid,
+                                                        map_id,
+                                                        &role_name,
+                                                        &second_role_name,
+                                                        role_gender,
+                                                        role_named,
+                                                        &ws.savepoints,
+                                                        ws.current_savepoint,
+                                                        &ws.teleports,
+                                                        &td_now,
+                                                        level_snap,
+                                                        &money_snap,
+                                                        world_map_id,
+                                                        last_loc,
+                                                        born_pos_type,
+                                                        34407,
                                                     ),
-                                                    (
-                                                        proto::CMD_SC_MAP_READY_NTF,
-                                                        proto::sc_map_ready_ntf(
-                                                            map_id,
-                                                            last_loc,
-                                                            ws.current_savepoint,
-                                                            born_pos_type,
-                                                            &ws.savepoints,
-                                                            &ws.teleports,
-                                                            None,
-                                                        ),
-                                                    ),
-                                                ];
+                                                ));
                                                 replies.extend(sync_frames);
         touch_login_days(&cfg.data_dir, &account);
         {
@@ -3125,98 +3287,6 @@ async fn session(
                 replies.push(fr);
             }
         }
-        // Leaving an instance back to the open world closes
-        // exit/return steps on active side tasks (e.g.
-        // 91001009/91001010) and lets the waiting main step
-        // (11002009 -> 11002027) advance, matching the old
-        // map-task contract without the separate state.
-        if map_type == 0 && last_map_was_instance {
-            current_map = map_id;
-            last_map_was_instance = false;
-            if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                let tids: Vec<u32> = pstate
-                    .side_tasks
-                    .keys()
-                    .filter_map(|k| k.parse::<u32>().ok())
-                    .collect();
-                let mut changed = false;
-                for tid in tids {
-                    let Some(saved) = pstate
-                        .side_tasks
-                        .get(&tid.to_string())
-                        .cloned()
-                    else {
-                        continue;
-                    };
-                    let mut ts = saved.to_state();
-                    let prev_fin = ts.finished.len();
-                    let mut ef = engine.on_exit_instance_map(&mut ts);
-                    if ts.finished.len() == prev_fin {
-                        if let Some(rb) = engine.rollback_on_abandon(&mut ts) {
-                            ef.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
-                        }
-                    }
-                    if ef.is_empty() && ts.finished.len() == prev_fin {
-                        continue;
-                    }
-                    replies.extend(ef);
-                    changed = true;
-                    if ts.finished.len() > prev_fin {
-                        pstate.side_tasks.remove(&tid.to_string());
-                        if !pstate.completed_tasks.contains(&tid) {
-                            pstate.completed_tasks.push(tid);
-                        }
-                        if let Some(st) = task_state.as_mut() {
-                            let mf = engine.on_server_task_finished(st, tid);
-                            replies.extend(mf);
-                            save_progress(
-                                &cfg.data_dir,
-                                &account,
-                                role_id,
-                                role_gender,
-                                &role_name,
-                                &second_role_name,
-                                role_named,
-                                map_id,
-                                &Some(st.clone()),
-                                &items,
-                            );
-                        }
-                    } else {
-                        pstate.side_tasks.insert(
-                            tid.to_string(),
-                            crate::progression::SideTask::from_state(&ts),
-                        );
-                    }
-                }
-                if changed {
-                    let _ = pstate.save(&cfg.data_dir, &account);
-                }
-                // The waiting main step (e.g. 11002009) carries its own
-                // table-driven rollback target (11002006). Premature instance
-                // abandonment moves it back; normal map-task completion has
-                // already advanced past the failure step, so its current step
-                // has no rollback fields and this is a no-op.
-                if let Some(st) = task_state.as_mut() {
-                    if let Some(rb) = engine.rollback_on_abandon(st) {
-                        replies.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
-                        save_progress(
-                            &cfg.data_dir,
-                            &account,
-                            role_id,
-                            role_gender,
-                            &role_name,
-                            &second_role_name,
-                            role_named,
-                            map_id,
-                            &Some(st.clone()),
-                            &items,
-                        );
-                    }
-                }
-            }
-        }
-
         for (rcmd, rbody) in replies {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
                                                     if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
@@ -3270,6 +3340,21 @@ async fn session(
                                                                     }
                                                                 }
                                                             }
+                                                        }
+                                                        if st.finished.len() > prev_finished {
+                                                            let finished_ids: Vec<u32> = st.finished[prev_finished..]
+                                                                .iter()
+                                                                .map(|(t, _)| *t)
+                                                                .collect();
+                                                            start_parallel_successors(
+                                                                engine,
+                                                                Some(st),
+                                                                &mut pstate,
+                                                                &finished_ids,
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                &mut frames,
+                                                            );
                                                         }
                                                         current_map = map_id;
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
@@ -3426,6 +3511,101 @@ async fn session(
                                                         .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
                                                         .collect();
                                                     info!("#{n} account '{account}' progression loaded: wallet1={} chars={} motives={} equipment={} roster={roster:?}", pstate.wallet(1), pstate.chars.len(), pstate.motives.len(), pstate.equipment.len());
+                                                    {
+                                                        // Repair saves stranded by the old
+                                                        // 10013->10015 instance-exit bug and prune
+                                                        // duplicate side tasks that are already finished
+                                                        // in the main task history.
+                                                        let finished_ids: Vec<u32> = task_state
+                                                            .as_ref()
+                                                            .map(|ts| ts.finished.iter().map(|(t, _)| *t).collect())
+                                                            .unwrap_or_default();
+                                                        let stale: Vec<String> = pstate
+                                                            .side_tasks
+                                                            .keys()
+                                                            .filter(|k| {
+                                                                k.parse::<u32>()
+                                                                    .map(|id| {
+                                                                        finished_ids.contains(&id)
+                                                                            || pstate.completed_tasks.contains(&id)
+                                                                    })
+                                                                    .unwrap_or(false)
+                                                            })
+                                                            .cloned()
+                                                            .collect();
+                                                        if !stale.is_empty() {
+                                                            for k in &stale {
+                                                                pstate.side_tasks.remove(k);
+                                                            }
+                                                            let _ = pstate.save(&cfg.data_dir, &account);
+                                                            info!("#{n} pruned stale finished side tasks on login: {stale:?}");
+                                                        }
+                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            if !is_instance_map(current_map, 0) {
+                                                                if let Some(st) = task_state.as_mut() {
+                                                                    let wait_ids: Vec<u32> = st
+                                                                        .actions(&engine.tables)
+                                                                        .iter()
+                                                                        .filter_map(|aid| {
+                                                                            let def = engine.tables.action(*aid)?;
+                                                                            if def.server_target_type == 20 {
+                                                                                def.server_param1.parse::<u32>().ok()
+                                                                            } else {
+                                                                                None
+                                                                            }
+                                                                        })
+                                                                        .collect();
+                                                                    let has_unfinished = wait_ids.iter().any(|tid| {
+                                                                        pstate.side_tasks.contains_key(&tid.to_string())
+                                                                    });
+                                                                    if !wait_ids.is_empty() && has_unfinished {
+                                                                        let mut changed = false;
+                                                                        for tid in &wait_ids {
+                                                                            if let Some(saved) = pstate.side_tasks.get(&tid.to_string()).cloned() {
+                                                                                let mut ts = saved.to_state();
+                                                                                if engine.rollback_on_abandon(&mut ts).is_some() {
+                                                                                    info!(
+                                                                                        "#{n} login repair side task {tid} -> step {:?}",
+                                                                                        ts.step_id(&engine.tables)
+                                                                                    );
+                                                                                    pstate.side_tasks.insert(
+                                                                                        tid.to_string(),
+                                                                                        crate::progression::SideTask::from_state(&ts),
+                                                                                    );
+                                                                                    changed = true;
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        if engine.rollback_on_abandon(st).is_some() {
+                                                                            info!(
+                                                                                "#{n} login repair main task {} -> step {:?}",
+                                                                                st.task_id,
+                                                                                st.step_id(&engine.tables)
+                                                                            );
+                                                                            changed = true;
+                                                                        }
+                                                                        if changed {
+                                                                            if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                                                warn!("#{n} login repair save failed: {e}");
+                                                                            }
+                                                                            save_progress(
+                                                                                &cfg.data_dir,
+                                                                                &account,
+                                                                                role_id,
+                                                                                role_gender,
+                                                                                &role_name,
+                                                                                &second_role_name,
+                                                                                role_named,
+                                                                                current_map,
+                                                                                &task_state,
+                                                                                &items,
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     {
                                                         let fins: Vec<u32> = task_state
                                                             .as_ref()
@@ -5763,6 +5943,9 @@ fn start_parallel_successors(
             if pstate.side_tasks.contains_key(&nid.to_string())
                 || pstate.completed_tasks.contains(&nid)
                 || pstate.accepted_tasks.contains(&nid)
+                || main
+                    .map(|m| m.finished.iter().any(|(t, _)| *t == nid))
+                    .unwrap_or(false)
             {
                 continue;
             }

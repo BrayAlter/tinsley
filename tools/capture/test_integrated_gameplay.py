@@ -122,6 +122,30 @@ def get_bytes(b, num):
     return [v for f, wt, v in parse_fields(b) if f == num and wt == 2]
 
 
+def snapshot_tasks(body):
+    """Map task_id -> current step_id from a 10016 task_data snapshot."""
+    out = {}
+    pb = get_bytes(body, 9)
+    pdata = pb[0] if pb else b""
+    for raw_td in get_bytes(pdata, 2):
+        st_parts = get_bytes(raw_td, 3)
+        if st_parts:
+            st = parse_fields(st_parts[0])
+            out[get_var(raw_td, 1)] = get_var_from(st, 1)
+    return out
+
+
+def task_updates(row):
+    """List of (task_id, step_id, update_type) from 10302 replies."""
+    out = []
+    for b in replies_of(row, 10302):
+        f = parse_fields(b)
+        td = parse_fields(get_bytes_from(f, 1))
+        st = parse_fields(get_bytes_from(td, 3))
+        out.append((get_var_from(td, 1), get_var_from(st, 1), get_var(b, 2) or 0))
+    return out
+
+
 def unpack_varints(b):
     out = []
     i = 0
@@ -340,16 +364,18 @@ def main():
     reqs += [
         (10013, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2) + fv(6, 1)),
         (10015, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2)),
-        # The client reports the map-entry action for the active side task 91001.
-        (10303, fv(1, 9100100100) + fv(2, 1) + fv(3, 1)),
+        # Official server auto-completes 91001001 on 10015; the client then
+        # reports scenario 20027 action 9100100200.
+        (10303, fv(1, 9100100200) + fv(2, 1) + fv(3, 1)),
     ]
     for action in [
-        9100100200, 9100100300, 9100100400, 9100100500,
+        9100100300, 9100100400, 9100100500,
         9100100600, 9100100601, 9100100602, 9100100700,
         9100101100, 9100100800,
     ]:
         reqs.append((10303, fv(1, action) + fv(2, 1) + fv(3, 1)))
-    # Leave the instance to the host city (10015 only, like the Leave menu).
+    # Real client leave sequence: 10013 to the host city, then 10015.
+    reqs.append((10013, fv(1, role_id_for(acct)) + fv(2, 100001001001) + fv(3, 0)))
     reqs.append((10015, fv(1, role_id_for(acct)) + fv(2, 100001001001) + fv(3, 0)))
     rows = rp.run(acct, reqs)
     enter13 = rows[5]
@@ -363,51 +389,45 @@ def main():
         check(get_var(b, 5) == 2, f"instance 10017 born_pos_type expected 2, got {get_var(b, 5)}")
         sp = get_bytes(b, 6)
         check(bool(sp) and unpack_varints(sp[0]) == [1101, 12020003], f"10017 savepoints missing: {sp}")
-    # 10015 map 212 snapshot carries active side task 91001 at step 1.
-    mt_tasks = []
-    mt_steps = []
+    # 10015 auto-completes side task 91001 map-entry step: two 10302 frames
+    # (91001001 progress 1, then 91001002 scenario 20027 action) before 10016.
+    enter15_upd = task_updates(enter15)
+    side_upd = [(s, u) for t, s, u in enter15_upd if t == 91001]
+    check(side_upd == [(91001001, 0), (91001002, 0)],
+          f"10015 side task 91001 map-enter frames wrong: {side_upd}")
+    enter15_cmds = [c for c, _ in enter15["decoded"]]
+    check(10016 in enter15_cmds, "10015 did not send 10016")
+    if 10016 in enter15_cmds:
+        pos10016 = enter15_cmds.index(10016)
+        for idx, (c, b) in enumerate(enter15["decoded"]):
+            if c == 10302:
+                f = parse_fields(b)
+                td = parse_fields(get_bytes_from(f, 1))
+                if get_var_from(td, 1) == 91001:
+                    check(idx < pos10016, "91001 10302 must precede 10016 snapshot")
+    check(10017 not in enter15_cmds, f"10015 must not resend 10017: {enter15_cmds}")
+    # 10016 snapshot carries step 91001002 (scenario 20027 action active).
     snap10016 = replies_of(enter15, 10016)
-    check(bool(snap10016), "10015 did not send 10016")
-    if snap10016:
-        td118 = snap10016[0]
-        pb = get_bytes(td118, 9)
-        pdata = pb[0] if pb else b""
-        for raw_td in get_bytes(pdata, 2):
-            st_parts = get_bytes(raw_td, 3)
-            if st_parts:
-                st = parse_fields(st_parts[0])
-                mt_tasks.append(get_var(raw_td, 1))
-                mt_steps.append(get_var_from(st, 1))
-    check(91001 in mt_tasks, f"Mind Palace task 91001 missing from 10016 snapshot: {mt_tasks}")
-    check(91001001 in mt_steps, f"Mind Palace task 91001 should be at step 1 before map-enter action: {mt_steps}")
-    # 10303 map-enter action advances 91001 to step 2.
-    act_tasks = []
-    act_steps = []
-    for b in replies_of(enter_action, 10302):
-        td = parse_fields(get_bytes(b, 1)[0])
-        st = parse_fields(get_bytes_from(td, 3))
-        act_tasks.append(get_var_from(td, 1))
-        act_steps.append(get_var_from(st, 1))
-    check(91001 in act_tasks, f"map task 91001 not pushed on map-enter action: {act_tasks}")
+    mt_tasks = snapshot_tasks(snap10016[0]) if snap10016 else {}
+    check(mt_tasks.get(91001) == 91001002,
+          f"10016 snapshot 91001 should be 91001002: {mt_tasks}")
+    # Client reports scenario 20027 completion (9100100200) -> step 91001003.
+    act_steps = [s for t, s, _ in task_updates(enter_action) if t == 91001]
     act_ids = [get_var(b, 2) for b in replies_of(enter_action, 10304)]
-    check(9100100100 in act_ids, f"map task 91001 step 1 not completed: {act_ids}")
-    check(91001002 in act_steps, f"map task step 2 update missing: {act_steps}")
-    leave = rows[-1]
-    leave_cmds = [(c, parse_fields(b)) for c, b in leave["decoded"]]
-    leave_act = [get_var(b, 2) for c, b in leave["decoded"] if c == 10304]
+    check(9100100200 in act_ids, f"scenario action 9100100200 not echoed: {act_ids}")
+    check(91001003 in act_steps, f"91001 did not advance to step 91001003: {act_steps}")
+    leave13 = rows[-2]
+    leave15 = rows[-1]
+    leave_upd = task_updates(leave15)
+    leave_act = [get_var(b, 2) for b in replies_of(leave15, 10304)]
     check(9100100900 in leave_act, f"exit instance action 9100100900 not closed: {leave_act}")
     check(9100101001 in leave_act, f"return-city map action 9100101001 not closed: {leave_act}")
     check(1100200900 in leave_act, f"main task action 1100200900 not completed by 91001: {leave_act}")
-    final_task_steps = []
-    for c, b in leave["decoded"]:
-        if c == 10302:
-            td = parse_fields(get_bytes(b, 1)[0])
-            st = parse_fields(get_bytes_from(td, 3))
-            final_task_steps.append(get_var_from(st, 1))
+    final_task_steps = [s for t, s, _ in leave_upd if t == 11002]
     check(11002027 in final_task_steps, f"main task did not advance to 11002027: {final_task_steps}")
-    # City 10017 carries savepoint + born type 0.
-    city_ready = [b for c, b in leave["decoded"] if c == 10017]
-    check(bool(city_ready), "city return 10017 missing")
+    # City 10017 is sent by 10013; 10015 city snapshot already has 11002027.
+    city_ready = [b for c, b in leave13["decoded"] if c == 10017]
+    check(bool(city_ready), "city return 10017 missing on 10013")
     if city_ready:
         b = city_ready[0]
         check(get_var(b, 4) == 1101, f"city 10017 current_savepoint missing: {get_var(b, 4)}")
@@ -416,40 +436,121 @@ def main():
         check(bool(sp) and set(unpack_varints(sp[0])) >= {1101, 12020003}, f"city 10017 savepoints wrong: {sp}")
         tp = get_bytes(b, 7)
         check(bool(tp) and 1001 in unpack_varints(tp[0]), f"city 10017 teleports wrong: {tp}")
+    leave15_cmds = [c for c, _ in leave15["decoded"]]
+    check(10016 in leave15_cmds and 10017 not in leave15_cmds,
+          f"10015 city should send 10016 only: {leave15_cmds}")
+    fin_snap = replies_of(leave15, 10016)
+    fin_tasks = snapshot_tasks(fin_snap[0]) if fin_snap else {}
+    check(fin_tasks.get(11002) == 11002027,
+          f"10016 city snapshot should carry 11002027: {fin_tasks}")
+    # Frames for exit/main advance precede 10016 in the city packet.
+    if 10016 in leave15_cmds:
+        pos = leave15_cmds.index(10016)
+        for idx, (c, _) in enumerate(leave15["decoded"]):
+            if c in (10302, 10304):
+                check(idx < pos, f"task frame {c} must precede 10016 on city return")
 
-    # --- 4b. early instance abandon leaves investigation objectives intact --
+    # --- 4b. early instance abandon rolls back and restores NPC/re-entry ----
     acct = f"itestabandon{stamp}"
     accounts.append(acct)
     seed_progress(data_dir, acct)
     reqs = login(acct) + [
         (10013, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2) + fv(6, 1)),
         (10015, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2)),
-        (10015, fv(1, role_id_for(acct)) + fv(2, 101001001001) + fv(3, 0)),
+        # Real early exit: 10013 to host city, then 10015.
+        (10013, fv(1, role_id_for(acct)) + fv(2, 100001001002) + fv(3, 0)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 100001001002) + fv(3, 0)),
     ]
     rows = rp.run(acct, reqs)
-    leave = rows[-1]
-    rewound = []
-    for c, b in leave["decoded"]:
-        if c == 10302:
-            td = parse_fields(get_bytes(b, 1)[0])
-            st = parse_fields(get_bytes_from(td, 3))
-            rewound.append((get_var_from(td, 1), get_var_from(st, 1)))
-    check(not any(tid == 11002 and sid != 11002006 for tid, sid in rewound),
+    enter15 = rows[6]
+    leave13 = rows[7]
+    leave = rows[8]
+    enter_side = [(s, u) for t, s, u in task_updates(enter15) if t == 91001]
+    check(enter_side == [(91001001, 0), (91001002, 0)],
+          f"early exit account: 10015 map-enter side frames wrong: {enter_side}")
+    rewound = task_updates(leave)
+    check(any(tid == 91001 and sid == 91001001 and ut == 3 for tid, sid, ut in rewound),
+          f"early leave did not FAIL-roll side 91001 to 91001001: {rewound}")
+    check(not any(tid == 11002 and sid != 11002006 for tid, sid, ut in rewound),
           f"early leave fabricated a non-rollback main-task step update: {rewound}")
     # Table-driven rollback: main 11002009 (fail_action 1100200950) rolls back
-    # to 11002006, side 91001 stays/rolls back to its first step.
-    check(any(tid == 11002 and sid == 11002006 for tid, sid in rewound),
-          f"early leave did not roll main task back to 11002006: {rewound}")
-    check(not any(sid == 11002027 for _, sid in rewound),
+    # to 11002006 with updateType FAIL=3, side 91001 rolls back to 91001001.
+    check(any(tid == 11002 and sid == 11002006 and ut == 3 for tid, sid, ut in rewound),
+          f"early leave did not FAIL-roll main task to 11002006: {rewound}")
+    check(not any(sid == 11002027 for _, sid, _ in rewound),
           f"early leave advanced main task to 11002027: {rewound}")
+    leave_cmds = [c for c, _ in leave["decoded"]]
+    if 10016 in leave_cmds:
+        pos = leave_cmds.index(10016)
+        for idx, (c, _) in enumerate(leave["decoded"]):
+            if c == 10302:
+                check(idx < pos, "rollback 10302 must precede 10016 snapshot")
+    leave_snap = replies_of(leave, 10016)
+    leave_tasks = snapshot_tasks(leave_snap[0]) if leave_snap else {}
+    check(leave_tasks.get(11002) == 11002006 and leave_tasks.get(91001) == 91001001,
+          f"early leave 10016 snapshot steps wrong: {leave_tasks}")
     prog = json.loads((data_dir / f"progress_{acct}.json").read_text())
     tasks_tbl = json.loads((data_dir / "tasks.json").read_text())
     rb_idx = tasks_tbl["tasks"]["11002"]["steps"].index("11002006")
     task = prog.get("task") or {}
     check(task.get("task_id") == 11002 and task.get("step_idx") == rb_idx,
           f"early leave did not persist 11002006 rollback (idx {rb_idx}): {task}")
-    side = (prog.get("side_tasks") or {}).get("91001") or {}
-    check(side.get("step_idx", 0) == 0, f"early leave skipped 91001 objectives: {side}")
+    prog_state = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    side = (prog_state.get("side_tasks") or {}).get("91001") or {}
+    check(side.get("step_idx") == 0, f"early leave did not persist 91001 rollback: {side}")
+    # Legitimate recovery: relog, complete the restored NPC interaction step,
+    # then re-enter Mind Palace and receive the 91001002 scenario action again.
+    rows = rp.run(acct, login(acct) + [
+        (10303, fv(1, 1100200600) + fv(2, 1) + fv(3, 1)),
+        (10013, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2) + fv(6, 1)),
+        (10015, fv(1, role_id_for(acct)) + fv(2, 212001001001) + fv(3, 2)),
+    ])
+    npc = rows[-3]
+    npc_upd = task_updates(npc)
+    npc_ids = [get_var(b, 2) for b in replies_of(npc, 10304)]
+    check(1100200600 in npc_ids and any(t == 11002 and s == 11002007 for t, s, _ in npc_upd),
+          f"restored NPC interaction 1100200600 failed: ids={npc_ids} upd={npc_upd}")
+    reenter = rows[-1]
+    re_upd = [(s, u) for t, s, u in task_updates(reenter) if t == 91001]
+    check(re_upd == [(91001001, 0), (91001002, 0)],
+          f"re-entry did not re-activate 91001 step 91001002: {re_upd}")
+    re_snap = replies_of(reenter, 10016)
+    re_tasks = snapshot_tasks(re_snap[0]) if re_snap else {}
+    check(re_tasks.get(91001) == 91001002,
+          f"re-entry 10016 snapshot 91001 should be 91001002: {re_tasks}")
+    re_cmds = [c for c, _ in reenter["decoded"]]
+    if 10016 in re_cmds:
+        pos = re_cmds.index(10016)
+        for idx, (c, b) in enumerate(reenter["decoded"]):
+            if c == 10302:
+                f = parse_fields(b)
+                td = parse_fields(get_bytes_from(f, 1))
+                if get_var_from(td, 1) == 91001:
+                    check(idx < pos, "re-entry 91001 10302 must precede 10016")
+
+    # --- 4f. login repairs a save stranded by the old exit bug ------------
+    acct = f"iteststranded{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 11002, "task_type": 1, "step_idx": 8,
+                                        "progress": [], "finished": [[10001, 1], [11001, 1]]})
+    (data_dir / f"prog_{acct}.json").write_text(json.dumps({
+        "team_level": 6, "migrated": 2,
+        "side_tasks": {
+            "91001": {"task_id": 91001, "task_type": 1, "step_idx": 1, "progress": [], "finished": []},
+            "11001": {"task_id": 11001, "task_type": 1, "step_idx": 0, "progress": [], "finished": []},
+        },
+    }))
+    rp.run(acct, login(acct))
+    prog = json.loads((data_dir / f"progress_{acct}.json").read_text())
+    prog_state = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check((prog.get("task") or {}).get("step_idx") == rb_idx,
+          f"login repair did not restore stranded main task to 11002006: {prog.get('task')}")
+    sides = prog_state.get("side_tasks") or {}
+    check((sides.get("91001") or {}).get("step_idx") == 0,
+          f"login repair did not roll 91001 back to step 0: {sides.get('91001')}")
+    check("11001" not in sides,
+          f"login repair did not prune stale side task 11001 already in finished: {list(sides)}")
+    (data_dir / f"prog_{acct}_chars.json").unlink(missing_ok=True)
 
     # --- 4e. Mind Palace map temp team 6 (1006001) lifecycle ---------------
     acct = f"itestmapteam{stamp}"
