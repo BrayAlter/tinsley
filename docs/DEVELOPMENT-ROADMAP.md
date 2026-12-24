@@ -153,4 +153,4 @@ Priority 3 - verification infrastructure:
 - DeepSeek tasks: temporary-character generator (17 API calls / 879.26s) and read-only systemic
   architecture review (44 API calls / 556.25s), both on the deepseek route. Full delegation
   accounting: `docs/DELEGATION-2026-12-24.md`.
-- Batch 3 implemented shared task finalization, terminal reward/successor consistency, crash journal recovery, forward-jump/server-barrier validation. Batch 5 implemented checkpoint manager CLI with selftest. Rust tests 45 passing; integrated replay 22 synthetic accounts passing.
+- Batch 3 implemented shared task finalization, terminal reward/successor consistency, crash journal recovery, forward-jump/server-barrier validation. Batch 5 implemented checkpoint manager CLI; catalog `docs/CHECKPOINT-CATALOG.md`. Batch 4 part 1 extracted case catalog and implemented types 7/8/17/34/35/36 core plus nine-quest Mind Palace audit; scanner unsupported types 24 -> 19. Rust tests 45 passing; integrated replay 27 synthetic accounts passing.

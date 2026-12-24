@@ -64,6 +64,42 @@
       "implementation": "tasks.rs handles return/map-open server_target_type 46 map target and completes it on return.",
       "evidence": "tasks.rs on_map_open / enter handling; data/tasks.json 1100200801.",
       "verification": "Rust tests; integrated map flow. Real-client return without black screen verified on tester4."
+    },
+    "7": {
+      "status": "implemented_unverified",
+      "implementation": "cases.rs unlock_case: adds authored case from case_catalog, sets start_stage, emits 10704 receive NTF and 10709 update; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json (P_CaseTable/C_CaseUITable); cs_case.proto; docs/CASE-CATALOG.md.",
+      "verification": "Not yet covered by an automated gateway test or real client."
+    },
+    "8": {
+      "status": "implemented_auto_tested",
+      "implementation": "cases.rs grant_clues_atomic: validates authored clue ids, persists private/owned clues, auto-unlocks only when AutoUnlockCase is authored, emits 10705/10709/10704 frames for unlocked cases; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json 179 type 8 actions; cs_case.proto SC_Case_NewClue_Ntf/Update_Ntf; docs/CASE-CATALOG.md.",
+      "verification": "Integrated section 4n type 8 persisted clue and emitted clue update frames for an unlocked case. Real-client pending."
+    },
+    "17": {
+      "status": "partially_implemented",
+      "implementation": "cases.rs clues_owned_for_wait enforces default clue ownership; mode 2 remains pending/1202 barrier.",
+      "evidence": "data/case_catalog.json 140 type 17 actions; 8 mode-2 rows unresolved.",
+      "verification": "Integrated 4n: pending barrier before ownership, accepts after ownership. Mode 2 not verified."
+    },
+    "34": {
+      "status": "implemented_auto_tested",
+      "implementation": "cases.rs complete_task_stage completes only the authored current Task-advance stage, checks clue prerequisites, advances deterministic next stages and records ending path; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json 60 type 34 actions 1:1 with Task stages; stage graph in catalog.",
+      "verification": "Integrated 4n: current stage completion persists finished_stages and advances task; non-current stage rejected with 1202. Real-client pending."
+    },
+    "35": {
+      "status": "implemented_unverified",
+      "implementation": "cases.rs hide_case adds hidden flag and emits 10716 hide notification; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json type 35 action; cs_case.proto hide notification.",
+      "verification": "Not yet covered by an automated gateway test or real client."
+    },
+    "36": {
+      "status": "implemented_auto_tested",
+      "implementation": "cases.rs stage_wait_satisfied requires an actually finished stage or recorded ending path; gateway evaluate_case_action keeps otherwise pending barrier.",
+      "evidence": "data/case_catalog.json 38 type 36 actions, 35 Publish stages; cs_case.proto.",
+      "verification": "Integrated 4n: 1202 before stage completion, accepted after finished_stages includes stage. Real-client pending."
     }
   },
   "condition_types": {

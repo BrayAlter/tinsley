@@ -632,6 +632,28 @@ pub struct CaseState {
     pub stages: BTreeMap<String, u32>,
     #[serde(default)]
     pub played_videos: Vec<u32>,
+    #[serde(default)]
+    pub unlocked_cases: Vec<u32>,
+    #[serde(default)]
+    pub hidden_cases: Vec<u32>,
+    #[serde(default)]
+    pub finished_cases: Vec<u32>,
+    #[serde(default)]
+    pub clue_owned: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub clue_on_slot: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub clue_deduced: Vec<u32>,
+    #[serde(default)]
+    pub current_stage: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub finished_stages: Vec<u32>,
+    #[serde(default)]
+    pub published_phases: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    pub ending_phases: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    pub reward_claimed: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

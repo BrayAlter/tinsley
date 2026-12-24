@@ -498,7 +498,13 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 530,
+          "line": 368,
+          "op": "!=",
+          "text": "if adef.necessary && adef.server_target_type != 0 {"
+        },
+        {
+          "file": "tasks.rs",
+          "line": 564,
           "op": "==",
           "text": "if def.server_target_type == 0 {"
         }
@@ -701,19 +707,19 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 3842,
+          "line": 3857,
           "op": "==",
           "text": "if def.server_target_type == 20 {"
         },
         {
           "file": "tasks.rs",
-          "line": 421,
+          "line": 455,
           "op": "==",
           "text": ".map(|a| a.server_target_type == 20)"
         },
         {
           "file": "tasks.rs",
-          "line": 669,
+          "line": 703,
           "op": "!=",
           "text": "if def.server_target_type != 20 {"
         }
@@ -809,7 +815,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 3050,
+          "line": 3084,
           "op": "==",
           "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 15).unwrap_or(false) {"
         }
@@ -838,10 +844,10 @@
       "source_refs": []
     },
     "8": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_auto_tested",
+      "implementation": "cases.rs grant_clues_atomic: validates authored clue ids, persists private/owned clues, auto-unlocks only when AutoUnlockCase is authored, emits 10705/10709/10704 frames for unlocked cases; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json 179 type 8 actions; cs_case.proto SC_Case_NewClue_Ntf/Update_Ntf; docs/CASE-CATALOG.md.",
+      "verification": "Integrated section 4n type 8 persisted clue and emitted clue update frames for an unlocked case. Real-client pending.",
       "action_count": 179,
       "quest_count": 137,
       "quest_ids": [
@@ -1014,10 +1020,10 @@
       "source_refs": []
     },
     "17": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "partially_implemented",
+      "implementation": "cases.rs clues_owned_for_wait enforces default clue ownership; mode 2 remains pending/1202 barrier.",
+      "evidence": "data/case_catalog.json 140 type 17 actions; 8 mode-2 rows unresolved.",
+      "verification": "Integrated 4n: pending barrier before ownership, accepts after ownership. Mode 2 not verified.",
       "action_count": 140,
       "quest_count": 27,
       "quest_ids": [
@@ -1151,10 +1157,10 @@
       "source_refs": []
     },
     "34": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_auto_tested",
+      "implementation": "cases.rs complete_task_stage completes only the authored current Task-advance stage, checks clue prerequisites, advances deterministic next stages and records ending path; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json 60 type 34 actions 1:1 with Task stages; stage graph in catalog.",
+      "verification": "Integrated 4n: current stage completion persists finished_stages and advances task; non-current stage rejected with 1202. Real-client pending.",
       "action_count": 60,
       "quest_count": 57,
       "quest_ids": [
@@ -1335,23 +1341,23 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 437,
+          "line": 471,
           "op": "==",
           "text": ".map(|a| a.server_target_type == 46)"
         },
         {
           "file": "tasks.rs",
-          "line": 634,
+          "line": 668,
           "op": "!=",
           "text": "if def.server_target_type != 44 && def.server_target_type != 46 {"
         }
       ]
     },
     "36": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_auto_tested",
+      "implementation": "cases.rs stage_wait_satisfied requires an actually finished stage or recorded ending path; gateway evaluate_case_action keeps otherwise pending barrier.",
+      "evidence": "data/case_catalog.json 38 type 36 actions, 35 Publish stages; cs_case.proto.",
+      "verification": "Integrated 4n: 1202 before stage completion, accepted after finished_stages includes stage. Real-client pending.",
       "action_count": 38,
       "quest_count": 18,
       "quest_ids": [
@@ -1481,13 +1487,13 @@
         },
         {
           "file": "gateway.rs",
-          "line": 2939,
+          "line": 2923,
           "op": "==",
           "text": ".map(|d| d.server_target_type == 1)"
         },
         {
           "file": "gateway.rs",
-          "line": 3084,
+          "line": 3118,
           "op": "==",
           "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 1).unwrap_or(false) {"
         }
@@ -1622,17 +1628,17 @@
         },
         {
           "file": "tasks.rs",
-          "line": 634,
+          "line": 668,
           "op": "!=",
           "text": "if def.server_target_type != 44 && def.server_target_type != 46 {"
         }
       ]
     },
     "7": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_unverified",
+      "implementation": "cases.rs unlock_case: adds authored case from case_catalog, sets start_stage, emits 10704 receive NTF and 10709 update; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json (P_CaseTable/C_CaseUITable); cs_case.proto; docs/CASE-CATALOG.md.",
+      "verification": "Not yet covered by an automated gateway test or real client.",
       "action_count": 25,
       "quest_count": 23,
       "quest_ids": [
@@ -1748,7 +1754,7 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 593,
+          "line": 627,
           "op": "!=",
           "text": "if def.server_target_type != 26 {"
         }
@@ -1807,7 +1813,7 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 563,
+          "line": 597,
           "op": "!=",
           "text": "if def.server_target_type != 4 || def.server_param1 != mid {"
         }
@@ -2140,10 +2146,10 @@
       "source_refs": []
     },
     "35": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "implemented_unverified",
+      "implementation": "cases.rs hide_case adds hidden flag and emits 10716 hide notification; gateway evaluate_case_action.",
+      "evidence": "data/case_catalog.json type 35 action; cs_case.proto hide notification.",
+      "verification": "Not yet covered by an automated gateway test or real client.",
       "action_count": 1,
       "quest_count": 1,
       "quest_ids": [
@@ -2250,13 +2256,9 @@
   },
   "unsupported_server_target_types": [
     "23",
-    "8",
     "17",
     "54",
-    "34",
-    "36",
     "18",
-    "7",
     "49",
     "3",
     "6",
@@ -2267,7 +2269,6 @@
     "27",
     "51",
     "33",
-    "35",
     "37",
     "42",
     "43",
@@ -2919,7 +2920,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         18
       ],
       "target_types": {
@@ -3110,7 +3110,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         18,
         52
       ],
@@ -3147,7 +3146,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         18,
         31
       ],
@@ -3184,9 +3182,7 @@
         "34": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 4,
@@ -3201,7 +3197,7 @@
         "1034": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11006",
@@ -3213,9 +3209,7 @@
         "1": 4,
         "8": 2
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 9,
         "10": 1,
@@ -3230,7 +3224,7 @@
         "1013": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11007",
@@ -3247,9 +3241,7 @@
         "46": 1
       },
       "unsupported_server_target_types": [
-        8,
-        18,
-        34
+        18
       ],
       "target_types": {
         "0": 2,
@@ -3336,9 +3328,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         18,
-        34,
         35
       ],
       "target_types": {
@@ -3380,9 +3370,7 @@
         "20": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 13,
@@ -3396,7 +3384,7 @@
         "1017": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11014",
@@ -3411,9 +3399,7 @@
         "26": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "1": 5,
@@ -3429,7 +3415,7 @@
         "1034": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11015",
@@ -4167,7 +4153,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         18
       ],
       "target_types": {
@@ -4231,7 +4216,6 @@
         "46": 1
       },
       "unsupported_server_target_types": [
-        8,
         31
       ],
       "target_types": {
@@ -4285,9 +4269,7 @@
         "44": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 44,
@@ -4309,7 +4291,7 @@
         "1021": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "99991",
@@ -4526,7 +4508,6 @@
         "46": 1
       },
       "unsupported_server_target_types": [
-        8,
         18
       ],
       "target_types": {
@@ -4573,12 +4554,9 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         17,
         18,
-        23,
-        34,
-        36
+        23
       ],
       "target_types": {
         "0": 13,
@@ -4857,7 +4835,6 @@
         "54": 2
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -4885,7 +4862,6 @@
         "54": 2
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -4915,7 +4891,6 @@
         "54": 2
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -5322,7 +5297,6 @@
         "17": 1
       },
       "unsupported_server_target_types": [
-        8,
         17
       ],
       "target_types": {
@@ -5345,7 +5319,6 @@
         "17": 1
       },
       "unsupported_server_target_types": [
-        8,
         17
       ],
       "target_types": {
@@ -5384,7 +5357,6 @@
         "17": 1
       },
       "unsupported_server_target_types": [
-        8,
         17
       ],
       "target_types": {
@@ -5413,8 +5385,7 @@
         "46": 1
       },
       "unsupported_server_target_types": [
-        18,
-        34
+        18
       ],
       "target_types": {
         "0": 5,
@@ -5442,11 +5413,7 @@
         "34": 1,
         "36": 3
       },
-      "unsupported_server_target_types": [
-        8,
-        34,
-        36
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 3,
         "1": 2,
@@ -5456,7 +5423,7 @@
         "54": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "70114",
@@ -5593,9 +5560,7 @@
         "34": 1
       },
       "unsupported_server_target_types": [
-        8,
-        18,
-        34
+        18
       ],
       "target_types": {
         "0": 1,
@@ -5958,8 +5923,7 @@
         "26": 1
       },
       "unsupported_server_target_types": [
-        3,
-        8
+        3
       ],
       "target_types": {
         "0": 2,
@@ -6161,7 +6125,6 @@
       },
       "unsupported_server_target_types": [
         3,
-        8,
         49
       ],
       "target_types": {
@@ -6185,7 +6148,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        8,
         49
       ],
       "target_types": {
@@ -6212,7 +6174,6 @@
       },
       "unsupported_server_target_types": [
         3,
-        8,
         49
       ],
       "target_types": {
@@ -6236,7 +6197,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        8,
         49
       ],
       "target_types": {
@@ -6262,7 +6222,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        8,
         49
       ],
       "target_types": {
@@ -6287,8 +6246,7 @@
         "20": 1
       },
       "unsupported_server_target_types": [
-        3,
-        8
+        3
       ],
       "target_types": {
         "0": 2,
@@ -6311,9 +6269,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -6325,7 +6281,7 @@
         "61": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80109",
@@ -6354,7 +6310,6 @@
         "26": 1
       },
       "unsupported_server_target_types": [
-        8,
         18
       ],
       "target_types": {
@@ -6382,7 +6337,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        8,
         49
       ],
       "target_types": {
@@ -6409,7 +6363,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        8,
         49
       ],
       "target_types": {
@@ -6436,7 +6389,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        8,
         49
       ],
       "target_types": {
@@ -6463,7 +6415,6 @@
         "49": 1
       },
       "unsupported_server_target_types": [
-        8,
         27,
         49
       ],
@@ -6487,9 +6438,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -6500,7 +6449,7 @@
         "1013": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80210",
@@ -6513,9 +6462,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -6527,7 +6474,7 @@
         "1013": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "70126",
@@ -6793,9 +6740,7 @@
         "44": 1,
         "46": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 8,
         "1": 4,
@@ -6811,7 +6756,7 @@
         "1034": 3
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "70128",
@@ -7598,9 +7543,7 @@
       "unsupported_server_target_types": [
         7,
         17,
-        18,
-        34,
-        36
+        18
       ],
       "target_types": {
         "0": 11,
@@ -7623,9 +7566,7 @@
         "0": 5,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 2,
         "32": 1,
@@ -7634,7 +7575,7 @@
         "48": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80304",
@@ -7645,16 +7586,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1,
         "61": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80305",
@@ -7668,7 +7607,6 @@
         "51": 1
       },
       "unsupported_server_target_types": [
-        8,
         51
       ],
       "target_types": {
@@ -7689,16 +7627,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80307",
@@ -7710,9 +7646,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -7720,7 +7654,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80308",
@@ -7732,9 +7666,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -7742,7 +7674,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80309",
@@ -7754,9 +7686,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -7764,7 +7694,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80310",
@@ -7776,16 +7706,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "11035",
@@ -7960,9 +7888,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 10,
@@ -7994,7 +7920,6 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         17,
         18
       ],
@@ -8020,9 +7945,7 @@
         "0": 10,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 1,
         "10": 1,
@@ -8033,7 +7956,7 @@
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80408",
@@ -8061,16 +7984,14 @@
         "0": 3,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 2,
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80501",
@@ -8090,11 +8011,8 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         17,
-        18,
-        34,
-        36
+        18
       ],
       "target_types": {
         "0": 8,
@@ -8136,16 +8054,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80901",
@@ -8164,11 +8080,8 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         17,
-        18,
-        34,
-        36
+        18
       ],
       "target_types": {
         "0": 9,
@@ -8211,9 +8124,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
@@ -8223,7 +8134,7 @@
         "48": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80502",
@@ -8234,15 +8145,13 @@
         "0": 1,
         "8": 2
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 2,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80503",
@@ -8253,15 +8162,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80504",
@@ -8272,15 +8179,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80506",
@@ -8323,15 +8228,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80804",
@@ -8342,16 +8245,14 @@
         "0": 3,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 2,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80805",
@@ -8362,15 +8263,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80806",
@@ -8381,16 +8280,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80909",
@@ -8404,7 +8301,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -8432,7 +8328,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -8480,9 +8375,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -8490,7 +8383,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80908",
@@ -8516,16 +8409,14 @@
         "0": 3,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 2,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80403",
@@ -8537,9 +8428,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -8548,7 +8437,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80405",
@@ -8559,16 +8448,14 @@
         "0": 4,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 3,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80404",
@@ -8579,16 +8466,14 @@
         "0": 3,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80905",
@@ -8600,9 +8485,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -8610,7 +8493,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "111022",
@@ -8679,8 +8562,6 @@
         7,
         17,
         18,
-        34,
-        36,
         51
       ],
       "target_types": {
@@ -8710,7 +8591,6 @@
         "54": 3
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -8738,7 +8618,6 @@
         "54": 3
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -8843,9 +8722,7 @@
         "8": 2,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -8853,7 +8730,7 @@
         "39": 3
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80706",
@@ -8885,7 +8762,6 @@
         "51": 1
       },
       "unsupported_server_target_types": [
-        8,
         51
       ],
       "target_types": {
@@ -8908,9 +8784,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
@@ -8918,7 +8792,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80709",
@@ -8950,16 +8824,14 @@
         "0": 3,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 2,
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80711",
@@ -8993,9 +8865,7 @@
       "unsupported_server_target_types": [
         7,
         17,
-        18,
-        34,
-        36
+        18
       ],
       "target_types": {
         "0": 9,
@@ -9019,9 +8889,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
@@ -9029,7 +8897,7 @@
         "61": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80604",
@@ -9041,9 +8909,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 3,
@@ -9051,7 +8917,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80606",
@@ -9063,16 +8929,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80607",
@@ -9084,16 +8948,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80608",
@@ -9107,7 +8969,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -9135,7 +8996,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -9178,16 +9038,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80610",
@@ -9218,9 +9076,7 @@
         "0": 4,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 2,
@@ -9228,7 +9084,7 @@
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80505",
@@ -9239,9 +9095,7 @@
         "0": 4,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 2,
@@ -9249,7 +9103,7 @@
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80398",
@@ -9263,7 +9117,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -9288,7 +9141,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -9319,11 +9171,8 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
         17,
-        18,
-        34,
-        36
+        18
       ],
       "target_types": {
         "0": 7,
@@ -9349,7 +9198,6 @@
         "54": 5
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -9378,10 +9226,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 8,
@@ -9402,15 +9247,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80810",
@@ -9421,15 +9264,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80811",
@@ -9440,15 +9281,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80812",
@@ -9459,15 +9298,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80215",
@@ -9556,16 +9393,14 @@
         "8": 1,
         "20": 2
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "13": 1,
         "27": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81302",
@@ -9577,16 +9412,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81303",
@@ -9598,16 +9431,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30301",
@@ -9619,9 +9450,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 2,
@@ -9634,7 +9463,7 @@
         "1010": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30302",
@@ -9646,9 +9475,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -9659,7 +9486,7 @@
         "47": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30303",
@@ -9671,9 +9498,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 2,
@@ -9683,7 +9508,7 @@
         "47": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30304",
@@ -9695,9 +9520,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -9708,7 +9531,7 @@
         "47": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30305",
@@ -9743,9 +9566,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -9755,7 +9576,7 @@
         "47": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30307",
@@ -9767,9 +9588,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
@@ -9779,7 +9598,7 @@
         "61": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30308",
@@ -9791,9 +9610,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "1": 1,
@@ -9804,7 +9621,7 @@
         "47": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "30310",
@@ -9818,7 +9635,6 @@
         "26": 1
       },
       "unsupported_server_target_types": [
-        8,
         18
       ],
       "target_types": {
@@ -9869,16 +9685,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "99994",
@@ -9930,16 +9744,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81309",
@@ -9953,7 +9765,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -9980,7 +9791,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -10027,9 +9837,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 12,
@@ -10052,9 +9860,7 @@
         "0": 3,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "13": 1,
         "27": 1,
@@ -10062,7 +9868,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81203",
@@ -10074,9 +9880,7 @@
         "8": 2,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "25": 1,
@@ -10085,7 +9889,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81204",
@@ -10097,16 +9901,14 @@
         "8": 2,
         "15": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 3,
         "32": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81205",
@@ -10117,9 +9919,7 @@
         "0": 3,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "29": 1,
@@ -10127,7 +9927,7 @@
         "61": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80611",
@@ -10179,7 +9979,6 @@
         "54": 6
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -10202,15 +10001,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80911",
@@ -10260,7 +10057,6 @@
         "54": 6
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -10314,16 +10110,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
         "39": 4
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81208",
@@ -10394,10 +10188,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 9,
@@ -10425,8 +10216,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        17,
-        36
+        17
       ],
       "target_types": {
         "0": 6,
@@ -10449,16 +10239,14 @@
         "8": 1,
         "20": 2
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80433",
@@ -10470,16 +10258,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80434",
@@ -10491,16 +10277,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80435",
@@ -10512,9 +10296,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 3,
@@ -10522,7 +10304,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80436",
@@ -10536,7 +10318,6 @@
         "54": 2
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -10560,7 +10341,6 @@
         "54": 2
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -10583,16 +10363,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80353",
@@ -10604,9 +10382,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
@@ -10614,7 +10390,7 @@
         "61": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80354",
@@ -10626,16 +10402,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80355",
@@ -10647,9 +10421,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -10657,7 +10429,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80356",
@@ -10669,9 +10441,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -10679,7 +10449,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80357",
@@ -10691,9 +10461,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
@@ -10701,7 +10469,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "910008",
@@ -10761,7 +10529,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -10786,7 +10553,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -10816,9 +10582,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 11,
@@ -10857,15 +10621,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81404",
@@ -10876,15 +10638,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81405",
@@ -10895,16 +10655,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81406",
@@ -10915,16 +10673,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81407",
@@ -10935,16 +10691,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81408",
@@ -10955,15 +10709,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81409",
@@ -10990,9 +10742,7 @@
         "0": 3,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
@@ -11000,7 +10750,7 @@
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81411",
@@ -11011,9 +10761,7 @@
         "0": 6,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 2,
         "27": 1,
@@ -11022,7 +10770,7 @@
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80360",
@@ -11054,9 +10802,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 12,
@@ -11084,9 +10830,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 12,
@@ -11111,16 +10855,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
         "27": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80914",
@@ -11303,9 +11045,7 @@
         "8": 2,
         "15": 2
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 4,
         "32": 1,
@@ -11313,7 +11053,7 @@
         "45": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81509",
@@ -11340,9 +11080,7 @@
         "0": 3,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1,
@@ -11350,7 +11088,7 @@
         "45": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81512",
@@ -11361,9 +11099,7 @@
         "0": 3,
         "8": 3
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 3,
         "32": 1,
@@ -11371,7 +11107,7 @@
         "45": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81516",
@@ -11474,15 +11210,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80816",
@@ -11493,15 +11227,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80817",
@@ -11512,16 +11244,14 @@
         "0": 2,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1,
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80818",
@@ -11532,16 +11262,14 @@
         "0": 2,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "27": 1,
         "32": 1,
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81313",
@@ -11591,7 +11319,6 @@
         "54": 5
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -11649,9 +11376,7 @@
         "0": 6,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "6": 1,
         "12": 2,
@@ -11660,7 +11385,7 @@
         "70": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81505",
@@ -11671,15 +11396,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81506",
@@ -11690,15 +11413,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81507",
@@ -11709,15 +11430,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81508",
@@ -11728,15 +11447,13 @@
         "0": 1,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80461",
@@ -11754,10 +11471,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 6,
@@ -11783,7 +11497,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -11810,7 +11523,6 @@
         "54": 7
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -11893,9 +11605,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 3,
@@ -11903,7 +11613,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80468",
@@ -11915,9 +11625,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 2,
@@ -11925,7 +11633,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80469",
@@ -11937,9 +11645,7 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "13": 1,
@@ -11947,7 +11653,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80470",
@@ -11991,9 +11697,7 @@
         "8": 1,
         "15": 3
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 4,
@@ -12001,7 +11705,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81603",
@@ -12012,16 +11716,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81604",
@@ -12032,16 +11734,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81605",
@@ -12052,16 +11752,14 @@
         "0": 2,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "12": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81606",
@@ -12072,9 +11770,7 @@
         "0": 7,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 1,
         "12": 1,
@@ -12084,7 +11780,7 @@
         "32": 2
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81607",
@@ -12102,10 +11798,7 @@
       },
       "unsupported_server_target_types": [
         7,
-        8,
-        17,
-        34,
-        36
+        17
       ],
       "target_types": {
         "0": 7,
@@ -12131,7 +11824,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -12155,7 +11847,6 @@
         "54": 1
       },
       "unsupported_server_target_types": [
-        34,
         54
       ],
       "target_types": {
@@ -12177,9 +11868,7 @@
         "0": 5,
         "8": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 1,
         "13": 1,
@@ -12188,7 +11877,7 @@
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "81310",
@@ -12214,9 +11903,7 @@
         "0": 16,
         "34": 1
       },
-      "unsupported_server_target_types": [
-        34
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "1": 3,
         "12": 4,
@@ -12227,7 +11914,7 @@
         "1017": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80361",
@@ -12239,16 +11926,14 @@
         "8": 1,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "27": 1,
         "32": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80362",
@@ -12462,9 +12147,7 @@
         "8": 1,
         "20": 2
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 2,
         "27": 1,
@@ -12472,7 +12155,7 @@
         "39": 1
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80438",
@@ -12650,16 +12333,14 @@
         "8": 2,
         "20": 1
       },
-      "unsupported_server_target_types": [
-        8
-      ],
+      "unsupported_server_target_types": [],
       "target_types": {
         "0": 1,
         "12": 1,
         "27": 3
       },
       "mind_palace": false,
-      "status": "not_implemented_or_unverified"
+      "status": "implemented_auto_tested_system_level"
     },
     {
       "task_id": "80715",
@@ -13052,7 +12733,6 @@
         "17": 1
       },
       "unsupported_server_target_types": [
-        8,
         17
       ],
       "target_types": {
@@ -13074,7 +12754,6 @@
         "17": 1
       },
       "unsupported_server_target_types": [
-        8,
         17
       ],
       "target_types": {

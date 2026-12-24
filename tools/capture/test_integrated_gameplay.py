@@ -968,12 +968,12 @@ def main():
     for sid in steps11020:
         for aid in tasks_doc["steps"].get(str(sid), {}).get("actions", []):
             ad = tasks_doc["actions"].get(str(aid), {})
-            if ad.get("server_target_type") == 8:
+            if ad.get("server_target_type") in (2, 3, 6, 18, 23, 54):
                 bar_step, bar_act = sid, aid
                 break
         if bar_step:
             break
-    check(bar_step is not None and bar_act is not None, "test setup: type 8 action not found in 11020")
+    check(bar_step is not None and bar_act is not None, "test setup: unsupported action not found in 11020")
     seed_progress(data_dir, acct, task={"task_id": 11020, "task_type": 1,
                                         "step_idx": steps11020.index(bar_step),
                                         "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
@@ -984,6 +984,88 @@ def main():
     bar_st = json.loads((data_dir / f"progress_{acct}.json").read_text())["task"]
     check(bar_st["step_idx"] == steps11020.index(bar_step),
           "blocked server action advanced the task step")
+
+    # --- 4n. clue/case/stage server targets 8, 17, 34, 36 ----------------
+    def edit_case_state(acct, patch_fn):
+        pp = data_dir / f"prog_{acct}.json"
+        doc = json.loads(pp.read_text())
+        case = doc.setdefault("case", {})
+        patch_fn(case)
+        pp.write_text(json.dumps(doc))
+
+    # Type 8: authored clue grant, ownership persisted.
+    acct = f"itestcase8{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 70100, "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"]["70100"]["steps"].index("70100011"),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    edit_case_state(acct, lambda c: c.update({"unlocked_cases": [3001], "current_stage": {"3001": 3001101}}))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7010001100) + fv(2, 1) + fv(3, 1))])
+    p8 = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check("3001202" in ((p8.get("case") or {}).get("clue_owned") or {}),
+          f"type 8 clue grant not persisted: {p8.get('case')}")
+    check(any(c in (10705, 10709) for c, _ in rows[-1]["decoded"]),
+          f"type 8 clue grant did not emit clue update frames for an unlocked case: {rows[-1]['decoded']}")
+
+    # Type 17: pending until clue owned, then completes.
+    acct = f"itestcase17{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 70105, "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"]["70105"]["steps"].index("70105006"),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7010500600) + fv(2, 1) + fv(3, 1))])
+    a17 = replies_of(rows[-1], 10304)
+    check(bool(a17) and get_var(a17[0], 1) == 1202,
+          "type 17 clue wait succeeded before clue ownership")
+    edit_case_state(acct, lambda c: c.setdefault("clue_owned", {}).update({"3001216": 1}))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7010500600) + fv(2, 1) + fv(3, 1))])
+    upd17 = task_updates(rows[-1])
+    check(bool(upd17), f"type 17 clue wait did not advance after ownership: {upd17}")
+
+    # Type 34: completes authored current Task stage and records ending path.
+    acct = f"itestcase34{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 70106, "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"]["70106"]["steps"].index("70106004"),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    edit_case_state(acct, lambda c: c.update({"unlocked_cases": [3001], "current_stage": {"3001": 30011121}}))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7010600400) + fv(2, 1) + fv(3, 1))])
+    p34 = json.loads((data_dir / f"prog_{acct}.json").read_text()).get("case") or {}
+    check(30011121 in (p34.get("finished_stages") or []),
+          f"type 34 did not complete authored stage: {p34}")
+    check(bool(task_updates(rows[-1])), "type 34 did not advance the task after completing stage")
+    # Wrong current stage must remain a pending barrier.
+    acct = f"itestcase34bad{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 70106, "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"]["70106"]["steps"].index("70106004"),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    edit_case_state(acct, lambda c: c.update({"unlocked_cases": [3001], "current_stage": {"3001": 3001101}}))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7010600400) + fv(2, 1) + fv(3, 1))])
+    a34b = replies_of(rows[-1], 10304)
+    check(bool(a34b) and get_var(a34b[0], 1) == 1202,
+          "type 34 accepted a non-current stage")
+
+    # Type 36: waits for actual finished stage, then advances.
+    acct = f"itestcase36{stamp}"
+    accounts.append(acct)
+    seed_progress(data_dir, acct, task={"task_id": 70113, "task_type": 1,
+                                        "step_idx": tasks_doc["tasks"]["70113"]["steps"].index("70113006"),
+                                        "progress": [], "finished": [[10001, 1], [11001, 1], [11002, 1], [11003, 1]]})
+    rp.run(acct, login(acct))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7011300600) + fv(2, 1) + fv(3, 1))])
+    a36 = replies_of(rows[-1], 10304)
+    check(bool(a36) and get_var(a36[0], 1) == 1202,
+          "type 36 stage wait succeeded before stage completion")
+    edit_case_state(acct, lambda c: c.update({"unlocked_cases": [3001], "finished_stages": [300111110]}))
+    rows = rp.run(acct, login(acct) + [(10303, fv(1, 7011300600) + fv(2, 1) + fv(3, 1))])
+    a36ok = replies_of(rows[-1], 10304)
+    check(bool(a36ok) and get_var(a36ok[0], 1) in (None, 0),
+          f"type 36 did not accept completed stage: {a36ok[0].hex() if a36ok else None}")
 
     # --- 5. friend setting response is a submessage ----------------------
     acct = f"itestfriend{stamp}"

@@ -57,7 +57,13 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         24482 => Some((24483, blindbox_draw(body, ctx))),
         10700 => Some((10701, case_data(body, ctx))),
         10702 => Some((10703, case_clue_put(body, ctx))),
+        10707 => Some((10708, case_evidence_decrypted(body, ctx))),
+        10710 => Some((10711, case_back(body, ctx))),
+        10712 => Some((10713, case_publish(body, ctx))),
+        10714 => Some((10715, case_claim_reward(body, ctx))),
         10717 => Some((10718, case_mark_video(body, ctx))),
+        10770 => Some((10771, case_clue_unput(body, ctx))),
+        10772 => Some((10773, case_clue_deduce(body, ctx))),
         _ => None,
     }
 }
@@ -1911,40 +1917,145 @@ fn blindbox_draw(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 // Case basic tracking
 // ---------------------------------------------------------------------------
 
-fn case_data(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
-    let f = parse_fields(body);
-    let case_id = field_varint(&f, 1).unwrap_or(0) as u32;
-    let mut out = Vec::new();
-    put_varint_field(&mut out, 1, 0);
-    put_varint_field(&mut out, 2, case_id as u64);
-    let mut cd = Vec::new();
-    put_varint_field(&mut cd, 1, case_id as u64);
-    let solved = ctx.state.case.stages.get(&case_id.to_string()).copied().unwrap_or(0);
-    if solved != 0 {
-        put_varint_field(&mut cd, 2, solved as u64);
-    }
-    put_bytes_field_always(&mut out, 3, &cd);
-    out
+fn case_data(_body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(cat) = crate::cases::catalog() else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 0);
+        return b;
+    };
+    crate::cases::case_data_response(&ctx.state.case, cat)
 }
 
 fn case_clue_put(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
-    let f = parse_fields(body);
-    let case_id = field_varint(&f, 1).unwrap_or(0) as u32;
-    let clue_id = field_varint(&f, 2).unwrap_or(0) as u32;
+    let Some(cat) = crate::cases::catalog() else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
     let mut st = ctx.state.clone();
-    if case_id != 0 && clue_id != 0 {
-        let e = st.case.evidence.entry(case_id.to_string()).or_default();
-        if !e.contains(&clue_id) {
-            e.push(clue_id);
+    let resp = crate::cases::clue_put_req(&mut st.case, cat, body);
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    resp
+}
+
+fn case_clue_unput(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(cat) = crate::cases::catalog() else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
+    let mut st = ctx.state.clone();
+    let resp = crate::cases::clue_unput_req(&mut st.case, cat, body);
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    resp
+}
+
+fn case_clue_deduce(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(cat) = crate::cases::catalog() else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
+    let mut st = ctx.state.clone();
+    let clue_ids: Vec<u32> = {
+        let f = parse_fields(body);
+        let mut ids = Vec::new();
+        for fl in &f {
+            match fl {
+                Field::Bytes(1, bytes) => {
+                    let mut i = 0;
+                    while let Some(v) = proto::get_varint(bytes, &mut i) {
+                        ids.push(v as u32);
+                    }
+                }
+                Field::Varint(1, v) => ids.push(*v as u32),
+                _ => {}
+            }
         }
+        ids
+    };
+    let resp = crate::cases::clue_deduce_req(&mut st.case, cat, body);
+    let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+    for case_id in crate::cases::cases_for_deduced(&clue_ids, cat) {
+        crate::cases::sync_auto_stages(&mut st.case, cat, case_id, &mut extra);
     }
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
     let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    ctx.extra.extend(extra);
+    resp
+}
+
+fn case_publish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let Some(cat) = crate::cases::catalog() else {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    };
+    let mut st = ctx.state.clone();
+    let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+    let resp = crate::cases::publish_req(&mut st.case, cat, body, &mut extra);
+    let items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let _ = pn::commit(ctx, st, items, roster, Vec::new(), false);
+    ctx.extra.extend(extra);
+    resp
+}
+
+fn case_evidence_decrypted(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let eid = field_varint(&f, 1).unwrap_or(0) as u32;
     let mut b = Vec::new();
-    put_varint_field(&mut b, 1, 0);
+    let result = if let Some(cat) = crate::cases::catalog() {
+        if cat.clues.is_empty() {
+            1
+        } else if eid == 1003 {
+            0
+        } else {
+            1
+        }
+    } else {
+        1
+    };
+    if result != 0 {
+        put_varint_field(&mut b, 1, result as u64);
+    }
+    put_varint_field(&mut b, 2, eid as u64);
+    let _ = ctx;
+    b
+}
+
+fn case_back(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let case_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let back_type = field_varint(&f, 2).unwrap_or(0) as u32;
+    let mut b = Vec::new();
+    // Checkpoint rollback requires authored checkpoint state; report honest
+    // failure rather than inventing a successful rewind.
+    put_varint_field(&mut b, 1, 1);
+    put_varint_field(&mut b, 2, back_type as u64);
+    let pc = if let Some(cat) = crate::cases::catalog() {
+        crate::cases::encode_processing_case(&ctx.state.case, cat, case_id)
+    } else {
+        Vec::new()
+    };
+    if !pc.is_empty() {
+        put_bytes_field_always(&mut b, 3, &pc);
+    }
+    b
+}
+
+fn case_claim_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let case_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut b = Vec::new();
+    let claimed = ctx.state.case.reward_claimed.contains(&case_id);
+    put_varint_field(&mut b, 1, if claimed { 1 } else { 1 }); // honest failure until reward table lifecycle is verified
     put_varint_field(&mut b, 2, case_id as u64);
-    put_varint_field(&mut b, 3, clue_id as u64);
     b
 }
 

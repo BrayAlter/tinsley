@@ -3,6 +3,7 @@
 mod achievements;
 mod attributes;
 mod battle_codec;
+mod cases;
 mod config;
 mod gateway;
 mod handshake;
@@ -63,6 +64,7 @@ async fn main() {
         return;
     }
     progression::init(&cfg.data_dir);
+    cases::init(&cfg.data_dir);
     systems::init(&cfg.data_dir);
     let http_cfg = cfg.clone();
     let gate_cfg = cfg;

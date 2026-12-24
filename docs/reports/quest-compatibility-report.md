@@ -20,16 +20,16 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 20 | implemented_auto_tested | 219 | 157 | tasks.rs completes server_target_type 20 action when the referenced side task finishes; gateway side-task finish hook. | Automated tests and integrated section 4; full Mind Palace end-to-end real-client verification pending. |
 | 15 | implemented_auto_tested | 191 | 50 | gateway.rs main task handler: server_target_type 15 starts the authored child task as a persisted subquest side task, emits 10302 NEW child before parent 10304 and parent next step; child completion emits 10302 FINISH without 10315. | Integrated section 4j (parent NEW/ACK ordering, child persistence and FINISH, no 10315). Real-client pending. |
 | 23 | not_implemented | 187 | 2 |  |  |
-| 8 | not_implemented | 179 | 137 |  |  |
-| 17 | not_implemented | 140 | 27 |  |  |
+| 8 | implemented_auto_tested | 179 | 137 | cases.rs grant_clues_atomic: validates authored clue ids, persists private/owned clues, auto-unlocks only when AutoUnlockCase is authored, emits 10705/10709/10704 frames for unlocked cases; gateway evaluate_case_action. | Integrated section 4n type 8 persisted clue and emitted clue update frames for an unlocked case. Real-client pending. |
+| 17 | partially_implemented | 140 | 27 | cases.rs clues_owned_for_wait enforces default clue ownership; mode 2 remains pending/1202 barrier. | Integrated 4n: pending barrier before ownership, accepts after ownership. Mode 2 not verified. |
 | 54 | not_implemented | 86 | 32 |  |  |
-| 34 | not_implemented | 60 | 57 |  |  |
+| 34 | implemented_auto_tested | 60 | 57 | cases.rs complete_task_stage completes only the authored current Task-advance stage, checks clue prerequisites, advances deterministic next stages and records ending path; gateway evaluate_case_action. | Integrated 4n: current stage completion persists finished_stages and advances task; non-current stage rejected with 1202. Real-client pending. |
 | 46 | implemented_auto_tested | 55 | 49 | tasks.rs handles return/map-open server_target_type 46 map target and completes it on return. | Rust tests; integrated map flow. Real-client return without black screen verified on tester4. |
-| 36 | not_implemented | 38 | 18 |  |  |
+| 36 | implemented_auto_tested | 38 | 18 | cases.rs stage_wait_satisfied requires an actually finished stage or recorded ending path; gateway evaluate_case_action keeps otherwise pending barrier. | Integrated 4n: 1202 before stage completion, accepted after finished_stages includes stage. Real-client pending. |
 | 1 | implemented_auto_tested | 37 | 25 | gateway.rs reward_task_server_action: parses server_param1 'itemId#count', grants through progression::grant_items reason 10, emits 20166 motive add / 10217 award / bag change before the 10304 echo, records task_rewards_claimed. | Rust tests; integrated test sections 3, 4h, 4h0, 4i (Lorin newcomer burst, first Motive, zero-progress rejection, equip/unequip, legacy recovery). Real-client pending tester5. |
 | 18 | not_implemented | 31 | 23 |  |  |
 | 44 | implemented_auto_tested | 26 | 25 | tasks.rs exit-instance server action; gateway 10015 instance-exit hook closes 10304 and advances rollback/return steps. | Rust tests; integrated section 4/4b; tester4 real-client early exit verified. |
-| 7 | not_implemented | 25 | 23 |  |  |
+| 7 | implemented_unverified | 25 | 23 | cases.rs unlock_case: adds authored case from case_catalog, sets start_stage, emits 10704 receive NTF and 10709 update; gateway evaluate_case_action. | Not yet covered by an automated gateway test or real client. |
 | 26 | implemented_auto_tested | 19 | 19 | tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; SC_Enter_Map returns persisted clock/weather; login repairs from persisted clock. | Rust test jump_action_update_keeps_progress_and_advances; integrated section 4g (lock/unlock/persist/relog). Real-client pending tester5. |
 | 4 | implemented_auto_tested | 13 | 13 | tasks.rs on_enter_map_side emits the two-frame official 10302 sequence for arrive-map actions; gateway 10015 hook. | Rust test map_task_91001_side_enter_emits_official_step_sequence; integrated section 4. Real-client re-entry verified on tester4; full completion pending tester5. |
 | 49 | not_implemented | 10 | 10 |  |  |
@@ -43,14 +43,14 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 27 | not_implemented | 3 | 3 |  |  |
 | 51 | not_implemented | 3 | 3 |  |  |
 | 33 | not_implemented | 1 | 1 |  |  |
-| 35 | not_implemented | 1 | 1 |  |  |
+| 35 | implemented_unverified | 1 | 1 | cases.rs hide_case adds hidden flag and emits 10716 hide notification; gateway evaluate_case_action. | Not yet covered by an automated gateway test or real client. |
 | 37 | not_implemented | 1 | 1 |  |  |
 | 42 | not_implemented | 1 | 1 |  |  |
 | 43 | not_implemented | 1 | 1 |  |  |
 | 52 | not_implemented | 1 | 1 |  |  |
 | 53 | not_implemented | 1 | 1 |  |  |
 
-Unsupported/unverified server target types: 23, 8, 17, 54, 34, 36, 18, 7, 49, 3, 6, 41, 31, 50, 2, 27, 51, 33, 35, 37, 42, 43, 52, 53
+Unsupported/unverified server target types: 23, 17, 54, 18, 49, 3, 6, 41, 31, 50, 2, 27, 51, 33, 37, 42, 43, 52, 53
 
 ## Accept condition types
 

@@ -3036,6 +3036,19 @@ async fn session(
                                                         let valid = task_type == st.task_type && step_ok && action_supported;
                                                         let late = pos.map(|p| p < st.step_idx).unwrap_or(false);
                                                         let already_done = st.progress.get(&action_id).copied().unwrap_or(0) >= progress.max(1);
+                                                        let mut case_frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                        let mut case_err: Option<String> = None;
+                                                        let mut case_applied = false;
+                                                        if valid && progress > 0 {
+                                                            if let Some(def) = action_def_pre {
+                                                                if matches!(def.server_target_type, 7 | 8 | 17 | 34 | 35 | 36) {
+                                                                    match evaluate_case_action(&mut pstate, def) {
+                                                                        Ok(f) => { case_frames = f; case_applied = true; }
+                                                                        Err(e) => case_err = Some(e),
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         if late && task_type == st.task_type && action_supported {
                                                             // Official accepts a late report for the
                                                             // step the client just left (e.g.
@@ -3043,14 +3056,28 @@ async fn session(
                                                             // 9100100900 after the exit step) with a
                                                             // normal progress echo and no state change.
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update(action_id, task_type, progress.max(1), 1))];
-                                                        } else if !valid {
-                                                            // 1202 invalid action for the active task/step.
+                                                        } else if !valid || case_err.is_some() {
+                                                            if let Some(e) = &case_err {
+                                                                info!("#{n} case action {action_id} pending barrier: {e}");
+                                                            }
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
                                                         } else if already_done {
                                                             frames = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1203, action_id, task_type, progress, 1))];
                                                         } else {
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
                                                             let action_def = action_def_pre;
+                                                            if case_applied {
+                                                                if !case_frames.is_empty() {
+                                                                    let at = frames
+                                                                        .iter()
+                                                                        .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                        .unwrap_or(frames.len());
+                                                                    frames.splice(at..at, case_frames);
+                                                                }
+                                                                if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                                    warn!("#{n} case state save failed: {e}");
+                                                                }
+                                                            }
                                                             // server_target_type 15 starts an authored subquest
                                                             // (official 1797929621 #4612-4614: 10302 NEW child,
                                                             // 10304 parent ack, 10302 parent next step).
@@ -6766,7 +6793,66 @@ fn recover_finalize_journal(
 }
 
 fn server_action_type_supported(t: u32) -> bool {
+    if matches!(t, 7 | 8 | 17 | 34 | 35 | 36) {
+        return crate::cases::catalog().is_some();
+    }
     matches!(t, 0 | 1 | 4 | 15 | 20 | 26 | 28 | 44 | 46)
+}
+
+fn parse_hash_u32s(s: &str) -> Vec<u32> {
+    s.split(|c| c == '#' || c == '|' || c == ',')
+        .filter_map(|p| p.trim().parse::<u32>().ok())
+        .collect()
+}
+
+/// Evaluate server-target case/clue/stage effects. Err means the authored
+/// prerequisite is not satisfied (or evidence is unrecovered), and the caller
+/// keeps the task action pending at the barrier instead of passing it.
+fn evaluate_case_action(
+    pstate: &mut crate::progression::State,
+    def: &tasks::ActionDef,
+) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    let cat = crate::cases::catalog().ok_or_else(|| "case catalog unavailable".to_string())?;
+    match def.server_target_type {
+        7 => {
+            let case_id = def.server_param1.trim().parse::<u32>().map_err(|_| "invalid case id".to_string())?;
+            crate::cases::unlock_case(&mut pstate.case, cat, case_id)
+        }
+        8 => {
+            let ids = parse_hash_u32s(&def.server_param1);
+            let mut frames = Vec::new();
+            crate::cases::grant_clues_atomic(&mut pstate.case, cat, &ids, &mut frames)?;
+            Ok(frames)
+        }
+        17 => {
+            let ids = parse_hash_u32s(&def.server_param1);
+            let mode = def.server_param2.trim().parse::<u32>().unwrap_or(0);
+            if crate::cases::clues_owned_for_wait(&pstate.case, cat, &ids, mode)? {
+                Ok(Vec::new())
+            } else {
+                Err(format!("clue wait {ids:?} not yet satisfied"))
+            }
+        }
+        34 => {
+            let case_id = def.server_param1.trim().parse::<u32>().map_err(|_| "invalid case id".to_string())?;
+            let stage_id = def.server_param2.trim().parse::<u32>().map_err(|_| "invalid stage id".to_string())?;
+            crate::cases::complete_task_stage(&mut pstate.case, cat, case_id, stage_id)
+        }
+        35 => {
+            let case_id = def.server_param1.trim().parse::<u32>().map_err(|_| "invalid case id".to_string())?;
+            crate::cases::hide_case(&mut pstate.case, cat, case_id)
+        }
+        36 => {
+            let case_id = def.server_param1.trim().parse::<u32>().map_err(|_| "invalid case id".to_string())?;
+            let stage_id = def.server_param2.trim().parse::<u32>().map_err(|_| "invalid stage id".to_string())?;
+            if crate::cases::stage_wait_satisfied(&pstate.case, cat, case_id, stage_id)? {
+                Ok(Vec::new())
+            } else {
+                Err(format!("stage wait {case_id}/{stage_id} not yet satisfied"))
+            }
+        }
+        _ => Err(format!("unsupported case action type {}", def.server_target_type)),
+    }
 }
 
 fn encode_player_task_data_with_side(
