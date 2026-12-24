@@ -58,6 +58,8 @@ pub const CMD_CS_CHARACTER_CUR_TEAM_REQ: u32 = 10149;
 pub const CMD_SC_CHARACTER_CUR_TEAM_RSP: u32 = 10150;
 pub const CMD_CS_OUTSIDE_ATTRIB_QUERY: u32 = 20800;
 pub const CMD_SC_OUTSIDE_ATTRIB_QUERY: u32 = 20801;
+pub const CMD_CS_OUTSIDE_ATTRIB_DETAILS_QUERY_REQ: u32 = 20806;
+pub const CMD_SC_OUTSIDE_ATTRIB_DETAILS_QUERY_RSP: u32 = 20807;
 pub const CMD_CS_TASK_TRACK_REQ: u32 = 10322;
 pub const CMD_SC_TASK_TRACK_RSP: u32 = 10323;
 pub const CMD_CS_TASK_CANCEL_TRACK_REQ: u32 = 10324;
@@ -781,6 +783,34 @@ pub fn sc_outside_attrib_query(inst_ids: &[u64]) -> Vec<u8> {
             }
         }
         put_bytes_field(&mut b, 2, &d);
+    }
+    b
+}
+
+/// SC_Outside_Attrib_Details_Query_Rsp (20807): result 0, inst_id, repeated
+/// PBAttribDetailDataElem {
+///   attrib_type = 1,
+///   sources = 2 [{ attrib_source = 1, total_base = 2, total_multi = 3, total_add = 4 }]
+/// }. The client's 20806 detail panel builds every displayed base/advanced
+/// attribute from this reply; the overview uses 20801/20802 instead.
+pub fn sc_outside_attrib_details_query_rsp(
+    inst_id: u64,
+    details: &[crate::attributes::AttrDetailRow],
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, inst_id);
+    for d in details {
+        let mut de = Vec::new();
+        put_varint_field(&mut de, 1, d.attrib_type as u64);
+        for s in &d.sources {
+            let mut se = Vec::new();
+            put_varint_field(&mut se, 1, s.attrib_source as u64);
+            put_varint_field(&mut se, 2, s.total_base.max(0) as u64);
+            put_varint_field(&mut se, 3, s.total_multi.max(0) as u64);
+            put_varint_field(&mut se, 4, s.total_add.max(0) as u64);
+            put_bytes_field_always(&mut de, 2, &se);
+        }
+        put_bytes_field_always(&mut b, 3, &de);
     }
     b
 }
@@ -1819,16 +1849,53 @@ pub fn sc_profile_display(entries: &[(u32, u64, u32)]) -> Vec<u8> {
 /// 10206: an award that also carries the item as a "precious" (first-time) drop.
 pub const CMD_SC_PRECIOUS_AWARD: u32 = 10206;
 
-pub fn sc_precious_award(items: &[u32], source: u32) -> Vec<u8> {
+pub struct PreciousAwardEntry {
+    pub item_id: u32,
+    pub is_new: bool,
+    pub repeat_convert: Vec<(u32, u32)>,
+    pub extra_items: Vec<(u32, u32)>,
+}
+
+/// 10206: full gacha/precious reward presentation (source 18 for gacha).
+/// Field layout from cs_itembag.proto: source(1), items(2) {item_id(1),
+/// is_new(2), repeat_convert(3), extra_items(4)}.
+pub fn sc_precious_award_entries(entries: &[PreciousAwardEntry], source: u32) -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, source as u64);
-    for it in items {
+    for entry in entries {
         let mut e = Vec::new();
-        put_varint_field(&mut e, 1, *it as u64);
-        put_varint_field(&mut e, 2, 1);
+        put_varint_field(&mut e, 1, entry.item_id as u64);
+        if entry.is_new {
+            put_varint_field(&mut e, 2, 1);
+        }
+        for &(id, cnt) in &entry.repeat_convert {
+            let mut c = Vec::new();
+            put_varint_field(&mut c, 1, id as u64);
+            put_varint_field(&mut c, 2, cnt as u64);
+            put_bytes_field_always(&mut e, 3, &c);
+        }
+        for &(id, cnt) in &entry.extra_items {
+            let mut c = Vec::new();
+            put_varint_field(&mut c, 1, id as u64);
+            put_varint_field(&mut c, 2, cnt as u64);
+            put_bytes_field_always(&mut e, 4, &c);
+        }
         put_bytes_field_always(&mut b, 2, &e);
     }
     b
+}
+
+pub fn sc_precious_award(items: &[u32], source: u32) -> Vec<u8> {
+    let entries: Vec<PreciousAwardEntry> = items
+        .iter()
+        .map(|&it| PreciousAwardEntry {
+            item_id: it,
+            is_new: true,
+            repeat_convert: Vec::new(),
+            extra_items: Vec::new(),
+        })
+        .collect();
+    sc_precious_award_entries(&entries, source)
 }
 // ---------------------------------------------------------------------------
 // Mail. Seven welcome and celebration mails at login; the pre-registration one

@@ -1684,6 +1684,335 @@ pub fn attr_scale_wire(name: &str) -> u64 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttrColumn {
+    Base,
+    Multi,
+    Add,
+}
+
+/// Resolve an attribute table column name to (attrib_id, base_name, column).
+/// Client tables use derived names `<BASE>_Multi` / `<BASE>_Add` for the
+/// permyriad and flat-add columns of a base attribute (see
+/// OutsideAttributeData's attr_enum_map construction).
+fn attr_column_parts<'a>(tb: &Tables, name: &'a str) -> Option<(u32, &'a str, AttrColumn)> {
+    let (base, col) = if let Some(b) = name.strip_suffix("_Multi") {
+        (b, AttrColumn::Multi)
+    } else if let Some(b) = name.strip_suffix("_Add") {
+        (b, AttrColumn::Add)
+    } else {
+        (name, AttrColumn::Base)
+    };
+    let aid = tb.attr_id(base)?;
+    Some((aid, base, col))
+}
+
+/// `Allow_Permyriad` is false only for flat stats such as MAXHP/ATK/DEF and
+/// the small flat column set used by progression/equipment tables. Every
+/// other outside attribute stores percentages in 1e-4 units.
+fn attr_is_percentage(base: &str) -> bool {
+    !matches!(
+        base,
+        "MAXHP"
+            | "ATK"
+            | "DEF"
+            | "HP"
+            | "ATK_Pursue_BreakDEF"
+            | "ATK_Pursue_Catalyst"
+            | "ATK_AbnElem_Master"
+            | "PERMANENT_LIQUID"
+            | "PERMANENT_LIQUID_MAX"
+    )
+}
+
+/// Convert a table/config value into outside-attribute wire units.
+/// Non-percentage base/add values are scaled by 10000 (OutsideAttributeBriefData
+/// NewFromName); percentage columns are already permyriad. `scale` is a
+/// permyriad style factor (10000 = 1x) from the level/refine/scale tables.
+fn config_wire_value(base: &str, raw: u64, scale: u64, col: AttrColumn) -> u64 {
+    if raw == 0 || scale == 0 {
+        return 0;
+    }
+    match col {
+        AttrColumn::Multi => raw.saturating_mul(scale) / 10_000,
+        AttrColumn::Base | AttrColumn::Add => {
+            if attr_is_percentage(base) {
+                raw.saturating_mul(scale) / 10_000
+            } else {
+                raw.saturating_mul(scale)
+            }
+        }
+    }
+}
+
+/// Develop-table values: MAXHP/ATK/DEF use the level template scale directly,
+/// other flat stats are scaled by 10000, percentage stats stay permyriad.
+fn develop_wire_value(base: &str, raw: u64, level_scale: u64) -> u64 {
+    if raw == 0 {
+        return 0;
+    }
+    if attr_is_percentage(base) {
+        raw
+    } else if matches!(base, "MAXHP" | "ATK" | "DEF") {
+        raw.saturating_mul(level_scale)
+    } else {
+        raw.saturating_mul(10_000)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct AttrParts {
+    base: i64,
+    multi: i64,
+    add: i64,
+}
+
+type AttrSourceMap = std::collections::BTreeMap<u32, AttrParts>;
+type AttrDetailMap = std::collections::BTreeMap<u32, AttrSourceMap>;
+
+fn add_attr_part(
+    map: &mut AttrDetailMap,
+    aid: u32,
+    source: u32,
+    col: AttrColumn,
+    value: u64,
+) {
+    if value == 0 {
+        return;
+    }
+    let v = value.min(i64::MAX as u64) as i64;
+    let p = map.entry(aid).or_default().entry(source).or_default();
+    match col {
+        AttrColumn::Base => p.base = p.base.saturating_add(v),
+        AttrColumn::Multi => p.multi = p.multi.saturating_add(v),
+        AttrColumn::Add => p.add = p.add.saturating_add(v),
+    }
+}
+
+/// Full owned-character attribute computation with per-source breakdown.
+/// Returns ordered detail rows; both 20801/20802 totals and 20806/20807
+/// detailed rows are derived from this single table-driven calculation.
+fn owned_attr_details(tb: &Tables, st: &State, inst: u64) -> Vec<crate::attributes::AttrDetailRow> {
+    let cid = proto::owned_character_id(inst).unwrap_or(0);
+    let Some(cfg) = tb.character(cid) else {
+        return crate::attributes::detail_from_totals(&proto::base_attribute_rows());
+    };
+    let cs = st.char_get(inst).cloned().unwrap_or_default();
+    let develop_id = json_u32(cfg.get("develop_id"), 1001);
+    let level = cs.level.max(1);
+    let br = cs.break_level;
+    let lt = tb.level_template(br, level);
+    let scale = |k: &str| lt.map(|x| json_u64(x.get(k), 1000)).unwrap_or(1000);
+
+    let mut map = AttrDetailMap::new();
+    if let Some(develop) = tb.develop(develop_id).and_then(|v| v.as_object()) {
+        for (name, val) in develop {
+            if name.as_str() == "ID" {
+                continue;
+            }
+            let raw = json_i64(Some(val), 0).max(0) as u64;
+            if raw == 0 {
+                continue;
+            }
+            let Some((aid, base, col)) = attr_column_parts(tb, name.as_str()) else { continue };
+            let wire = match col {
+                AttrColumn::Base => develop_wire_value(base, raw, scale(base)),
+                AttrColumn::Multi | AttrColumn::Add => {
+                    config_wire_value(base, raw, 10_000, col)
+                }
+            };
+            add_attr_part(
+                &mut map,
+                aid,
+                crate::attributes::ATTR_SOURCE_LEVEL,
+                col,
+                wire,
+            );
+        }
+    }
+
+    // Equipped motive contribution (base/multi/add columns kept separate, like
+    // the official 20802 rows: motive MAXHP/ATK in total_base, ATK_Multi in
+    // total_multi).
+    if cs.motive_uniq_id != 0 {
+        if let Some(m) = st.motive_by_id(cs.motive_uniq_id) {
+            if let Some(cfg) = tb.motive(m.motive_id) {
+                let ml = tb.motive_level_template(m.break_level, m.level);
+                let mscale = |k: &str| ml.map(|x| json_u64(x.get(k), 1000)).unwrap_or(1000);
+                let mhp = config_wire_value(
+                    "MAXHP",
+                    json_u64(cfg.get("maxhp"), 0),
+                    mscale("MAXHP"),
+                    AttrColumn::Base,
+                );
+                let atk = config_wire_value(
+                    "ATK",
+                    json_u64(cfg.get("atk"), 0),
+                    mscale("ATK"),
+                    AttrColumn::Base,
+                );
+                if mhp != 0 {
+                    add_attr_part(
+                        &mut map,
+                        tb.attr_id("MAXHP").unwrap_or(101),
+                        crate::attributes::ATTR_SOURCE_MOTIVE,
+                        AttrColumn::Base,
+                        mhp,
+                    );
+                }
+                if atk != 0 {
+                    add_attr_part(
+                        &mut map,
+                        tb.attr_id("ATK").unwrap_or(102),
+                        crate::attributes::ATTR_SOURCE_MOTIVE,
+                        AttrColumn::Base,
+                        atk,
+                    );
+                }
+                if let Some(subs) = cfg.get("sub_attrs").and_then(|x| x.as_array()) {
+                    let rt = json_u32(cfg.get("refine_template"), 0);
+                    let rscale = tb.motive_refine_scale(rt, m.refine);
+                    for pair in subs {
+                        let tname = json_str(pair.get(0), "");
+                        let raw = json_u64(pair.get(1), 0);
+                        let Some((aid, base, col)) = attr_column_parts(tb, tname) else { continue };
+                        let val = config_wire_value(base, raw, rscale, col);
+                        add_attr_part(
+                            &mut map,
+                            aid,
+                            crate::attributes::ATTR_SOURCE_MOTIVE,
+                            col,
+                            val,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Equipped equipment contributions (main weapon + sub equipment groups).
+    for (_k, eq) in st.equipment.iter() {
+        if eq.owner_uid != inst {
+            continue;
+        }
+        if let Some(main) = tb.main_equipment(eq.tid) {
+            for pair in main.get("main_attrs").and_then(|x| x.as_array()).into_iter().flatten() {
+                let name = json_str(pair.get(0), "");
+                let raw = json_u64(pair.get(1), 0);
+                let Some((aid, base, col)) = attr_column_parts(tb, name) else { continue };
+                let val = config_wire_value(base, raw, 10_000, col);
+                add_attr_part(
+                    &mut map,
+                    aid,
+                    crate::attributes::ATTR_SOURCE_EQUIPMENT,
+                    col,
+                    val,
+                );
+            }
+            for (i, pair) in main.get("sub_attrs").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
+                let name = json_str(pair.get(0), "");
+                let raw = json_u64(pair.get(1), 0);
+                let rid = json_u32(pair.get(2), 0);
+                let rl = eq.refine.get(i).copied().unwrap_or(0);
+                let sc = tb.main_refine_scale(rid, rl);
+                let Some((aid, base, col)) = attr_column_parts(tb, name) else { continue };
+                let val = config_wire_value(base, raw, sc, col);
+                add_attr_part(
+                    &mut map,
+                    aid,
+                    crate::attributes::ATTR_SOURCE_EQUIPMENT,
+                    col,
+                    val,
+                );
+            }
+        } else if let Some(sub) = tb.sub_equipment(eq.tid) {
+            let rare = 1;
+            let lvl = json_u32(sub.get("level"), 20);
+            if let Some(group) = tb.sub_attr_group(json_u32(sub.get("attr_group"), 0)) {
+                for pair in group.get("main_attrs").and_then(|x| x.as_array()).into_iter().flatten() {
+                    let name = json_str(pair.get(0), "");
+                    let raw = json_u64(pair.get(1), 0);
+                    let sid = json_u32(pair.get(2), 0);
+                    let sc = tb.sub_attr_scale(sid, rare, lvl).unwrap_or(10_000);
+                    let Some((aid, base, col)) = attr_column_parts(tb, name) else { continue };
+                    let val = config_wire_value(base, raw, sc, col);
+                    add_attr_part(
+                        &mut map,
+                        aid,
+                        crate::attributes::ATTR_SOURCE_EQUIPMENT,
+                        col,
+                        val,
+                    );
+                }
+                for (i, pair) in group.get("sub_attrs").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
+                    let name = json_str(pair.get(0), "");
+                    let raw = json_u64(pair.get(1), 0);
+                    let rid = json_u32(pair.get(2), 0);
+                    let rl = eq.refine.get(i).copied().unwrap_or(0);
+                    let sc = tb.main_refine_scale(rid, rl);
+                    let Some((aid, base, col)) = attr_column_parts(tb, name) else { continue };
+                    let val = config_wire_value(base, raw, sc, col);
+                    add_attr_part(
+                        &mut map,
+                        aid,
+                        crate::attributes::ATTR_SOURCE_EQUIPMENT,
+                        col,
+                        val,
+                    );
+                }
+            }
+        }
+    }
+
+    // HP mirrors MAXHP for owned characters in the recorded 20801/20802 frames.
+    let maxhp_id = tb.attr_id("MAXHP").unwrap_or(101);
+    let hp_id = tb.attr_id("HP").unwrap_or(1001);
+    let maxhp_sources = map.get(&maxhp_id).cloned().unwrap_or_default();
+    map.insert(hp_id, maxhp_sources);
+    map.entry(tb.attr_id("PERMANENT_LIQUID").unwrap_or(1150))
+        .or_default();
+
+    // Stable official ordering first, then remaining rows.
+    let order: [u32; 12] = [101, 102, 103, 104, 105, 113, 1164, 1149, 1204, 1205, 1001, 1150];
+    let mut ids: Vec<u32> = order
+        .iter()
+        .copied()
+        .filter(|id| map.contains_key(id))
+        .collect();
+    for id in map.keys() {
+        if !order.contains(id) {
+            ids.push(*id);
+        }
+    }
+    ids.into_iter()
+        .map(|id| {
+            let sources = map
+                .remove(&id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, p)| p.base != 0 || p.multi != 0 || p.add != 0)
+                .map(|(source, p)| crate::attributes::AttrSourceRow {
+                    attrib_source: source,
+                    total_base: p.base,
+                    total_multi: p.multi,
+                    total_add: p.add,
+                })
+                .collect();
+            crate::attributes::AttrDetailRow { attrib_type: id, sources }
+        })
+        .collect()
+}
+
+/// Detailed attribute rows (20807) for an owned or direct temporary-profile
+/// instance. Team temporary instances resolve via their tmp_character_id in
+/// the caller (see gateway 20806 handler).
+pub fn attrs_detail_for_inst(tb: &Tables, st: &State, inst: u64) -> Vec<crate::attributes::AttrDetailRow> {
+    if let Some(rows) = crate::attributes::temp_detail_attributes(inst as u32) {
+        return rows;
+    }
+    owned_attr_details(tb, st, inst)
+}
+
 pub fn attrs_for_inst(tb: &Tables, st: &State, inst: u64) -> Vec<(u32, u64, u64, u64)> {
     // temporary characters keep their training-group profile
     if let Some(rows) = crate::attributes::temp_attributes(inst as u32) {
@@ -1692,138 +2021,8 @@ pub fn attrs_for_inst(tb: &Tables, st: &State, inst: u64) -> Vec<(u32, u64, u64,
             .map(|a| (a.attrib_type, a.total_base.max(0) as u64, a.total_multi.max(0) as u64, a.total_add.max(0) as u64))
             .collect();
     }
-    let cid = proto::owned_character_id(inst).unwrap_or(0);
-    let Some(cfg) = tb.character(cid) else {
-        // fallback to the static baseline rows used before the slice
-        return proto::base_attribute_rows();
-    };
-    let cs = st.char_get(inst).cloned().unwrap_or_default();
-    let develop_id = json_u32(cfg.get("develop_id"), 1001);
-    let initial: HashMap<String, i64> = tb
-        .develop(develop_id)
-        .map(|v| {
-            v.as_object()
-                .map(|o| {
-                    o.iter()
-                        .filter(|(k, _)| k.as_str() != "ID")
-                        .map(|(k, val)| (k.clone(), json_i64(Some(val), 0)))
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    let level = cs.level.max(1);
-    let br = cs.break_level;
-    let lt = tb.level_template(br, level);
-    let scale = |k: &str| lt.map(|x| json_u64(x.get(k), 1000)).unwrap_or(1000);
-
-    let mut map: BTreeMap<u32, u64> = BTreeMap::new();
-    for (name, &val) in initial.iter() {
-        let Some(aid) = tb.attr_id(name) else { continue };
-        if val == 0 {
-            continue;
-        }
-        let mut v = (val as u64).saturating_mul(attr_scale_wire(name));
-        if name == "MAXHP" || name == "ATK" || name == "DEF" {
-            v = v.saturating_mul(scale(name)) / 1000;
-        }
-        map.insert(aid, v);
-    }
-    // HP mirrors MAXHP for owned characters in the recorded 20802 frames.
-    let maxhp = map.get(&tb.attr_id("MAXHP").unwrap_or(101)).copied().unwrap_or(0);
-    let hp_id = tb.attr_id("HP").unwrap_or(1001);
-    map.insert(hp_id, maxhp);
-
-    // equipped motive contribution
-    if cs.motive_uniq_id != 0 {
-        if let Some(m) = st.motive_by_id(cs.motive_uniq_id) {
-            if let Some(cfg) = tb.motive(m.motive_id) {
-                let ml = tb.motive_level_template(m.break_level, m.level);
-                let mscale = |k: &str| ml.map(|x| json_u64(x.get(k), 1000)).unwrap_or(1000);
-                let mhp = json_u64(cfg.get("maxhp"), 0).saturating_mul(mscale("MAXHP")) / 10;
-                let atk = json_u64(cfg.get("atk"), 0).saturating_mul(mscale("ATK")) / 10;
-                if mhp != 0 {
-                    let aid = tb.attr_id("MAXHP").unwrap_or(101);
-                    map.insert(aid, map.get(&aid).copied().unwrap_or(0).saturating_add(mhp));
-                    map.insert(hp_id, map.get(&hp_id).copied().unwrap_or(0).saturating_add(mhp));
-                }
-                if atk != 0 {
-                    let aid = tb.attr_id("ATK").unwrap_or(102);
-                    map.insert(aid, map.get(&aid).copied().unwrap_or(0).saturating_add(atk));
-                }
-                if let Some(subs) = cfg.get("sub_attrs").and_then(|x| x.as_array()) {
-                    let rt = json_u32(cfg.get("refine_template"), 0);
-                    let rscale = tb.motive_refine_scale(rt, m.refine);
-                    for pair in subs {
-                        let tname = json_str(pair.get(0), "");
-                        let base = json_u64(pair.get(1), 0);
-                        if let Some(aid) = tb.attr_id(tname) {
-                            let val = base.saturating_mul(rscale) / 10000;
-                            *map.entry(aid).or_insert(0) += val;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // equipped equipment contributions
-    for (_k, eq) in st.equipment.iter() {
-        if eq.owner_uid != inst {
-            continue;
-        }
-        if let Some(main) = tb.main_equipment(eq.tid) {
-            for pair in main.get("main_attrs").and_then(|x| x.as_array()).into_iter().flatten() {
-                if let Some(aid) = tb.attr_id(json_str(pair.get(0), "")) {
-                    *map.entry(aid).or_insert(0) += json_u64(pair.get(1), 0);
-                }
-            }
-            for (i, pair) in main.get("sub_attrs").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
-                if let Some(aid) = tb.attr_id(json_str(pair.get(0), "")) {
-                    let base = json_u64(pair.get(1), 0);
-                    let rid = json_u32(pair.get(2), 0);
-                    let rl = eq.refine.get(i).copied().unwrap_or(0);
-                    let sc = tb.main_refine_scale(rid, rl);
-                    *map.entry(aid).or_insert(0) += base.saturating_mul(sc) / 10000;
-                }
-            }
-        } else if let Some(sub) = tb.sub_equipment(eq.tid) {
-            let rare = 1;
-            let lvl = json_u32(sub.get("level"), 20);
-            if let Some(group) = tb.sub_attr_group(json_u32(sub.get("attr_group"), 0)) {
-                for pair in group.get("main_attrs").and_then(|x| x.as_array()).into_iter().flatten() {
-                    if let Some(aid) = tb.attr_id(json_str(pair.get(0), "")) {
-                        let base = json_u64(pair.get(1), 0);
-                        let sid = json_u32(pair.get(2), 0);
-                        let sc = tb.sub_attr_scale(sid, rare, lvl).unwrap_or(10000);
-                        *map.entry(aid).or_insert(0) += base.saturating_mul(sc) / 10000;
-                    }
-                }
-                for (i, pair) in group.get("sub_attrs").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
-                    if let Some(aid) = tb.attr_id(json_str(pair.get(0), "")) {
-                        let base = json_u64(pair.get(1), 0);
-                        let rid = json_u32(pair.get(2), 0);
-                        let rl = eq.refine.get(i).copied().unwrap_or(0);
-                        let sc = tb.main_refine_scale(rid, rl);
-                        *map.entry(aid).or_insert(0) += base.saturating_mul(sc) / 10000;
-                    }
-                }
-            }
-        }
-    }
-    // Stable official ordering first, then remaining rows.
-    let order: [u32; 12] = [101, 102, 103, 104, 105, 113, 1164, 1149, 1204, 1205, 1001, 1150];
-    let mut out: Vec<(u32, u64, u64, u64)> = Vec::new();
-    for id in order {
-        if id == 1150 {
-            out.push((1150, 0, 0, 0));
-        } else if let Some(v) = map.remove(&id) {
-            out.push((id, v, 0, 0));
-        }
-    }
-    for (id, v) in map {
-        out.push((id, v, 0, 0));
-    }
-    out
+    let details = owned_attr_details(tb, st, inst);
+    details.iter().map(|d| d.totals()).collect()
 }
 
 #[cfg(test)]
@@ -1879,6 +2078,259 @@ mod tests {
         assert_eq!(get(105), Some(5000));
         assert_eq!(get(1001), Some(8_798_832));
         assert_eq!(get(1150), Some(0));
+    }
+
+    fn flat_row(rows: &[(u32, u64, u64, u64)], id: u32) -> (u64, u64, u64) {
+        rows.iter()
+            .find(|r| r.0 == id)
+            .map(|r| (r.1, r.2, r.3))
+            .unwrap_or_else(|| panic!("missing attr {id}"))
+    }
+
+    fn value_from_cols(base: u64, multi: u64, add: u64) -> u64 {
+        base.saturating_add(add)
+            .saturating_add(base.saturating_mul(multi) / 10_000)
+    }
+
+    fn assert_detail_matches_overview(
+        tb: &Tables,
+        st: &State,
+        inst: u64,
+        flat: &[(u32, u64, u64, u64)],
+        details: &[crate::attributes::AttrDetailRow],
+    ) {
+        for &(id, b, m, a) in flat {
+            let d = details
+                .iter()
+                .find(|d| d.attrib_type == id)
+                .unwrap_or_else(|| panic!("detail row missing attr {id}"));
+            assert_eq!(d.totals(), (id, b, m, a), "overview/detail columns differ for attr {id}");
+        }
+        // Same expression the client evaluates in OutsideAttributeData.
+        let overview: Vec<(u32, u64)> = flat
+            .iter()
+            .map(|&(id, b, m, a)| (id, value_from_cols(b, m, a)))
+            .collect();
+        let detail: Vec<(u32, u64)> = details
+            .iter()
+            .map(|d| (d.attrib_type, d.value_units()))
+            .collect();
+        for (id, v) in detail {
+            if let Some((_, ov)) = overview.iter().find(|(x, _)| *x == id) {
+                assert_eq!(v, *ov, "client value differs for attr {id}");
+            }
+        }
+        // 20807 wire builder round-trips the same ids/columns.
+        let body = proto::sc_outside_attrib_details_query_rsp(inst, details);
+        let f = proto::parse_fields(&body);
+        assert_eq!(proto::field_varint(&f, 2), Some(inst));
+        let rows: Vec<&[u8]> = f
+            .iter()
+            .filter_map(|x| match x {
+                proto::Field::Bytes(3, b) => Some(*b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), details.len(), "20807 must carry every detail attr");
+    }
+
+    #[test]
+    fn tester4_overview_and_detail_attributes_agree() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        let mut st = State::default();
+        let inst = proto::owned_inst_id(1002);
+        {
+            let cs = st.char_mut(inst);
+            cs.level = 6;
+            cs.exp = 1000;
+        }
+        let uniq = 8_000_000_000_000_000_000u64;
+        st.motives.insert(
+            uniq.to_string(),
+            Motive {
+                uniq_id: uniq,
+                motive_id: 12031001,
+                level: 9,
+                exp: 600,
+                refine: 1,
+                break_level: 0,
+                lock_state: false,
+                claim_time: 0,
+                skin_id: 0,
+                owner: inst,
+            },
+        );
+        st.char_mut(inst).motive_uniq_id = uniq;
+
+        let flat = attrs_for_inst(tb, &st, inst);
+        let details = attrs_detail_for_inst(tb, &st, inst);
+        assert_detail_matches_overview(tb, &st, inst, &flat, &details);
+
+        // Official table math: 1002 level 6 develop base + motive 12031001
+        // level 9 (MAXHP 1320*1663, ATK 231*1685) and refine 1 ATK_Multi 800.
+        assert_eq!(flat_row(&flat, 101), (10_993_992, 0, 0));
+        assert_eq!(flat_row(&flat, 102), (1_011_119, 800, 0));
+        assert_eq!(flat_row(&flat, 103), (607_250, 0, 0));
+        assert_eq!(flat_row(&flat, 104), (500, 0, 0));
+        assert_eq!(flat_row(&flat, 105), (5000, 0, 0));
+        assert_eq!(flat_row(&flat, 1164), (1_000_000, 0, 0));
+        assert_eq!(flat_row(&flat, 1001), (10_993_992, 0, 0));
+
+        let d101 = details.iter().find(|d| d.attrib_type == 101).unwrap();
+        assert_eq!(d101.value_units(), 10_993_992);
+        let level = d101
+            .sources
+            .iter()
+            .find(|s| s.attrib_source == crate::attributes::ATTR_SOURCE_LEVEL)
+            .unwrap();
+        let motive = d101
+            .sources
+            .iter()
+            .find(|s| s.attrib_source == crate::attributes::ATTR_SOURCE_MOTIVE)
+            .unwrap();
+        assert_eq!((level.total_base, level.total_multi, level.total_add), (8_798_832, 0, 0));
+        assert_eq!((motive.total_base, motive.total_multi, motive.total_add), (2_195_160, 0, 0));
+
+        let d102 = details.iter().find(|d| d.attrib_type == 102).unwrap();
+        assert_eq!(d102.value_units(), 1_092_008);
+        let motive_atk = d102
+            .sources
+            .iter()
+            .find(|s| s.attrib_source == crate::attributes::ATTR_SOURCE_MOTIVE)
+            .unwrap();
+        assert_eq!(motive_atk.total_base, 389_235);
+        assert_eq!(motive_atk.total_multi, 800);
+
+        // 20807 proto row for ATK carries all source parts.
+        let body = proto::sc_outside_attrib_details_query_rsp(inst, &details);
+        let rows: Vec<&[u8]> = proto::parse_fields(&body)
+            .iter()
+            .filter_map(|x| match x {
+                proto::Field::Bytes(3, b) => Some(*b),
+                _ => None,
+            })
+            .collect();
+        let atk_row = rows
+            .iter()
+            .find(|b| proto::field_varint(&proto::parse_fields(b), 1) == Some(102))
+            .expect("20807 ATK row");
+        let mut sb = 0u64;
+        let mut sm = 0u64;
+        let mut sa = 0u64;
+        for sf in proto::parse_fields(atk_row) {
+            if let proto::Field::Bytes(2, src) = sf {
+                let p = proto::parse_fields(src);
+                sb += proto::field_varint(&p, 2).unwrap_or(0);
+                sm += proto::field_varint(&p, 3).unwrap_or(0);
+                sa += proto::field_varint(&p, 4).unwrap_or(0);
+            }
+        }
+        assert_eq!((sb, sm, sa), (1_011_119, 800, 0));
+    }
+
+    #[test]
+    fn level_and_ascension_change_overview_and_detail_together() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        let mut st = State::default();
+        let inst = proto::owned_inst_id(1002);
+        st.char_mut(inst).level = 6;
+        let flat = attrs_for_inst(tb, &st, inst);
+        let details = attrs_detail_for_inst(tb, &st, inst);
+        assert_eq!(flat_row(&flat, 101), (8_798_832, 0, 0));
+        assert_detail_matches_overview(tb, &st, inst, &flat, &details);
+
+        // Level 10 (break 0) uses level_template[0][10] = 1445/1816/2350.
+        st.char_mut(inst).level = 10;
+        let flat = attrs_for_inst(tb, &st, inst);
+        let details = attrs_detail_for_inst(tb, &st, inst);
+        assert_eq!(flat_row(&flat, 101), (10_195_920, 0, 0));
+        assert_eq!(flat_row(&flat, 102), (777_248, 0, 0));
+        assert_eq!(flat_row(&flat, 103), (815_450, 0, 0));
+        assert_eq!(flat_row(&flat, 1001), (10_195_920, 0, 0));
+        assert_detail_matches_overview(tb, &st, inst, &flat, &details);
+
+        // Ascension (break_level 1) at level 20 uses level_template[1][20].
+        let cs = st.char_mut(inst);
+        cs.break_level = 1;
+        cs.level = 20;
+        let flat = attrs_for_inst(tb, &st, inst);
+        let details = attrs_detail_for_inst(tb, &st, inst);
+        assert_eq!(flat_row(&flat, 101), (16_489_872, 0, 0));
+        assert_eq!(flat_row(&flat, 102), (1_475_744, 0, 0));
+        assert_eq!(flat_row(&flat, 103), (1_752_350, 0, 0));
+        assert_eq!(flat_row(&flat, 1001), (16_489_872, 0, 0));
+        assert_detail_matches_overview(tb, &st, inst, &flat, &details);
+    }
+
+    #[test]
+    fn motive_and_equipment_changes_report_expected_columns() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        let mut st = State::default();
+        let inst = proto::owned_inst_id(1002);
+        st.char_mut(inst).level = 6;
+
+        // Official 1797940676 341417: motive 12031001 level 1 refine 1 adds
+        // MAXHP 1,320,000 and ATK base 231,000 + total_multi 800.
+        let uniq = 8_000_000_000_000_000_000u64;
+        st.motives.insert(
+            uniq.to_string(),
+            Motive {
+                uniq_id: uniq,
+                motive_id: 12031001,
+                level: 1,
+                exp: 0,
+                refine: 1,
+                break_level: 0,
+                lock_state: false,
+                claim_time: 0,
+                skin_id: 0,
+                owner: inst,
+            },
+        );
+        st.char_mut(inst).motive_uniq_id = uniq;
+        let flat = attrs_for_inst(tb, &st, inst);
+        let details = attrs_detail_for_inst(tb, &st, inst);
+        assert_eq!(flat_row(&flat, 101), (10_118_832, 0, 0));
+        assert_eq!(flat_row(&flat, 102), (852_884, 800, 0));
+        assert_detail_matches_overview(tb, &st, inst, &flat, &details);
+        let d102 = details.iter().find(|d| d.attrib_type == 102).unwrap();
+        assert!(d102.sources.iter().any(|s| s.attrib_source == crate::attributes::ATTR_SOURCE_MOTIVE
+            && s.total_multi == 800));
+
+        // Refine 4 scales ATK_Multi to 1400 (motive refine template 11001).
+        st.motives.get_mut(&uniq.to_string()).unwrap().refine = 4;
+        let flat = attrs_for_inst(tb, &st, inst);
+        assert_eq!(flat_row(&flat, 102), (852_884, 1400, 0));
+
+        // Main equipment 72205045: MAXHP_Multi 2000, ATK_Multi 800,
+        // ATK_CriticalDamage 2500, LiquidAbsorbRate 1000.
+        let uid = 9_000_000_000_000_000_000u64;
+        st.equipment.insert(
+            uid.to_string(),
+            Equip { uid, tid: 72205045, owner_uid: inst, refine: vec![0, 0, 0], ..Default::default() },
+        );
+        let flat = attrs_for_inst(tb, &st, inst);
+        let details = attrs_detail_for_inst(tb, &st, inst);
+        assert_eq!(flat_row(&flat, 101), (10_118_832, 2000, 0));
+        assert_eq!(flat_row(&flat, 102), (852_884, 2200, 0));
+        assert_eq!(flat_row(&flat, 105), (7500, 0, 0));
+        assert_eq!(flat_row(&flat, 1149), (11000, 0, 0));
+        assert_detail_matches_overview(tb, &st, inst, &flat, &details);
+        assert!(details.iter().find(|d| d.attrib_type == 101).unwrap().sources.iter()
+            .any(|s| s.attrib_source == crate::attributes::ATTR_SOURCE_EQUIPMENT && s.total_multi == 2000));
+
+        // Sub equipment 71201011: MAXHP_Add 17640 * scale 100 and ATK_Add 48
+        // in flat 1e-4 wire units (480,000 = +48 displayed ATK).
+        let uid2 = 9_000_000_000_000_000_001u64;
+        st.equipment.insert(
+            uid2.to_string(),
+            Equip { uid: uid2, tid: 71201011, owner_uid: inst, refine: vec![0], ..Default::default() },
+        );
+        let flat = attrs_for_inst(tb, &st, inst);
+        let details = attrs_detail_for_inst(tb, &st, inst);
+        assert_eq!(flat_row(&flat, 101), (10_118_832, 2000, 1_764_000));
+        assert_eq!(flat_row(&flat, 102), (852_884, 2200, 480_000));
+        assert_detail_matches_overview(tb, &st, inst, &flat, &details);
     }
 
     #[test]

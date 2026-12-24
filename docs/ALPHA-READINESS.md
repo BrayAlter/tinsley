@@ -53,9 +53,9 @@ Real-client verified, Partial, Unsupported, Deferred.
 
 ## Verification summary
 
-- Rust workspace tests: 85 passed, 0 failed.
+- Rust workspace tests: 89 passed, 0 failed.
 - Integrated synthetic replay: PASS across 30 synthetic accounts (cases 4n/4o, Mind Palace 4/4b/4f, finalization 4k/4l/4m, clock 4g).
 - Dedicated server-wait tests: PASS for types 3/6/31/41/52 across 7 `itestwait` accounts (`tools/capture/test_server_waits.py`).
 - Gate 4 mechanics tests: PASS for affinity 42/53 quota/gift, Event=3 letter delivery and type 2 atomic item spend (`tools/capture/test_gate4_mechanics.py`).
 - Checkpoint selftest PASS; protected tester4 snapshot read-only.
-- Real-client: tester4 preserved; no tester5/full replay requested. Peer Astra review pending.
+- Real-client: tester4 latest session (2026-12-24 22:10) confirmed natural main-story progress to the Revelation tutorial; Revelation 10206/10721 lifecycle, detailed attribute 20806/20807, and resettable Wallborne Maze board fixes are implemented and automatically tested (see `docs/TESTER4-REVELATION-ATTRIBUTE-MAZE-20261224.md`); real-client retest pending. Checkpoint `pre_revelation_20261224` preserved.

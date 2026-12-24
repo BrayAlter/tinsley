@@ -20,6 +20,24 @@ struct Reward {
     featured: bool,
 }
 
+#[derive(Clone, Deserialize, Default)]
+struct DuplicateRule {
+    #[serde(default)]
+    item: u32,
+    #[serde(default)]
+    count: u32,
+    #[serde(default)]
+    constellation_base: u32,
+}
+
+#[derive(Clone, Deserialize, Default)]
+struct DuplicateRules {
+    #[serde(default)]
+    character: DuplicateRule,
+    #[serde(default)]
+    motive: DuplicateRule,
+}
+
 #[derive(Clone, Deserialize)]
 struct RulePool {
     id: u32,
@@ -45,6 +63,8 @@ struct RulePool {
     featured_item: u32,
     #[serde(default, rename = "open")]
     is_open: bool,
+    #[serde(default)]
+    duplicate: DuplicateRules,
     rewards: Vec<Reward>,
 }
 
@@ -261,14 +281,21 @@ fn pick_weighted<'a>(r: &'a RulePool, rng: &mut Rng, filter: impl Fn(&Reward) ->
     None
 }
 
-fn spend_item(tb: &pg::Tables, items: &mut Vec<(u32, u32)>, id: u32, count: u32, frames: &mut Vec<(u32, Vec<u8>)>) -> bool {
+fn spend_item(
+    tb: &pg::Tables,
+    items: &mut Vec<(u32, u32)>,
+    id: u32,
+    count: u32,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> bool {
     let have = pg::bag_count(items, id);
     if have < count {
         return false;
     }
     let left = have - count;
     pg::bag_set_count(items, id, left);
-    frames.push(pn::bag_change_frame(18, &[(id, left)]));
+    // Official gacha cost notification uses reason 46 (ENM_ITEM_CHANGE_GACHA_COST).
+    frames.push(pn::bag_change_frame(46, &[(id, left)]));
     // Keep the compiler honest about the table dependency; currencies here
     // are bag items, checked by UseType 0 before spending.
     let _ = tb;
@@ -377,43 +404,109 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         }
     }
 
-    // Resolve acquisitions and duplicate conversion before granting.
+    // Resolve each draw into (a) actual grants and (b) the official 10206
+    // presentation entry. Character duplicates convert into a constellation
+    // item plus the character extra rule; motives are always granted and carry
+    // the motive extra rule; is_new marks the first acquisition per account.
     let mut sim_roster: HashSet<u32> = roster.iter().copied().collect();
     let mut sim_motives: HashSet<u32> = st.motives.values().map(|m| m.motive_id).collect();
     let mut final_rewards: Vec<(u32, u32)> = Vec::new();
     let mut new_chars: Vec<u32> = Vec::new();
+    let mut precious: Vec<proto::PreciousAwardEntry> = Vec::new();
+    let char_extra: Vec<(u32, u32)> = if p.duplicate.character.item != 0 && p.duplicate.character.count != 0 {
+        vec![(p.duplicate.character.item, p.duplicate.character.count)]
+    } else {
+        Vec::new()
+    };
+    let motive_extra: Vec<(u32, u32)> = if p.duplicate.motive.item != 0 && p.duplicate.motive.count != 0 {
+        vec![(p.duplicate.motive.item, p.duplicate.motive.count)]
+    } else {
+        Vec::new()
+    };
     for item in chosen {
         let ut = pt.item_use_type(item);
         match ut {
             6 => {
                 let cid = pt.item_param(item).first().copied().unwrap_or(0);
                 if cid != 0 && sim_roster.contains(&cid) {
-                    final_rewards.push((21_100_003, 3));
-                    let c_item = 11_801_000u32.saturating_add(cid.saturating_sub(1000));
-                    if pt.item(c_item).is_some() {
-                        final_rewards.push((c_item, 1));
+                    let mut repeat = Vec::new();
+                    let base = p.duplicate.character.constellation_base;
+                    if base != 0 {
+                        let conv = base.saturating_add(cid.saturating_sub(1000));
+                        if conv != 0 && pt.item(conv).is_some() {
+                            repeat.push((conv, 1));
+                            final_rewards.push((conv, 1));
+                        }
                     }
-                } else if cid != 0 {
-                    sim_roster.insert(cid);
-                    new_chars.push(cid);
+                    for &(eid, ec) in &char_extra {
+                        final_rewards.push((eid, ec));
+                    }
+                    precious.push(proto::PreciousAwardEntry {
+                        item_id: item,
+                        is_new: false,
+                        repeat_convert: repeat,
+                        extra_items: char_extra.clone(),
+                    });
+                } else {
+                    if cid != 0 {
+                        sim_roster.insert(cid);
+                        new_chars.push(cid);
+                    }
                     final_rewards.push((item, 1));
+                    for &(eid, ec) in &char_extra {
+                        final_rewards.push((eid, ec));
+                    }
+                    precious.push(proto::PreciousAwardEntry {
+                        item_id: item,
+                        is_new: true,
+                        repeat_convert: Vec::new(),
+                        extra_items: char_extra.clone(),
+                    });
                 }
             }
             7 => {
                 let mid = pt.item_param(item).first().copied().unwrap_or(0);
-                if mid != 0 && sim_motives.contains(&mid) {
-                    final_rewards.push((21_100_006, 15));
-                } else if mid != 0 {
+                let is_new = mid != 0 && !sim_motives.contains(&mid);
+                if mid != 0 {
                     sim_motives.insert(mid);
-                    final_rewards.push((item, 1));
-                } else {
-                    final_rewards.push((item, 1));
                 }
+                final_rewards.push((item, 1));
+                for &(eid, ec) in &motive_extra {
+                    final_rewards.push((eid, ec));
+                }
+                precious.push(proto::PreciousAwardEntry {
+                    item_id: item,
+                    is_new,
+                    repeat_convert: Vec::new(),
+                    extra_items: motive_extra.clone(),
+                });
             }
-            _ => final_rewards.push((item, 1)),
+            _ => {
+                final_rewards.push((item, 1));
+                precious.push(proto::PreciousAwardEntry {
+                    item_id: item,
+                    is_new: false,
+                    repeat_convert: Vec::new(),
+                    extra_items: Vec::new(),
+                });
+            }
         }
     }
     pg::grant_items(pt, &mut st, &mut items, &mut roster, &final_rewards, 18, 1, &mut frames);
+    // 10206 drives the gacha ceremony/result screen on the client; it must
+    // travel with (and before) the 10217 summary and the 10721 result.
+    let precious_frame = (
+        proto::CMD_SC_PRECIOUS_AWARD,
+        proto::sc_precious_award_entries(&precious, 18),
+    );
+    if let Some(pos) = frames
+        .iter()
+        .position(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF)
+    {
+        frames.insert(pos, precious_frame);
+    } else {
+        frames.push(precious_frame);
+    }
     if is_mult {
         ps.first_mult_done = true;
     } else {

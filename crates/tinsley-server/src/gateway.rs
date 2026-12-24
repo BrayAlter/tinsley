@@ -302,6 +302,8 @@ struct CollectRuntime {
     scatter: HashMap<u32, f64>,
     /// collection template cfg -> AutoDestroy (completed state 3 vs 2)
     auto_destroy: HashMap<u32, bool>,
+    /// collection template cfg -> resettable maze/radar board from P_CollectionTable
+    reset: HashMap<u32, bool>,
 }
 
 static COLLECT_RUNTIME: std::sync::OnceLock<CollectRuntime> = std::sync::OnceLock::new();
@@ -365,6 +367,12 @@ fn load_collect_runtime(data_dir: &std::path::Path) -> CollectRuntime {
                 out.scatter.insert(cfg, sc);
                 let ad = e.get("auto_destroy").and_then(|x| x.as_u64()).unwrap_or(0) != 0;
                 out.auto_destroy.insert(cfg, ad);
+                let radar = e.get("radar_id").and_then(|x| x.as_u64()).unwrap_or(0);
+                let reset = e
+                    .get("reset")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(radar > 0);
+                out.reset.insert(cfg, reset);
             }
         }
     }
@@ -382,6 +390,68 @@ fn collect_completed_status(rt: &CollectRuntime, cfg: u32, fallback: u32) -> u32
     }
 }
 
+/// Remove a completed resettable maze/radar board and its dynamic children
+/// from persisted collection state, remembering which child cfgs already paid
+/// their one-time reward so a replay cannot double-pay.
+fn purge_resettable_maze_parent(cst: &mut CollectState, parent_uniq: u64) -> bool {
+    let children: Vec<CollectItem> = cst
+        .items
+        .iter()
+        .filter(|it| it.from_id == parent_uniq)
+        .cloned()
+        .collect();
+    let mut claimed = cst
+        .maze_claimed
+        .get(&parent_uniq.to_string())
+        .cloned()
+        .unwrap_or_default();
+    let mut remove: Vec<u64> = vec![parent_uniq];
+    for ch in &children {
+        let has_drop = COLLECT_CFG_DROPS
+            .get()
+            .and_then(|m| m.get(&(ch.cfg as u64)))
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        if (ch.status >= 2 || ch.rewarded) && has_drop && !claimed.contains(&ch.cfg) {
+            claimed.push(ch.cfg);
+        }
+        remove.push(ch.uniq);
+    }
+    cst.maze_claimed.insert(parent_uniq.to_string(), claimed);
+    cst.items.retain(|it| !remove.contains(&it.uniq));
+    true
+}
+
+/// Normalize persisted collection state before the 20101 list: completed
+/// resettable maze/radar boards are dropped so the client sees the fresh
+/// world object and can spawn new movable children on the next 20102 operate.
+fn reset_completed_mazes_for_list(
+    data_dir: &std::path::Path,
+    account: &str,
+    cst: &mut CollectState,
+    rt: Option<&CollectRuntime>,
+) -> bool {
+    let Some(rt) = rt else { return false };
+    let parents: Vec<u64> = cst
+        .items
+        .iter()
+        .filter(|it| {
+            it.from_id == 0
+                && it.status >= 2
+                && rt.reset.get(&it.cfg).copied().unwrap_or(false)
+        })
+        .map(|it| it.uniq)
+        .collect();
+    if parents.is_empty() {
+        return false;
+    }
+    for p in parents {
+        purge_resettable_maze_parent(cst, p);
+    }
+    save_collect_state(data_dir, account, cst);
+    true
+}
+
 /// Persisted per-account collection objects (spawned container children,
 /// opened chests and collected items). Keeping these lets 20101 restore the
 /// world after relog and prevents duplicate rewards on re-open.
@@ -395,12 +465,18 @@ struct CollectItem {
     loc: [i64; 3],
     from_id: u64,
     from_loc: Option<[i64; 3]>,
+    #[serde(default)]
+    rewarded: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, Default)]
 struct CollectState {
     next_id: u64,
     items: Vec<CollectItem>,
+    /// Maze/radar board uniq -> child cfgs whose one-time reward was already
+    /// paid before the board was reset for replay.
+    #[serde(default)]
+    maze_claimed: HashMap<String, Vec<u32>>,
 }
 
 fn collect_state_path(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
@@ -1847,22 +1923,28 @@ fn collection_operate(
             );
             return Some((proto::CMD_SC_COLLECTION_OPERATE, reply));
         }
+        let drop_ids: Vec<u32> = COLLECT_CFG_DROPS
+            .get()
+            .and_then(|m| m.get(&(it.cfg as u64)).cloned())
+            .unwrap_or_default();
+        let pay_now = !it.rewarded && !drop_ids.is_empty();
         let new_status = runtime
             .map(|rt| collect_completed_status(rt, it.cfg, 3))
             .unwrap_or(3);
         it.status = new_status;
         it.status_time = now;
+        if pay_now {
+            it.rewarded = true;
+        }
         cst.items[idx] = it.clone();
         save_collect_state(data_dir, account, &cst);
-        let drop_ids: Vec<u32> = COLLECT_CFG_DROPS
-            .get()
-            .and_then(|m| m.get(&(it.cfg as u64)).cloned())
-            .unwrap_or_default();
         let mut list: Vec<(u32, u32)> = Vec::new();
-        if let Some(drops) = DROPS.get() {
-            for did in &drop_ids {
-                if let Some(l) = drops.get(did) {
-                    list.extend_from_slice(l);
+        if pay_now {
+            if let Some(drops) = DROPS.get() {
+                for did in &drop_ids {
+                    if let Some(l) = drops.get(did) {
+                        list.extend_from_slice(l);
+                    }
                 }
             }
         }
@@ -1898,10 +1980,18 @@ fn collection_operate(
             let group_id = w.drops.iter().copied().find(|d| rt.groups.contains_key(d));
             if let Some(gid) = group_id {
                 if let Some(parent) = cst.items.iter().find(|it| it.uniq == uniq).cloned() {
-                    return Some((
-                        proto::CMD_SC_COLLECTION_OPERATE,
-                        proto::sc_collection_operate(uniq, parent.status),
-                    ));
+                    let resettable = rt.reset.get(&w.template).copied().unwrap_or(false);
+                    if !(resettable && parent.status >= 2) {
+                        return Some((
+                            proto::CMD_SC_COLLECTION_OPERATE,
+                            proto::sc_collection_operate(uniq, parent.status),
+                        ));
+                    }
+                    // Completed resettable maze/radar board: drop the stale
+                    // parent and destroyed children, remember paid rewards,
+                    // then fall through and spawn a fresh set of children.
+                    purge_resettable_maze_parent(&mut cst, uniq);
+                    save_collect_state(data_dir, account, &cst);
                 }
                 let glist = &rt.groups[&gid];
                 let mut groups: Vec<u32> = glist.iter().map(|x| x.0).collect();
@@ -1946,6 +2036,11 @@ fn collection_operate(
                         loc,
                         from_id: uniq,
                         from_loc: Some(w.pos),
+                        rewarded: cst
+                            .maze_claimed
+                            .get(&uniq.to_string())
+                            .map(|v| v.contains(&cfg))
+                            .unwrap_or(false),
                     };
                     cst.items.push(item.clone());
                     spawned.push(item);
@@ -1960,6 +2055,7 @@ fn collection_operate(
                     loc: w.pos,
                     from_id: 0,
                     from_loc: None,
+                    rewarded: false,
                 };
                 cst.items.push(parent);
                 save_collect_state(data_dir, account, &cst);
@@ -2011,6 +2107,7 @@ fn collection_operate(
                     loc: w.pos,
                     from_id: 0,
                     from_loc: None,
+                    rewarded: false,
                 });
                 save_collect_state(data_dir, account, &cst);
                 return Some((
@@ -2046,6 +2143,7 @@ fn collection_operate(
                 loc: w.pos,
                 from_id: 0,
                 from_loc: None,
+                rewarded: false,
             };
             cst.items.push(item);
             save_collect_state(data_dir, account, &cst);
@@ -2106,6 +2204,7 @@ fn collection_operate(
             loc: [0, 0, 0],
             from_id: 0,
             from_loc: None,
+            rewarded: false,
         });
         save_collect_state(data_dir, account, &cst);
         let _ = ach.save(data_dir, account);
@@ -3892,6 +3991,57 @@ async fn session(
                                                         }
                                                     }
                                                 }
+                                                // Gacha/revelation pulls grant characters/items and
+                                                // can satisfy server-owned waits (type 3 ownership
+                                                // such as tutorial action 1100206101). Evaluate all
+                                                // waits in the same reply burst as the pull result.
+                                                if matches!(env.cmd, 10720 | 10724 | 10726) {
+                                                    let reply_ok = prog_reply
+                                                        .as_ref()
+                                                        .and_then(|(_, b)| {
+                                                            let pf = proto::parse_fields(b);
+                                                            proto::field_varint(&pf, 1)
+                                                        })
+                                                        .unwrap_or(0)
+                                                        == 0;
+                                                    if reply_ok {
+                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            if let Some(st) = task_state.as_mut() {
+                                                                let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
+                                                                    extra.extend(wf);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
+                                                                if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut extra, &mut pending_awards, n) {
+                                                                    let _ = pstate.save(&cfg.data_dir, &account);
+                                                                    save_progress(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        role_id,
+                                                                        role_gender,
+                                                                        &role_name,
+                                                                        &second_role_name,
+                                                                        role_named,
+                                                                        current_map,
+                                                                        &Some(st.clone()),
+                                                                        &items,
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 // Story letter replies (23005) and affinity gifts (22306)
                                                 // are server-state events too: evaluate pending server waits
                                                 // immediately so the reply and 10302/10304 share a burst.
@@ -5253,7 +5403,16 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_20028, b))
                                                 }
                                                 proto::CMD_CS_20100 => {
-                                                    let cst = load_collect_state(&cfg.data_dir, &account);
+                                                    let mut cst = load_collect_state(&cfg.data_dir, &account);
+                                                    let purged = reset_completed_mazes_for_list(
+                                                        &cfg.data_dir,
+                                                        &account,
+                                                        &mut cst,
+                                                        COLLECT_RUNTIME.get(),
+                                                    );
+                                                    if purged {
+                                                        info!("#{n} collection list: reset completed resettable maze boards");
+                                                    }
                                                     let rows: Vec<(
                                                         u64,
                                                         u32,
@@ -6382,6 +6541,34 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let body = tts::sc_outside_attrib_query_body(&pstate, &roster, &ids, &team);
                                                     info!("#{n} outside attrib query req={} ids={ids:?} active_tmp={}", ids.len(), pstate.temp_team.pushed_chars().len());
                                                     Some((proto::CMD_SC_OUTSIDE_ATTRIB_QUERY, body))
+                                                }
+                                                proto::CMD_CS_OUTSIDE_ATTRIB_DETAILS_QUERY_REQ => {
+                                                    let f = proto::parse_fields(env.body);
+                                                    let inst = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    // 20806 carries one inst_id; owned characters use the
+                                                    // table-driven progression profile, team temp instances
+                                                    // resolve through their stored tmp_character_id.
+                                                    let tmp = pstate.temp_team.member_for_inst(inst).map(|m| m.tmp_char_id);
+                                                    let details = if inst == 0 {
+                                                        Vec::new()
+                                                    } else if let Some(tid) = tmp {
+                                                        crate::attributes::temp_detail_attributes(tid).unwrap_or_else(|| {
+                                                            crate::attributes::detail_from_totals(&proto::base_attribute_rows())
+                                                        })
+                                                    } else if let Some(d) = crate::attributes::temp_detail_attributes(inst as u32) {
+                                                        d
+                                                    } else if let Some(tb) = crate::progression::tables() {
+                                                        crate::progression::attrs_detail_for_inst(tb, &pstate, inst)
+                                                    } else {
+                                                        crate::attributes::detail_from_totals(&proto::base_attribute_rows())
+                                                    };
+                                                    let sources: usize = details.iter().map(|d| d.sources.len()).sum();
+                                                    info!(
+                                                        "#{n} outside attrib details req inst={inst} tmp={tmp:?} attrs={} sources={sources}",
+                                                        details.len()
+                                                    );
+                                                    let body = proto::sc_outside_attrib_details_query_rsp(inst, &details);
+                                                    Some((proto::CMD_SC_OUTSIDE_ATTRIB_DETAILS_QUERY_RSP, body))
                                                 }
                                                 proto::CMD_CS_TASK_LIST => {
                                                     let mut body = proto::sc_task_list();

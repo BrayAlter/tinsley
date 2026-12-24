@@ -82,6 +82,95 @@ pub struct TempAttr {
     pub total_multi: i64,
 }
 
+/// OutsideAttributeSource enum values used by the detailed attribute response
+/// (`SC_Outside_Attrib_Details_Query_Rsp`).
+pub const ATTR_SOURCE_INIT: u32 = 1;
+pub const ATTR_SOURCE_LEVEL: u32 = 2;
+pub const ATTR_SOURCE_MOTIVE: u32 = 3;
+pub const ATTR_SOURCE_EQUIPMENT: u32 = 5;
+
+/// One `PBAttribDetailSourceElem` row (per-source attribute contribution).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttrSourceRow {
+    pub attrib_source: u32,
+    pub total_base: i64,
+    pub total_multi: i64,
+    pub total_add: i64,
+}
+
+/// One `PBAttribDetailDataElem` row (one attribute with its sources).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttrDetailRow {
+    pub attrib_type: u32,
+    pub sources: Vec<AttrSourceRow>,
+}
+
+impl AttrDetailRow {
+    /// Collapse the sources into the same `(attrib_type, total_base,
+    /// total_multi, total_add)` tuple used by the overview/notification
+    /// messages (20801/20802/23302).
+    pub fn totals(&self) -> (u32, u64, u64, u64) {
+        let mut base = 0u64;
+        let mut multi = 0u64;
+        let mut add = 0u64;
+        for s in &self.sources {
+            base = base.saturating_add(s.total_base.max(0) as u64);
+            multi = multi.saturating_add(s.total_multi.max(0) as u64);
+            add = add.saturating_add(s.total_add.max(0) as u64);
+        }
+        (self.attrib_type, base, multi, add)
+    }
+
+    /// Final value as the client computes it (OutsideAttributeData.RefreshValue
+    /// in 1e-4 units): base + floor(base * multi * 1e-4) + add.
+    pub fn value_units(&self) -> u64 {
+        let (_, base, multi, add) = self.totals();
+        let extra = ((u128::from(base) * u128::from(multi)) / 10_000) as u64;
+        base.saturating_add(add).saturating_add(extra)
+    }
+}
+
+/// Convert flat attribute rows into one-source detail rows. Used for
+/// temporary-character profiles and the static base fallback: the flat row
+/// already carries all three wire columns, matching OutsideAttributeData's
+/// ParseProtocol (which stores them under the Init source).
+pub fn detail_from_totals(rows: &[(u32, u64, u64, u64)]) -> Vec<AttrDetailRow> {
+    rows.iter()
+        .map(|&(attrib_type, base, multi, add)| AttrDetailRow {
+            attrib_type,
+            sources: if base == 0 && multi == 0 && add == 0 {
+                Vec::new()
+            } else {
+                vec![AttrSourceRow {
+                    attrib_source: ATTR_SOURCE_INIT,
+                    total_base: base.min(i64::MAX as u64) as i64,
+                    total_multi: multi.min(i64::MAX as u64) as i64,
+                    total_add: add.min(i64::MAX as u64) as i64,
+                }]
+            },
+        })
+        .collect()
+}
+
+/// Detailed attribute rows for a temporary character (tmp_character_id), or
+/// None when the profile is unknown. Uses the same profile rows as the
+/// overview/notification messages, so detailed totals equal 20801/20802/23302.
+pub fn temp_detail_attributes(tmp_character_id: u32) -> Option<Vec<AttrDetailRow>> {
+    let rows = temp_attributes(tmp_character_id)?;
+    let flat: Vec<(u32, u64, u64, u64)> = rows
+        .into_iter()
+        .map(|a| {
+            (
+                a.attrib_type,
+                a.total_base.max(0) as u64,
+                a.total_multi.max(0) as u64,
+                a.total_add.max(0) as u64,
+            )
+        })
+        .collect();
+    Some(detail_from_totals(&flat))
+}
+
 /// Wire attributes for a temporary character (tmp_character_id), or None when
 /// the profile is unknown (caller falls back to the develop base). The rows
 /// keep all four PBAttribDataElem fields exactly like the official capture:
@@ -140,6 +229,71 @@ mod tests {
         let get = |t: u32| b.iter().find(|x| x.attrib_type == t).map(|x| x.total_base as u64);
         assert_eq!(get(ATTR_MAXHP), Some(19_568_976));
         assert_eq!(get(ATTR_HP), Some(23_096_976));
+    }
+
+    #[test]
+    fn temp_detail_rows_match_overview_profile() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("temporary_characters.json").exists() {
+            eprintln!("skipping: data/temporary_characters.json not present");
+            return;
+        }
+        init(&dir);
+        for tid in [1011001u32, 1009001, 1006001] {
+            let flat = temp_attributes(tid).expect("temp profile");
+            let details = temp_detail_attributes(tid).expect("temp detail profile");
+            assert_eq!(details.len(), flat.len());
+            for (row, detail) in flat.iter().zip(details.iter()) {
+                assert_eq!(detail.attrib_type, row.attrib_type);
+                assert_eq!(
+                    detail.totals(),
+                    (
+                        row.attrib_type,
+                        row.total_base.max(0) as u64,
+                        row.total_multi.max(0) as u64,
+                        row.total_add.max(0) as u64,
+                    )
+                );
+                assert!(detail.sources.iter().all(|s| s.attrib_source == ATTR_SOURCE_INIT));
+            }
+            // 20807 builder carries the same attr ids and summed columns.
+            let body = crate::proto::sc_outside_attrib_details_query_rsp(74_000_000_000_000_000 + tid as u64, &details);
+            let f = crate::proto::parse_fields(&body);
+            let rows: Vec<&[u8]> = f
+                .iter()
+                .filter_map(|x| match x {
+                    crate::proto::Field::Bytes(3, b) => Some(*b),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rows.len(), details.len());
+            let maxhp_row = rows
+                .iter()
+                .find(|b| crate::proto::field_varint(&crate::proto::parse_fields(b), 1) == Some(ATTR_MAXHP as u64))
+                .expect("MAXHP detail row");
+            let detail_maxhp = details.iter().find(|d| d.attrib_type == ATTR_MAXHP).unwrap();
+            let row_maxhp = flat.iter().find(|x| x.attrib_type == ATTR_MAXHP).unwrap();
+            assert_eq!(
+                detail_maxhp.value_units(),
+                row_maxhp.total_base.max(0) as u64 + row_maxhp.total_add.max(0) as u64
+            );
+            let src = crate::proto::parse_fields(maxhp_row)
+                .into_iter()
+                .find_map(|x| match x {
+                    crate::proto::Field::Bytes(2, s) => Some(s.to_vec()),
+                    _ => None,
+                })
+                .expect("MAXHP source");
+            let sf = crate::proto::parse_fields(&src);
+            assert_eq!(
+                crate::proto::field_varint(&sf, 1),
+                Some(ATTR_SOURCE_INIT as u64)
+            );
+            assert_eq!(
+                crate::proto::field_varint(&sf, 2),
+                Some(detail_maxhp.totals().1)
+            );
+        }
     }
 }
 

@@ -76,6 +76,9 @@ def main():
             "radius": num(r.get(11), 200),
             "uuid": num(r.get(3)),
             "auto_destroy": num(r.get(8), 0),
+            "radar_id": num(r.get(23), 0),
+            "reset": num(r.get(23), 0) > 0,
+            "category": num(r.get(12), 0),
         }
     col["collection_meta"] = scatter
 
