@@ -66,8 +66,7 @@
 - Rust workspace: `cargo test --workspace` -> 112 passed, 0 failed.
 - Python integration against isolated scratch data copy: `test_side_tasks.py` PASS, `test_patrol_monsters.py` PASS, `test_affinity_trust.py` PASS, `test_affinity_per_level.py` PASS.
 - Release build: `cargo build --release -p tinsley-server -p tinsley-tools` succeeds.
-- Deployment/preflight: run after this report commit; exact deployed commit and listener health recorded in the final handoff message and deployment log.
-- Known limitations: real-client verification pending for all new behaviour; patrol respawn timing evidence-gated; case 3001 701xx family expansion assumption; business rewards deferred.
+- Deployment/preflight: release build deployed on `127.0.0.1:40000` (gate) and `127.0.0.1:8080` (HTTP); `/server_info` advertises `127.0.0.1:40000` and `/query_client_url` references `http://127.0.0.1:8080`. `recording_preflight.py --mode prestart` was run and reported `PRESTART FAIL: expected one PS listener on 41000, got []` because this gameplay branch does not include the recorder GUI/recorder proxy process; the base server listeners are healthy and two-process recorder preflight requires the recorder branch build. Treat recorder preflight as not passing on this deployment. Known limitations: real-client verification pending for all new behaviour; patrol respawn timing evidence-gated; case 3001 701xx family expansion assumption; business rewards deferred.
 
 ## Model usage
 
@@ -80,7 +79,8 @@
 - Branch: `feature/official-gameplay-systems` (baseline `4baf83c`).
 - Commits: `bb3967a` docs integration; `c3b77ea` Batch A; `cc79c1c` Batch B; `b45ce32` Batch C; plus this report/matrix documentation commit.
 - Updated docs: `docs/GAMEPLAY-COMPATIBILITY.md`, `docs/ALPHA-READINESS.md`, `docs/OVERNIGHT-2026-12-25-REPORT.md`.
-- Remote synchronization and deployment commit: verify and record after pushing.
+- Deployed build commit: `889ce1a` (includes code through `b45ce32` plus readiness/report docs); release binary rebuilt and running on ports 40000/8080. Working tree contains only untracked `recordings/` preserved locally.
+- Remote synchronization: `feature/official-gameplay-systems` pushed to `origin` at `889ce1a` (`4baf83c..889ce1a`).
 
 ## Morning real-client checklist
 
