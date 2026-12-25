@@ -34,6 +34,7 @@ Implemented after the review:
 - Startup validation and `validate_gameplay_data.py` strengthened to 16 datasets with nonempty/typed checks; `TINSLEY_REPLAY_ACTIONS` is no longer blocked; empty tables, drops and task maps fail clearly.
 - `gen_batchde_tables.py` refuses partial regeneration; `docs/GENERATED-DATA.md` documents the required POI merge caveat.
 - Prologue fixture now sends only necessary actions (optional 1000116 report excluded); both genders still PASS.
+- Optional all-optional server-wait type 36 alternatives on step 70113006 now complete when any one wait reports progress (official recording has only 7011300601 complete at 70113 FINISH); `tasks.rs` `step_done` rule updated, Rust tests 112/112.
 
 Still open / documented for the next pass (not claimed fixed):
 - Case 3001 recorded completion chain (70113 final-step optional type-36 alternatives are all-required in local case data; 70107 type-54 prerequisite; publish crash persistence and pin validation).

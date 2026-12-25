@@ -242,6 +242,19 @@ impl TaskEngine {
         let has_necessary = acts
             .iter()
             .any(|&aid| self.tables.action(aid).map(|a| a.necessary).unwrap_or(true));
+        // All-optional server-wait 36 actions are alternatives: official
+        // recording advanced 70113006 -> 70113 FINISH when only 7011300601
+        // reported complete while 7011300600/7011300602 stayed pending.
+        if !has_necessary
+            && acts.iter().any(|&aid| {
+                self.tables
+                    .action(aid)
+                    .map(|a| a.server_target_type == 36)
+                    .unwrap_or(false)
+            })
+        {
+            return acts.iter().any(|aid| *st.progress.get(aid).unwrap_or(&0) >= 1);
+        }
         for aid in acts {
             let needed = self.tables.action(aid).map(|a| a.necessary).unwrap_or(true);
             if *st.progress.get(&aid).unwrap_or(&0) >= 1 {
