@@ -265,6 +265,7 @@ namespace TinsleyRecorder
         public string PythonExe = "python";
         public string ServerExeOverride = "";
         public string ConfigPath = "";
+        public string CompatibilityRoot = "";
         public bool Migrated = false;
         public readonly List<string> LoadWarnings = new List<string>();
 
@@ -475,6 +476,7 @@ namespace TinsleyRecorder
                     cfg.AutoScroll = MiniJson.Bool(d, "auto_scroll", true);
                     cfg.RunDecoder = MiniJson.Bool(d, "run_decoder", true);
                     cfg.PythonExe = MiniJson.Str(d, "python_exe", "python");
+                    cfg.CompatibilityRoot = MiniJson.Str(d, "compatibility_dir", "");
                 }
                 catch { }
             }
@@ -504,6 +506,7 @@ namespace TinsleyRecorder
             if (cfg.OfficialManifest.Length == 0)
                 cfg.OfficialManifest = Path.Combine(cfg.RepoRoot, "data", "manifest_record.json");
             if (cfg.RecordingsRoot.Length == 0) cfg.RecordingsRoot = Path.Combine(cfg.RepoRoot, "recordings");
+            if (cfg.CompatibilityRoot.Length == 0) cfg.CompatibilityRoot = Path.Combine(cfg.RepoRoot, "data", "recorder_gui", "compatibility");
             if (cfg.OfficialTarget.Length == 0) cfg.OfficialTarget = DefaultOfficialTarget(cfg.RepoRoot);
             if (cfg.Environment != "private") cfg.Environment = "official";
             if (cfg.StartupWarnSeconds < 5) cfg.StartupWarnSeconds = 60;
@@ -544,6 +547,7 @@ namespace TinsleyRecorder
                 d["auto_scroll"] = AutoScroll;
                 d["run_decoder"] = RunDecoder;
                 d["python_exe"] = PythonExe;
+                d["compatibility_dir"] = CompatibilityRoot;
                 string tmp = ConfigPath + ".tmp";
                 File.WriteAllText(tmp, MiniJson.Serialize(d), new UTF8Encoding(false));
                 if (File.Exists(ConfigPath)) File.Delete(ConfigPath);

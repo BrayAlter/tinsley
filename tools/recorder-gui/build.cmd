@@ -14,6 +14,6 @@ if not exist "%CSC%" (
   /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll ^
   /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
   /out:"%OUT%" ^
-  "%HERE%Program.cs" "%HERE%Theme.cs" "%HERE%Json.cs" "%HERE%Session.cs" "%HERE%Monitor.cs" "%HERE%Engine.cs" "%HERE%Dialogs.cs" "%HERE%MainForm.cs" "%HERE%Tests.cs"
+  "%HERE%Program.cs" "%HERE%Theme.cs" "%HERE%Json.cs" "%HERE%Compatibility.cs" "%HERE%Session.cs" "%HERE%Monitor.cs" "%HERE%Engine.cs" "%HERE%Dialogs.cs" "%HERE%MainForm.cs" "%HERE%Tests.cs"
 if errorlevel 1 exit /b 1
 echo Built %OUT%

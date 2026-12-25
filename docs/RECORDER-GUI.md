@@ -26,19 +26,80 @@ modify gameplay, official server state, security or anti-cheat behaviour.
    Old single-folder configurations are migrated: a private Saved path is moved to the private
    profile and never carried into Official Server mode. Explicit stale cross-profile values are
    reported as warnings and rejected by preflight.
+   The **Official client compatibility** section (top of the right panel) automatically detects
+   the installed official client version, compares it with the version-specific recording metadata,
+   generates a read-only package inventory and compatibility report, and shows the status,
+   last verified recording version, last check time and package summary. **Check Client
+   Compatibility** re-runs the check and logs actionable next steps.
 4. Click **Settings** only if paths or ports differ on this machine. Settings are saved once and
    apply to the next recording.
+
+## Client updates and version compatibility
+
+Official updates are handled through a version-specific compatibility workflow rather than a
+single fixed manifest:
+
+- The installed official client version is detected from the newest numeric version found in the
+  package directory tree (not by lexical filename order).
+- The recorder compares the installed client version with the version in the configured official
+  recording manifest. A version difference is reported as **outdated recording metadata**, not as
+  a damaged official client. A healthy updated client must not be repaired or reinstalled for this
+  mismatch.
+- A read-only package inventory is generated from file names, relative paths and sizes under the
+  official `PersistentDownloadDir/Paks` folder. Added, removed and modified-by-size packages are
+  reported against the recording manifest. The check never writes to the client installation.
+- Status values are **Verified**, **Unverified** and **Incompatible**:
+  - **Verified**: the installed version matches the recording manifest and package inventory, the
+    authorized keep-auth recording patch and directory snapshot prerequisites pass, and the version
+    has a version-specific metadata record marked verified by a successful permitted official
+    gameplay recording.
+  - **Unverified**: prerequisites match for this version, but no permitted official gameplay
+    recording has verified it yet. Reading the local package inventory never marks a version
+    verified automatically.
+  - **Incompatible**: outdated metadata, package inventory differences against metadata, missing
+    recording prerequisites, an invalid snapshot, or configuration isolation problems.
+- A successful verified official gameplay session marks that installed version verified in its
+  metadata. Existing metadata for other versions and all previous manifests and recordings are
+  preserved. Reports and inventory snapshots are timestamped and appended, never overwritten.
+- Decoder compatibility is reported separately: the capture analyzer and command dictionary remain
+  operational for the existing capture format, while new or changed commands, protobuf fields and
+  tables added by an official update require revalidation or re-extraction against a permitted
+  sample.
+
+Metadata layout (ignored by Git, read-only with respect to the client):
+
+```
+data/recorder_gui/compatibility/
+  versions/<version>.json              first-seen/verified metadata per client version
+  versions/history/<version>-<stamp>.json  archived prior metadata when a version is verified
+  reports/<stamp>-<version>.json       full compatibility report
+  reports/<stamp>-<version>.txt        human-readable report with next steps and package diff
+  inventory/<stamp>-<version>.json     read-only package inventory snapshot
+  latest-report.json                   copy of the most recent report
+```
+
+The same check is available without opening the window:
+
+```
+TinsleyGameplayRecorder.exe --compat-check
+```
+
+The command prints the status, package summary, findings and next steps, writes the same report
+files, and exits with code 2 when the status is Incompatible (0 for Verified/Unverified).
 
 ## Starting a recording
 
 1. Click **Record**. Preflight runs automatically: repository and backend binary, data folder,
    disk space, client Saved folder, port ownership, and official mode checks (profile isolation,
-   installed packages against the official recording manifest, keep-auth recording patch and HTTP
-   port, captured directory snapshot, official gate target, and the manifest/directory served over
-   local HTTP before any session counts as ready). Existing own Tinsley processes on required ports
-   trigger an explicit confirmation before replacement. Official mode never starts the private
-   game server, and stale listeners on private ports are stopped only when they belong to this
-   repository's backend. A plain listening port is not treated as recording readiness.
+   the client-version compatibility evaluation against the version-specific recording manifest,
+   read-only package inventory, keep-auth recording patch and HTTP port, captured directory
+   snapshot, official gate target, and the manifest/directory served over local HTTP before any
+   session counts as ready). Unverified compatibility is allowed with a warning; Incompatible
+   status blocks with the compatibility report's specific findings and next steps. Existing own
+   Tinsley processes on required ports trigger an explicit confirmation before replacement.
+   Official mode never starts the private game server, and stale listeners on private ports are
+   stopped only when they belong to this repository's backend. A plain listening port is not
+   treated as recording readiness.
 2. The status moves through **Preparing** to **Waiting for game connection**. It does not claim
    the capture is healthy yet.
 3. Launch or continue the game and log in. If the game was already connected before you clicked
@@ -163,11 +224,25 @@ or telemetry exists.
   configured connection-wait threshold (default 60 seconds) a startup warning explains that no game
   traffic has arrived. Restart the game after starting the recording so it uses the recorder. If
   you stop with no traffic the session is finalized as **No gameplay captured** with logs kept.
-- **Official client packages do not match the manifest**: preflight refuses to start and lists the
-  missing/extra/size-mismatch count. Repair or update the official client with the normal official
-  launcher while the recording patch is moved out of its `Content/Paks` folder, then restore the
-  keep-auth recording patch and record again. The recorder never fabricates patch-download
-  responses or suppresses a legitimate update requirement; unknown HTTP paths now return a real 404.
+- **Official client is newer than the recording metadata**: the compatibility section explains the
+  mismatch and states that the official client is healthy. Do not repair or reinstall the client
+  for this warning. Update the official recording manifest and version-specific metadata for the
+  installed version: derive the manifest from the live manifest filtered to the installed files,
+  keep the live one-id-per-pak numbering, save it as a NEW version-specific manifest file, verify
+  distinct ids match the installed pak count, then point Settings > Official recording manifest at
+  it. Old manifests and sessions stay preserved.
+- **Missing authorized recording patch after an official update**: compatibility reports
+  Incompatible and lists the missing keep-auth recording patch. Restore or install the patch using
+  the previously established authorized workflow for the installed version and local HTTP port.
+  Tinsley Gameplay Recorder never injects, restores or modifies client files automatically.
+- **Invalid / stale directory snapshot or gate target**: refresh the captured official directory
+  answer and Official gate target through the authorized live-session workflow. The latest client
+  log gate address may rotate; the compatibility report warns when it differs from the captured
+  snapshot.
+- **Package inventory differs from the metadata at the same version**: refresh the version-specific
+  official recording manifest from the current installation. Only ask the official launcher to
+  verify/repair files if the official client itself reports a problem, not merely because recorder
+  metadata disagrees.
 - **Official profile is using the private client Saved folder / private manifest / private patch
   (IsAuth=False) / stale gate target**: preflight rejects the stale combination with a specific
   message. Correct the profile in **Settings** or let the legacy migration split the old single
@@ -222,18 +297,30 @@ failed gameplay connection diagnosis, empty-session finalization as **No gamepla
 valid manifest and preserved logs, accurate capture-health reporting, environment switching
 persistence, recorder process failure, unfinished-session recovery, a real crashed child process
 recovery, session packaging, history, UI startup/controls/log filter/search/clear, settings/history
-windows, and graceful shutdown during recording. The self-test passed 108/108 checks on
-2026-12-25 against the branch backend.
+windows, graceful shutdown during recording, numeric client version detection (1.0.1.21 over older
+and lexically misleading versions), outdated recording metadata detection, read-only package
+inventory generation and added/removed/modified diff counts, version-specific metadata creation and
+preservation across checks and versions, Verified/Unverified/Incompatible status accuracy, missing
+recording-prerequisite handling, decoder compatibility reporting, stale gate-target detection,
+GUI compatibility section fields and **Check Client Compatibility** action, and isolation of the
+compatibility workflow from private profiles and previous manifests. The self-test passed 149/149
+checks on 2026-12-25 against the branch backend.
 
 Real official gameplay recording with an actual game client/account is **not yet verified**;
 that requires the user's participation through the official launcher. Do not describe official
-real-client capture as verified until the checklist below is completed. In particular, preflight
-requires the official client's installed package set to match the official recording manifest
-before a session can start, so a client that still offers update downloads is repaired with the
-normal launcher first instead of being fed fabricated patch responses.
+real-client capture as verified until the checklist below is completed. Compatibility checks and
+synthetic fixtures never substitute for a permitted real recording. A version is shown as
+**Verified** only after a version-specific metadata record is marked by a successful permitted
+official gameplay capture; matching inventory and prerequisites only give **Unverified** until then.
 
 ## Minimal real-client verification checklist
 
+0. Run **Check Client Compatibility** (or `TinsleyGameplayRecorder.exe --compat-check`). Resolve an
+   **Incompatible** result as instructed: for an official update this normally means refreshing the
+   version-specific official recording manifest, restoring the authorized keep-auth recording patch,
+   and refreshing the captured directory snapshot/gate target. Do not repair a healthy official
+   client for a metadata mismatch. An **Unverified** result means prerequisites match and a
+   permitted recording is needed to verify the version.
 1. Confirm `data/server_info_official.json` exists and Settings shows the correct official gate
    target and client Saved folder.
 2. Launch `TinsleyGameplayRecorder.exe`, keep **Official Server** selected, click **Record**, and
@@ -257,11 +344,18 @@ normal launcher first instead of being fed fabricated patch responses.
 - Real-client official capture has not been exercised end to end from this machine; see the
   checklist above. Official mode assumes the existing official directory snapshot and captured
   gate target remain current for this build.
-- Official mode cannot repair or bypass client patches. If the official install is missing packages
-  or is behind the captured manifest, preflight stops and asks for a normal launcher repair; the
-  recorder will not serve update archives or fake patch responses. The recording patch also redirects
-  the client's update requests to the local recorder, so any required update must be completed while
-  that patch is removed, then the keep-auth recording patch restored for recording.
+- Official mode never injects, restores or modifies client files and never fabricates update or
+  patch responses. An updated official client can be healthy while recorder metadata is outdated;
+  compatibility reports distinguish that case from an actual client problem. Completing an update
+  requires the authorized manifest/patch/snapshot workflow; until then official recording is
+  intentionally blocked as Incompatible with explicit next steps. The recording patch also redirects
+  the client's update requests to the local recorder, so any required official update must be
+  completed through the normal launcher while that patch is removed, then the keep-auth recording
+  patch restored for recording.
+- Version-specific compatibility metadata stores the manifest version, inventory counts,
+  verification state and verification session for each client version. Automatic verification is
+  only recorded after a permitted official gameplay capture; real-client official capture has not
+  yet been completed with the current branch.
 - The first recording requires the game to connect through the recorder's local gate; a game
   already connected before Record is pressed must be restarted/reconnected once.
 - Pausing stops persistence, not forwarding. Gameplay during a pause is intentionally absent

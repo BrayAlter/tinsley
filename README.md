@@ -128,6 +128,12 @@ The analyzer names each command and decodes its body against your own proto extr
 messages that moved state: map, task step, temporary team, bag, awards, unlock gates. Details and
 the reasoning behind captures are in [docs/RECORDING.md](docs/RECORDING.md).
 
+For standalone desktop recording with profile isolation, capture-health validation and the
+client-version compatibility workflow, run `TinsleyGameplayRecorder.exe` (see
+[docs/RECORDER-GUI.md](docs/RECORDER-GUI.md)); `TinsleyGameplayRecorder.exe --compat-check`
+reports installed client version, version-specific metadata and package inventory differences
+without modifying the client.
+
 Recordings are evidence, never data: they contain the account's login body, so they stay out of
 the repository.
 

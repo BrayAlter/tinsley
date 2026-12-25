@@ -7,6 +7,34 @@ namespace TinsleyRecorder
     internal static class Program
     {
         [STAThread]
+        private static int RunCompatibilityCheckCli()
+        {
+            try
+            {
+                AppConfig cfg = AppConfig.Load();
+                ClientCompatibilityReport r = ClientCompatibility.Check(cfg, true);
+                Console.WriteLine("Tinsley Gameplay Recorder - Client Compatibility Check");
+                Console.WriteLine("Installed client: " + r.InstalledVersion + " (" + r.InstalledVersionSource + ")");
+                Console.WriteLine("Recording metadata: " + r.ManifestVersion + "  Last verified recording version: " + (r.LastVerifiedVersion.Length > 0 ? r.LastVerifiedVersion : "(none)"));
+                Console.WriteLine("Status: " + r.StatusText + " (" + r.Status + ")");
+                Console.WriteLine("Last checked (UTC): " + r.LastCheckedUtc);
+                Console.WriteLine("Packages: " + r.PackageSummaryText());
+                Console.WriteLine("Decoder: " + r.DecoderStatus + " - " + r.DecoderSummary);
+                Console.WriteLine("Message: " + r.Message);
+                foreach (string e in r.Errors) Console.WriteLine("ERROR: " + e);
+                foreach (string w in r.Warnings) Console.WriteLine("WARNING: " + w);
+                int n = 1;
+                foreach (string i in r.Instructions) Console.WriteLine("NEXT " + (n++) + ": " + i);
+                if (!string.IsNullOrEmpty(r.ReportTextFile)) Console.WriteLine("Report: " + r.ReportTextFile);
+                return r.Status == "incompatible" ? 2 : 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("Compatibility check failed: " + ex.Message);
+                return 1;
+            }
+        }
+
         private static int Main(string[] args)
         {
             Application.EnableVisualStyles();
@@ -15,6 +43,8 @@ namespace TinsleyRecorder
                 return Tests.RunAll();
             if (args != null && args.Length >= 3 && args[0] == "--selftest-child-record")
                 return Tests.RunChildRecord(args[1], args[2]);
+            if (args != null && args.Length > 0 && args[0] == "--compat-check")
+                return RunCompatibilityCheckCli();
             bool createdNew;
             using (var mutex = new Mutex(true, "Local\\TinsleyGameplayRecorder", out createdNew))
             {

@@ -36,6 +36,11 @@ namespace TinsleyRecorder
         private CheckBox autoScrollCheck;
         private DarkButton copyBtn, clearBtn;
         private RichTextBox logBox;
+        private Panel compatPanel;
+        private Label compatStatusLabel, compatInstalledLabel, compatVerifiedLabel, compatMetadataLabel;
+        private Label compatCheckedLabel, compatInventoryLabel, compatMessageLabel;
+        private DarkButton compatCheckBtn;
+        private ClientCompatibilityReport lastCompatReport;
         private bool closingAfterStop;
         private bool suppressEnvEvent;
         internal bool TestModeNoDialogs;
@@ -49,6 +54,14 @@ namespace TinsleyRecorder
         internal void TestSetSearch(string q) { searchBox.Text = q ?? ""; }
         internal void TestClearDisplay() { clearBtn.PerformClick(); }
         internal void TestRefreshUi() { UiTick(); }
+        internal ClientCompatibilityReport TestCompatibilityReport() { return lastCompatReport; }
+        internal void TestCheckCompatibility() { RunCompatibilityCheck(true); }
+        internal string TestCompatibilityMessages()
+        {
+            return compatStatusLabel.Text + "\n" + compatInstalledLabel.Text + "\n" + compatVerifiedLabel.Text + "\n" +
+                   compatMetadataLabel.Text + "\n" + compatCheckedLabel.Text + "\n" + compatInventoryLabel.Text + "\n" +
+                   compatMessageLabel.Text;
+        }
 
         public MainForm(AppConfig config)
         {
@@ -80,6 +93,7 @@ namespace TinsleyRecorder
                 rt.IsBackground = true;
                 rt.Start();
                 foreach (string lw in cfg.LoadWarnings) engine.AddUi("warning", "SYS", lw);
+                RunCompatibilityCheck(false);
                 engine.AddUi("info", "SYS", "Recorder ready. Click Record, then launch or continue the game.");
             };
             FormClosing += OnFormClosing;
@@ -310,6 +324,129 @@ namespace TinsleyRecorder
             rightPanel.Controls.SetChildIndex(rightHeader, 1);
             logBox.Margin = new Padding(0, 10, 0, 0);
             logBox.Padding = new Padding(4);
+
+            // Official client compatibility section, above the live activity header.
+            compatPanel = new Panel();
+            compatPanel.Dock = DockStyle.Top;
+            compatPanel.Height = 190;
+            compatPanel.BackColor = Theme.PanelAlt;
+            compatPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (var pen = new Pen(Theme.Border)) e.Graphics.DrawRectangle(pen, 0, 0, compatPanel.Width - 1, compatPanel.Height - 1);
+            };
+            rightPanel.Controls.Add(compatPanel);
+            var compatTitle = new Label();
+            compatTitle.Text = "Official client compatibility";
+            compatTitle.Font = Theme.Ui(11f, true);
+            compatTitle.ForeColor = Theme.Text;
+            compatTitle.Left = 14; compatTitle.Top = 10; compatTitle.AutoSize = true;
+            compatPanel.Controls.Add(compatTitle);
+            compatCheckBtn = new DarkButton("Check Client Compatibility", Theme.Accent);
+            compatCheckBtn.Width = 196; compatCheckBtn.Height = 28;
+            compatCheckBtn.Font = Theme.Ui(8.5f, true);
+            compatCheckBtn.Top = 8;
+            compatCheckBtn.Left = Math.Max(260, compatPanel.ClientSize.Width - compatCheckBtn.Width - 14);
+            compatCheckBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            compatCheckBtn.Click += delegate { RunCompatibilityCheck(true); };
+            compatPanel.Controls.Add(compatCheckBtn);
+            compatStatusLabel = AddCompatLabel(14, 36, 420);
+            compatStatusLabel.Font = Theme.Ui(10f, true);
+            compatInstalledLabel = AddCompatLabel(14, 62, 360);
+            compatVerifiedLabel = AddCompatLabel(390, 62, 360);
+            compatMetadataLabel = AddCompatLabel(14, 86, 360);
+            compatCheckedLabel = AddCompatLabel(390, 86, 360);
+            compatInventoryLabel = AddCompatLabel(14, 110, 760);
+            compatMessageLabel = AddCompatLabel(14, 136, 760);
+            compatMessageLabel.Height = 46;
+            compatPanel.Resize += delegate
+            {
+                int w = compatPanel.ClientSize.Width;
+                if (compatCheckBtn != null) compatCheckBtn.Left = Math.Max(260, w - compatCheckBtn.Width - 14);
+                if (compatVerifiedLabel != null) compatVerifiedLabel.Left = Math.Min(390, Math.Max(300, w / 2));
+                if (compatCheckedLabel != null) compatCheckedLabel.Left = compatVerifiedLabel.Left;
+                if (compatInstalledLabel != null) compatInstalledLabel.Width = Math.Max(180, compatVerifiedLabel.Left - 24);
+                if (compatMetadataLabel != null) compatMetadataLabel.Width = Math.Max(180, compatVerifiedLabel.Left - 24);
+                if (compatVerifiedLabel != null) compatVerifiedLabel.Width = Math.Max(180, w - compatVerifiedLabel.Left - 14);
+                if (compatCheckedLabel != null) compatCheckedLabel.Width = Math.Max(180, w - compatCheckedLabel.Left - 14);
+                if (compatInventoryLabel != null) compatInventoryLabel.Width = Math.Max(200, w - 28);
+                if (compatMessageLabel != null) compatMessageLabel.Width = Math.Max(200, w - 28);
+            };
+            rightPanel.Controls.SetChildIndex(logBox, 0);
+            rightPanel.Controls.SetChildIndex(rightHeader, 1);
+            rightPanel.Controls.SetChildIndex(compatPanel, 2);
+        }
+
+        private Label AddCompatLabel(int x, int y, int width)
+        {
+            var l = new Label();
+            l.Text = "";
+            l.ForeColor = Theme.Text;
+            l.Font = Theme.Ui(9f, false);
+            l.Left = x; l.Top = y; l.Width = width; l.Height = 22;
+            l.AutoEllipsis = true;
+            compatPanel.Controls.Add(l);
+            return l;
+        }
+
+        internal void RunCompatibilityCheck(bool explicitAction)
+        {
+            try
+            {
+                ClientCompatibilityReport r = ClientCompatibility.Check(cfg, true);
+                lastCompatReport = r;
+                UpdateCompatibilityUi();
+                string sev = r.Status == "incompatible" ? "error" : (r.Status == "unverified" ? "warning" : "success");
+                engine.AddUi(sev, "SYS", "Client compatibility: " + r.StatusText + ". " + r.Message);
+                if (explicitAction)
+                {
+                    engine.AddUi("info", "SYS", "Compatibility inventory: " + r.PackageSummaryText() + ". Decoder: " + r.DecoderStatus + " (" + r.DecoderSummary + ").");
+                    foreach (string err in r.Errors) engine.AddUi("error", "SYS", "Compatibility finding: " + err);
+                    foreach (string warn in r.Warnings) engine.AddUi("warning", "SYS", "Compatibility warning: " + warn);
+                    int n = 1;
+                    foreach (string ins in r.Instructions) engine.AddUi("info", "SYS", "Compatibility next step " + (n++) + ": " + ins);
+                    if (!string.IsNullOrEmpty(r.ReportTextFile))
+                        engine.AddUi("info", "SYS", "Compatibility report: " + r.ReportTextFile);
+                }
+                DrainNow();
+            }
+            catch (Exception ex)
+            {
+                engine.AddUi("error", "SYS", "Client compatibility check failed: " + ex.Message);
+                DrainNow();
+            }
+        }
+
+        private void UpdateCompatibilityUi()
+        {
+            ClientCompatibilityReport r = lastCompatReport;
+            if (r == null)
+            {
+                compatStatusLabel.Text = "Compatibility status: not checked";
+                compatInstalledLabel.Text = "Installed client: unknown";
+                compatVerifiedLabel.Text = "Last verified recording version: (none)";
+                compatMetadataLabel.Text = "Recording metadata: unknown";
+                compatCheckedLabel.Text = "Last compatibility check: never";
+                compatInventoryLabel.Text = "Package inventory: not checked";
+                compatMessageLabel.Text = "Click Check Client Compatibility to inspect the official client and recording prerequisites.";
+                compatMessageLabel.ForeColor = Theme.Muted;
+                return;
+            }
+            compatStatusLabel.Text = "Compatibility status: " + r.StatusText;
+            compatStatusLabel.ForeColor = r.Status == "verified" ? Theme.Success : (r.Status == "unverified" ? Theme.Warning : Theme.Error);
+            compatInstalledLabel.Text = "Installed client: " + (r.InstalledVersion.Length > 0 ? r.InstalledVersion : "(not detected)");
+            compatVerifiedLabel.Text = "Last verified recording version: " + (r.LastVerifiedVersion.Length > 0 ? r.LastVerifiedVersion : "(none yet)");
+            compatMetadataLabel.Text = "Recording metadata version: " + (r.ManifestVersion.Length > 0 ? r.ManifestVersion : "(missing)");
+            string checkedText = r.LastCheckedUtc;
+            try
+            {
+                DateTime t = DateTime.Parse(r.LastCheckedUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                checkedText = t.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            }
+            catch { }
+            compatCheckedLabel.Text = "Last compatibility check: " + checkedText;
+            compatInventoryLabel.Text = "Package inventory: " + r.PackageSummaryText();
+            compatMessageLabel.Text = r.Message;
+            compatMessageLabel.ForeColor = r.Status == "incompatible" ? Theme.Warning : (r.Status == "verified" ? Theme.Success : Theme.Text);
         }
 
         private void LayoutRightHeader()
@@ -462,6 +599,7 @@ namespace TinsleyRecorder
                 if (sf.ShowDialog(this) == DialogResult.OK)
                 {
                     RefreshEnvironmentUi();
+                    RunCompatibilityCheck(false);
                     engine.AddUi("success", "SYS", "Settings saved. Environment: " + cfg.EnvLabel + ". Changes apply to the next recording.");
                 }
             }

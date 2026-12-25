@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -212,7 +213,57 @@ namespace TinsleyRecorder
             cfg.PythonExe = "python";
             cfg.ServerExeOverride = serverExe;
             cfg.ConfigPath = Path.Combine(tempRoot, "config.json");
+            cfg.CompatibilityRoot = Path.Combine(tempRoot, "compatibility");
             return cfg;
+        }
+
+        private static void WriteCompatManifest(string path, string ver, Dictionary<string, long> files)
+        {
+            var fi = new List<object>();
+            var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            int nextId = 2000;
+            var names = files.Keys.OrderBy(delegate(string x) { return x; }, StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (string name in names)
+            {
+                string stem = name;
+                int dot = stem.LastIndexOf('.');
+                if (dot > 0) stem = stem.Substring(0, dot);
+                string id;
+                if (!ids.TryGetValue(stem, out id))
+                {
+                    nextId++;
+                    id = nextId.ToString(CultureInfo.InvariantCulture);
+                    ids[stem] = id;
+                }
+                var e = new Dictionary<string, object>();
+                e["id"] = id;
+                e["filename"] = name;
+                e["size"] = files[name];
+                fi.Add(e);
+            }
+            var entry = new Dictionary<string, object>();
+            entry["ver"] = ver;
+            entry["fileinfo"] = fi;
+            var ze = new Dictionary<string, object>();
+            ze["path"] = "Normal/" + ver + "-001/";
+            ze["paks"] = names.Cast<object>().ToList();
+            entry["zipinfo"] = new List<object> { ze };
+            var root = new Dictionary<string, object>();
+            root["ReqResult"] = "OK";
+            root["ErrorCode"] = "";
+            root["Data"] = new List<object> { entry };
+            File.WriteAllText(path, MiniJson.Serialize(root), new UTF8Encoding(false));
+        }
+
+        private static string SnapshotTree(string root)
+        {
+            var sb = new StringBuilder();
+            if (!Directory.Exists(root)) return "";
+            foreach (string f in Directory.GetFiles(root, "*", SearchOption.AllDirectories).OrderBy(delegate(string x) { return x; }, StringComparer.OrdinalIgnoreCase))
+            {
+                sb.Append(f.Substring(root.Length)).Append('|').Append(new FileInfo(f).Length).Append('|').Append(SessionStore.Sha256File(f)).Append('\n');
+            }
+            return sb.ToString();
         }
 
         private static bool ManifestValid(string sessionDir, out int entries)
@@ -592,6 +643,188 @@ namespace TinsleyRecorder
                 StartPlan switchToPrivatePlan = engine.BuildPlan();
                 Check(switchToPrivatePlan.Errors.Count == 0 && switchToPrivatePlan.StartPs && !switchToPrivatePlan.ReusePs,
                     "switching from official to private starts the private server through the recorder");
+
+                // 3c. Version-specific client compatibility workflow and update handling.
+                string compatBase = Path.Combine(tempRoot, "compat-case");
+                string compatProject = Path.Combine(compatBase, "official-install", "GameCompat");
+                string compatSaved = Path.Combine(compatProject, "Saved");
+                string compatPaks = Path.Combine(compatSaved, "PersistentDownloadDir", "Paks");
+                string compatOldDir = Path.Combine(compatPaks, "BaseSpecial-1.0.1.16-001");
+                string compatNewDir = Path.Combine(compatPaks, "BaseSpecial-1.0.1.21-001");
+                Directory.CreateDirectory(compatOldDir);
+                Directory.CreateDirectory(compatNewDir);
+                Directory.CreateDirectory(Path.Combine(compatPaks, "BaseSpecial-1.0.1.9-001"));
+                Directory.CreateDirectory(Path.Combine(compatSaved, "Logs"));
+                File.WriteAllText(Path.Combine(compatSaved, "Logs", "GameCompat.log"), "Connected to compat-gate.invalid:31111\n", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(compatOldDir, "pak-one.pak"), "0123456789", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(compatOldDir, "pak-one.ucas"), "12345", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(compatNewDir, "pak-mod.pak"), "0123456789012345678901234", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(compatNewDir, "pak-added.pak"), new string('a', 40), Encoding.ASCII);
+                File.WriteAllText(Path.Combine(compatNewDir, "pak-added.ucas"), "123456", Encoding.ASCII);
+                string compatOldManifest = Path.Combine(compatBase, "manifest-1.0.1.16.json");
+                string compatNewManifest = Path.Combine(compatBase, "manifest-1.0.1.21.json");
+                var oldFiles = new Dictionary<string, long>();
+                oldFiles["pak-one.pak"] = 10;
+                oldFiles["pak-one.ucas"] = 5;
+                oldFiles["pak-mod.pak"] = 20;
+                oldFiles["pak-removed.pak"] = 30;
+                WriteCompatManifest(compatOldManifest, "1.0.1.16", oldFiles);
+                string compatOldManifestHash = SessionStore.Sha256File(compatOldManifest);
+                var compatCfg = new AppConfig();
+                compatCfg.RepoRoot = repoRoot;
+                compatCfg.RecordingsRoot = Path.Combine(tempRoot, "recordings-compat");
+                compatCfg.Environment = "official";
+                compatCfg.OfficialSavedDir = compatSaved;
+                compatCfg.PrivateSavedDir = saved;
+                compatCfg.OfficialManifest = compatOldManifest;
+                compatCfg.OfficialTarget = SnapshotGateTarget();
+                compatCfg.PsHttpPort = 43480;
+                compatCfg.PsGatePort = 43410;
+                compatCfg.RecorderPort = 43400;
+                compatCfg.RecorderHttpPort = 43481;
+                compatCfg.MinFreeMb = 100;
+                compatCfg.StallSeconds = 45;
+                compatCfg.StartupWarnSeconds = 30;
+                compatCfg.RunDecoder = false;
+                compatCfg.PythonExe = "python";
+                compatCfg.ServerExeOverride = serverExe;
+                compatCfg.ConfigPath = Path.Combine(compatBase, "config.json");
+                compatCfg.CompatibilityRoot = Path.Combine(compatBase, "compatibility");
+                string compatSavedBefore = SnapshotTree(compatSaved);
+                ClientCompatibilityReport cr1 = ClientCompatibility.Check(compatCfg, true);
+                Check(cr1.InstalledVersion == "1.0.1.21", "compatibility detects installed official client 1.0.1.21 by numeric version order: " + cr1.InstalledVersion);
+                Check(cr1.InstalledVersionSource.IndexOf("BaseSpecial-1.0.1.21-001", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "compatibility reports installed version source package: " + cr1.InstalledVersionSource);
+                Check(cr1.ManifestVersion == "1.0.1.16" && cr1.MetadataOutdated, "compatibility detects outdated recording metadata version 1.0.1.16");
+                Check(cr1.Status == "incompatible" && cr1.StatusText == "Incompatible", "updated client with outdated metadata is Incompatible");
+                Check(cr1.InstalledPackages == 5 && cr1.ManifestPackages == 4 && cr1.AddedCount == 2 && cr1.RemovedCount == 1 && cr1.ModifiedCount == 1,
+                    "compatibility inventory diff counts are accurate: installed=" + cr1.InstalledPackages + " metadata=" + cr1.ManifestPackages +
+                    " +" + cr1.AddedCount + " -" + cr1.RemovedCount + " ~" + cr1.ModifiedCount);
+                Check(cr1.Errors.Any(delegate(string e) { return e.IndexOf("outdated recording metadata", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "compatibility report identifies outdated recording metadata");
+                Check(cr1.Message.IndexOf("official installation itself is healthy", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                      cr1.Message.IndexOf("do not ask the official launcher to repair", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "updated client message explains mismatch without claiming a healthy client needs repair: " + cr1.Message);
+                Check(!cr1.Errors.Any(delegate(string e) { return e.IndexOf("Repair or update the client with the normal official launcher", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "outdated metadata is not reported as a damaged official client");
+                Check(!cr1.RecordingPatchPresent && cr1.Errors.Any(delegate(string e) { return e.IndexOf("missing recording patch", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "missing authorized recording patch is handled as an explicit missing prerequisite");
+                Check(cr1.Instructions.Any(delegate(string s) { return s.IndexOf("will not inject", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "missing patch instruction states client files are not injected or restored automatically");
+                Check(cr1.GateTargetStale && cr1.Warnings.Any(delegate(string w) { return w.IndexOf("Refresh the captured directory snapshot", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "compatibility report flags stale gate target from latest client log");
+                Check(cr1.DecoderStatus == "operational_for_existing_capture_format" &&
+                      cr1.Warnings.Any(delegate(string w) { return w.IndexOf("Decoder compatibility requires revalidation", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "compatibility report identifies decoder format compatibility and required revalidation");
+                Check(cr1.Instructions.Any(delegate(string s) { return s.IndexOf("NEW version-specific manifest", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "outdated metadata instructions describe new version-specific manifest without overwriting history");
+                Check(File.Exists(cr1.InventoryFile) && File.Exists(cr1.ReportJsonFile) && File.Exists(cr1.ReportTextFile) && File.Exists(cr1.LatestReportFile),
+                    "compatibility check writes read-only inventory and compatibility report files");
+                var invDoc = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(cr1.InventoryFile, Encoding.UTF8)));
+                Check(MiniJson.Bool(invDoc, "read_only") && !MiniJson.Bool(invDoc, "client_files_modified") &&
+                      MiniJson.Long(invDoc, "package_count") == 5 && MiniJson.AsList(invDoc["packages"]).Count == 5,
+                    "package inventory records read-only snapshot of installed packages");
+                string compatMetaRoot = compatCfg.CompatibilityRoot;
+                Check(File.Exists(Path.Combine(compatMetaRoot, "versions", "1.0.1.16.json")) &&
+                      File.Exists(Path.Combine(compatMetaRoot, "versions", "1.0.1.21.json")),
+                    "version-specific metadata files created for metadata version and installed version");
+                Check(cr1.LastVerifiedVersion == "", "new client version is not automatically marked verified by inventory read");
+                Check(SnapshotTree(compatSaved) == compatSavedBefore, "compatibility check is read-only for the official client installation");
+                Check(SessionStore.Sha256File(compatOldManifest) == compatOldManifestHash, "compatibility check preserves previous recording manifest");
+                string metaOldBytes = File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.16.json"), Encoding.UTF8);
+                string metaNewBefore = File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.21.json"), Encoding.UTF8);
+                int reportsBefore = Directory.GetFiles(Path.Combine(compatMetaRoot, "reports")).Length;
+                ClientCompatibilityReport cr1b = ClientCompatibility.Check(compatCfg, true);
+                Check(cr1b.Status == "incompatible" && Directory.GetFiles(Path.Combine(compatMetaRoot, "reports")).Length > reportsBefore,
+                    "repeated compatibility check appends new report snapshots");
+                Check(File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.16.json"), Encoding.UTF8) == metaOldBytes &&
+                      File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.21.json"), Encoding.UTF8) == metaNewBefore,
+                    "historical version-specific metadata preserved across repeated checks");
+
+                // Complete prerequisites for 1.0.1.21: new manifest matching installed files, keep-auth patch, new metadata.
+                var newFiles = new Dictionary<string, long>();
+                newFiles["pak-one.pak"] = 10;
+                newFiles["pak-one.ucas"] = 5;
+                newFiles["pak-mod.pak"] = 25;
+                newFiles["pak-added.pak"] = 40;
+                newFiles["pak-added.ucas"] = 6;
+                WriteCompatManifest(compatNewManifest, "1.0.1.21", newFiles);
+                Directory.CreateDirectory(Path.Combine(compatProject, "Content", "Paks"));
+                string compatPatchPath = Path.Combine(compatProject, "Content", "Paks", "pakchunk0-zzPatch-WindowsClient_999_P.pak");
+                File.WriteAllText(compatPatchPath,
+                    "IsAuth=True\nClientUrlQueryUrlRelease=\"http://127.0.0.1:43480/query_client_url\"\nBlockSavedLogFile=False\n", Encoding.ASCII);
+                compatCfg.OfficialManifest = compatNewManifest;
+                ClientCompatibilityReport cr2 = ClientCompatibility.Check(compatCfg, true);
+                Check(cr2.Status == "unverified", "matching inventory and prerequisites without verification are Unverified, not Verified: " + cr2.Status);
+                Check(cr2.Errors.Count == 0 && cr2.AddedCount == 0 && cr2.RemovedCount == 0 && cr2.ModifiedCount == 0 && cr2.RecordingPatchPresent,
+                    "updated manifest and keep-auth patch satisfy recording prerequisites");
+                Check(cr2.Message.IndexOf("has not been verified", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                      cr2.Instructions.Any(delegate(string s) { return s.IndexOf("permitted real official gameplay recording", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "unverified status is explained and requires permitted real recording verification");
+                Check(File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.16.json"), Encoding.UTF8) == metaOldBytes,
+                    "older version metadata remains byte-identical after newer version check");
+                Check(SessionStore.Sha256File(compatOldManifest) == compatOldManifestHash, "previous manifest remains untouched after new manifest check");
+                Check(ClientCompatibility.MarkRecordingVerified(compatCfg, "1.0.1.21", "compat-selftest-session"), "verified recording marker updates version metadata");
+                ClientCompatibilityReport cr3 = ClientCompatibility.Check(compatCfg, true);
+                Check(cr3.Status == "verified" && cr3.StatusText == "Verified" && cr3.LastVerifiedVersion == "1.0.1.21",
+                    "verified recording version yields Verified status and last verified recording version: " + cr3.Status + " / " + cr3.LastVerifiedVersion);
+                Check(File.Exists(Path.Combine(compatMetaRoot, "versions", "history", "1.0.1.21-" + "archive.json")) ||
+                      Directory.GetFiles(Path.Combine(compatMetaRoot, "versions", "history"), "1.0.1.21-*.json").Length > 0,
+                    "verification archives prior version metadata in history");
+                Check(File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.16.json"), Encoding.UTF8) == metaOldBytes,
+                    "1.0.1.16 metadata preserved after 1.0.1.21 verification");
+                StartPlan compatPlan = new RecorderEngine(compatCfg).BuildPlan();
+                Check(compatPlan.Errors.Count == 0 && compatPlan.Warnings.Any(delegate(string w) { return w.IndexOf("verified", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "official preflight accepts verified 1.0.1.21 compatibility configuration");
+                string compatPrivateBefore = SnapshotTree(saved);
+                compatCfg.Environment = "private";
+                Check(compatCfg.ActiveSavedDir == saved && compatCfg.ActiveManifestPath == Path.Combine(repoRoot, "data", "manifest.json") &&
+                      compatCfg.OfficialSavedDir == compatSaved && compatCfg.OfficialManifest == compatNewManifest,
+                    "official compatibility metadata does not change private profile isolation");
+                compatCfg.Environment = "official";
+                Check(SnapshotTree(saved) == compatPrivateBefore, "compatibility workflow leaves private client profile untouched");
+
+                // Missing recording prerequisite must stay actionable and incompatible.
+                File.Delete(compatPatchPath);
+                ClientCompatibilityReport crNoPatch = ClientCompatibility.Check(compatCfg, false);
+                Check(crNoPatch.Status == "incompatible" && !crNoPatch.RecordingPatchPresent &&
+                      crNoPatch.Errors.Any(delegate(string e) { return e.IndexOf("missing recording patch", StringComparison.OrdinalIgnoreCase) >= 0; }) &&
+                      crNoPatch.Instructions.Any(delegate(string s) { return s.IndexOf("will not inject", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "verified version with missing patch becomes Incompatible with clear missing-prerequisite instructions");
+                Check(crNoPatch.Message.IndexOf("not prepared for authorized recording", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                      crNoPatch.Message.IndexOf("missing recording patch", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "missing prerequisite message is specific and actionable");
+
+                // GUI compatibility section displays update mismatch and action; cached metadata must show Incompatible.
+                compatCfg.OfficialManifest = compatOldManifest;
+                using (var compatForm = new MainForm(compatCfg))
+                {
+                    compatForm.TestModeNoDialogs = true;
+                    compatForm.Show();
+                    Application.DoEvents();
+                    ClientCompatibilityReport uiReport = compatForm.TestCompatibilityReport();
+                    string uiText = compatForm.TestCompatibilityMessages();
+                    Check(uiReport != null && uiReport.Status == "incompatible", "GUI startup automatically checks installed official client compatibility");
+                    Check(uiText.IndexOf("Installed client: 1.0.1.21", StringComparison.Ordinal) >= 0 &&
+                          uiText.IndexOf("Compatibility status: Incompatible", StringComparison.Ordinal) >= 0,
+                        "GUI compatibility section displays installed version and status: " + uiText.Replace("\n", " | "));
+                    Check(uiText.IndexOf("5 installed, 4 in metadata (+2 / -1 / ~1)", StringComparison.Ordinal) >= 0,
+                        "GUI compatibility section displays package inventory summary");
+                    Check(uiText.IndexOf("Last verified recording version:", StringComparison.Ordinal) >= 0 &&
+                          uiText.IndexOf("Last compatibility check: never", StringComparison.Ordinal) < 0,
+                        "GUI compatibility section displays last verified version and last check time");
+                    Check(uiText.IndexOf("healthy", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                          uiText.IndexOf("needs repair", StringComparison.OrdinalIgnoreCase) < 0 &&
+                          uiText.IndexOf("requires repair", StringComparison.OrdinalIgnoreCase) < 0,
+                        "GUI updated-client message explains mismatch without suggesting client repair");
+                    compatForm.TestCheckCompatibility();
+                    Check(compatForm.TestLogText.IndexOf("Client compatibility: Incompatible", StringComparison.Ordinal) >= 0 &&
+                          compatForm.TestLogText.IndexOf("Compatibility next step 1:", StringComparison.Ordinal) >= 0,
+                        "Check Client Compatibility action logs report and actionable next steps");
+                    compatForm.Close();
+                    Application.DoEvents();
+                }
+                WriteOfficialPatch(43180);
 
                 // 4. Recorder process failure preserves data and marks interruption.
                 Check(engine.StartSession(true, out err), "third private session starts for failure test: " + err);

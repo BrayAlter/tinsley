@@ -434,7 +434,7 @@ namespace TinsleyRecorder
             return map;
         }
 
-        private static bool ValidateManifest(string manifestPath, string savedDir, bool official, out string error, out int manifestFiles, out int manifestZips)
+        internal static bool ValidateManifest(string manifestPath, string savedDir, bool official, out string error, out int manifestFiles, out int manifestZips)
         {
             error = ""; manifestFiles = 0; manifestZips = 0;
             if (string.IsNullOrEmpty(manifestPath) || !File.Exists(manifestPath))
@@ -538,13 +538,13 @@ namespace TinsleyRecorder
             {
                 error = "installed packages do not match the recording manifest (" + manifestFiles + " listed, " + local.Count +
                     " local; missing " + missing + ", extra " + extra + ", size mismatch " + sizeMismatch + "; first: " + firstProblem +
-                    "). Repair or update the client with the normal official launcher before recording; the recorder will not serve a mismatched manifest.";
+                    "). If the official client is healthy, refresh the version-specific recording metadata for its version instead of repairing the client; the recorder will not serve a mismatched manifest.";
                 return false;
             }
             return true;
         }
 
-        private static bool ValidateOfficialPatch(string savedDir, int httpPort, out string error)
+        internal static bool ValidateOfficialPatch(string savedDir, int httpPort, out string error)
         {
             error = "";
             string projectDir = Path.GetDirectoryName(savedDir.TrimEnd('\\', '/'));
@@ -585,7 +585,7 @@ namespace TinsleyRecorder
             return true;
         }
 
-        private static bool ValidateOfficialSnapshot(string dataDir, string officialTarget, out string error, out string worldName, out long worldId)
+        internal static bool ValidateOfficialSnapshot(string dataDir, string officialTarget, out string error, out string worldName, out long worldId)
         {
             error = ""; worldName = ""; worldId = 0;
             string info = Path.Combine(dataDir, "server_info_official.json");
@@ -733,21 +733,24 @@ namespace TinsleyRecorder
                     plan.Errors.Add("Official Server profile is pointing at the Tinsley private client Saved folder (" + cfg.OfficialSavedDir +
                         "). Official and Private profiles must use separate install folders; select the official client's Saved folder in Settings.");
                 string infoErr; string worldName; long worldId;
-                ValidateOfficialSnapshot(cfg.DataDir, cfg.OfficialTarget, out infoErr, out worldName, out worldId);
-                if (infoErr.Length > 0) plan.Errors.Add(infoErr);
                 if (!string.IsNullOrEmpty(cfg.OfficialManifest) && PathsEqual(cfg.OfficialManifest, Path.Combine(cfg.RepoRoot, "data", "manifest.json")))
                     plan.Errors.Add("Official Server profile is configured with the private-server manifest data/manifest.json. Use the official recording manifest derived from the live manifest (default data/manifest_record.json).");
+                if (!Directory.Exists(cfg.OfficialSavedDir) || AppConfig.LooksLikePrivateInstall(cfg.OfficialSavedDir) || PathsEqual(cfg.OfficialSavedDir, cfg.PrivateSavedDir))
+                {
+                    // Profile isolation error already recorded above. Also validate snapshot so stale target problems remain visible.
+                    ValidateOfficialSnapshot(cfg.DataDir, cfg.OfficialTarget, out infoErr, out worldName, out worldId);
+                    if (infoErr.Length > 0) plan.Errors.Add(infoErr);
+                }
                 else
                 {
-                    string manErr; int mf, mz;
-                    if (!ValidateManifest(cfg.OfficialManifest, cfg.OfficialSavedDir, true, out manErr, out mf, out mz))
-                        plan.Errors.Add("Official recording manifest " + cfg.OfficialManifest + ": " + manErr);
-                    else plan.Warnings.Add("Official recording manifest validated: " + mf + " files across " + mz + " archives.");
-                }
-                if (!string.IsNullOrEmpty(cfg.OfficialSavedDir) && Directory.Exists(cfg.OfficialSavedDir))
-                {
-                    string patchErr;
-                    if (!ValidateOfficialPatch(cfg.OfficialSavedDir, cfg.PsHttpPort, out patchErr)) plan.Errors.Add(patchErr);
+                    ClientCompatibilityReport compat = ClientCompatibility.Check(cfg, false);
+                    foreach (string e in compat.Errors) plan.Errors.Add(e);
+                    foreach (string w in compat.Warnings) plan.Warnings.Add("Compatibility: " + w);
+                    if (compat.Status == "verified")
+                        plan.Warnings.Add("Client compatibility verified: official client " + compat.InstalledVersion + " matches version-specific recording metadata.");
+                    else if (compat.Status == "unverified")
+                        plan.Warnings.Add("Client compatibility is unverified for official client " + compat.InstalledVersion +
+                            ". Recording prerequisites pass; a successful permitted gameplay recording will mark this version verified.");
                 }
                 // Official mode is a single recorder process owning HTTP directory + client gate.
                 // Also clear any stale listeners from the other profile on private ports.
@@ -1151,6 +1154,14 @@ namespace TinsleyRecorder
                 SessionStore.AtomicWrite(controlPath, "RUN\n");
                 SessionStore.AppendEvent(sessionEventsPath, "Session created: " + sessionId + " environment=" + cfg.Environment + " target=" + recorderTarget);
                 meta = BuildMeta("Preparing", false, "");
+                try
+                {
+                    ClientCompatibilityReport compatAtStart = ClientCompatibility.Check(cfg, false);
+                    meta["compatibility_status"] = compatAtStart.Status;
+                    meta["compatibility_installed_version"] = compatAtStart.InstalledVersion;
+                    meta["compatibility_metadata_version"] = compatAtStart.ManifestVersion;
+                }
+                catch { }
                 SaveMeta();
                 try
                 {
@@ -1726,6 +1737,19 @@ namespace TinsleyRecorder
                 meta["ended_cleanly"] = finalKind == "completed";
                 SessionStore.AppendEvent(sessionEventsPath, "Finalized status=" + statusJson + " finalization=" + finalizationStatus +
                     " capture=" + captureStatus + " gameplay_captured=" + gameplayCaptured + " connected=" + connected);
+                bool markedVerified = false;
+                string markedVersion = "";
+                if (finalKind == "completed" && statusJson == "completed" && hasBoth && cfg.Environment == "official")
+                {
+                    try
+                    {
+                        markedVersion = DetectClientVersion();
+                        if (markedVersion.Length > 0 && markedVersion != "unknown")
+                            markedVerified = ClientCompatibility.MarkRecordingVerified(cfg, markedVersion, sessionId);
+                    }
+                    catch { }
+                }
+                meta["compatibility_version_marked_verified"] = markedVerified ? markedVersion : "";
                 int expectedEntries = 0;
                 try
                 {
@@ -1757,6 +1781,8 @@ namespace TinsleyRecorder
                         healthText = "Recording completed and verified";
                         connectionText = "Recorder stopped";
                         AddUi("success", "SYS", "Recording finalized and verified: " + sessionId + " (" + counts + "). Files and manifest saved in " + sessionDir);
+                        if (markedVerified)
+                            AddUi("success", "SYS", "Official client version " + markedVersion + " marked verified for recording in version-specific compatibility metadata based on this captured session.");
                     }
                     else if (!anyTraffic)
                     {
@@ -1894,18 +1920,11 @@ namespace TinsleyRecorder
         {
             try
             {
+                string source;
+                string detected = ClientCompatibility.DetectInstalledVersion(cfg.SavedDir, out source);
+                if (detected.Length > 0) return detected;
                 if (!string.IsNullOrEmpty(cfg.SavedDir))
                 {
-                    string paks = Path.Combine(cfg.SavedDir, "PersistentDownloadDir", "Paks");
-                    if (Directory.Exists(paks))
-                    {
-                        foreach (string d in Directory.GetDirectories(paks).OrderBy(x => x))
-                        {
-                            string name = Path.GetFileName(d);
-                            var m = Regex.Match(name, @"BaseSpecial-(\d+\.\d+\.\d+\.\d+)");
-                            if (m.Success) return m.Groups[1].Value;
-                        }
-                    }
                     string log = Path.Combine(cfg.SavedDir, "Logs", ClientLogFileName(cfg.SavedDir));
                     if (File.Exists(log))
                     {

@@ -189,6 +189,9 @@ namespace TinsleyRecorder
             sb.AppendLine("Recorder target: " + MiniJson.Str(meta, "recorder_target"));
             if (MetaHasText(meta, "saved_dir")) sb.AppendLine("Client Saved folder: " + MiniJson.Str(meta, "saved_dir"));
             if (MetaHasText(meta, "official_manifest")) sb.AppendLine("Official recording manifest: " + MiniJson.Str(meta, "official_manifest"));
+            if (MetaHasText(meta, "compatibility_status")) sb.AppendLine("Client compatibility at start: " + MiniJson.Str(meta, "compatibility_status") +
+                " (installed " + MiniJson.Str(meta, "compatibility_installed_version") + ", metadata " + MiniJson.Str(meta, "compatibility_metadata_version") + ")");
+            if (MetaHasText(meta, "compatibility_version_marked_verified")) sb.AppendLine("Compatibility marked verified for version: " + MiniJson.Str(meta, "compatibility_version_marked_verified"));
             sb.AppendLine("Incoming events: " + MiniJson.Long(meta, "incoming_events"));
             sb.AppendLine("Outgoing events: " + MiniJson.Long(meta, "outgoing_events"));
             sb.AppendLine("Captured bytes: " + MiniJson.Long(meta, "capture_bytes"));
