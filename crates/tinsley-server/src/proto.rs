@@ -2211,6 +2211,7 @@ pub const CMD_CS_21400: u32 = 21400;
 pub const CMD_SC_21401: u32 = 21401;
 pub const CMD_CS_21500: u32 = 21500;
 pub const CMD_SC_21501: u32 = 21501;
+pub const CMD_SC_21502: u32 = 21502;
 pub const CMD_CS_21600: u32 = 21600;
 pub const CMD_SC_21601: u32 = 21601;
 pub const CMD_CS_21800: u32 = 21800;

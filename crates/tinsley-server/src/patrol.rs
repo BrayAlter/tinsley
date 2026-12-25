@@ -67,15 +67,35 @@ fn requested_blocks(body: &[u8]) -> HashSet<u64> {
 }
 
 /// 21500 CS_PATROL_MONSTER_REQ -> 21501 SC_PATROL_MONSTER_RES.
-/// Fresh accounts have no killed clusters; cooldown tracking from
-/// `p_npcmonsterrefreshtable` is not yet recovered, so no `cd_monsters` are sent.
-pub fn patrol_monster_res() -> Vec<u8> {
-    Vec::new()
+/// Official sends result 0 (omitted) plus packed `cd_monsters` (field 2) for
+/// every killed cluster, while the clusters stay in the 21504 catalog.
+pub fn patrol_monster_res(killed: &[u32]) -> Vec<u8> {
+    let mut b = Vec::new();
+    if !killed.is_empty() {
+        let mut packed = Vec::new();
+        for id in killed {
+            proto::put_varint(&mut packed, u64::from(*id));
+        }
+        proto::put_bytes_field_always(&mut b, 2, &packed);
+    }
+    b
+}
+
+/// True when an id is an authored patrol cluster (battle play id).
+pub fn is_patrol_monster(id: u32) -> bool {
+    id != 0 && clusters().iter().any(|c| c.id == u64::from(id))
+}
+
+/// 21502 SC_Patrol_Monster_Kill_Ntf: monster_id (field 1).
+pub fn patrol_monster_kill_ntf(monster_id: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    proto::put_varint_field(&mut b, 1, u64::from(monster_id));
+    b
 }
 
 /// 21503 CS_PATROL_MONSTER_POS_REQ -> 21504 SC_PATROL_MONSTER_POS_RES.
-/// Returns the static clusters whose BlockID was requested, with fixed-point
-/// x100 pos/rot from the generated config.
+/// Returns the official leading empty placeholder followed by the static
+/// clusters whose BlockID was requested, with fixed-point x100 pos/rot.
 pub fn patrol_monster_pos_res(body: &[u8]) -> Vec<u8> {
     let blocks = requested_blocks(body);
     if blocks.is_empty() {
@@ -87,7 +107,13 @@ pub fn patrol_monster_pos_res(body: &[u8]) -> Vec<u8> {
         .map(|c| (c.id, c.pos, c.rot))
         .collect();
     rows.sort_by_key(|(id, _, _)| *id);
-    proto::sc_patrol_monster_pos_res(&rows)
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let mut b = Vec::new();
+    proto::put_empty_msg_field(&mut b, 2);
+    proto::put_pos_rot_entries(&mut b, &rows);
+    b
 }
 
 #[cfg(test)]
@@ -128,7 +154,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(entries.len(), 313, "all official clusters for the requested blocks");
+        assert_eq!(entries.len(), 314, "313 clusters plus the official leading placeholder");
+        assert!(entries[0].is_empty(), "leading 21504 placeholder is an empty entry");
         let find = |want: u64| -> Option<Vec<u64>> {
             for e in &entries {
                 let mut id = 0u64;
@@ -180,10 +207,34 @@ mod tests {
     fn empty_block_list_returns_no_clusters_and_22400_result_is_empty() {
         init_data();
         assert!(patrol_monster_pos_res(&[]).is_empty());
-        assert!(patrol_monster_res().is_empty());
+        assert!(patrol_monster_res(&[]).is_empty());
         // Unknown block returns empty body.
         let mut req = Vec::new();
         proto::put_varint_field(&mut req, 1, 999_999_999_999);
         assert!(patrol_monster_pos_res(&req).is_empty());
+    }
+
+    #[test]
+    fn killed_clusters_are_reported_in_packed_cd_monsters_and_keep_catalog() {
+        init_data();
+        assert_eq!(patrol_monster_res(&[11210308]), vec![0x12, 0x04, 0xc4, 0x9c, 0xac, 0x05]);
+        let body = patrol_monster_res(&[11210308, 11120703]);
+        let f = parse_fields(&body);
+        let packed = f
+            .iter()
+            .find_map(|x| match x {
+                Field::Bytes(2, b) => Some(*b),
+                _ => None,
+            })
+            .expect("packed cd_monsters field");
+        let mut i = 0usize;
+        let mut ids = Vec::new();
+        while let Some(v) = proto::get_varint(packed, &mut i) {
+            ids.push(v as u32);
+        }
+        assert_eq!(ids, vec![11210308, 11120703]);
+        assert_eq!(patrol_monster_kill_ntf(11210308), vec![0x08, 0xc4, 0x9c, 0xac, 0x05]);
+        assert!(is_patrol_monster(11210308));
+        assert!(!is_patrol_monster(110100701), "battle play ids outside the cluster catalog are not patrol kills");
     }
 }

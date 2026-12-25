@@ -49,6 +49,8 @@ def decode_pos_resp(body):
     for f, w, e in base.parse_fields(body):
         if f != 2 or w != 2:
             continue
+        if not e:
+            continue  # official leading empty placeholder
         cid = base.get_var(e, 1)
         pos = [0, 0, 0]
         rot = [0, 0, 0]
@@ -105,6 +107,9 @@ def main():
               "fresh account 21501 should have empty cd_monsters")
     reps = base.replies_of(rows[L + 1], 21504)
     check(bool(reps), "21503 missing 21504 reply")
+    entries = [x for f, w, x in base.parse_fields(reps[0]) if f == 2 and w == 2] if reps else []
+    check(len(entries) == len(expected) + 1, f"21504 entry count {len(entries)}, expected {len(expected) + 1} including placeholder")
+    check(bool(entries) and entries[0] == b"", "21504 leading entry must be the empty placeholder")
     got = decode_pos_resp(reps[0]) if reps else {}
     check(set(got) == set(expected),
           f"21504 cluster set mismatch: got {len(got)} expected {len(expected)} missing={sorted(set(expected)-set(got))[:5]}")
@@ -121,6 +126,52 @@ def main():
         body = reps[0] if reps else b""
         check(len([x for f, w, x in base.parse_fields(body) if f == 2]) == 0,
               f"{label} should return no monsters: {body.hex()[:80]}")
+
+    # --- victory-only patrol kill registration, persistence and catalog ---
+    def battle_leave(btype, field_id, result, play_id):
+        return fv(1, 72583928519412345) + fv(2, btype) + fv(3, field_id) + fv(4, result) + fv(8, play_id) + fv(15, play_id)
+
+    def cd_monsters(reply):
+        ids = []
+        # packed varints: decode directly
+        for f, w, b in base.parse_fields(reply):
+            if f == 2 and w == 2:
+                i = 0
+                while i < len(b):
+                    shift = val = 0
+                    while True:
+                        x = b[i]; i += 1
+                        val |= (x & 0x7F) << shift
+                        if not (x & 0x80): break
+                        shift += 7
+                    ids.append(val)
+        return ids
+
+    kill_req = battle_leave(2, 110100701, 1, 11210308)
+    rows2 = rp.run(acct, login + [(20902, kill_req)])
+    r20903 = base.replies_of(rows2[L], 20903)
+    check(bool(r20903) and (base.get_var(r20903[0], 5) or 0) == 1, "20903 victory reply missing")
+    r21502 = base.replies_of(rows2[L], 21502)
+    check(bool(r21502) and (base.get_var(r21502[0], 1) or 0) == 11210308, "victory did not push 21502 for patrol kill")
+    prog = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    kills = [k.get("monster_id") for k in prog.get("patrol_kills", [])]
+    check(kills == [11210308], f"patrol kill not persisted: {kills}")
+    rows3 = rp.run(acct, login + [(21500, b""), (21503, packed_req(blocks))])
+    r21501 = base.replies_of(rows3[L], 21501)
+    check(bool(r21501) and cd_monsters(r21501[0]) == [11210308],
+          f"21501 cd_monsters wrong after kill: {r21501[0].hex() if r21501 else None}")
+    r21504 = base.replies_of(rows3[L + 1], 21504)
+    got_after = decode_pos_resp(r21504[0]) if r21504 else {}
+    check(11210308 in got_after, "killed cluster removed from 21504 catalog")
+    # Defeat and non-patrol type-2 victory never register a kill.
+    rows4 = rp.run(acct, login + [
+        (20902, battle_leave(2, 110100702, 0, 11120703)),
+        (20902, battle_leave(2, 1000106, 1, 21420101)),
+    ])
+    check(not base.replies_of(rows4[L], 21502), "defeat pushed 21502")
+    check(not base.replies_of(rows4[L + 1], 21502), "non-patrol battle pushed 21502")
+    kills2 = [k.get("monster_id") for k in json.loads((data_dir / f"prog_{acct}.json").read_text()).get("patrol_kills", [])]
+    check(kills2 == [11210308], f"defeat/non-patrol changed patrol kills: {kills2}")
     cleanup_account(data_dir, acct)
     if failures:
         print("FAIL: patrol monster positions")

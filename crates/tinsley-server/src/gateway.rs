@@ -4981,6 +4981,31 @@ async fn session(
                                                         play_id = battle_inst_id;
                                                     }
                                                     info!("#{n} leave battle uid={uid} type={battle_type} field={battle_field_id} result={result} play={play_id}");
+                                                    // Victories in open-world patrol battles
+                                                    // (battle_type 2, play id = authored cluster id)
+                                                    // persist the kill and push 21502. Dungeon/task
+                                                    // battles and defeats never register a patrol kill.
+                                                    if result == 1
+                                                        && battle_type == 2
+                                                        && play_id != 0
+                                                        && crate::patrol::is_patrol_monster(play_id as u32)
+                                                    {
+                                                        let mid = play_id as u32;
+                                                        if !pstate.patrol_kills.iter().any(|k| k.monster_id == mid) {
+                                                            pstate.patrol_kills.push(crate::progression::PatrolKill {
+                                                                monster_id: mid,
+                                                                killed_at_ms: unix_ms(),
+                                                            });
+                                                            if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                                warn!("#{n} patrol kill save failed: {e}");
+                                                            }
+                                                            info!("#{n} patrol monster {mid} defeated and persisted");
+                                                        }
+                                                        extra.push((
+                                                            proto::CMD_SC_21502,
+                                                            crate::patrol::patrol_monster_kill_ntf(mid),
+                                                        ));
+                                                    }
                                                     // Configured collection unlock: winning battle
                                                     // play id unlocks matching P_WorldCollectObjTable
                                                     // objects (unlock_type=1, unlock_param=play_id),
@@ -5732,7 +5757,12 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_21401, b))
                                                 }
                                                 proto::CMD_CS_21500 => {
-                                                   Some((proto::CMD_SC_21501, crate::patrol::patrol_monster_res()))
+                                                    let killed: Vec<u32> = pstate
+                                                        .patrol_kills
+                                                        .iter()
+                                                        .map(|k| k.monster_id)
+                                                        .collect();
+                                                    Some((proto::CMD_SC_21501, crate::patrol::patrol_monster_res(&killed)))
                                                 }
                                                 proto::CMD_CS_21600 => {
                                                     let b: Vec<u8> = Vec::new();

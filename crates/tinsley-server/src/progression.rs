@@ -876,6 +876,18 @@ pub struct State {
     /// drop, finish achievements, parallel successors) have been committed.
     #[serde(default)]
     pub task_finish_claimed: Vec<u32>,
+    /// Open-world patrol monsters killed by this account. Official keeps the
+    /// cluster in the 21504 catalog and reports the monster id in 21501
+    /// cd_monsters; no respawn expiry was observed in the recording, so entries
+    /// persist until an authored refresh rule is recovered.
+    #[serde(default)]
+    pub patrol_kills: Vec<PatrolKill>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct PatrolKill {
+    pub monster_id: u32,
+    pub killed_at_ms: u64,
 }
 fn motive_id_base() -> u64 { 8_000_000_000_000_000_000 }
 fn equip_id_base() -> u64 { 9_000_000_000_000_000_000 }
@@ -934,6 +946,7 @@ impl Default for State {
             temp_team: crate::temp_team_state::TempTeamState::default(),
             task_rewards_claimed: Vec::new(),
             task_finish_claimed: Vec::new(),
+            patrol_kills: Vec::new(),
         }
     }
 }
