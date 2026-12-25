@@ -239,11 +239,12 @@ def main():
     # ------------------------------------------------------------------
     acct4 = f"itestafftrust_multi{stamp}"
     seed_account(acct4, [1004], {
-        "levels": {"1004": 1},
-        "exps": {"1004": 800},
+        "levels": {"1004": 4},
+        "exps": {"1004": 0},
+        "per_level": {"1004": 1},
     })
     e4 = query_entry(acct4, 1004)
-    check(e4.get("level") == 4, f"multi: exp 800 must be level 4, got {e4}")
+    check(e4.get("level") == 4, f"multi: level 4 expected, got {e4}")
     m1 = claim(acct4, 1004)
     expect_1_4 = {
         11201003: 3, 1: 25000, 21900019: 1,
@@ -260,8 +261,8 @@ def main():
           and m_dup["info"]["claimed_reward_level"] == 4,
           f"multi: duplicate claim {m_dup}")
 
-    # Level-up to 5 (exp 1200), then only milestone 5 rewards are new.
-    edit_affinity(acct4, exps={"1004": 1200})
+    # Level-up to 5, then only milestone 5 rewards are new.
+    edit_affinity(acct4, levels={"1004": 5}, exps={"1004": 0})
     m5 = claim(acct4, 1004)
     check(m5["result"] == 0, f"multi5: claim result {m5}")
     check(m5["info"] and m5["info"]["level"] == 5 and m5["info"]["claimed_reward_level"] == 5,

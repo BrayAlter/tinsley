@@ -676,45 +676,80 @@ fn house_butler_info(ctx: &mut Ctx) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 fn affinity_level_for(cid: u32, exp: u32) -> u32 {
-    let Some(g) = gp::tables() else { return 1 };
-    let mut max_level = 1u32;
-    let mut thresholds: Vec<u32> = Vec::new();
+    // Legacy helper used by older callers/tests: treats `exp` as total EXP
+    // accumulated since level 1 and applies per-level P_AffinityLevel.Exp
+    // requirements sequentially. Runtime state uses affinity_state_lv_exp.
+    affinity_advance(cid, 1, exp).0
+}
+
+fn affinity_requirement(cid: u32, level: u32) -> u32 {
+    let Some(g) = gp::tables() else { return 0 };
     for (_, r) in g.rows("p_affinitylevel") {
-        if u32v(&r, "CharacterID") != cid {
-            continue;
-        }
-        let lv = u32v(&r, "Level");
-        if lv > max_level {
-            max_level = lv;
-        }
-        // P_AffinityLevel.Exp is the cumulative exp at which the row's level
-        // ends (the max-level row carries Exp=0 as a "no next threshold"
-        // sentinel). Official captures show level 1 at exp<=100 and level 2 at
-        // exp=440, so only positive thresholds count and exp 0 is level 1.
-        let t = u32v(&r, "Exp");
-        if t > 0 {
-            thresholds.push(t);
+        if u32v(&r, "CharacterID") == cid && u32v(&r, "Level") == level {
+            return u32v(&r, "Exp");
         }
     }
-    if thresholds.is_empty() {
-        return 1;
+    0
+}
+
+fn affinity_max_level(cid: u32) -> u32 {
+    let Some(g) = gp::tables() else { return 1 };
+    g.rows("p_affinitylevel")
+        .into_iter()
+        .filter(|(_, r)| u32v(r, "CharacterID") == cid)
+        .map(|(_, r)| u32v(&r, "Level"))
+        .max()
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// Advance through per-level EXP requirements: P_AffinityLevel.Exp on row L
+/// is the EXP needed to advance from level L to L+1, and EXP resets to the
+/// remainder on level up (official 1004: L2 exp 410 + gift 400 = 810 -> L3
+/// exp 310 because L2 Exp = 500).
+fn affinity_advance(cid: u32, mut level: u32, mut exp: u32) -> (u32, u32) {
+    let max = affinity_max_level(cid);
+    let mut level = level.max(1).min(max);
+    let mut guard = 0;
+    while level < max && guard < 64 {
+        guard += 1;
+        let need = affinity_requirement(cid, level);
+        if need == 0 || exp < need {
+            break;
+        }
+        exp -= need;
+        level += 1;
     }
-    thresholds.sort_unstable();
-    let passed = thresholds.iter().filter(|&&t| t <= exp).count() as u32;
-    (passed + 1).min(max_level.max(1)).max(1)
+    (level, exp)
+}
+
+/// Current (level, per-level exp) from persisted state, migrating legacy
+/// cumulative EXP deterministically without mutating on reads.
+fn affinity_state_lv_exp(st: &State, cid: u32) -> (u32, u32) {
+    let key = cid.to_string();
+    let raw = st.affinity.exps.get(&key).copied().unwrap_or(0);
+    if st.affinity.per_level.get(&key).copied().unwrap_or(0) == 1 {
+        let lv = st.affinity.levels.get(&key).copied().unwrap_or(1).max(1);
+        affinity_advance(cid, lv, raw)
+    } else {
+        affinity_advance(cid, 1, raw)
+    }
 }
 
 /// Current affinity level for a character, derived from persisted exp.
 /// The stored `levels` map is only a cache and can be stale after formula or
 /// table fixes, so every reader (info entry, reward eligibility) uses this.
 fn affinity_current_level(st: &State, cid: u32) -> u32 {
-    let exp = st
-        .affinity
-        .exps
-        .get(&cid.to_string())
-        .copied()
-        .unwrap_or(0);
-    affinity_level_for(cid, exp).max(1)
+    affinity_state_lv_exp(st, cid).0.max(1)
+}
+
+fn affinity_invites_remaining(st: &State) -> u32 {
+    let used = if st.affinity.invite_day_key == gp::day_key() {
+        st.affinity.invite_used_today
+    } else {
+        0
+    };
+    2u32.saturating_sub(used)
 }
 
 fn affinity_reward_claimed_key(cid: u32) -> String {
@@ -739,8 +774,7 @@ fn affinity_entry(ctx: &Ctx, cid: u32) -> Vec<u8> {
 fn affinity_entry_state(st: &State, cid: u32) -> Vec<u8> {
     let inst = proto::owned_inst_id(cid);
     let key = cid.to_string();
-    let exp = st.affinity.exps.get(&key).copied().unwrap_or(0);
-    let level = affinity_current_level(st, cid);
+    let (level, exp) = affinity_state_lv_exp(st, cid);
     let today = gp::day_key();
     let used = if st.affinity.gift_day_key == today {
         st.affinity.gifts_today.get(&key).copied().unwrap_or(0)
@@ -811,16 +845,17 @@ fn affinity_info(ctx: &mut Ctx) -> Vec<u8> {
         put_bytes_field_always(&mut out, 2, &affinity_entry(ctx, cid));
     }
     put_varint_field(&mut out, 3, affinity_total_remaining(ctx) as u64);
-    put_varint_field(&mut out, 5, 2);
+    put_varint_field(&mut out, 5, affinity_invites_remaining(&ctx.state) as u64);
     out
 }
 
 fn affinity_upsert(st: &mut State, cid: u32, exp: u32, gifts: u32, companion: bool) {
     let key = cid.to_string();
-    let e = st.affinity.exps.entry(key.clone()).or_insert(0);
-    *e = e.saturating_add(exp);
-    let lvl = affinity_level_for(cid, *e);
-    st.affinity.levels.insert(key.clone(), lvl);
+    let (lv, cur) = affinity_state_lv_exp(st, cid);
+    let (new_lv, new_exp) = affinity_advance(cid, lv, cur.saturating_add(exp));
+    st.affinity.exps.insert(key.clone(), new_exp);
+    st.affinity.levels.insert(key.clone(), new_lv);
+    st.affinity.per_level.insert(key.clone(), 1);
     if gifts > 0 {
         *st.affinity.total_gifts.entry(key).or_insert(0) += gifts;
     }
@@ -866,6 +901,7 @@ fn affinity_assistant(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let uid = field_varint(&f, 1).unwrap_or(0);
+    let is_invite = field_varint(&f, 3).unwrap_or(0) != 0;
     // Aggregate duplicate item ids before any validation or deduction so a
     // repeated id cannot pass per-entry checks and then underflow the bag.
     let mut gift_counts: BTreeMap<u32, u32> = BTreeMap::new();
@@ -935,12 +971,32 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     }
     *st.affinity.gifts_today.entry(key.clone()).or_insert(0) = used.saturating_add(count);
     affinity_upsert(&mut st, cid, exp_gain, count, false);
-    // Push update notification before response.
-    let mut ntf = Vec::new();
-    put_bytes_field_always(&mut ntf, 1, &affinity_entry_state(&st, cid));
-    put_varint_field(&mut ntf, 2, 4);
-    put_varint_field(&mut ntf, 3, exp_gain as u64);
-    frames.push((22303, ntf));
+    // Official 22306 reply carries the updated entry in 22307 and does not
+    // invent a 22303 update_type 4 frame. Gift-via-invite additionally pushes
+    // the authored letter 31150017 and memoir event type 27, param=letter id.
+    if is_invite {
+        let now = pg::now_secs();
+        let mut letter = Vec::new();
+        put_varint_field(&mut letter, 1, 31150017);
+        if !ctx.state.letters_read.contains(&31150017) {
+            put_varint_field(&mut letter, 2, 1);
+        }
+        put_varint_field(&mut letter, 3, now);
+        let mut lf = Vec::new();
+        put_bytes_field_always(&mut lf, 1, &letter);
+        frames.push((23002, lf));
+        let total_gifts = st.affinity.total_gifts.get(&key).copied().unwrap_or(count).max(1);
+        let mut mem = Vec::new();
+        put_varint_field(&mut mem, 1, uid);
+        put_varint_field(&mut mem, 2, total_gifts as u64);
+        put_varint_field(&mut mem, 3, 27);
+        put_varint_field(&mut mem, 4, 31150017);
+        put_varint_field(&mut mem, 5, now);
+        put_varint_field(&mut mem, 6, st.affinity.companion_days.get(&key).copied().unwrap_or(1).max(1) as u64);
+        let mut mf = Vec::new();
+        put_bytes_field_always(&mut mf, 1, &mem);
+        frames.push((22330, mf));
+    }
     let total_remaining = affinity_total_remaining_state(&st, &ctx.roster);
     // Consume the authored affinity quest gift allowance, if the exact active
     // task/step prepared one for this recipient. Persist only after the gift
@@ -1031,7 +1087,8 @@ fn affinity_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut frames = Vec::new();
     let has_rewards = !rewards.is_empty();
     if has_rewards {
-        pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+        // Official trust rewards use reward reason/source 65.
+        pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 65, 1, &mut frames);
     }
     if !pn::commit(ctx, st, items, roster, frames, has_rewards) {
         let mut b = Vec::new();
@@ -1281,22 +1338,87 @@ fn affinity_invite(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let uid = field_varint(&f, 1).unwrap_or(0);
     let loc = field_varint(&f, 2).unwrap_or(0) as u32;
+    let scenario = field_varint(&f, 3).unwrap_or(0) as u32;
+    let Some(cid) = proto::owned_character_id(uid) else { return Vec::new() };
+    if !ctx.roster.contains(&cid) {
+        return Vec::new();
+    }
+    let today = gp::day_key();
+    let mut st = ctx.state.clone();
+    if st.affinity.invite_day_key != today {
+        st.affinity.invite_day_key = today;
+        st.affinity.invite_used_today = 0;
+    }
+    if st.affinity.invite_used_today >= 2 {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        return b;
+    }
+    st.affinity.invite_used_today += 1;
+    let key = cid.to_string();
+    let counts = st.affinity.invite_counts.entry(key.clone()).or_default();
+    let cnt = match counts.iter_mut().find(|(l, _)| *l == loc) {
+        Some((_, c)) => {
+            *c += 1;
+            *c
+        }
+        None => {
+            counts.push((loc, 1));
+            1
+        }
+    };
+    let locs = st.affinity.invite_locations.entry(key.clone()).or_default();
+    match locs.iter_mut().find(|(l, _)| *l == loc) {
+        Some((_, sc)) => {
+            if scenario != 0 && !sc.contains(&scenario) {
+                sc.push(scenario);
+            }
+        }
+        None => locs.push((loc, if scenario != 0 { vec![scenario] } else { Vec::new() })),
+    }
+    // Official 22333 invite grants the authored affinity event EXP (Key 12
+    // Value 30, observed 380 -> 410 at level 2).
+    let invite_exp = gp::tables()
+        .and_then(|g| {
+            g.rows("p_affinitycommon")
+                .into_iter()
+                .find(|(_, r)| u32v(r, "Key") == 12 || u32v(r, "ID") == 12)
+                .map(|(_, r)| u32v(&r, "Value"))
+        })
+        .filter(|&v| v > 0)
+        .unwrap_or(30);
+    affinity_upsert(&mut st, cid, invite_exp, 0, false);
+    let mut ntf = Vec::new();
+    put_bytes_field_always(&mut ntf, 1, &affinity_entry_state(&st, cid));
+    put_varint_field(&mut ntf, 2, 1);
+    put_varint_field(&mut ntf, 3, invite_exp as u64);
+    let roster = ctx.roster.clone();
+    let mut info = Vec::new();
+    put_varint_field(&mut info, 1, 0);
+    let mut sorted = roster.clone();
+    sorted.sort();
+    for c in sorted {
+        put_bytes_field_always(&mut info, 2, &affinity_entry_state(&st, c));
+    }
+    put_varint_field(&mut info, 3, affinity_total_remaining_state(&st, &roster) as u64);
+    put_varint_field(&mut info, 5, affinity_invites_remaining(&st) as u64);
+    let frames = vec![(22303u32, ntf), (22302u32, info)];
+    let items = ctx.items.clone();
+    if !pn::commit(ctx, st, items, roster, frames, false) {
+        return Vec::new();
+    }
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
     put_varint_field(&mut b, 2, uid);
     put_varint_field(&mut b, 3, loc as u64);
-    let _ = ctx;
+    put_varint_field(&mut b, 4, cnt as u64);
+    put_varint_field(&mut b, 5, affinity_invites_remaining(&ctx.state) as u64);
     b
 }
 
-fn affinity_rollback(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
-    let f = parse_fields(body);
-    let id = field_varint(&f, 1).unwrap_or(0) as u32;
-    let mut b = Vec::new();
-    put_varint_field(&mut b, 1, 0);
-    put_varint_field(&mut b, 2, id as u64);
-    let _ = ctx;
-    b
+fn affinity_rollback(_body: &[u8], _ctx: &mut Ctx) -> Vec<u8> {
+    // Official 22336 acknowledgement for 22335 is an empty body.
+    Vec::new()
 }
 
 fn affinity_memoir_list_dummy() {}
@@ -2585,19 +2707,20 @@ mod tests {
             eprintln!("skip: no gameplay/progression data");
             return;
         }
-        // Official 1797807599: exp 50/100 -> level 1, exp 440 -> level 2.
+        // P_AffinityLevel.Exp on row L is the per-level requirement to advance
+        // from L to L+1 (official 1004: level 2 exp 410 + gift 400 = 810 ->
+        // level 3 exp 310 with level 2 Exp = 500).
+        assert_eq!(affinity_requirement(1004, 1), 300);
+        assert_eq!(affinity_requirement(1004, 2), 500);
+        assert_eq!(affinity_advance(1004, 1, 299), (1, 299));
+        assert_eq!(affinity_advance(1004, 1, 300), (2, 0));
+        assert_eq!(affinity_advance(1004, 2, 410), (2, 410));
+        assert_eq!(affinity_advance(1004, 2, 810), (3, 310));
+        assert_eq!(affinity_advance(1004, 3, 800), (4, 0));
         assert_eq!(affinity_level_for(1004, 0), 1);
-        assert_eq!(affinity_level_for(1004, 50), 1);
-        assert_eq!(affinity_level_for(1004, 100), 1);
-        assert_eq!(affinity_level_for(1004, 299), 1);
         assert_eq!(affinity_level_for(1004, 300), 2);
-        assert_eq!(affinity_level_for(1004, 420), 2);
-        assert_eq!(affinity_level_for(1004, 440), 2);
-        assert_eq!(affinity_level_for(1004, 500), 3);
-        assert_eq!(affinity_level_for(1004, 800), 4);
-        assert_eq!(affinity_level_for(1004, 1200), 5);
-        assert_eq!(affinity_level_for(1004, 3000), 10);
-        assert_eq!(affinity_level_for(1004, 999_999), 10);
+        assert_eq!(affinity_level_for(1004, 800), 3);
+        assert_eq!(affinity_level_for(1004, 1200), 3);
     }
 
     #[test]
@@ -2722,9 +2845,13 @@ mod tests {
         let mut state = State::default();
         let mut items: Vec<(u32, u32)> = Vec::new();
         let mut roster = vec![1004u32];
-        // Stale cached level must not shrink the derived level/eligibility.
+        // Per-level model: stale cached level 1 with level exp 800 advances
+        // through the per-level requirements to level 3 (exp 0).
         state.affinity.levels.insert("1004".to_string(), 1);
-        state.affinity.exps.insert("1004".to_string(), 800); // level 4
+        state.affinity.exps.insert("1004".to_string(), 800);
+        state.affinity.per_level.insert("1004".to_string(), 1);
+        state.affinity.levels.insert("1004".to_string(), 4);
+        state.affinity.exps.insert("1004".to_string(), 0);
 
         let (resp, _) = run_reward(&dir, acct, 1004, &mut state, &mut items, &mut roster);
         let v = decode_reward(&resp);
@@ -2752,7 +2879,8 @@ mod tests {
         assert!(v_dup.items.is_empty());
 
         // Level up to 5: only row 5 is newly granted.
-        state.affinity.exps.insert("1004".to_string(), 1200); // level 5
+        state.affinity.levels.insert("1004".to_string(), 5);
+        state.affinity.exps.insert("1004".to_string(), 0);
         let (resp5, _) = run_reward(&dir, acct, 1004, &mut state, &mut items, &mut roster);
         let v5 = decode_reward(&resp5);
         assert_eq!(v5.result, 0);
@@ -2790,8 +2918,8 @@ mod tests {
         let (resp, extra) = run_reward(&dir, acct, 1003, &mut state, &mut items, &mut roster);
         let v = decode_reward(&resp);
         assert_eq!(v.result, 0);
-        assert_eq!(v.level, 2, "exp 420 is level 2, not the stale cached 3");
-        assert_eq!(v.exp, 420);
+        assert_eq!(v.level, 2, "legacy exp 420 migrates to level 2, not the stale cached 3");
+        assert_eq!(v.exp, 120, "legacy total 420 - level 1 requirement 300 = 120");
         assert_eq!(v.claimed, 2);
         assert_eq!(v.red_stage, 1);
         assert!(v.items.is_empty(), "row 3 is not unlocked at level 2");

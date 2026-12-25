@@ -634,6 +634,19 @@ pub struct AffinityState {
     pub read_photos: BTreeMap<String, Vec<u32>>,
     #[serde(default)]
     pub cover_photos: BTreeMap<String, u32>,
+    /// Per-character migration marker: 1 = `exps` stores per-level EXP under
+    /// the official P_AffinityLevel progression; absent/0 = legacy cumulative
+    /// EXP that is normalized deterministically on first read/write.
+    #[serde(default)]
+    pub per_level: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub invite_counts: BTreeMap<String, Vec<(u32, u32)>>,
+    #[serde(default)]
+    pub invite_locations: BTreeMap<String, Vec<(u32, Vec<u32>)>>,
+    #[serde(default)]
+    pub invite_day_key: String,
+    #[serde(default)]
+    pub invite_used_today: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
