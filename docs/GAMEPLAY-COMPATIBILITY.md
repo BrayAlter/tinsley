@@ -4,6 +4,27 @@ Living document. It tracks every major gameplay system, how far tinsley matches 
 service, what evidence backs that claim, and what has to happen next. Update this file
 whenever a system moves to a new status or a new difference is found.
 
+## 2026-12-25 recovered official session audit
+
+A 2h 03m 34.189s official client `1.0.1.21` session (`20261225-203913-official`, recovered
+after a recorder GUI crash) was independently reconstructed and audited. See:
+
+- `docs/RECORDING-20261225-GAMEPLAY-RECONSTRUCTION.md` — chronological gameplay record,
+  activity index, lifecycle findings and client-version observations.
+- `docs/RECORDING-20261225-COMPATIBILITY-AUDIT.md` — complete classified compatibility
+  matrix, detailed gap audit, prioritized backlog, next development batches and targeted
+  real-client verification plan.
+- `docs/RECORDING-20261225-RECOVERY.md` and `docs/RECORDER-CRASH-ANALYSIS.md` — evidence
+  recovery and recorder crash root-cause report.
+
+Highest-priority audit findings: side tasks (`task_type 2`) and case-publish `task_ids`
+are missing from Tinsley task progression, explaining the reputation progression blocker
+class; patrol `21501/21502/21504` lifecycle and cooldown persistence are implemented
+incorrectly; affinity belongs to an implemented-incorrectly per-level EXP/field model;
+talents, buff/constellation attributes and battle scaling are incomplete; Partner Debut
+trial enemies and Wallborne Maze movable-ball behavior lack official evidence in this
+session and require targeted captures before implementation.
+
 ## Status legend
 
 | Status | Meaning |
