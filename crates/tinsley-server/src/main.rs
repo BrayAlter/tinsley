@@ -40,11 +40,6 @@ async fn main() {
         .init();
 
     let cfg = Config::from_env();
-    if let Err(e) = validate_critical_data(&cfg.data_dir) {
-        tracing::error!("startup data validation failed: {e}");
-        eprintln!("tinsley-server: startup data validation failed: {e}");
-        std::process::exit(2);
-    }
     // Dev utility: replay a list of "<action_id> <task_type> <progress>" lines
     // through the task engine and print the resulting state, then exit.
     if let Ok(path) = std::env::var("TINSLEY_REPLAY_ACTIONS") {
@@ -73,6 +68,11 @@ async fn main() {
         }
         return;
     }
+    if let Err(e) = validate_critical_data(&cfg.data_dir) {
+        tracing::error!("startup data validation failed: {e}");
+        eprintln!("tinsley-server: startup data validation failed: {e}");
+        std::process::exit(2);
+    }
     progression::init(&cfg.data_dir);
     cases::init(&cfg.data_dir);
     systems::init(&cfg.data_dir);
@@ -97,18 +97,11 @@ async fn main() {
 
 fn validate_critical_data(dir: &std::path::Path) -> Result<(), String> {
     let files = [
-        "gameplay.json",
-        "progression.json",
-        "tasks.json",
-        "drops.json",
-        "case_catalog.json",
-        "collection.json",
-        "expose.json",
-        "npcs.json",
-        "patrol_monsters.json",
-        "wind_roads.json",
-        "business_rewards.json",
-        "case_publish_tasks.json",
+        "gameplay.json", "progression.json", "tasks.json", "drops.json",
+        "case_catalog.json", "collection.json", "expose.json", "npcs.json",
+        "patrol_monsters.json", "wind_roads.json", "business_rewards.json",
+        "case_publish_tasks.json", "tmp_teams.json", "temporary_characters.json",
+        "battle_attributes.json", "unlock.json",
     ];
     let mut parsed = std::collections::BTreeMap::<String, serde_json::Value>::new();
     for f in files {
@@ -117,45 +110,73 @@ fn validate_critical_data(dir: &std::path::Path) -> Result<(), String> {
             .map_err(|e| format!("missing required dataset {}: {e}", path.display()))?;
         let v: serde_json::Value = serde_json::from_slice(&raw)
             .map_err(|e| format!("invalid JSON dataset {}: {e}", path.display()))?;
+        let nonempty = match &v {
+            serde_json::Value::Object(m) => !m.is_empty(),
+            serde_json::Value::Array(a) => !a.is_empty(),
+            serde_json::Value::String(s) => !s.is_empty(),
+            _ => false,
+        };
+        if !nonempty {
+            return Err(format!("dataset {} is empty or not an object/array", path.display()));
+        }
         parsed.insert(f.to_string(), v);
     }
-    if let Some(g) = parsed.get("gameplay.json").and_then(|v| v.as_object()) {
-        for key in [
-            "p_observecollectiontable",
-            "p_coffeestage",
-            "p_coffeeingre",
-            "p_coffeeaddins",
-            "p_talentnodetable",
-            "p_talenttemplatetable",
-            "p_talentattributecontenttable",
-            "p_talentskillcontenttable",
-            "p_constellationtable",
-            "p_outsidebufftable",
-        ] {
-            if !g.contains_key(key) {
-                return Err(format!("gameplay.json missing required table {key}"));
-            }
+    let g = parsed
+        .get("gameplay.json")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "gameplay.json is not a JSON object".to_string())?;
+    for key in [
+        "p_observecollectiontable", "p_coffeestage", "p_coffeeingre", "p_coffeeaddins",
+        "p_talentnodetable", "p_talenttemplatetable", "p_talentattributecontenttable",
+        "p_talentskillcontenttable", "p_constellationtable", "p_outsidebufftable",
+    ] {
+        let rows = g
+            .get(key)
+            .and_then(|t| t.get("rows"))
+            .and_then(|r| r.as_object())
+            .ok_or_else(|| format!("gameplay.json missing table {key} rows"))?;
+        if rows.is_empty() {
+            return Err(format!("gameplay.json table {key} has zero rows"));
         }
-    } else {
-        return Err("gameplay.json is not a JSON object".to_string());
     }
-    if let Some(t) = parsed.get("tasks.json").and_then(|v| v.as_object()) {
-        for key in ["tasks", "steps", "actions"] {
-            if !t.contains_key(key) {
-                return Err(format!("tasks.json missing required key {key}"));
-            }
+    let t = parsed
+        .get("tasks.json")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "tasks.json is not a JSON object".to_string())?;
+    for key in ["tasks", "steps", "actions"] {
+        let m = t
+            .get(key)
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| format!("tasks.json missing object key {key}"))?;
+        if m.is_empty() {
+            return Err(format!("tasks.json key {key} is empty"));
         }
-    } else {
-        return Err("tasks.json is not a JSON object".to_string());
     }
-    if let Some(p) = parsed.get("progression.json").and_then(|v| v.as_object()) {
-        for key in ["attr_enum", "items", "repeatable_dungeons"] {
-            if !p.contains_key(key) {
-                return Err(format!("progression.json missing required key {key}"));
-            }
+    if !t.get("tasks").and_then(|v| v.get("10001")).is_some() {
+        return Err("tasks.json missing first task 10001".to_string());
+    }
+    let pr = parsed
+        .get("progression.json")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "progression.json is not a JSON object".to_string())?;
+    for key in ["attr_enum", "items", "repeatable_dungeons"] {
+        let m = pr
+            .get(key)
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| format!("progression.json missing object key {key}"))?;
+        if m.is_empty() {
+            return Err(format!("progression.json key {key} is empty"));
         }
-    } else {
-        return Err("progression.json is not a JSON object".to_string());
+    }
+    if let Some(cases) = parsed.get("case_publish_tasks.json") {
+        let ok = cases
+            .get("cases")
+            .and_then(|c| c.as_object())
+            .map(|m| !m.is_empty())
+            .unwrap_or(false);
+        if !ok {
+            return Err("case_publish_tasks.json has empty or missing cases".to_string());
+        }
     }
     Ok(())
 }

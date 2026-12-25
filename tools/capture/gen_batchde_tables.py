@@ -44,13 +44,19 @@ TABLES = [
 def main():
     out_path = ROOT / "data" / "gameplay.json"
     doc = json.loads(out_path.read_text(encoding="utf-8"))
+    missing = []
     for name in TABLES:
         fp = ROOT / "recon" / "tables_extra" / f"{name}.data"
         if not fp.exists():
             fp = ROOT / "recon" / "tables" / f"{name}.data"
         if not fp.exists():
-            print("missing table", name)
-            continue
+            missing.append(name)
+    if missing:
+        raise SystemExit(f"missing required input tables (refusing partial regeneration): {sorted(set(missing))}")
+    for name in TABLES:
+        fp = ROOT / "recon" / "tables_extra" / f"{name}.data"
+        if not fp.exists():
+            fp = ROOT / "recon" / "tables" / f"{name}.data"
         t = Table(str(fp.parent), name)
         doc[name] = {
             "fields": {str(k): [v[0], v[1], v[2]] for k, v in t.fields.items()},

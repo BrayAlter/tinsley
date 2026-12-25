@@ -10,7 +10,8 @@ FILES = [
     "gameplay.json", "progression.json", "tasks.json", "drops.json",
     "case_catalog.json", "collection.json", "expose.json", "npcs.json",
     "patrol_monsters.json", "wind_roads.json", "business_rewards.json",
-    "case_publish_tasks.json",
+    "case_publish_tasks.json", "tmp_teams.json", "temporary_characters.json",
+    "battle_attributes.json", "unlock.json",
 ]
 GAMEPLAY_KEYS = [
     "p_observecollectiontable", "p_coffeestage", "p_coffeeingre", "p_coffeeaddins",
@@ -34,24 +35,39 @@ def main():
         raw = p.read_bytes()
         hashes[f] = hashlib.sha256(raw).hexdigest()
         try:
-            parsed[f] = json.loads(raw)
+            v = json.loads(raw)
+            parsed[f] = v
+            if not v or not isinstance(v, (dict, list, str)):
+                errors.append(f"dataset {f} is empty or wrong root type")
         except Exception as e:
             errors.append(f"invalid JSON {f}: {e}")
     g = parsed.get("gameplay.json")
     if isinstance(g, dict):
         for k in GAMEPLAY_KEYS:
-            if k not in g:
-                errors.append(f"gameplay.json missing table {k}")
+            rows = g.get(k, {}).get("rows") if isinstance(g.get(k), dict) else None
+            if not isinstance(rows, dict) or not rows:
+                errors.append(f"gameplay.json table {k} missing or zero rows")
+    else:
+        errors.append("gameplay.json is not an object")
     t = parsed.get("tasks.json")
     if isinstance(t, dict):
         for k in TASKS_KEYS:
-            if k not in t:
-                errors.append(f"tasks.json missing key {k}")
+            if not isinstance(t.get(k), dict) or not t.get(k):
+                errors.append(f"tasks.json key {k} missing or empty")
+        if "10001" not in (t.get("tasks") or {}):
+            errors.append("tasks.json missing first task 10001")
+    else:
+        errors.append("tasks.json is not an object")
     p = parsed.get("progression.json")
     if isinstance(p, dict):
         for k in PROG_KEYS:
-            if k not in p:
-                errors.append(f"progression.json missing key {k}")
+            if not isinstance(p.get(k), dict) or not p.get(k):
+                errors.append(f"progression.json key {k} missing or empty")
+    else:
+        errors.append("progression.json is not an object")
+    c = parsed.get("case_publish_tasks.json")
+    if not isinstance(c, dict) or not isinstance(c.get("cases"), dict) or not c.get("cases"):
+        errors.append("case_publish_tasks.json missing nonempty cases")
     for f, h in sorted(hashes.items()):
         print(f"{h}  {f}")
     if errors:

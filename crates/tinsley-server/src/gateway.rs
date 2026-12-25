@@ -3207,6 +3207,37 @@ async fn session(
                                                                 next_saved.subquest = saved.subquest;
                                                                 pst.side_tasks.insert(tid.to_string(), next_saved);
                                                             }
+                                                            // Side-task actions can also carry server_target_type 15
+                                                            // (start authored subquest); mirror the main-task path.
+                                                            if progress > 0 {
+                                                                if let Some(ad) = engine.tables.action(action_id) {
+                                                                    if ad.server_target_type == 15 {
+                                                                        if let Some(child_id) = ad.server_param1.trim().parse::<u32>().ok() {
+                                                                            let ckey = child_id.to_string();
+                                                                            if !pst.side_tasks.contains_key(&ckey)
+                                                                                && !pst.completed_tasks.contains(&child_id)
+                                                                            {
+                                                                                if let Some(cts) = tasks::TaskState::start(&engine.tables, child_id) {
+                                                                                    let ntf = tasks::sc_task_progress_ntf(
+                                                                                        &cts.encode_task_data(&engine.tables),
+                                                                                        tasks::UPDATE_NEW,
+                                                                                    );
+                                                                                    pst.side_tasks.insert(
+                                                                                        ckey,
+                                                                                        crate::progression::SideTask::from_state_subquest(&cts),
+                                                                                    );
+                                                                                    let at = sframes
+                                                                                        .iter()
+                                                                                        .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                                        .unwrap_or(sframes.len());
+                                                                                    sframes.insert(at, (tasks::CMD_SC_TASK_PROGRESS_NTF, ntf));
+                                                                                    info!("#{n} side subquest {child_id} started by action {action_id}");
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                             if finished {
                                                                 finalize_finished_tasks(
                                                                     engine,

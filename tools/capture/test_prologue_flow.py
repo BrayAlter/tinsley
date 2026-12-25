@@ -82,6 +82,10 @@ def task_step_actions(start_step: str, stop_step: str):
     out = []
     for sid in steps[i0:i1]:
         for aid in tasks["steps"][sid].get("actions", []):
+            # Send only necessary actions; optional client reports (e.g. 1000116)
+            # are intentionally left out of this deterministic fixture.
+            if tasks["actions"].get(str(aid), {}).get("necessary", True) is False:
+                continue
             body = fv(1, int(aid)) + fv(2, 1) + fv(3, 1)
             out.append({"kind": "app", "dir": "c2s", "cmd": 10303, "body": body.hex()})
     return out
