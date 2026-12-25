@@ -163,20 +163,50 @@ namespace TinsleyRecorder
             return BaseConfig(recRoot, savedDir, 43180, 43110, 43100, 43181);
         }
 
+        private static string officialSavedDir;
+        private static string officialProjectDir;
+        private static string officialManifestPath;
+
+        private static string SnapshotGateTarget()
+        {
+            try
+            {
+                string info = Path.Combine(repoRoot, "data", "server_info_official.json");
+                var root = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(info, Encoding.UTF8)));
+                var rec = MiniJson.AsDict(MiniJson.AsList(root["server_info"])[0]);
+                var addr = MiniJson.AsDict(rec["addr"]);
+                return MiniJson.Str(addr, "ip") + ":" + MiniJson.Long(addr, "port");
+            }
+            catch { return "official.invalid:30042"; }
+        }
+
+        private static void WriteOfficialPatch(int httpPort)
+        {
+            string paks = Path.Combine(officialProjectDir, "Content", "Paks");
+            Directory.CreateDirectory(paks);
+            string patch = Path.Combine(paks, "pakchunk0-zzPatch-WindowsClient_999_P.pak");
+            string text = "IsAuth=True\nClientUrlQueryUrlRelease=\"http://127.0.0.1:" + httpPort + "/query_client_url\"\nBlockSavedLogFile=False\n";
+            File.WriteAllText(patch, text, Encoding.ASCII);
+        }
+
         private static AppConfig BaseConfig(string recRoot, string savedDir, int http, int psGate, int recGate, int recHttp)
         {
             var cfg = new AppConfig();
             cfg.RepoRoot = repoRoot;
             cfg.RecordingsRoot = recRoot;
-            cfg.SavedDir = savedDir;
             cfg.Environment = "private";
-            cfg.OfficialTarget = "127.0.0.1:30042";
+            cfg.PrivateSavedDir = savedDir;
+            cfg.OfficialSavedDir = officialSavedDir;
+            cfg.OfficialManifest = officialManifestPath;
+            cfg.OfficialTarget = SnapshotGateTarget();
+            if (officialProjectDir != null) WriteOfficialPatch(http);
             cfg.PsHttpPort = http;
             cfg.PsGatePort = psGate;
             cfg.RecorderPort = recGate;
             cfg.RecorderHttpPort = recHttp;
             cfg.MinFreeMb = 100;
             cfg.StallSeconds = 45;
+            cfg.StartupWarnSeconds = 30;
             cfg.AutoScroll = true;
             cfg.RunDecoder = true;
             cfg.PythonExe = "python";
@@ -238,10 +268,45 @@ namespace TinsleyRecorder
             serverExe = ResolveServerExe();
             tempRoot = Path.Combine(Path.GetTempPath(), "tinsley-recorder-selftest-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
             Directory.CreateDirectory(tempRoot);
-            string saved = Path.Combine(tempRoot, "Saved");
+            string saved = Path.Combine(tempRoot, "private-home", "Tinsley Private PS", "GameClient", "Saved");
             Directory.CreateDirectory(Path.Combine(saved, "Logs"));
             Directory.CreateDirectory(Path.Combine(saved, "PersistentDownloadDir", "Paks", "BaseSpecial-1.0.0.99-Test"));
-            File.WriteAllText(Path.Combine(saved, "Logs", "SilverPalace.log"), "Self-test client log\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(saved, "Logs", "GameClient.log"), "Self-test client log\n", Encoding.UTF8);
+            // Official fixture: separate install, keep-auth patch, official manifest matching local packages.
+            officialProjectDir = Path.Combine(tempRoot, "official-home", "Official Client", "GameOfficial");
+            officialSavedDir = Path.Combine(officialProjectDir, "Saved");
+            Directory.CreateDirectory(Path.Combine(officialSavedDir, "Logs"));
+            string offPaks = Path.Combine(officialSavedDir, "PersistentDownloadDir", "Paks", "BaseSpecial-1.0.1.16-Test");
+            Directory.CreateDirectory(offPaks);
+            File.WriteAllText(Path.Combine(officialSavedDir, "Logs", "GameOfficial.log"), "Self-test official client log\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(offPaks, "pakchunk0-WindowsClient.pak"), "official-pak", Encoding.ASCII);
+            File.WriteAllText(Path.Combine(offPaks, "pakchunk0-WindowsClient.ucas"), "ucas", Encoding.ASCII);
+            WriteOfficialPatch(43180);
+            officialManifestPath = Path.Combine(tempRoot, "official-manifest.json");
+            var om = new Dictionary<string, object>();
+            om["ver"] = "1.0.1.16";
+            var fi = new List<object>();
+            foreach (string name in new[] { "pakchunk0-WindowsClient.pak", "pakchunk0-WindowsClient.ucas" })
+            {
+                var e = new Dictionary<string, object>();
+                e["id"] = "1001";
+                e["filename"] = name;
+                e["size"] = new FileInfo(Path.Combine(offPaks, name)).Length;
+                fi.Add(e);
+            }
+            om["fileinfo"] = fi;
+            var zi = new List<object>();
+            var ze = new Dictionary<string, object>();
+            ze["path"] = "Normal/1.0.1.16-001/";
+            ze["paks"] = new List<object> { "pakchunk0-WindowsClient.pak", "pakchunk0-WindowsClient.ucas" };
+            zi.Add(ze);
+            om["zipinfo"] = zi;
+            var od = new List<object> { om };
+            var or = new Dictionary<string, object>();
+            or["ReqResult"] = "OK";
+            or["ErrorCode"] = "";
+            or["Data"] = od;
+            File.WriteAllText(officialManifestPath, MiniJson.Serialize(or), new UTF8Encoding(false));
             string recRoot = Path.Combine(tempRoot, "recordings");
             string logsDir = Path.Combine(repoRoot, "data", "logs");
             var baselineLogs = new HashSet<string>(Directory.Exists(logsDir) ? Directory.GetFiles(logsDir).Select(Path.GetFileName) : new string[0], StringComparer.OrdinalIgnoreCase);
@@ -274,6 +339,8 @@ namespace TinsleyRecorder
                 Check(snap.State == RecorderState.WaitingForGameConnection, "waiting for game connection before client traffic");
                 Check(File.Exists(Path.Combine(engine.SessionDir, "session.json")), "session.json created at start");
                 Check(engine.SessionDir.IndexOf("recordings" + Path.DirectorySeparatorChar + "private", StringComparison.OrdinalIgnoreCase) >= 0, "private profile uses separate output directory");
+                Check(snap.HealthText.IndexOf("healthy", StringComparison.OrdinalIgnoreCase) < 0,
+                    "capture health is not reported healthy before any gameplay traffic: " + snap.HealthText);
                 var longReplay = StartReplay(cfg.RecorderPort, "recselftest1", LoginReqs("recselftest1", 70, 10910), 180);
                 bool healthy = WaitFor(delegate
                 {
@@ -318,8 +385,10 @@ namespace TinsleyRecorder
                 Check(File.Exists(Path.Combine(session1Dir, "session-events.log")), "session lifecycle events written");
                 Check(Directory.GetFiles(Path.Combine(session1Dir, "server"), "mitm-*.log").Length > 0, "raw mitm capture copied into session folder");
                 Check(File.Exists(Path.Combine(session1Dir, "server", "recorder.log")), "recorder log stored in session");
-                Check(File.Exists(Path.Combine(session1Dir, "client", "SilverPalace.log")), "client log associated when available");
+                Check(File.Exists(Path.Combine(session1Dir, "client", "GameClient.log")), "client log associated when available");
                 Check(MiniJson.Str(meta1, "client_version") == "1.0.0.99", "client version recorded: " + MiniJson.Str(meta1, "client_version"));
+                Check(MiniJson.Long(meta1, "ps_server_pid") > 0 && MiniJson.Long(meta1, "ps_server_pid") != MiniJson.Long(meta1, "recorder_pid"),
+                    "private session owns separate game server and recorder processes");
                 Check(File.Exists(Path.Combine(session1Dir, "decoded", "decoder.log")), "optional decoder ran and wrote decoder log");
                 int manEntries;
                 Check(ManifestValid(session1Dir, out manEntries), "session SHA-256 manifest valid (" + manEntries + " entries)");
@@ -366,7 +435,9 @@ namespace TinsleyRecorder
 
                 // 3. Official environment profile (no external gate connection is opened without a client).
                 cfg.Environment = "official";
-                cfg.OfficialTarget = "127.0.0.1:30042";
+                cfg.OfficialTarget = SnapshotGateTarget();
+                Dictionary<string, object> metaOff = null;
+                string offSessionDir = "";
                 bool startedOfficial = engine.StartSession(true, out err);
                 Check(startedOfficial, "official profile starts in dedicated single-process mode: " + err);
                 if (startedOfficial)
@@ -375,11 +446,152 @@ namespace TinsleyRecorder
                     Check(osnap.State == RecorderState.WaitingForGameConnection, "official recording waits for game connection");
                     Check(engine.SessionDir.IndexOf("recordings" + Path.DirectorySeparatorChar + "official", StringComparison.OrdinalIgnoreCase) >= 0,
                         "official profile uses separate output directory");
-                    Dictionary<string, object> metaOff = engine.StopSession();
-                    Check(MiniJson.Str(metaOff, "status") == "completed", "official no-traffic session finalizes cleanly");
+                    Check(NetHelper.ListeningPids(cfg.PsGatePort).Count == 0,
+                        "official profile does not start the private game server on its internal gate port");
+                    metaOff = engine.StopSession();
+                    offSessionDir = engine.SessionDir;
+                    Check(MiniJson.Str(metaOff, "status") == "no_gameplay_captured",
+                        "official no-traffic session finalizes as No gameplay captured: " + MiniJson.Str(metaOff, "status"));
+                    Check(MiniJson.Str(metaOff, "capture_status") == "empty", "official no-traffic session marks capture empty");
+                    Check(MiniJson.Str(metaOff, "finalization_status") == "finalized", "empty session files still finalized");
+                    Check(MiniJson.Bool(metaOff, "recorder_started") && MiniJson.Bool(metaOff, "preflight_passed") && MiniJson.Bool(metaOff, "recorder_ready_verified"),
+                        "official session records recorder started and preflight verified");
+                    Check(!MiniJson.Bool(metaOff, "gameplay_captured"), "official no-traffic session marks no gameplay captured");
                     Check(!MiniJson.Bool(metaOff, "capture_complete"), "official no-traffic session marks capture incomplete");
+                    Check(!MiniJson.Bool(metaOff, "game_connection_established"), "failed gameplay connection recorded as not established");
+                    Check(MiniJson.Str(metaOff, "diagnosis").IndexOf("no game client connected", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "empty session diagnosis explains no game connection: " + MiniJson.Str(metaOff, "diagnosis"));
+                    Check(MiniJson.Long(metaOff, "ps_server_pid") == 0 && !MiniJson.Bool(metaOff, "ps_reused"),
+                        "official session process ownership has no private server PID");
+                    Check(engine.GetSnapshot().State == RecorderState.NoGameplayCaptured, "official empty session UI state is No gameplay captured");
+                    Check(engine.GetSnapshot().HealthText.IndexOf("no gameplay", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "empty session capture health reports no gameplay captured: " + engine.GetSnapshot().HealthText);
+                    int offManifestCount;
+                    Check(ManifestValid(offSessionDir, out offManifestCount), "empty session manifest remains valid (" + offManifestCount + " entries)");
+                    string offReadme = File.ReadAllText(Path.Combine(offSessionDir, "README.txt"), Encoding.UTF8);
+                    Check(offReadme.IndexOf("Status: no_gameplay_captured", StringComparison.Ordinal) >= 0 &&
+                          offReadme.IndexOf("Finalization: finalized", StringComparison.Ordinal) >= 0 &&
+                          offReadme.IndexOf("Capture status: empty", StringComparison.Ordinal) >= 0,
+                        "empty session README clearly distinguishes finalization from capture");
+                    Check(File.Exists(Path.Combine(offSessionDir, "server", "recorder.log")), "empty session preserves recorder log for diagnostics");
+                    var legacyMeta = new Dictionary<string, object>();
+                    legacyMeta["status"] = "completed";
+                    legacyMeta["incoming_events"] = 0;
+                    legacyMeta["outgoing_events"] = 0;
+                    legacyMeta["capture_files"] = new List<object>();
+                    Check(RecorderEngine.EffectiveStatus(legacyMeta) == "no_gameplay_captured",
+                        "historical zero-traffic completed session is presented as No gameplay captured");
                 }
+                Check(NetHelper.ListeningPids(cfg.PsGatePort).Count == 0 && NetHelper.ListeningPids(cfg.RecorderPort).Count == 0,
+                    "official session stop leaves no recorder or private server listeners");
                 cfg.Environment = "private";
+
+                // 3b. Profile isolation, stale configuration detection, and switching environments.
+                string legacyPrivateSaved = saved;
+                AppConfig isoCfg = BaseConfig(Path.Combine(tempRoot, "recordings-iso"), saved);
+                isoCfg.Environment = "official";
+                isoCfg.OfficialSavedDir = legacyPrivateSaved;
+                isoCfg.OfficialManifest = officialManifestPath;
+                isoCfg.OfficialTarget = SnapshotGateTarget();
+                StartPlan isoPrivateSavedPlan = new RecorderEngine(isoCfg).BuildPlan();
+                Check(isoPrivateSavedPlan.Errors.Any(delegate(string e) { return e.IndexOf("pointing at the Tinsley private client Saved folder", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "official profile rejects a private client Saved folder");
+                isoCfg.OfficialSavedDir = officialSavedDir;
+                isoCfg.OfficialManifest = Path.Combine(repoRoot, "data", "manifest.json");
+                StartPlan isoPrivateManifestPlan = new RecorderEngine(isoCfg).BuildPlan();
+                Check(isoPrivateManifestPlan.Errors.Any(delegate(string e) { return e.IndexOf("private-server manifest", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "official profile rejects the private-server manifest");
+                isoCfg.OfficialManifest = officialManifestPath;
+                isoCfg.OfficialTarget = "127.0.0.1:30042";
+                StartPlan isoStaleTargetPlan = new RecorderEngine(isoCfg).BuildPlan();
+                Check(isoStaleTargetPlan.Errors.Any(delegate(string e) { return e.IndexOf("does not match the captured directory snapshot", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "official profile rejects a stale gate target that disagrees with the captured directory");
+                isoCfg.OfficialTarget = SnapshotGateTarget();
+                isoCfg.Environment = "private";
+                Check(isoCfg.OfficialSavedDir != isoCfg.PrivateSavedDir && isoCfg.ActiveSavedDir == isoCfg.PrivateSavedDir &&
+                      isoCfg.ActiveManifestPath == Path.Combine(repoRoot, "data", "manifest.json"),
+                    "private profile uses private Saved folder and private manifest");
+                isoCfg.Environment = "official";
+                Check(isoCfg.ActiveSavedDir == officialSavedDir && isoCfg.ActiveManifestPath == officialManifestPath,
+                    "official profile uses official Saved folder and official recording manifest");
+                // A private (IsAuth=False) patch must be rejected in Official mode.
+                string offPatchPath = Path.Combine(officialProjectDir, "Content", "Paks", "pakchunk0-zzPatch-WindowsClient_999_P.pak");
+                File.WriteAllText(offPatchPath, "IsAuth=False\n127.0.0.1:43180\n", Encoding.ASCII);
+                StartPlan isoPrivatePatchPlan = new RecorderEngine(isoCfg).BuildPlan();
+                Check(isoPrivatePatchPlan.Errors.Any(delegate(string e) { return e.IndexOf("IsAuth=False", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "official profile rejects the private-server client patch");
+                WriteOfficialPatch(43180);
+                isoCfg.Environment = "private";
+                isoCfg.PrivateSavedDir = officialSavedDir;
+                isoCfg.OfficialSavedDir = officialSavedDir;
+                StartPlan isoSharedSavedPlan = new RecorderEngine(isoCfg).BuildPlan();
+                Check(isoSharedSavedPlan.Errors.Any(delegate(string e) { return e.IndexOf("same Saved folder", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "private profile rejects sharing the Official Saved folder");
+
+                // Legacy single saved_dir config (private path + environment official) migrates safely.
+                string legacyPath = Path.Combine(tempRoot, "legacy-config.json");
+                var legacyDoc = new Dictionary<string, object>();
+                legacyDoc["repo_root"] = repoRoot;
+                legacyDoc["saved_dir"] = legacyPrivateSaved;
+                legacyDoc["environment"] = "official";
+                File.WriteAllText(legacyPath, MiniJson.Serialize(legacyDoc), new UTF8Encoding(false));
+                AppConfig migratedCfg = AppConfig.LoadFrom(legacyPath, repoRoot);
+                Check(migratedCfg.Migrated, "stale single-saved_dir configuration detected for migration");
+                Check(migratedCfg.PrivateSavedDir == legacyPrivateSaved, "legacy private saved_dir migrated to Private Saved folder");
+                Check(migratedCfg.OfficialSavedDir != legacyPrivateSaved && !AppConfig.LooksLikePrivateInstall(migratedCfg.OfficialSavedDir),
+                    "legacy private saved_dir not carried into Official Saved folder: " + migratedCfg.OfficialSavedDir);
+                Check(migratedCfg.LoadWarnings.Any(delegate(string w) { return w.IndexOf("Migrated legacy saved_dir", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "migration warning available to the UI");
+                string writtenLegacy = File.ReadAllText(legacyPath, Encoding.UTF8);
+                Check(writtenLegacy.IndexOf("\"official_saved_dir\"", StringComparison.Ordinal) >= 0 &&
+                      writtenLegacy.IndexOf("\"private_saved_dir\"", StringComparison.Ordinal) >= 0 &&
+                      writtenLegacy.IndexOf("\"saved_dir\"", StringComparison.Ordinal) < 0,
+                    "migrated configuration no longer persists stale single saved_dir");
+
+                // New-schema stale cross-profile value is detected and surfaced, not silently rewritten.
+                string stalePath = Path.Combine(tempRoot, "stale-config.json");
+                var staleDoc = new Dictionary<string, object>();
+                staleDoc["repo_root"] = repoRoot;
+                staleDoc["environment"] = "official";
+                staleDoc["official_saved_dir"] = legacyPrivateSaved;
+                staleDoc["private_saved_dir"] = legacyPrivateSaved;
+                staleDoc["official_manifest"] = officialManifestPath;
+                File.WriteAllText(stalePath, MiniJson.Serialize(staleDoc), new UTF8Encoding(false));
+                AppConfig staleCfg = AppConfig.LoadFrom(stalePath, repoRoot);
+                Check(staleCfg.LoadWarnings.Any(delegate(string w) { return w.IndexOf("private client directory", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "stale official profile pointing at private Saved folder detected with warning");
+                Check(staleCfg.OfficialSavedDir == legacyPrivateSaved, "explicit stale official Saved folder preserved for detection");
+                staleCfg.PsHttpPort = 43180;
+                staleCfg.RecorderPort = 43100;
+                staleCfg.PsGatePort = 43110;
+                staleCfg.RecorderHttpPort = 43181;
+                staleCfg.OfficialTarget = SnapshotGateTarget();
+                StartPlan stalePlan = new RecorderEngine(staleCfg).BuildPlan();
+                Check(stalePlan.Errors.Count > 0, "preflight refuses to run with stale cross-profile configuration");
+
+                // Switching environments persists isolated settings across reload.
+                string switchPath = Path.Combine(tempRoot, "switch-config.json");
+                AppConfig switchCfg = BaseConfig(Path.Combine(tempRoot, "recordings-switch"), saved);
+                switchCfg.ConfigPath = switchPath;
+                switchCfg.Environment = "official";
+                switchCfg.Save();
+                AppConfig reloadedOfficial = AppConfig.LoadFrom(switchPath, repoRoot);
+                Check(reloadedOfficial.Environment == "official" && reloadedOfficial.OfficialSavedDir == officialSavedDir &&
+                      reloadedOfficial.PrivateSavedDir == legacyPrivateSaved && reloadedOfficial.OfficialManifest == officialManifestPath,
+                    "switching to Official persists isolated official/private settings");
+                string legacyPrivatePath = reloadedOfficial.PrivateSavedDir;
+                reloadedOfficial.Environment = "private";
+                reloadedOfficial.Save();
+                AppConfig reloadedPrivate = AppConfig.LoadFrom(switchPath, repoRoot);
+                Check(reloadedPrivate.Environment == "private" && reloadedPrivate.ActiveSavedDir == legacyPrivatePath &&
+                      reloadedPrivate.OfficialSavedDir == officialSavedDir && reloadedPrivate.ActiveManifestPath == Path.Combine(repoRoot, "data", "manifest.json"),
+                    "switching back to Private keeps official settings and uses private profile");
+                WriteOfficialPatch(43180);
+
+                // Switching back to private from an idle official configuration plans the private server.
+                StartPlan switchToPrivatePlan = engine.BuildPlan();
+                Check(switchToPrivatePlan.Errors.Count == 0 && switchToPrivatePlan.StartPs && !switchToPrivatePlan.ReusePs,
+                    "switching from official to private starts the private server through the recorder");
 
                 // 4. Recorder process failure preserves data and marks interruption.
                 Check(engine.StartSession(true, out err), "third private session starts for failure test: " + err);
@@ -551,7 +763,8 @@ namespace TinsleyRecorder
                 if (!string.IsNullOrEmpty(closeSessionDir) && File.Exists(Path.Combine(closeSessionDir, "session.json")))
                 {
                     var closedMeta = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(Path.Combine(closeSessionDir, "session.json"), Encoding.UTF8)));
-                    Check(MiniJson.Str(closedMeta, "status") == "completed", "application shutdown during recording finalizes session cleanly");
+                    Check(MiniJson.Str(closedMeta, "status") == "no_gameplay_captured" && MiniJson.Str(closedMeta, "finalization_status") == "finalized",
+                        "application shutdown during empty recording finalizes cleanly as No gameplay captured: " + MiniJson.Str(closedMeta, "status"));
                     Check(File.Exists(Path.Combine(closeSessionDir, "MANIFEST.sha256")), "shutdown-finalized session has manifest");
                 }
                 else Check(false, "shutdown during recording produced a finalized session folder");

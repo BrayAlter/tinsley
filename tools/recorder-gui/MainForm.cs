@@ -79,6 +79,7 @@ namespace TinsleyRecorder
                 });
                 rt.IsBackground = true;
                 rt.Start();
+                foreach (string lw in cfg.LoadWarnings) engine.AddUi("warning", "SYS", lw);
                 engine.AddUi("info", "SYS", "Recorder ready. Click Record, then launch or continue the game.");
             };
             FormClosing += OnFormClosing;
@@ -627,12 +628,16 @@ namespace TinsleyRecorder
                 case RecorderState.CaptureStalled: dot = Theme.Warning; break;
                 case RecorderState.Finalizing: dot = Theme.Accent; break;
                 case RecorderState.Completed: dot = Theme.Success; break;
+                case RecorderState.NoGameplayCaptured: dot = Theme.Warning; break;
+                case RecorderState.PartialCapture: dot = Theme.Warning; break;
                 case RecorderState.Error: dot = Theme.Error; break;
             }
             statusDot.BackColor = dot;
-            statusLabel.ForeColor = snap.State == RecorderState.Error ? Theme.Error : Theme.Text;
+            statusLabel.ForeColor = snap.State == RecorderState.Error ? Theme.Error :
+                (snap.State == RecorderState.NoGameplayCaptured || snap.State == RecorderState.PartialCapture) ? Theme.Warning : Theme.Text;
             bool active = engine.IsActive;
-            recordBtn.Enabled = !active && (snap.State == RecorderState.Idle || snap.State == RecorderState.Completed || snap.State == RecorderState.Error);
+            recordBtn.Enabled = !active && (snap.State == RecorderState.Idle || snap.State == RecorderState.Completed ||
+                snap.State == RecorderState.NoGameplayCaptured || snap.State == RecorderState.PartialCapture || snap.State == RecorderState.Error);
             bool canPause = snap.State == RecorderState.Recording || snap.State == RecorderState.CaptureStalled ||
                             snap.State == RecorderState.Reconnecting || snap.State == RecorderState.WaitingForGameConnection;
             bool canResume = snap.State == RecorderState.Paused;

@@ -23,6 +23,8 @@ namespace TinsleyRecorder
         CaptureStalled,
         Finalizing,
         Completed,
+        NoGameplayCaptured,
+        PartialCapture,
         Error
     }
 
@@ -311,6 +313,12 @@ namespace TinsleyRecorder
         private DateTime lastStallWarnUtc = DateTime.MinValue;
         private bool stallWarned;
         private bool initialCaptureHealthyLogged;
+        private bool startupWarned;
+        private bool noEventsWarned;
+        private int sessionWarnings;
+        private bool recorderStarted;
+        private bool preflightPassed;
+        private bool recorderReadyVerified;
         private List<Dictionary<string, object>> cachedHistory = new List<Dictionary<string, object>>();
         private DateTime lastHistoryScanUtc = DateTime.MinValue;
 
@@ -370,6 +378,315 @@ namespace TinsleyRecorder
             try { return Path.GetFullPath(p).TrimEnd('\\', '/'); } catch { return p; }
         }
 
+        internal static string ClientProjectName(string savedDir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(savedDir)) return "";
+                string p = NormalizePath(savedDir).TrimEnd('\\');
+                string project = Path.GetDirectoryName(p);
+                return string.IsNullOrEmpty(project) ? "" : Path.GetFileName(project);
+            }
+            catch { return ""; }
+        }
+
+        internal static string ClientLogFileName(string savedDir)
+        {
+            string project = ClientProjectName(savedDir);
+            return project.Length > 0 ? project + ".log" : "client.log";
+        }
+
+        internal static bool IsClientLogFile(string fileName, string savedDir)
+        {
+            string lower = (fileName ?? "").ToLowerInvariant();
+            string project = ClientProjectName(savedDir).ToLowerInvariant();
+            if (lower.EndsWith(".log")) return true;
+            if (project.Length > 0 && lower.StartsWith(project + "-backup")) return true;
+            return false;
+        }
+
+        private static bool PathsEqual(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            return string.Equals(NormalizePath(a), NormalizePath(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string EffectiveStatus(Dictionary<string, object> s)
+        {
+            string st = MiniJson.Str(s, "status");
+            // Old sessions finalized before capture classification existed were
+            // marked completed even with zero traffic. Present them honestly.
+            if (st == "completed" && MiniJson.Long(s, "incoming_events") == 0 && MiniJson.Long(s, "outgoing_events") == 0 &&
+                MiniJson.AsList(s.ContainsKey("capture_files") ? s["capture_files"] : null).Count == 0)
+                return "no_gameplay_captured";
+            return st;
+        }
+
+        private static Dictionary<string, long> ManifestFiles(Dictionary<string, object> entry)
+        {
+            var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (object o in MiniJson.AsList(entry.ContainsKey("fileinfo") ? entry["fileinfo"] : null))
+            {
+                var e = MiniJson.AsDict(o);
+                string name = MiniJson.Str(e, "filename");
+                if (name.Length > 0) map[name] = MiniJson.Long(e, "size");
+            }
+            return map;
+        }
+
+        private static bool ValidateManifest(string manifestPath, string savedDir, bool official, out string error, out int manifestFiles, out int manifestZips)
+        {
+            error = ""; manifestFiles = 0; manifestZips = 0;
+            if (string.IsNullOrEmpty(manifestPath) || !File.Exists(manifestPath))
+            {
+                error = "manifest file not found: " + (manifestPath ?? "(empty)");
+                return false;
+            }
+            Dictionary<string, object> entry;
+            try
+            {
+                var root = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(manifestPath, Encoding.UTF8)));
+                var data = MiniJson.AsList(root.ContainsKey("Data") ? root["Data"] : null);
+                if (data.Count == 0) { error = "manifest has no Data entry: " + manifestPath; return false; }
+                entry = MiniJson.AsDict(data[0]);
+            }
+            catch (Exception ex) { error = "manifest is not valid JSON: " + ex.Message; return false; }
+            var listed = ManifestFiles(entry);
+            manifestFiles = listed.Count;
+            manifestZips = MiniJson.AsList(entry.ContainsKey("zipinfo") ? entry["zipinfo"] : null).Count;
+            if (manifestFiles == 0) { error = "manifest lists no files: " + manifestPath; return false; }
+            var zipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (object zo in MiniJson.AsList(entry.ContainsKey("zipinfo") ? entry["zipinfo"] : null))
+            {
+                var z = MiniJson.AsDict(zo);
+                if (official)
+                {
+                    string path = MiniJson.Str(z, "path");
+                    if (path.StartsWith("private/", StringComparison.OrdinalIgnoreCase))
+                    { error = "official manifest contains private-server download paths (private/...): " + manifestPath; return false; }
+                }
+                foreach (object p in MiniJson.AsList(z.ContainsKey("paks") ? z["paks"] : null))
+                {
+                    string name = Convert.ToString(p, CultureInfo.InvariantCulture);
+                    if (!string.IsNullOrEmpty(name)) zipped.Add(name);
+                }
+            }
+            foreach (string name in listed.Keys)
+            {
+                if (!zipped.Contains(name))
+                { error = "manifest file is not covered by any zipinfo entry: " + name; return false; }
+            }
+            if (official)
+            {
+                var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (object fo in MiniJson.AsList(entry.ContainsKey("fileinfo") ? entry["fileinfo"] : null))
+                {
+                    var e = MiniJson.AsDict(fo);
+                    ids.Add(MiniJson.Long(e, "id").ToString(CultureInfo.InvariantCulture));
+                }
+                int pakCount = 0;
+                foreach (string n in listed.Keys) if (n.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)) pakCount++;
+                if (pakCount > 0 && ids.Count == manifestFiles && ids.Count > pakCount)
+                {
+                    error = "official manifest numbers every file separately (" + ids.Count + " ids for " + pakCount +
+                        " paks); rebuild it from the live manifest so .pak/.ucas/.utoc share one id";
+                    return false;
+                }
+            }
+            if (string.IsNullOrEmpty(savedDir) || !Directory.Exists(savedDir)) return true;
+            string paks = Path.Combine(savedDir, "PersistentDownloadDir", "Paks");
+            if (!Directory.Exists(paks))
+            {
+                if (official) { error = "official Saved folder has no PersistentDownloadDir/Paks directory: " + paks; return false; }
+                return true;
+            }
+            var local = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (string file in Directory.GetFiles(paks, "*", SearchOption.AllDirectories))
+                {
+                    string name = Path.GetFileName(file);
+                    local[name] = new FileInfo(file).Length;
+                }
+            }
+            catch (Exception ex) { error = "cannot scan installed packages: " + ex.Message; return false; }
+            int missing = 0, extra = 0, sizeMismatch = 0;
+            string firstProblem = "";
+            foreach (string name in listed.Keys)
+            {
+                long sz;
+                if (!local.TryGetValue(name, out sz))
+                {
+                    missing++;
+                    if (firstProblem.Length == 0) firstProblem = "missing " + name;
+                }
+                else if (sz != listed[name])
+                {
+                    sizeMismatch++;
+                    if (firstProblem.Length == 0) firstProblem = "size mismatch " + name + " local=" + sz + " manifest=" + listed[name];
+                }
+            }
+            foreach (string name in local.Keys)
+            {
+                if (!listed.ContainsKey(name))
+                {
+                    extra++;
+                    if (firstProblem.Length == 0) firstProblem = "unlisted local file " + name;
+                }
+            }
+            if (missing > 0 || extra > 0 || sizeMismatch > 0)
+            {
+                error = "installed packages do not match the recording manifest (" + manifestFiles + " listed, " + local.Count +
+                    " local; missing " + missing + ", extra " + extra + ", size mismatch " + sizeMismatch + "; first: " + firstProblem +
+                    "). Repair or update the client with the normal official launcher before recording; the recorder will not serve a mismatched manifest.";
+                return false;
+            }
+            return true;
+        }
+
+        private static bool ValidateOfficialPatch(string savedDir, int httpPort, out string error)
+        {
+            error = "";
+            string projectDir = Path.GetDirectoryName(savedDir.TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(projectDir)) { error = "cannot locate client project folder from Saved folder: " + savedDir; return false; }
+            string paks = Path.Combine(projectDir, "Content", "Paks");
+            string patch = Path.Combine(paks, "pakchunk0-zzPatch-WindowsClient_999_P.pak");
+            if (!File.Exists(patch))
+            {
+                error = "official client is not prepared for authorized recording: missing recording patch " + patch +
+                    ". The application will not modify game files; restore the established keep-auth recording patch before recording official gameplay.";
+                return false;
+            }
+            string text;
+            try { text = Encoding.ASCII.GetString(File.ReadAllBytes(patch)); }
+            catch (Exception ex) { error = "cannot read official recording patch: " + ex.Message; return false; }
+            if (text.IndexOf("IsAuth=False", StringComparison.Ordinal) >= 0)
+            {
+                error = "official client has the private-server patch installed (IsAuth=False). Restore the keep-auth official recording patch so official authentication remains untouched.";
+                return false;
+            }
+            if (text.IndexOf("IsAuth=True", StringComparison.Ordinal) < 0)
+            {
+                error = "official recording patch does not keep official authentication (IsAuth=True not found): " + patch;
+                return false;
+            }
+            string endpoint = "127.0.0.1:" + httpPort;
+            if (text.IndexOf(endpoint, StringComparison.Ordinal) < 0)
+            {
+                error = "official recording patch does not point the client URL query at the recorder HTTP port " + httpPort +
+                    ". Rebuild the keep-auth recording patch for this HTTP port or align Settings.";
+                return false;
+            }
+            if (text.IndexOf("BlockSavedLogFile=False", StringComparison.Ordinal) < 0)
+            {
+                // Client logs are useful evidence but not mandatory for capture.
+                // Keep as a warning in preflight rather than blocking the session.
+            }
+            return true;
+        }
+
+        private static bool ValidateOfficialSnapshot(string dataDir, string officialTarget, out string error, out string worldName, out long worldId)
+        {
+            error = ""; worldName = ""; worldId = 0;
+            string info = Path.Combine(dataDir, "server_info_official.json");
+            if (!File.Exists(info)) { error = "official directory snapshot missing: " + info; return false; }
+            try
+            {
+                var root = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(info, Encoding.UTF8)));
+                long code = MiniJson.Long(root, "Code", -1);
+                if (code != 200 && code != 0)
+                { error = "official directory snapshot has unexpected Code=" + code + " (expected 200): " + info; return false; }
+                var list = MiniJson.AsList(root.ContainsKey("server_info") ? root["server_info"] : null);
+                if (list.Count == 0) { error = "official directory snapshot has no server_info records: " + info; return false; }
+                var rec = MiniJson.AsDict(list[0]);
+                worldId = MiniJson.Long(rec, "world_id");
+                worldName = MiniJson.Str(rec, "name");
+                var addr = MiniJson.AsDict(rec.ContainsKey("addr") ? rec["addr"] : null);
+                string ip = MiniJson.Str(addr, "ip");
+                long port = MiniJson.Long(addr, "port");
+                if (ip.Length == 0 || port <= 0) { error = "official directory snapshot record has no gate address: " + info; return false; }
+                string actual = ip + ":" + port;
+                if (string.IsNullOrEmpty(officialTarget) || !Regex.IsMatch(officialTarget.Trim(), @"^[^:\s]+:\d+$"))
+                { error = "Official gate target is not configured (expected host:port in Settings). Snapshot currently lists " + actual; return false; }
+                if (!string.Equals(actual, officialTarget.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "Official gate target " + officialTarget.Trim() + " does not match the captured directory snapshot address " + actual +
+                        ". Set Official gate target to " + actual + " or refresh the captured directory snapshot.";
+                    return false;
+                }
+                if (ip.StartsWith("127.", StringComparison.Ordinal) || ip.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                    ip.Equals("0.0.0.0", StringComparison.Ordinal))
+                {
+                    error = "Official gate target points at a local address (" + actual + "), which looks like private-server configuration.";
+                    return false;
+                }
+                if (port == 40000 || port == 18080 || port == 8080)
+                {
+                    error = "Official gate target port " + port + " matches a local recording/private port; refusing stale configuration.";
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex) { error = "cannot parse official directory snapshot: " + ex.Message; return false; }
+        }
+
+        private bool HttpGetRaw(int port, string path, int timeoutMs, out int status, out string body)
+        {
+            status = 0; body = "";
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.Proxy = null;
+                req.AllowAutoRedirect = false;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    status = (int)resp.StatusCode;
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) body = sr.ReadToEnd();
+                }
+                return true;
+            }
+            catch (WebException ex)
+            {
+                try
+                {
+                    var resp = ex.Response as HttpWebResponse;
+                    if (resp != null)
+                    {
+                        status = (int)resp.StatusCode;
+                        using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) body = sr.ReadToEnd();
+                        return true;
+                    }
+                }
+                catch { }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        private bool IsPrivateServerAdvertised()
+        {
+            int status; string body;
+            if (!HttpGetRaw(cfg.PsHttpPort, "/server_info", 1800, out status, out body)) return false;
+            try
+            {
+                var root = MiniJson.AsDict(MiniJson.Parse(body));
+                var list = MiniJson.AsList(root.ContainsKey("server_info") ? root["server_info"] : null);
+                if (list.Count == 0) return false;
+                foreach (object o in list)
+                {
+                    var rec = MiniJson.AsDict(o);
+                    var addrs = new List<Dictionary<string, object>>();
+                    if (rec.ContainsKey("addr")) addrs.Add(MiniJson.AsDict(rec["addr"]));
+                    foreach (object a in MiniJson.AsList(rec.ContainsKey("addrs") ? rec["addrs"] : null)) addrs.Add(MiniJson.AsDict(a));
+                    foreach (var ad in addrs) if (MiniJson.Long(ad, "port") == cfg.RecorderPort) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private bool IsOurServerPid(int pid)
         {
             string path = NetHelper.ProcessPath(pid);
@@ -406,21 +723,51 @@ namespace TinsleyRecorder
                 }
             }
             catch (Exception ex) { plan.Warnings.Add("Could not verify free disk space: " + ex.Message); }
-            if (string.IsNullOrEmpty(cfg.SavedDir) || !Directory.Exists(cfg.SavedDir))
-                plan.Warnings.Add("Client Saved folder is not configured or missing; client logs will not be attached to this session.");
-            if (cfg.Environment == "official")
+            bool official = cfg.Environment == "official";
+            string saved = cfg.ActiveSavedDir;
+            if (official)
             {
-                string officialInfo = Path.Combine(cfg.DataDir, "server_info_official.json");
-                if (!File.Exists(officialInfo))
-                    plan.Errors.Add("Official directory snapshot missing: " + officialInfo);
-                if (string.IsNullOrEmpty(cfg.OfficialTarget) || !Regex.IsMatch(cfg.OfficialTarget.Trim(), @"^[^:\s]+:\d+$"))
-                    plan.Errors.Add("Official gate target is not configured (expected host:port in Settings).");
-                // Official mode uses HTTP + recorder port in one recorder process.
-                CheckPortForReplace(plan, cfg.PsHttpPort, "HTTP directory");
+                if (string.IsNullOrEmpty(cfg.OfficialSavedDir) || !Directory.Exists(cfg.OfficialSavedDir))
+                    plan.Errors.Add("Official Saved folder is not configured or missing: " + (cfg.OfficialSavedDir ?? "(empty)") + ". Set it in Settings to the official client's Saved folder.");
+                else if (AppConfig.LooksLikePrivateInstall(cfg.OfficialSavedDir) || PathsEqual(cfg.OfficialSavedDir, cfg.PrivateSavedDir))
+                    plan.Errors.Add("Official Server profile is pointing at the Tinsley private client Saved folder (" + cfg.OfficialSavedDir +
+                        "). Official and Private profiles must use separate install folders; select the official client's Saved folder in Settings.");
+                string infoErr; string worldName; long worldId;
+                ValidateOfficialSnapshot(cfg.DataDir, cfg.OfficialTarget, out infoErr, out worldName, out worldId);
+                if (infoErr.Length > 0) plan.Errors.Add(infoErr);
+                if (!string.IsNullOrEmpty(cfg.OfficialManifest) && PathsEqual(cfg.OfficialManifest, Path.Combine(cfg.RepoRoot, "data", "manifest.json")))
+                    plan.Errors.Add("Official Server profile is configured with the private-server manifest data/manifest.json. Use the official recording manifest derived from the live manifest (default data/manifest_record.json).");
+                else
+                {
+                    string manErr; int mf, mz;
+                    if (!ValidateManifest(cfg.OfficialManifest, cfg.OfficialSavedDir, true, out manErr, out mf, out mz))
+                        plan.Errors.Add("Official recording manifest " + cfg.OfficialManifest + ": " + manErr);
+                    else plan.Warnings.Add("Official recording manifest validated: " + mf + " files across " + mz + " archives.");
+                }
+                if (!string.IsNullOrEmpty(cfg.OfficialSavedDir) && Directory.Exists(cfg.OfficialSavedDir))
+                {
+                    string patchErr;
+                    if (!ValidateOfficialPatch(cfg.OfficialSavedDir, cfg.PsHttpPort, out patchErr)) plan.Errors.Add(patchErr);
+                }
+                // Official mode is a single recorder process owning HTTP directory + client gate.
+                // Also clear any stale listeners from the other profile on private ports.
+                CheckPortForReplace(plan, cfg.PsHttpPort, "official HTTP directory");
                 CheckPortForReplace(plan, cfg.RecorderPort, "client gate/recorder");
+                CheckPortForReplace(plan, cfg.PsGatePort, "private internal gate (stale listener)");
+                CheckPortForReplace(plan, cfg.RecorderHttpPort, "private recorder HTTP (stale listener)");
             }
             else
             {
+                if (string.IsNullOrEmpty(cfg.PrivateSavedDir) || !Directory.Exists(cfg.PrivateSavedDir))
+                    plan.Warnings.Add("Private client Saved folder is not configured or missing; client logs will not be attached to this session.");
+                else if (PathsEqual(cfg.PrivateSavedDir, cfg.OfficialSavedDir))
+                    plan.Errors.Add("Private Server profile is using the same Saved folder as the Official profile (" + cfg.PrivateSavedDir +
+                        "). Set a separate private client Saved folder in Settings.");
+                if (!string.IsNullOrEmpty(cfg.PrivateSavedDir) && Directory.Exists(cfg.PrivateSavedDir))
+                {
+                    // The private server keeps its own manifest serving safeguards;
+                    // recorder preflight only validates that profiles are isolated.
+                }
                 var httpPids = NetHelper.ListeningPids(cfg.PsHttpPort);
                 var gatePids = NetHelper.ListeningPids(cfg.PsGatePort);
                 foreach (int pid in httpPids.Concat(gatePids).Distinct())
@@ -435,8 +782,24 @@ namespace TinsleyRecorder
                 {
                     if (httpPids.Count > 0 && gatePids.Count > 0)
                     {
-                        plan.ReusePs = true;
-                        plan.Warnings.Add("Existing local server detected on HTTP " + cfg.PsHttpPort + " / gate " + cfg.PsGatePort + "; it will be reused.");
+                        if (IsPrivateServerAdvertised())
+                        {
+                            plan.ReusePs = true;
+                            plan.Warnings.Add("Existing local server detected on HTTP " + cfg.PsHttpPort + " / gate " + cfg.PsGatePort + "; it will be reused.");
+                        }
+                        else
+                        {
+                            plan.StartPs = true;
+                            foreach (int pid in httpPids.Concat(gatePids).Distinct())
+                            {
+                                if (!plan.StopPids.Contains(pid))
+                                {
+                                    plan.StopPids.Add(pid);
+                                    plan.StopNotes.Add("Existing Tinsley server PID " + pid + " does not advertise recorder port " + cfg.RecorderPort + " and will be replaced");
+                                }
+                            }
+                            plan.NeedsReplaceConfirmation = true;
+                        }
                     }
                     else if (httpPids.Count == 0 && gatePids.Count == 0)
                     {
@@ -448,6 +811,7 @@ namespace TinsleyRecorder
                     }
                 }
                 CheckPortForReplace(plan, cfg.RecorderPort, "client gate/recorder");
+                CheckPortForReplace(plan, cfg.RecorderHttpPort, "recorder auxiliary HTTP");
                 if (plan.StopPids.Count > 0 && NetHelper.HasEstablishedToLocalPort(cfg.RecorderPort))
                     plan.ExistingClientConnected = true;
             }
@@ -569,6 +933,73 @@ namespace TinsleyRecorder
             catch { return false; }
         }
 
+        private bool VerifyOfficialHttpReady(int port, out string reason)
+        {
+            reason = "";
+            string infoErr, worldName; long worldId;
+            ValidateOfficialSnapshot(cfg.DataDir, cfg.OfficialTarget, out infoErr, out worldName, out worldId);
+            string infoText = HttpGet(port, "/server_info", 2500);
+            if (infoText == null) { reason = "Official HTTP directory did not answer /server_info"; return false; }
+            try
+            {
+                var root = MiniJson.AsDict(MiniJson.Parse(infoText));
+                long code = MiniJson.Long(root, "Code", -1);
+                if (code != 200) { reason = "Official /server_info returned Code=" + code + " (expected 200 from captured live directory)"; return false; }
+                var list = MiniJson.AsList(root.ContainsKey("server_info") ? root["server_info"] : null);
+                if (list.Count == 0) { reason = "Official /server_info returned no records"; return false; }
+                var rec = MiniJson.AsDict(list[0]);
+                if (worldId != 0 && MiniJson.Long(rec, "world_id") != worldId)
+                { reason = "Official /server_info world_id=" + MiniJson.Long(rec, "world_id") + " does not match snapshot " + worldId; return false; }
+                if (worldName.Length > 0 && !string.Equals(MiniJson.Str(rec, "name"), worldName, StringComparison.Ordinal))
+                { reason = "Official /server_info name=" + MiniJson.Str(rec, "name") + " does not match snapshot " + worldName; return false; }
+            }
+            catch (Exception ex) { reason = "Invalid official /server_info response: " + ex.Message; return false; }
+            string manErr; int expFiles, expZips;
+            string manifestPath = cfg.OfficialManifest;
+            if (!ValidateManifest(manifestPath, cfg.OfficialSavedDir, true, out manErr, out expFiles, out expZips))
+            { reason = "Official recording manifest invalid: " + manErr; return false; }
+            string expectedVer = "";
+            try
+            {
+                var root = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(manifestPath, Encoding.UTF8)));
+                var data = MiniJson.AsList(root.ContainsKey("Data") ? root["Data"] : null);
+                if (data.Count > 0) expectedVer = MiniJson.Str(MiniJson.AsDict(data[0]), "ver");
+            }
+            catch { }
+            string q = "/1.0/Release/queryversionres?ver=1.0.1.0&env=Release&plat=Win64&region=glb_release&platform=windows_oversea_release&uuid=HotUpdate_User";
+            string mresp = HttpGet(port, q, 3000);
+            if (mresp == null) { reason = "Official HTTP directory did not answer /1.0/Release/queryversionres"; return false; }
+            try
+            {
+                var root = MiniJson.AsDict(MiniJson.Parse(mresp));
+                var data = MiniJson.AsList(root.ContainsKey("Data") ? root["Data"] : null);
+                if (data.Count == 0)
+                {
+                    reason = "Official /queryversionres returned empty Data; manifest safety check or manifest configuration failed";
+                    return false;
+                }
+                var entry = MiniJson.AsDict(data[0]);
+                int gotFiles = MiniJson.AsList(entry.ContainsKey("fileinfo") ? entry["fileinfo"] : null).Count;
+                if (gotFiles != expFiles) { reason = "Official /queryversionres serves " + gotFiles + " files, expected " + expFiles + " from " + manifestPath; return false; }
+                if (expectedVer.Length > 0 && MiniJson.Str(entry, "ver") != expectedVer)
+                { reason = "Official /queryversionres ver=" + MiniJson.Str(entry, "ver") + " does not match manifest ver=" + expectedVer; return false; }
+                foreach (object zo in MiniJson.AsList(entry.ContainsKey("zipinfo") ? entry["zipinfo"] : null))
+                {
+                    string zp = MiniJson.Str(MiniJson.AsDict(zo), "path");
+                    if (zp.StartsWith("private/", StringComparison.OrdinalIgnoreCase))
+                    { reason = "Official /queryversionres served private-server download paths; wrong manifest active"; return false; }
+                }
+            }
+            catch (Exception ex) { reason = "Invalid official /queryversionres response: " + ex.Message; return false; }
+            if (!FileContains(recorderLogPath, "serving manifest") || !FileContains(recorderLogPath, Path.GetFileName(manifestPath)))
+            { reason = "Recorder log does not confirm serving manifest " + Path.GetFileName(manifestPath); return false; }
+            int status; string body;
+            HttpGetRaw(port, "/private/Normal-1.0.0.10-001/Normal-1.0.0.10-001.zip", 2000, out status, out body);
+            if (status == 200)
+            { reason = "Local HTTP directory returned 200 for an unsupported patch download path instead of a real 404"; return false; }
+            return true;
+        }
+
         private bool WaitForBackendReady(out string reason)
         {
             reason = "";
@@ -594,7 +1025,11 @@ namespace TinsleyRecorder
                 bool psLogOk = true;
                 if (cfg.Environment == "private" && psProc != null)
                     psLogOk = FileContains(psLogPath, "gateway listening on 127.0.0.1:" + cfg.PsGatePort);
-                if (httpOk && recLogOk && udpOk && psLogOk)
+                bool officialOk = true;
+                string officialReason = "";
+                if (httpOk && recLogOk && udpOk && psLogOk && cfg.Environment == "official")
+                    officialOk = VerifyOfficialHttpReady(cfg.PsHttpPort, out officialReason);
+                if (httpOk && recLogOk && udpOk && psLogOk && officialOk)
                 {
                     reason = "";
                     return true;
@@ -603,6 +1038,7 @@ namespace TinsleyRecorder
                 else if (!recLogOk) lastReason = "Recorder log does not show gateway listening on port " + cfg.RecorderPort;
                 else if (!udpOk) lastReason = "Recorder log does not show MITM UDP channel mode";
                 else if (!psLogOk) lastReason = "Private server log does not show gateway listening on internal port " + cfg.PsGatePort;
+                else if (!officialOk) lastReason = officialReason;
                 Thread.Sleep(250);
             }
             reason = lastReason;
@@ -615,7 +1051,8 @@ namespace TinsleyRecorder
             {
                 "TINSLEY_GATE_FORWARD", "TINSLEY_UDP_FORWARD", "TINSLEY_PROBE_FILE", "TINSLEY_MANIFEST",
                 "TINSLEY_RECORDER_CONTROL", "TINSLEY_PUBLIC_GATE_PORT", "TINSLEY_UDP_RELAY_PORT",
-                "TINSLEY_PUBLIC_HOST", "TINSLEY_GATE_HOST", "TINSLEY_HTTP_HOST"
+                "TINSLEY_PUBLIC_HOST", "TINSLEY_GATE_HOST", "TINSLEY_HTTP_HOST",
+                "TINSLEY_RECORD_PROFILE", "TINSLEY_SAVED_DIR", "TINSLEY_DATA_DIR"
             };
         }
 
@@ -623,7 +1060,8 @@ namespace TinsleyRecorder
         {
             var env = new Dictionary<string, string>();
             env["TINSLEY_DATA_DIR"] = cfg.DataDir;
-            if (!string.IsNullOrEmpty(cfg.SavedDir)) env["TINSLEY_SAVED_DIR"] = cfg.SavedDir;
+            if (!string.IsNullOrEmpty(cfg.ActiveSavedDir)) env["TINSLEY_SAVED_DIR"] = cfg.ActiveSavedDir;
+            env["TINSLEY_RECORD_PROFILE"] = cfg.Environment;
             return env;
         }
 
@@ -651,10 +1089,20 @@ namespace TinsleyRecorder
                 pausedStartedUtc = DateTime.MinValue;
                 stallWarned = false;
                 initialCaptureHealthyLogged = false;
+                startupWarned = false;
+                noEventsWarned = false;
+                sessionWarnings = 0;
+                recorderStarted = false;
+                preflightPassed = false;
+                recorderReadyVerified = false;
                 lastConnStarted = 0;
                 lastConnClosed = 0;
                 lastPauseMarkers = 0;
+                psReused = false;
+                psProc = null;
+                recorderProc = null;
                 AddUi("info", "SYS", "Preparing recording session...");
+                foreach (string lw in cfg.LoadWarnings) AddUi("warning", "SYS", lw);
                 StartPlan plan = BuildPlan();
                 foreach (string w in plan.Warnings) AddUi("warning", "SYS", w);
                 if (plan.Errors.Count > 0)
@@ -721,10 +1169,14 @@ namespace TinsleyRecorder
                             envPs["TINSLEY_HTTP_PORT"] = cfg.PsHttpPort.ToString();
                             envPs["TINSLEY_PUBLIC_GATE_PORT"] = cfg.RecorderPort.ToString();
                             psProc = ChildProcess.Start(cfg.ServerExe, "", envPs, BaseEnvRemove(), cfg.RepoRoot, psLogPath);
-                            if (recorderProc == null) meta["ps_server_pid"] = psProc.Pid;
                             AddUi("info", "SYS", "Started local game server (PID " + psProc.Pid + ") on HTTP " + cfg.PsHttpPort + " / gate " + cfg.PsGatePort + ".");
                             SessionStore.AppendEvent(sessionEventsPath, "Started private server PID " + psProc.Pid);
                         }
+                    }
+                    else
+                    {
+                        psProc = null;
+                        psReused = false;
                     }
                     var envRec = CommonEnv();
                     envRec["TINSLEY_GATE_PORT"] = cfg.RecorderPort.ToString();
@@ -732,17 +1184,26 @@ namespace TinsleyRecorder
                     envRec["TINSLEY_PUBLIC_GATE_PORT"] = cfg.RecorderPort.ToString();
                     envRec["TINSLEY_RECORDER_CONTROL"] = controlPath;
                     if (cfg.Environment == "official")
-                        envRec["TINSLEY_GATE_FORWARD"] = cfg.OfficialTarget;
+                    {
+                        envRec["TINSLEY_GATE_FORWARD"] = cfg.OfficialTarget.Trim();
+                        envRec["TINSLEY_MANIFEST"] = Path.GetFullPath(cfg.OfficialManifest);
+                    }
                     else
+                    {
                         envRec["TINSLEY_GATE_FORWARD"] = "127.0.0.1:" + cfg.PsGatePort;
+                    }
                     recorderProc = ChildProcess.Start(cfg.ServerExe, "", envRec, BaseEnvRemove(), cfg.RepoRoot, recorderLogPath);
+                    recorderStarted = true;
+                    meta["recorder_started"] = true;
                     meta["recorder_pid"] = recorderProc.Pid;
                     meta["ps_server_pid"] = psProc != null ? (object)psProc.Pid : (psReused ? (object)"reused" : (object)0);
                     meta["ps_reused"] = psReused;
                     meta["recorder_target"] = recorderTarget;
                     SaveMeta();
-                    AddUi("info", "SYS", "Started recording backend (PID " + recorderProc.Pid + ") target " + recorderTarget + ".");
-                    SessionStore.AppendEvent(sessionEventsPath, "Started recorder PID " + recorderProc.Pid + " target=" + recorderTarget);
+                    AddUi("info", "SYS", "Started recording backend (PID " + recorderProc.Pid + ") target " + recorderTarget +
+                        (cfg.Environment == "official" ? " manifest " + Path.GetFileName(cfg.OfficialManifest) + " saved " + cfg.OfficialSavedDir : "") + ".");
+                    SessionStore.AppendEvent(sessionEventsPath, "Started recorder PID " + recorderProc.Pid + " target=" + recorderTarget +
+                        (cfg.Environment == "official" ? " manifest=" + cfg.OfficialManifest + " saved=" + cfg.OfficialSavedDir : ""));
                 }
                 catch (Exception ex)
                 {
@@ -752,8 +1213,7 @@ namespace TinsleyRecorder
                     state = RecorderState.Error;
                     stateText = "Error";
                     healthText = "Backend start failed";
-                    CleanupChildProcesses();
-                    SaveMetaStatus("Error", false, error);
+                    FinalizeStartFailure(error);
                     return false;
                 }
                 string readyReason;
@@ -765,10 +1225,13 @@ namespace TinsleyRecorder
                     state = RecorderState.Error;
                     stateText = "Error";
                     healthText = "Preflight failed";
-                    CleanupChildProcesses();
-                    SaveMetaStatus("Error", false, error);
+                    FinalizeStartFailure(error);
                     return false;
                 }
+                preflightPassed = true;
+                recorderReadyVerified = true;
+                meta["preflight_passed"] = true;
+                meta["recorder_ready_verified"] = true;
                 AddUi("success", "SYS", "Preflight passed. Recorder listening on port " + cfg.RecorderPort + " (" + environmentLabel + ").");
                 AddUi("info", "SYS", "Waiting for game connection. Launch or continue the game and log in. If the game is already open before this recording, restart it so it reconnects through the recorder.");
                 SessionStore.AppendEvent(sessionEventsPath, "Preflight passed; waiting for game connection");
@@ -785,6 +1248,57 @@ namespace TinsleyRecorder
                 monitorThread.Start();
                 return true;
             }
+        }
+
+        private void FinalizeStartFailure(string reason)
+        {
+            try
+            {
+                CleanupChildProcesses();
+                if (sessionDir.Length == 0) { state = RecorderState.Error; return; }
+                endedUtc = DateTime.UtcNow;
+                TimeSpan total = endedUtc - startedUtc;
+                meta["status"] = "error";
+                meta["finalization_status"] = "failed";
+                meta["capture_status"] = "not_started";
+                meta["gameplay_captured"] = false;
+                meta["capture_complete"] = false;
+                meta["recorder_started"] = recorderStarted;
+                meta["preflight_passed"] = preflightPassed;
+                meta["recorder_ready_verified"] = recorderReadyVerified;
+                meta["game_connection_established"] = false;
+                meta["interrupted"] = false;
+                meta["interruption_reason"] = "";
+                meta["ended_at"] = SessionStore.Iso(endedUtc);
+                meta["duration_ms"] = (long)total.TotalMilliseconds;
+                meta["active_duration_ms"] = (long)total.TotalMilliseconds;
+                meta["incoming_events"] = monitor != null ? monitor.Incoming : 0;
+                meta["outgoing_events"] = monitor != null ? monitor.Outgoing : 0;
+                meta["capture_bytes"] = monitor != null ? monitor.TotalCaptureSize : 0;
+                meta["capture_files"] = CaptureFileList();
+                meta["pause_markers"] = PauseMarkerList();
+                meta["diagnosis"] = "Recording could not start: " + (reason ?? "preflight failed");
+                meta["error"] = reason ?? "";
+                meta["warnings"] = sessionWarnings;
+                SessionStore.AppendEvent(sessionEventsPath, "Startup failed: " + (reason ?? ""));
+                int expected = 0;
+                try
+                {
+                    expected = Directory.GetFiles(sessionDir, "*", SearchOption.AllDirectories).Count(delegate(string f)
+                    {
+                        string n = Path.GetFileName(f);
+                        return !string.Equals(n, "MANIFEST.sha256", StringComparison.OrdinalIgnoreCase) &&
+                               !string.Equals(n, "README.txt", StringComparison.OrdinalIgnoreCase);
+                    }) + 1;
+                }
+                catch { expected = 1; }
+                meta["manifest_entries"] = expected;
+                SessionStore.WriteReadme(sessionDir, meta);
+                SessionStore.AtomicWrite(Path.Combine(sessionDir, "session.json"), MiniJson.Serialize(meta));
+                SessionStore.WriteManifest(sessionDir);
+                lastSummary = new Dictionary<string, object>(meta);
+            }
+            catch { }
         }
 
         private void CleanupChildProcesses()
@@ -865,7 +1379,8 @@ namespace TinsleyRecorder
                 }
                 if (sessionDir.Length > 0 && !finalizing)
                 {
-                    if (state == RecorderState.Error || state == RecorderState.Completed || state == RecorderState.Idle) { }
+                    if (state == RecorderState.Error || state == RecorderState.Completed || state == RecorderState.NoGameplayCaptured ||
+                        state == RecorderState.PartialCapture || state == RecorderState.Idle) { }
                     else if (recorderProc != null && recorderProc.HasExited)
                     {
                         AddUi("error", "SYS", "Recorder process exited unexpectedly. Existing capture data will be preserved and finalized as interrupted.");
@@ -883,6 +1398,26 @@ namespace TinsleyRecorder
                     else
                     {
                         UpdateLiveState(nowUtc);
+                        double elapsed = (nowUtc - startedUtc).TotalSeconds;
+                        if (!startupWarned && elapsed >= cfg.StartupWarnSeconds && state == RecorderState.WaitingForGameConnection)
+                        {
+                            startupWarned = true;
+                            sessionWarnings++;
+                            string msg = "Still waiting for game connection after " + (int)elapsed +
+                                " seconds. Recorder and local HTTP directory started successfully, but no game traffic has arrived. Start the game after clicking Record; if it was already running, restart or log in again so it connects through the recorder.";
+                            AddUi("warning", "SYS", msg);
+                            SessionStore.AppendEvent(sessionEventsPath, "Startup timeout warning: no game connection yet");
+                        }
+                        if (!noEventsWarned && elapsed >= cfg.StartupWarnSeconds && monitor.HasEstablishedClientToPort(cfg.RecorderPort) &&
+                            monitor.Outgoing == 0 && monitor.Incoming == 0)
+                        {
+                            noEventsWarned = true;
+                            sessionWarnings++;
+                            string msg = "A game client is connected, but no application events have been captured after " + (int)elapsed +
+                                " seconds. Verify the client is using the recording patch and that login completed; otherwise stop and inspect logs.";
+                            AddUi("warning", "SYS", msg);
+                            SessionStore.AppendEvent(sessionEventsPath, "Startup warning: client connected but no application events");
+                        }
                         if ((nowUtc - lastMetaSaveUtc).TotalSeconds >= 2)
                         {
                             lastMetaSaveUtc = nowUtc;
@@ -990,6 +1525,8 @@ namespace TinsleyRecorder
                 case RecorderState.CaptureStalled: return "capture_stalled";
                 case RecorderState.Finalizing: return "finalizing";
                 case RecorderState.Completed: return "completed";
+                case RecorderState.NoGameplayCaptured: return "no_gameplay_captured";
+                case RecorderState.PartialCapture: return "partial_capture";
                 case RecorderState.Error: return "error";
                 default: return "idle";
             }
@@ -1063,7 +1600,7 @@ namespace TinsleyRecorder
         {
             lock (sync)
             {
-                if (sessionDir.Length == 0 || state == RecorderState.Idle || state == RecorderState.Completed)
+                if (sessionDir.Length == 0 || state == RecorderState.Idle || !IsActive)
                 {
                     return lastSummary;
                 }
@@ -1112,12 +1649,66 @@ namespace TinsleyRecorder
                 CopySessionOutputs();
                 // Try optional decoder to preserve observed decoded events alongside raw logs.
                 List<string> decoded = RunDecoder();
-                string statusJson = finalKind == "completed" ? "completed" : (finalKind == "error" ? "error" : "interrupted");
                 bool interrupted = finalKind != "completed";
+                long outCount = monitor != null ? monitor.Outgoing : 0;
+                long inCount = monitor != null ? monitor.Incoming : 0;
+                long captureBytes = monitor != null ? monitor.TotalCaptureSize : 0;
+                bool connected = monitor != null && monitor.HasSeenConnection;
+                bool anyTraffic = outCount > 0 || inCount > 0;
+                bool hasBoth = outCount > 0 && inCount > 0 && captureBytes > 0;
+                string captureStatus = hasBoth ? "verified" : (anyTraffic ? "partial" : "empty");
+                string statusJson;
+                string finalizationStatus;
+                if (interrupted)
+                {
+                    statusJson = "interrupted";
+                    finalizationStatus = finalKind == "error" ? "failed" : "interrupted";
+                }
+                else if (hasBoth)
+                {
+                    statusJson = "completed";
+                    finalizationStatus = "finalized";
+                }
+                else if (!anyTraffic)
+                {
+                    statusJson = "no_gameplay_captured";
+                    finalizationStatus = "finalized";
+                }
+                else
+                {
+                    statusJson = "partial_capture";
+                    finalizationStatus = "finalized";
+                }
+                bool gameplayCaptured = hasBoth;
+                bool complete = hasBoth && !interrupted;
+                string diagnosis = "";
+                if (!hasBoth && !interrupted)
+                {
+                    if (!connected)
+                        diagnosis = "No gameplay captured: no game client connected to the recorder during this session. Start the game after clicking Record; if it was already running, restart or log in again so it connects through the recorder.";
+                    else if (!anyTraffic)
+                        diagnosis = "No gameplay captured: a game client connected, but no application events were recorded. Check the client recording patch, client version and login step. Raw logs were preserved for diagnostics.";
+                    else
+                        diagnosis = "Partial capture: only one direction of application traffic was observed (outgoing " + outCount + ", incoming " + inCount + "). Session files were finalized, but gameplay recording is not verified as complete.";
+                }
+                else if (interrupted)
+                {
+                    diagnosis = "Recording interrupted: " + (string.IsNullOrEmpty(interruptionReason) ? "backend process or application stopped unexpectedly." : interruptionReason);
+                }
                 TimeSpan total = endedUtc - startedUtc;
                 TimeSpan active = total - accumulatedPaused;
                 if (active < TimeSpan.Zero) active = TimeSpan.Zero;
                 meta["status"] = statusJson;
+                meta["finalization_status"] = finalizationStatus;
+                meta["capture_status"] = captureStatus;
+                meta["gameplay_captured"] = gameplayCaptured;
+                meta["game_connection_established"] = connected;
+                meta["recorder_started"] = recorderStarted;
+                meta["preflight_passed"] = preflightPassed;
+                meta["recorder_ready_verified"] = recorderReadyVerified;
+                meta["capture_bytes"] = captureBytes;
+                meta["diagnosis"] = diagnosis;
+                meta["warnings"] = sessionWarnings;
                 meta["interrupted"] = interrupted;
                 meta["interruption_reason"] = interruptionReason ?? "";
                 meta["ended_at"] = SessionStore.Iso(endedUtc);
@@ -1125,16 +1716,16 @@ namespace TinsleyRecorder
                 meta["active_duration_ms"] = (long)active.TotalMilliseconds;
                 meta["pause_markers"] = PauseMarkerList();
                 meta["pause_count"] = monitor != null ? monitor.PauseMarkers.Count : 0;
-                meta["incoming_events"] = monitor != null ? monitor.Incoming : 0;
-                meta["outgoing_events"] = monitor != null ? monitor.Outgoing : 0;
+                meta["incoming_events"] = inCount;
+                meta["outgoing_events"] = outCount;
                 meta["connection_boundaries"] = meta.ContainsKey("connection_boundaries") ? meta["connection_boundaries"] : new List<object>();
                 meta["capture_files"] = CaptureFileList();
                 meta["decoded_files"] = decoded;
-                bool complete = monitor != null && monitor.Captures.Count > 0 && monitor.Outgoing > 0 && monitor.Incoming > 0 && !interrupted;
                 meta["capture_complete"] = complete;
                 meta["requested_stop"] = stopProcesses;
                 meta["ended_cleanly"] = finalKind == "completed";
-                SessionStore.AppendEvent(sessionEventsPath, "Finalized status=" + statusJson + " interrupted=" + interrupted + " complete=" + complete);
+                SessionStore.AppendEvent(sessionEventsPath, "Finalized status=" + statusJson + " finalization=" + finalizationStatus +
+                    " capture=" + captureStatus + " gameplay_captured=" + gameplayCaptured + " connected=" + connected);
                 int expectedEntries = 0;
                 try
                 {
@@ -1152,17 +1743,37 @@ namespace TinsleyRecorder
                 SessionStore.AtomicWrite(Path.Combine(sessionDir, "session.json"), MiniJson.Serialize(meta));
                 List<string> manifest = SessionStore.WriteManifest(sessionDir);
                 meta["manifest_entries"] = manifest.Count;
-                latestCompletedId = finalKind == "completed" ? sessionId : latestCompletedId;
+                latestCompletedId = statusJson == "completed" ? sessionId : latestCompletedId;
                 lastSummary = new Dictionary<string, object>(meta);
                 lastSummary["zip_path"] = "";
                 lastSummary["session_dir"] = sessionDir;
                 if (finalKind == "completed")
                 {
-                    state = RecorderState.Completed;
-                    stateText = "Completed";
-                    healthText = complete ? "Recording completed and verified" : "Completed (capture incomplete or no bidirectional traffic)";
-                    connectionText = "Recorder stopped";
-                    AddUi("success", "SYS", "Recording finalized: " + sessionId + " (" + SessionStore.HumanDuration(total) + ", " + SessionStore.HumanBytes(monitor != null ? monitor.TotalCaptureSize : 0) + ", outgoing " + (monitor != null ? monitor.Outgoing : 0) + ", incoming " + (monitor != null ? monitor.Incoming : 0) + "). Files and manifest saved in " + sessionDir);
+                    string counts = SessionStore.HumanDuration(total) + ", " + SessionStore.HumanBytes(captureBytes) + ", outgoing " + outCount + ", incoming " + inCount;
+                    if (hasBoth)
+                    {
+                        state = RecorderState.Completed;
+                        stateText = "Completed";
+                        healthText = "Recording completed and verified";
+                        connectionText = "Recorder stopped";
+                        AddUi("success", "SYS", "Recording finalized and verified: " + sessionId + " (" + counts + "). Files and manifest saved in " + sessionDir);
+                    }
+                    else if (!anyTraffic)
+                    {
+                        state = RecorderState.NoGameplayCaptured;
+                        stateText = "No gameplay captured";
+                        healthText = "Session finalized; no gameplay captured";
+                        connectionText = connected ? "Client connected, no application events captured" : "No game client connected";
+                        AddUi("warning", "SYS", "Session finalized, but NO gameplay was captured. " + diagnosis + " Empty session logs were preserved in " + sessionDir);
+                    }
+                    else
+                    {
+                        state = RecorderState.PartialCapture;
+                        stateText = "Partial capture";
+                        healthText = "Session finalized; partial traffic captured";
+                        connectionText = "Recorder stopped";
+                        AddUi("warning", "SYS", "Session finalized as partial capture. " + diagnosis + " Logs were preserved in " + sessionDir);
+                    }
                 }
                 else
                 {
@@ -1256,18 +1867,16 @@ namespace TinsleyRecorder
                         SessionStore.CopyShared(src, Path.Combine(destDir, name));
                     }
                 }
-                if (!string.IsNullOrEmpty(cfg.SavedDir) && Directory.Exists(cfg.SavedDir))
+                if (!string.IsNullOrEmpty(cfg.ActiveSavedDir) && Directory.Exists(cfg.ActiveSavedDir))
                 {
-                    string logs = Path.Combine(cfg.SavedDir, "Logs");
+                    string logs = Path.Combine(cfg.ActiveSavedDir, "Logs");
                     if (Directory.Exists(logs))
                     {
                         string destLogs = Path.Combine(sessionDir, "client");
                         foreach (string src in Directory.GetFiles(logs))
                         {
                             string name = Path.GetFileName(src);
-                            string lower = name.ToLowerInvariant();
-                            if (lower == "silverpalace.log" || lower.StartsWith("silverpalace-backup") ||
-                                lower.StartsWith("netsilver_") || lower == "cef3.log" || lower == "automation.log")
+                            if (IsClientLogFile(name, cfg.ActiveSavedDir))
                             {
                                 SessionStore.CopyShared(src, Path.Combine(destLogs, name));
                             }
@@ -1297,7 +1906,7 @@ namespace TinsleyRecorder
                             if (m.Success) return m.Groups[1].Value;
                         }
                     }
-                    string log = Path.Combine(cfg.SavedDir, "Logs", "SilverPalace.log");
+                    string log = Path.Combine(cfg.SavedDir, "Logs", ClientLogFileName(cfg.SavedDir));
                     if (File.Exists(log))
                     {
                         try
@@ -1328,13 +1937,14 @@ namespace TinsleyRecorder
                 var psi = new ProcessStartInfo("git", "-C \"" + cfg.RepoRoot + "\" rev-parse --short HEAD");
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
+                psi.WorkingDirectory = cfg.RepoRoot;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 using (var p = Process.Start(psi))
                 {
                     string o = p.StandardOutput.ReadToEnd().Trim();
                     p.WaitForExit(3000);
-                    if (o.Length > 0) return o;
+                    if (o.Length > 0 && !o.Contains(" ")) return o;
                 }
             }
             catch { }
@@ -1365,7 +1975,10 @@ namespace TinsleyRecorder
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 psi.EnvironmentVariables["TINSLEY_CAPTURES_DIR"] = decodedDir;
-                string protos = Path.Combine(cfg.RepoRoot, "recon", "project_extract", "SilverPalace", "Content", "Proto");
+                string projectName = ClientProjectName(cfg.ActiveSavedDir);
+                string protos = projectName.Length > 0
+                    ? Path.Combine(cfg.RepoRoot, "recon", "project_extract", projectName, "Content", "Proto")
+                    : "";
                 string msgid = Path.Combine(cfg.RepoRoot, "recon", "scripts_src", "ProtoMsgId.lua");
                 if (Directory.Exists(protos)) psi.EnvironmentVariables["TINSLEY_PROTOS_DIR"] = protos;
                 if (File.Exists(msgid)) psi.EnvironmentVariables["TINSLEY_MSGID_FILE"] = msgid;
@@ -1414,6 +2027,19 @@ namespace TinsleyRecorder
             d["environment"] = cfg.Environment;
             d["environment_label"] = environmentLabel;
             d["status"] = status;
+            d["finalization_status"] = "pending";
+            d["capture_status"] = "not_started";
+            d["gameplay_captured"] = false;
+            d["game_connection_established"] = false;
+            d["recorder_started"] = false;
+            d["preflight_passed"] = false;
+            d["recorder_ready_verified"] = false;
+            d["capture_bytes"] = 0;
+            d["diagnosis"] = "";
+            d["error"] = "";
+            d["profile_environment"] = cfg.Environment;
+            d["saved_dir"] = cfg.ActiveSavedDir;
+            d["official_manifest"] = cfg.Environment == "official" ? cfg.OfficialManifest : "";
             d["interrupted"] = interrupted;
             d["interruption_reason"] = reason ?? "";
             d["started_at"] = SessionStore.Iso(startedUtc);
@@ -1474,6 +2100,12 @@ namespace TinsleyRecorder
                 meta["interruption_reason"] = reason ?? "";
                 meta["incoming_events"] = monitor != null ? monitor.Incoming : 0;
                 meta["outgoing_events"] = monitor != null ? monitor.Outgoing : 0;
+                meta["capture_bytes"] = monitor != null ? monitor.TotalCaptureSize : 0;
+                meta["recorder_started"] = recorderStarted;
+                meta["preflight_passed"] = preflightPassed;
+                meta["recorder_ready_verified"] = recorderReadyVerified;
+                meta["game_connection_established"] = monitor != null && monitor.HasSeenConnection;
+                meta["gameplay_captured"] = monitor != null && monitor.Outgoing > 0 && monitor.Incoming > 0;
                 meta["started_at"] = SessionStore.Iso(startedUtc);
                 meta["started_at_local"] = startedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
                 meta["recorder_target"] = recorderTarget;
@@ -1503,7 +2135,8 @@ namespace TinsleyRecorder
                         try { d = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(metaPath, Encoding.UTF8))); }
                         catch { continue; }
                         string status = MiniJson.Str(d, "status");
-                        bool finished = status == "completed" || status == "interrupted";
+                        bool finished = status == "completed" || status == "interrupted" || status == "no_gameplay_captured" ||
+                                        status == "partial_capture" || status == "error";
                         if (finished) continue;
                         // A previous app run did not finalize this session.
                         long recPid = MiniJson.Long(d, "recorder_pid");
@@ -1514,11 +2147,24 @@ namespace TinsleyRecorder
                         var baseline = new List<string>();
                         var bl = MiniJson.AsList(d.ContainsKey("baseline_logs") ? d["baseline_logs"] : null);
                         foreach (object o in bl) baseline.Add(Convert.ToString(o, CultureInfo.InvariantCulture));
-                        CopyRecoveryOutputs(d, sdir, baseline);
+                        string savedForSession = MiniJson.Str(d, "saved_dir");
+                        if (string.IsNullOrEmpty(savedForSession)) savedForSession = cfg.ActiveSavedDir;
+                        CopyRecoveryOutputs(d, sdir, baseline, savedForSession);
                         DateTime started = SessionStore.ParseIso(MiniJson.Str(d, "started_at"));
                         DateTime ended = DateTime.UtcNow;
                         if (started == DateTime.MinValue) started = ended;
+                        long outCount = MiniJson.Long(d, "outgoing_events");
+                        long inCount = MiniJson.Long(d, "incoming_events");
+                        bool anyTraffic = outCount > 0 || inCount > 0;
+                        bool both = outCount > 0 && inCount > 0;
+                        var bounds = MiniJson.AsList(d.ContainsKey("connection_boundaries") ? d["connection_boundaries"] : null);
                         d["status"] = "interrupted";
+                        d["finalization_status"] = "interrupted";
+                        d["capture_status"] = both ? "verified" : (anyTraffic ? "partial" : "empty");
+                        d["gameplay_captured"] = both;
+                        d["game_connection_established"] = bounds.Count > 0;
+                        d["recorder_started"] = MiniJson.Long(d, "recorder_pid") > 0;
+                        d["diagnosis"] = "Recording interrupted: application closed before the recording session was finalized";
                         d["interrupted"] = true;
                         d["interruption_reason"] = "Application closed before the recording session was finalized";
                         d["ended_at"] = SessionStore.Iso(ended);
@@ -1576,7 +2222,7 @@ namespace TinsleyRecorder
             catch { }
         }
 
-        private void CopyRecoveryOutputs(Dictionary<string, object> d, string sdir, List<string> baseline)
+        private void CopyRecoveryOutputs(Dictionary<string, object> d, string sdir, List<string> baseline, string savedForSession)
         {
             try
             {
@@ -1602,17 +2248,15 @@ namespace TinsleyRecorder
                         if (isNew || modified) SessionStore.CopyShared(src, Path.Combine(dest, name));
                     }
                 }
-                if (!string.IsNullOrEmpty(cfg.SavedDir) && Directory.Exists(cfg.SavedDir))
+                if (!string.IsNullOrEmpty(savedForSession) && Directory.Exists(savedForSession))
                 {
-                    string logs = Path.Combine(cfg.SavedDir, "Logs");
+                    string logs = Path.Combine(savedForSession, "Logs");
                     if (Directory.Exists(logs))
                     {
                         foreach (string src in Directory.GetFiles(logs))
                         {
                             string name = Path.GetFileName(src);
-                            string lower = name.ToLowerInvariant();
-                            if (lower == "silverpalace.log" || lower.StartsWith("silverpalace-backup") ||
-                                lower.StartsWith("netsilver_") || lower == "cef3.log" || lower == "automation.log")
+                            if (IsClientLogFile(name, savedForSession))
                                 SessionStore.CopyShared(src, Path.Combine(sdir, "client", name));
                         }
                     }
@@ -1630,7 +2274,7 @@ namespace TinsleyRecorder
                 latestCompletedId = "";
                 foreach (var s in cachedHistory)
                 {
-                    if (MiniJson.Str(s, "status") == "completed")
+                    if (EffectiveStatus(s) == "completed")
                     {
                         latestCompletedId = MiniJson.Str(s, "id");
                         break;

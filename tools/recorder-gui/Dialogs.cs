@@ -68,8 +68,8 @@ namespace TinsleyRecorder
     {
         private readonly AppConfig cfg;
         private DarkComboBox env;
-        private DarkTextBox officialTarget, savedDir, recordingsRoot, repoRoot, pythonExe;
-        private DarkTextBox psHttp, psGate, recGate, recHttp, minFree, stallSec;
+        private DarkTextBox officialTarget, officialSaved, privateSaved, officialManifest, recordingsRoot, repoRoot, pythonExe;
+        private DarkTextBox psHttp, psGate, recGate, recHttp, minFree, stallSec, startupSec;
         private CheckBox runDecoder;
 
         public SettingsForm(AppConfig config)
@@ -82,7 +82,7 @@ namespace TinsleyRecorder
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false; MinimizeBox = false;
-            ClientSize = new Size(700, 600);
+            ClientSize = new Size(760, 730);
             var title = new Label();
             title.Text = "Recorder settings";
             title.Font = Theme.Ui(15f, true);
@@ -96,13 +96,15 @@ namespace TinsleyRecorder
             env.Items.Add("Official Server");
             env.Items.Add("Tinsley Private Server");
             env.SelectedIndex = cfg.Environment == "private" ? 1 : 0;
-            env.Left = 220; env.Top = y - 3; env.Width = 430;
+            env.Left = 240; env.Top = y - 3; env.Width = 480;
             Controls.Add(env);
             y += 38;
-            officialTarget = AddField("Official gate target (host:port)", 24, y, 430, cfg.OfficialTarget); y += 38;
-            savedDir = AddField("Client Saved folder", 24, y, 430, cfg.SavedDir); y += 38;
-            recordingsRoot = AddField("Recordings root folder", 24, y, 430, cfg.RecordingsRoot); y += 38;
-            repoRoot = AddField("Repository root (backend)", 24, y, 430, cfg.RepoRoot);            y += 38;
+            officialTarget = AddField("Official gate target (host:port)", 24, y, 480, cfg.OfficialTarget); y += 38;
+            officialSaved = AddField("Official Saved folder", 24, y, 480, cfg.OfficialSavedDir); y += 38;
+            privateSaved = AddField("Private Saved folder", 24, y, 480, cfg.PrivateSavedDir); y += 38;
+            officialManifest = AddField("Official recording manifest", 24, y, 480, cfg.OfficialManifest); y += 38;
+            recordingsRoot = AddField("Recordings root folder", 24, y, 480, cfg.RecordingsRoot); y += 38;
+            repoRoot = AddField("Repository root (backend)", 24, y, 480, cfg.RepoRoot); y += 38;
             psHttp = new DarkTextBox();
             psHttp.Text = cfg.PsHttpPort.ToString();
             int px = 24;
@@ -117,6 +119,7 @@ namespace TinsleyRecorder
             y += 42;
             minFree = AddField("Minimum free disk space (MB)", 24, y, 160, cfg.MinFreeMb.ToString()); y += 38;
             stallSec = AddField("Capture stall threshold (seconds)", 24, y, 160, cfg.StallSeconds.ToString()); y += 38;
+            startupSec = AddField("Connection wait warning (seconds)", 24, y, 160, cfg.StartupWarnSeconds.ToString()); y += 38;
             pythonExe = AddField("Python executable (optional decoder)", 24, y, 220, cfg.PythonExe); y += 38;
             runDecoder = new CheckBox();
             runDecoder.Text = "Run optional decoder at finalization to save observed decoded timelines";
@@ -127,10 +130,10 @@ namespace TinsleyRecorder
             Controls.Add(runDecoder);
             y += 36;
             var note = new Label();
-            note.Text = "Official mode needs the official directory snapshot data/server_info_official.json and the captured official gate target.\nPrivate mode starts/reuses the local game server and records through the client-facing recorder port.\nChanges apply to the next recording; active sessions keep their original settings.";
+            note.Text = "Official mode uses the official Saved folder, the official keep-auth recording patch, the official recording manifest derived from the live manifest, and the captured directory snapshot. It never starts the private server and will not fabricate patch responses.\nPrivate mode uses the private Saved folder and starts/reuses the local game server through the recorder port. Changes apply to the next recording; active sessions keep their original settings.";
             note.ForeColor = Theme.Muted;
             note.Font = Theme.Ui(8.5f, false);
-            note.Left = 24; note.Top = y; note.Width = 650; note.Height = 52;
+            note.Left = 24; note.Top = y; note.Width = 710; note.Height = 58;
             Controls.Add(note);
             var save = new DarkButton("Save Settings", Theme.Accent);
             save.Left = ClientSize.Width - 260; save.Top = ClientSize.Height - 50; save.Width = 120;
@@ -157,24 +160,25 @@ namespace TinsleyRecorder
             AddLabel(label, x, y);
             var tb = new DarkTextBox();
             tb.Text = value ?? "";
-            tb.Left = 220; tb.Top = y - 3; tb.Width = width;
+            tb.Left = 240; tb.Top = y - 3; tb.Width = width;
             Controls.Add(tb);
             return tb;
         }
 
         private bool SaveChanges()
         {
-            int a, b, c, d, e, f;
+            int a, b, c, d, e, f, g;
             if (!int.TryParse(psHttp.Text.Trim(), out a) || !int.TryParse(psGate.Text.Trim(), out b) ||
                 !int.TryParse(recGate.Text.Trim(), out c) || !int.TryParse(recHttp.Text.Trim(), out d) ||
-                !int.TryParse(minFree.Text.Trim(), out e) || !int.TryParse(stallSec.Text.Trim(), out f))
+                !int.TryParse(minFree.Text.Trim(), out e) || !int.TryParse(stallSec.Text.Trim(), out f) ||
+                !int.TryParse(startupSec.Text.Trim(), out g))
             {
                 DarkDialog.Show(this, "Invalid settings", "Port numbers and numeric thresholds must be integers.", new[] { "OK" });
                 return false;
             }
-            if (a < 1 || a > 65535 || b < 1 || b > 65535 || c < 1 || c > 65535 || d < 1 || d > 65535 || e < 50 || f < 10)
+            if (a < 1 || a > 65535 || b < 1 || b > 65535 || c < 1 || c > 65535 || d < 1 || d > 65535 || e < 50 || f < 10 || g < 5)
             {
-                DarkDialog.Show(this, "Invalid settings", "Ports must be 1-65535, minimum disk space at least 50 MB and stall threshold at least 10 seconds.", new[] { "OK" });
+                DarkDialog.Show(this, "Invalid settings", "Ports must be 1-65535, minimum disk space at least 50 MB, stall threshold at least 10 seconds and connection warning at least 5 seconds.", new[] { "OK" });
                 return false;
             }
             string envChoice = env.SelectedIndex == 1 ? "private" : "official";
@@ -186,13 +190,16 @@ namespace TinsleyRecorder
             }
             cfg.Environment = envChoice;
             cfg.OfficialTarget = target;
-            cfg.SavedDir = savedDir.Text.Trim();
+            cfg.OfficialSavedDir = officialSaved.Text.Trim();
+            cfg.PrivateSavedDir = privateSaved.Text.Trim();
+            cfg.OfficialManifest = officialManifest.Text.Trim();
             cfg.RecordingsRoot = recordingsRoot.Text.Trim();
             cfg.RepoRoot = repoRoot.Text.Trim();
             cfg.PsHttpPort = a; cfg.PsGatePort = b; cfg.RecorderPort = c; cfg.RecorderHttpPort = d;
-            cfg.MinFreeMb = e; cfg.StallSeconds = f;
+            cfg.MinFreeMb = e; cfg.StallSeconds = f; cfg.StartupWarnSeconds = g;
             cfg.PythonExe = pythonExe.Text.Trim();
             cfg.RunDecoder = runDecoder.Checked;
+            cfg.LoadWarnings.Clear();
             cfg.Save();
             return true;
         }
@@ -210,13 +217,20 @@ namespace TinsleyRecorder
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false; MinimizeBox = false;
             ClientSize = new Size(640, 470);
-            string status = MiniJson.Str(meta, "status", "unknown");
+            string status = RecorderEngine.EffectiveStatus(meta);
             bool interrupted = MiniJson.Bool(meta, "interrupted");
-            string title = status == "completed" ? "Recording complete" : (interrupted ? "Recording interrupted" : "Recording summary");
+            string title;
+            Color titleColor;
+            if (status == "completed") { title = "Recording complete and verified"; titleColor = Theme.Success; }
+            else if (status == "no_gameplay_captured") { title = "No gameplay captured"; titleColor = Theme.Warning; }
+            else if (status == "partial_capture") { title = "Partial capture"; titleColor = Theme.Warning; }
+            else if (status == "interrupted") { title = "Recording interrupted"; titleColor = Theme.Warning; }
+            else if (status == "error") { title = "Recording failed"; titleColor = Theme.Error; }
+            else { title = "Recording summary"; titleColor = Theme.Text; }
             var lblTitle = new Label();
             lblTitle.Text = title;
             lblTitle.Font = Theme.Ui(16f, true);
-            lblTitle.ForeColor = status == "completed" ? Theme.Success : Theme.Warning;
+            lblTitle.ForeColor = titleColor;
             lblTitle.Left = 24; lblTitle.Top = 20; lblTitle.AutoSize = true;
             Controls.Add(lblTitle);
             var body = new TextBox();
@@ -228,11 +242,18 @@ namespace TinsleyRecorder
             sb.AppendLine("Session: " + MiniJson.Str(meta, "id"));
             sb.AppendLine("Environment: " + MiniJson.Str(meta, "environment_label"));
             sb.AppendLine("Status: " + status + (interrupted ? "  (interrupted)" : ""));
+            sb.AppendLine("File finalization: " + MiniJson.Str(meta, "finalization_status", "unknown") +
+                          "   Capture status: " + MiniJson.Str(meta, "capture_status", "unknown"));
+            sb.AppendLine("Recorder started: " + (MiniJson.Bool(meta, "recorder_started") ? "yes" : "no") +
+                          "   Game connection established: " + (MiniJson.Bool(meta, "game_connection_established") ? "yes" : "no") +
+                          "   Gameplay captured: " + (MiniJson.Bool(meta, "gameplay_captured") ? "yes" : "no"));
+            if (MiniJson.Str(meta, "diagnosis").Length > 0) sb.AppendLine("Diagnosis: " + MiniJson.Str(meta, "diagnosis"));
             if (interrupted) sb.AppendLine("Reason: " + MiniJson.Str(meta, "interruption_reason"));
             sb.AppendLine("Started: " + MiniJson.Str(meta, "started_at_local"));
             sb.AppendLine("Duration: " + SessionStore.HumanDuration(TimeSpan.FromMilliseconds(MiniJson.Long(meta, "duration_ms"))) +
                           "  active " + SessionStore.HumanDuration(TimeSpan.FromMilliseconds(MiniJson.Long(meta, "active_duration_ms"))));
-            sb.AppendLine("Outgoing events: " + MiniJson.Long(meta, "outgoing_events") + "   Incoming events: " + MiniJson.Long(meta, "incoming_events"));
+            sb.AppendLine("Outgoing events: " + MiniJson.Long(meta, "outgoing_events") + "   Incoming events: " + MiniJson.Long(meta, "incoming_events") +
+                          "   Bytes: " + MiniJson.Long(meta, "capture_bytes"));
             sb.AppendLine("Capture complete: " + (MiniJson.Bool(meta, "capture_complete") ? "yes" : "no") +
                           "   Pause markers: " + MiniJson.Long(meta, "pause_count"));
             sb.AppendLine("Client version: " + MiniJson.Str(meta, "client_version", "unknown") + "   Server commit: " + MiniJson.Str(meta, "server_commit", "unknown"));
@@ -354,14 +375,23 @@ namespace TinsleyRecorder
             string latest = "";
             foreach (var s in sessions)
             {
-                if (MiniJson.Str(s, "status") == "completed") { latest = MiniJson.Str(s, "id"); break; }
+                if (RecorderEngine.EffectiveStatus(s) == "completed") { latest = MiniJson.Str(s, "id"); break; }
             }
             foreach (var s in sessions)
             {
                 string id = MiniJson.Str(s, "id");
-                string status = MiniJson.Str(s, "status");
-                string statusText = status;
-                if (MiniJson.Bool(s, "interrupted")) statusText = "Interrupted";
+                string status = RecorderEngine.EffectiveStatus(s);
+                string statusText;
+                switch (status)
+                {
+                    case "completed": statusText = "Completed"; break;
+                    case "no_gameplay_captured": statusText = "No gameplay captured"; break;
+                    case "partial_capture": statusText = "Partial capture"; break;
+                    case "interrupted": statusText = "Interrupted"; break;
+                    case "error": statusText = "Error"; break;
+                    case "waiting_for_game_connection": statusText = "Waiting (unfinished)"; break;
+                    default: statusText = status; break;
+                }
                 if (id == latest) statusText = "Completed (latest)";
                 var item = new ListViewItem(id);
                 item.SubItems.Add(MiniJson.Str(s, "environment_label", MiniJson.Str(s, "environment")));
@@ -388,7 +418,8 @@ namespace TinsleyRecorder
                 item.SubItems.Add(statusText);
                 item.Tag = s;
                 if (id == latest) item.ForeColor = Theme.Success;
-                else if (MiniJson.Bool(s, "interrupted")) item.ForeColor = Theme.Warning;
+                else if (status == "no_gameplay_captured" || status == "partial_capture" || status == "interrupted" || MiniJson.Bool(s, "interrupted"))
+                    item.ForeColor = Theme.Warning;
                 else if (status == "error") item.ForeColor = Theme.Error;
                 list.Items.Add(item);
             }

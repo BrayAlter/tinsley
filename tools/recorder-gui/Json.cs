@@ -246,7 +246,10 @@ namespace TinsleyRecorder
     internal class AppConfig
     {
         public string RepoRoot = "";
-        public string SavedDir = "";
+        public string OfficialSavedDir = "";
+        public string PrivateSavedDir = "";
+        public string OfficialManifest = "";
+        public string LegacySavedDir = "";
         public string RecordingsRoot = "";
         public string Environment = "official"; // official | private
         public string OfficialTarget = "";
@@ -256,11 +259,39 @@ namespace TinsleyRecorder
         public int RecorderHttpPort = 18080;
         public int MinFreeMb = 1000;
         public int StallSeconds = 90;
+        public int StartupWarnSeconds = 60;
         public bool AutoScroll = true;
         public bool RunDecoder = true;
         public string PythonExe = "python";
         public string ServerExeOverride = "";
         public string ConfigPath = "";
+        public bool Migrated = false;
+        public readonly List<string> LoadWarnings = new List<string>();
+
+        public string ActiveSavedDir
+        {
+            get { return Environment == "private" ? PrivateSavedDir : OfficialSavedDir; }
+        }
+
+        public string ActiveManifestPath
+        {
+            get
+            {
+                if (Environment == "private") return Path.Combine(RepoRoot, "data", "manifest.json");
+                return OfficialManifest;
+            }
+        }
+
+        // Legacy alias used by older call sites/tests; maps to the active profile.
+        public string SavedDir
+        {
+            get { return ActiveSavedDir; }
+            set
+            {
+                if (Environment == "private") PrivateSavedDir = value;
+                else OfficialSavedDir = value;
+            }
+        }
 
         public static string DiscoverRepoRoot()
         {
@@ -299,13 +330,111 @@ namespace TinsleyRecorder
             return "";
         }
 
+        public static string LauncherRootHint(string savedDir)
+        {
+            if (string.IsNullOrEmpty(savedDir)) return "";
+            try
+            {
+                // <launcher>\<install>\<project>\Saved -> <launcher>
+                string p = Path.GetFullPath(savedDir).TrimEnd('\\', '/');
+                string a = Path.GetDirectoryName(p); // project
+                string b = a == null ? null : Path.GetDirectoryName(a); // install
+                string c = b == null ? null : Path.GetDirectoryName(b); // launcher
+                return c ?? "";
+            }
+            catch { return ""; }
+        }
+
+        public static string GuessLauncherRoot()
+        {
+            try
+            {
+                foreach (DriveInfo drive in DriveInfo.GetDrives())
+                {
+                    if (drive.DriveType != DriveType.Fixed || !drive.IsReady) continue;
+                    string gameRoot = Path.Combine(drive.RootDirectory.FullName, "Game");
+                    if (!Directory.Exists(gameRoot)) continue;
+                    foreach (string launcher in Directory.GetDirectories(gameRoot))
+                    {
+                        try
+                        {
+                            foreach (string install in Directory.GetDirectories(launcher))
+                            {
+                                foreach (string project in Directory.GetDirectories(install))
+                                {
+                                    string saved = Path.Combine(project, "Saved");
+                                    if (Directory.Exists(saved) && Directory.Exists(Path.Combine(project, "Content")))
+                                        return launcher;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static string FindInstallSaved(string launcherRoot, bool preferPrivate)
+        {
+            if (string.IsNullOrEmpty(launcherRoot) || !Directory.Exists(launcherRoot)) return "";
+            try
+            {
+                foreach (string install in Directory.GetDirectories(launcherRoot))
+                {
+                    string installName = Path.GetFileName(install);
+                    bool isPrivate = installName.IndexOf(" PS", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     installName.IndexOf("private", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (preferPrivate != isPrivate) continue;
+                    foreach (string project in Directory.GetDirectories(install))
+                    {
+                        string saved = Path.Combine(project, "Saved");
+                        if (Directory.Exists(saved)) return saved;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static string DefaultSavedDirFor(string env, string repoRoot, string legacyHint)
+        {
+            bool priv = env == "private";
+            string explicitDir = System.Environment.GetEnvironmentVariable(priv ? "TINSLEY_PRIVATE_SAVED_DIR" : "TINSLEY_OFFICIAL_SAVED_DIR");
+            if (!string.IsNullOrEmpty(explicitDir) && Directory.Exists(explicitDir)) return explicitDir;
+            var roots = new List<string>();
+            string envRoot = System.Environment.GetEnvironmentVariable("TINSLEY_LAUNCHER_ROOT");
+            if (!string.IsNullOrEmpty(envRoot)) roots.Add(envRoot);
+            string hintRoot = LauncherRootHint(legacyHint);
+            if (hintRoot.Length > 0) roots.Add(hintRoot);
+            string guessed = GuessLauncherRoot();
+            if (guessed.Length > 0) roots.Add(guessed);
+            foreach (string launcher in roots)
+            {
+                string found = FindInstallSaved(launcher, priv);
+                if (found.Length > 0) return found;
+            }
+            if (!string.IsNullOrEmpty(legacyHint) && Directory.Exists(legacyHint))
+            {
+                bool legacyPrivate = LooksLikePrivateInstall(legacyHint);
+                if (legacyPrivate == priv) return legacyHint;
+            }
+            return "";
+        }
+
         public static string DefaultSavedDir()
         {
-            string env = System.Environment.GetEnvironmentVariable("TINSLEY_SAVED_DIR");
-            if (!string.IsNullOrEmpty(env) && Directory.Exists(env)) return env;
-            string candidate = @"D:\Game\SilverPalaceLauncherGlobal\Silver Palace PS\SilverPalace\Saved";
-            if (Directory.Exists(candidate)) return candidate;
-            return "";
+            return DefaultSavedDirFor("private", DiscoverRepoRoot(), "");
+        }
+
+        public static bool LooksLikePrivateInstall(string savedDir)
+        {
+            if (string.IsNullOrEmpty(savedDir)) return false;
+            string norm = savedDir.Replace('/', '\\');
+            if (norm.IndexOf(" PS\\", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (norm.IndexOf("private", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
         }
 
         public static AppConfig Load()
@@ -313,16 +442,26 @@ namespace TinsleyRecorder
             string repo = DiscoverRepoRoot();
             string cfgDir = Path.Combine(repo, "data", "recorder_gui");
             string path = Path.Combine(cfgDir, "config.json");
+            return LoadFrom(path, repo);
+        }
+
+        public static AppConfig LoadFrom(string path, string repo)
+        {
             var cfg = new AppConfig();
             cfg.RepoRoot = repo;
             cfg.ConfigPath = path;
+            bool hadNewFields = false;
             if (File.Exists(path))
             {
                 try
                 {
                     var d = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(path, Encoding.UTF8)));
                     cfg.RepoRoot = MiniJson.Str(d, "repo_root", repo);
-                    cfg.SavedDir = MiniJson.Str(d, "saved_dir", "");
+                    cfg.LegacySavedDir = MiniJson.Str(d, "saved_dir", "");
+                    cfg.OfficialSavedDir = MiniJson.Str(d, "official_saved_dir", "");
+                    cfg.PrivateSavedDir = MiniJson.Str(d, "private_saved_dir", "");
+                    cfg.OfficialManifest = MiniJson.Str(d, "official_manifest", "");
+                    hadNewFields = d.ContainsKey("official_saved_dir") || d.ContainsKey("private_saved_dir");
                     cfg.RecordingsRoot = MiniJson.Str(d, "recordings_root", "");
                     cfg.Environment = MiniJson.Str(d, "environment", "official");
                     cfg.OfficialTarget = MiniJson.Str(d, "official_target", "");
@@ -332,17 +471,50 @@ namespace TinsleyRecorder
                     cfg.RecorderHttpPort = (int)MiniJson.Long(d, "recorder_http_port", 18080);
                     cfg.MinFreeMb = (int)MiniJson.Long(d, "min_free_mb", 1000);
                     cfg.StallSeconds = (int)MiniJson.Long(d, "stall_seconds", 90);
+                    cfg.StartupWarnSeconds = (int)MiniJson.Long(d, "startup_warn_seconds", 60);
                     cfg.AutoScroll = MiniJson.Bool(d, "auto_scroll", true);
                     cfg.RunDecoder = MiniJson.Bool(d, "run_decoder", true);
                     cfg.PythonExe = MiniJson.Str(d, "python_exe", "python");
                 }
                 catch { }
             }
+            string legacy = cfg.LegacySavedDir;
+            string defaultOfficial = DefaultSavedDirFor("official", cfg.RepoRoot, legacy);
+            string defaultPrivate = DefaultSavedDirFor("private", cfg.RepoRoot, legacy);
+            if (!hadNewFields && legacy.Length > 0)
+            {
+                // Migrate the old single saved_dir. The private path was the stale
+                // value that broke official mode; never carry it into Official.
+                if (LooksLikePrivateInstall(legacy))
+                {
+                    if (cfg.PrivateSavedDir.Length == 0) cfg.PrivateSavedDir = legacy;
+                    if (cfg.OfficialSavedDir.Length == 0) cfg.OfficialSavedDir = defaultOfficial;
+                    cfg.LoadWarnings.Add("Migrated legacy saved_dir (private client) to Private Saved folder; Official Saved folder set to " + cfg.OfficialSavedDir);
+                }
+                else
+                {
+                    if (cfg.OfficialSavedDir.Length == 0) cfg.OfficialSavedDir = legacy;
+                    if (cfg.PrivateSavedDir.Length == 0) cfg.PrivateSavedDir = defaultPrivate;
+                    cfg.LoadWarnings.Add("Migrated legacy saved_dir to Official Saved folder; Private Saved folder set to " + cfg.PrivateSavedDir);
+                }
+                cfg.Migrated = true;
+            }
+            if (cfg.OfficialSavedDir.Length == 0) cfg.OfficialSavedDir = defaultOfficial;
+            if (cfg.PrivateSavedDir.Length == 0) cfg.PrivateSavedDir = defaultPrivate;
+            if (cfg.OfficialManifest.Length == 0)
+                cfg.OfficialManifest = Path.Combine(cfg.RepoRoot, "data", "manifest_record.json");
             if (cfg.RecordingsRoot.Length == 0) cfg.RecordingsRoot = Path.Combine(cfg.RepoRoot, "recordings");
             if (cfg.OfficialTarget.Length == 0) cfg.OfficialTarget = DefaultOfficialTarget(cfg.RepoRoot);
-            if (cfg.SavedDir.Length == 0) cfg.SavedDir = DefaultSavedDir();
             if (cfg.Environment != "private") cfg.Environment = "official";
-            if (!File.Exists(path))
+            if (cfg.StartupWarnSeconds < 5) cfg.StartupWarnSeconds = 60;
+            // Explicit stale cross-profile configuration is preserved for detection
+            // by preflight instead of being silently rewritten.
+            if (hadNewFields && cfg.OfficialSavedDir.Length > 0 && LooksLikePrivateInstall(cfg.OfficialSavedDir))
+                cfg.LoadWarnings.Add("Official Saved folder points at a private client directory: " + cfg.OfficialSavedDir);
+            if (cfg.OfficialSavedDir.Length > 0 && cfg.PrivateSavedDir.Length > 0 &&
+                string.Equals(Path.GetFullPath(cfg.OfficialSavedDir).TrimEnd('\\', '/'), Path.GetFullPath(cfg.PrivateSavedDir).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                cfg.LoadWarnings.Add("Official and Private Saved folders are identical; separate profiles are required.");
+            if (!File.Exists(path) || cfg.Migrated)
             {
                 try { cfg.Save(); } catch { }
             }
@@ -356,7 +528,9 @@ namespace TinsleyRecorder
                 Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
                 var d = new Dictionary<string, object>();
                 d["repo_root"] = RepoRoot;
-                d["saved_dir"] = SavedDir;
+                d["official_saved_dir"] = OfficialSavedDir;
+                d["private_saved_dir"] = PrivateSavedDir;
+                d["official_manifest"] = OfficialManifest;
                 d["recordings_root"] = RecordingsRoot;
                 d["environment"] = Environment;
                 d["official_target"] = OfficialTarget;
@@ -366,6 +540,7 @@ namespace TinsleyRecorder
                 d["recorder_http_port"] = RecorderHttpPort;
                 d["min_free_mb"] = MinFreeMb;
                 d["stall_seconds"] = StallSeconds;
+                d["startup_warn_seconds"] = StartupWarnSeconds;
                 d["auto_scroll"] = AutoScroll;
                 d["run_decoder"] = RunDecoder;
                 d["python_exe"] = PythonExe;

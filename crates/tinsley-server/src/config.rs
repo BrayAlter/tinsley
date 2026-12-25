@@ -33,6 +33,8 @@ pub struct Config {
     pub udp_relay_port: u16,
     /// Target ("host:port") for relayed UDP datagrams.
     pub udp_forward: Option<String>,
+    /// Recording profile ("official" or "private") selected by the desktop app.
+    pub record_profile: Option<String>,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -75,6 +77,10 @@ impl Config {
             },
             udp_relay_port: var("TINSLEY_UDP_RELAY_PORT", "30048").parse().unwrap_or(30048),
             udp_forward: match var("TINSLEY_UDP_FORWARD", "") {
+                s if s.is_empty() => None,
+                s => Some(s),
+            },
+            record_profile: match var("TINSLEY_RECORD_PROFILE", "") {
                 s if s.is_empty() => None,
                 s => Some(s),
             },

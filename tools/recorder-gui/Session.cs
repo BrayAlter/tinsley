@@ -178,15 +178,26 @@ namespace TinsleyRecorder
             sb.AppendLine("Session: " + MiniJson.Str(meta, "id"));
             sb.AppendLine("Environment: " + MiniJson.Str(meta, "environment_label", MiniJson.Str(meta, "environment")));
             sb.AppendLine("Status: " + MiniJson.Str(meta, "status"));
+            sb.AppendLine("Finalization: " + MiniJson.Str(meta, "finalization_status", "unknown"));
+            sb.AppendLine("Capture status: " + MiniJson.Str(meta, "capture_status", "unknown"));
+            sb.AppendLine("Gameplay captured: " + (MiniJson.Bool(meta, "gameplay_captured") ? "yes" : "no"));
+            sb.AppendLine("Recorder started: " + (MiniJson.Bool(meta, "recorder_started") ? "yes" : "no"));
+            sb.AppendLine("Game connection established: " + (MiniJson.Bool(meta, "game_connection_established") ? "yes" : "no"));
             sb.AppendLine("Started: " + MiniJson.Str(meta, "started_at"));
             sb.AppendLine("Ended: " + MiniJson.Str(meta, "ended_at"));
             sb.AppendLine("Duration: " + SessionStore.HumanDuration(TimeSpan.FromMilliseconds(MiniJson.Long(meta, "duration_ms"))));
             sb.AppendLine("Recorder target: " + MiniJson.Str(meta, "recorder_target"));
+            if (MetaHasText(meta, "saved_dir")) sb.AppendLine("Client Saved folder: " + MiniJson.Str(meta, "saved_dir"));
+            if (MetaHasText(meta, "official_manifest")) sb.AppendLine("Official recording manifest: " + MiniJson.Str(meta, "official_manifest"));
             sb.AppendLine("Incoming events: " + MiniJson.Long(meta, "incoming_events"));
             sb.AppendLine("Outgoing events: " + MiniJson.Long(meta, "outgoing_events"));
+            sb.AppendLine("Captured bytes: " + MiniJson.Long(meta, "capture_bytes"));
             sb.AppendLine("Capture complete: " + (MiniJson.Bool(meta, "capture_complete") ? "yes" : "no"));
             sb.AppendLine("Interrupted: " + (MiniJson.Bool(meta, "interrupted") ? "yes" : "no"));
             if (MiniJson.Bool(meta, "interrupted")) sb.AppendLine("Interruption reason: " + MiniJson.Str(meta, "interruption_reason"));
+            if (MetaHasText(meta, "diagnosis")) sb.AppendLine("Diagnosis: " + MiniJson.Str(meta, "diagnosis"));
+            if (MetaHasText(meta, "error")) sb.AppendLine("Error: " + MiniJson.Str(meta, "error"));
+            sb.AppendLine("Warnings: " + MiniJson.Long(meta, "warnings"));
             sb.AppendLine("Client version: " + MiniJson.Str(meta, "client_version", "unknown"));
             sb.AppendLine("Private server commit: " + MiniJson.Str(meta, "server_commit", "unknown"));
             sb.AppendLine();
@@ -201,6 +212,12 @@ namespace TinsleyRecorder
             sb.AppendLine("Pause semantics: pause stops capture persistence while network forwarding and the game connection continue; gameplay during a pause is not persisted and is recorded as a gap in session metadata and capture markers.");
             sb.AppendLine("All evidence is local. Account credentials, tokens and login payloads are not displayed in the recorder UI or copied into session metadata.");
             AtomicWrite(Path.Combine(sessionDir, "README.txt"), sb.ToString());
+        }
+
+        private static bool MetaHasText(Dictionary<string, object> meta, string key)
+        {
+            if (meta == null || !meta.ContainsKey(key) || meta[key] == null) return false;
+            return Convert.ToString(meta[key], CultureInfo.InvariantCulture).Length > 0;
         }
     }
 }
