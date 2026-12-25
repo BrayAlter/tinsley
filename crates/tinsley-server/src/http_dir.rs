@@ -128,10 +128,21 @@ async fn server_info(
     // service, with every gate address pointed at this host. The world id,
     // name, status and branch then match what the gate expects, so the client
     // enters the world instead of failing on a world it does not know.
-    if cfg.gate_forward.is_some() {
+    // Official mode must never silently fall back to the local private world
+    // if the captured directory snapshot is missing or unreadable.
+    let official_profile = cfg.gate_forward.is_some()
+        && !matches!(cfg.record_profile.as_deref(), Some("private"));
+    if official_profile {
         if let Some(v) = recorded_directory(cfg, &local) {
             return Json(v);
         }
+        error!("official recording profile has no usable captured directory snapshot");
+        return Json(json!({
+            "Code": 503,
+            "ErrorMsg": "official directory snapshot missing",
+            "server_info": [],
+            "auth_info": { "phone": "", "mail": "" },
+        }));
     }
     let addr = local;
     // Shape taken from the live directory service: a top-level `Code`
@@ -281,6 +292,18 @@ async fn query_version_res(
         error!("refusing to serve manifest: {why}");
         return Json(empty).into_response();
     }
+    let ver = entry.get("ver").and_then(Value::as_str).unwrap_or("");
+    let files = entry
+        .get("fileinfo")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    info!(
+        "serving manifest {} ver={} files={}",
+        st.manifest_path.display(),
+        ver,
+        files
+    );
     // Force the full-MD5 local check: with a fast-check cache whose
     // completed_version matches the manifest version the client uses a sampled
     // xxh3 hash that does not match full-file hashes and then deletes packages.
@@ -303,9 +326,13 @@ async fn notices(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
 
 async fn catch_all(uri: axum::http::Uri) -> Response {
     warn!("unhandled HTTP {uri}");
+    // Do not pretend unknown paths (including patch archive downloads and
+    // unrelated quality-device queries) succeeded with a fabricated JSON
+    // body. A real 404 makes the client fall back or report the missing
+    // resource without masking a configuration problem.
     (
-        StatusCode::OK,
-        Json(json!({ "ReqResult": "OK", "ErrorCode": "", "Ext": "", "Data": [] })),
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "not found", "path": uri.path() })),
     )
         .into_response()
 }
@@ -343,6 +370,7 @@ mod tests {
             gate_forward: None,
             udp_relay_port: 30048,
             udp_forward: None,
+            record_profile: None,
         }
     }
 

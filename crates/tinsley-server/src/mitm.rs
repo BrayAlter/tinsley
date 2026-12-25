@@ -7,8 +7,9 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -246,11 +247,54 @@ fn udp_open(key: &[u8; 32], buf: &[u8]) -> Option<(u64, u64, Vec<u8>)> {
     Some((conn_id, counter, pt))
 }
 
-fn log_msg(file: &Arc<std::sync::Mutex<File>>, line: String) {
+/// Optional recorder pause control file (`TINSLEY_RECORDER_CONTROL`).
+/// The desktop recorder writes `RUN` or `PAUSE`; the relay keeps forwarding
+/// and sealing every frame, but suppresses capture persistence while paused
+/// and writes explicit `recorder_paused` / `recorder_resumed` marker lines.
+static REC_CONTROL_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+static REC_PAUSED: AtomicBool = AtomicBool::new(false);
+
+fn control_path() -> Option<&'static PathBuf> {
+    REC_CONTROL_PATH
+        .get_or_init(|| {
+            std::env::var("TINSLEY_RECORDER_CONTROL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .as_ref()
+}
+
+fn control_wants_pause() -> bool {
+    let Some(p) = control_path() else {
+        return false;
+    };
+    match std::fs::read_to_string(p) {
+        Ok(s) => {
+            let t = s.trim().to_ascii_lowercase();
+            t == "pause" || t == "paused" || t == "1" || t == "true"
+        }
+        Err(_) => false,
+    }
+}
+
+fn recorder_paused() -> bool {
+    REC_PAUSED.load(Ordering::Relaxed)
+}
+
+fn log_raw(file: &Arc<std::sync::Mutex<File>>, line: String) {
     if let Ok(mut f) = file.lock() {
         let _ = writeln!(f, "{line}");
         let _ = f.flush();
     }
+}
+
+fn log_msg(file: &Arc<std::sync::Mutex<File>>, line: String) {
+    if recorder_paused() {
+        return;
+    }
+    log_raw(file, line);
 }
 
 /// Messages captured so far in this session, for the live status line.
@@ -307,6 +351,40 @@ pub async fn run(
         }
     };
     log_msg(&file, format!("mitm #{n} from {peer} -> {target}"));
+
+    // Pause/resume watcher: keeps forwarding untouched, flushes the capture
+    // file and writes explicit markers at every control transition.
+    let t0_watch = t0;
+    let file_watch = file.clone();
+    let initial_pause = control_wants_pause();
+    REC_PAUSED.store(initial_pause, Ordering::Relaxed);
+    let watch = tokio::spawn(async move {
+        let mut last = initial_pause;
+        if last {
+            let m = format!(
+                "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"recorder_paused\",\"cmd\":0,\"len\":0,\"body\":\"\"}}",
+                t0_watch.elapsed().as_millis()
+            );
+            log_raw(&file_watch, m);
+        }
+        loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let now = control_wants_pause();
+            if now != last {
+                last = now;
+                REC_PAUSED.store(now, Ordering::Relaxed);
+                let kind = if now { "recorder_paused" } else { "recorder_resumed" };
+                let m = format!(
+                    "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"{kind}\",\"cmd\":0,\"len\":0,\"body\":\"\"}}",
+                    t0_watch.elapsed().as_millis()
+                );
+                if let Ok(mut f) = file_watch.lock() {
+                    let _ = writeln!(f, "{m}");
+                    let _ = f.flush();
+                }
+            }
+        }
+    });
 
     // Answer the client's UDP heartbeats ourselves (they only carry timing),
     // so the game keeps its connection while we record the TCP channel.
@@ -571,5 +649,9 @@ pub async fn run(
         let _ = cw.shutdown().await;
     });
     let _ = tokio::join!(a, b);
+    watch.abort();
+    if let Ok(mut f) = file.lock() {
+        let _ = f.flush();
+    }
     info!("#{n} mitm closed");
 }

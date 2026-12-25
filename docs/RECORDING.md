@@ -1,5 +1,10 @@
 # Recording a live session
 
+For day-to-day recording without terminal commands, use the standalone Windows application
+`TinsleyGameplayRecorder.exe`; see [RECORDER-GUI.md](RECORDER-GUI.md) for the user guide,
+session layout, pause semantics and real-client checklist. The manual backend workflow below
+remains unchanged and uses the same capture format.
+
 Everything the server answers has to match the live service, and the fastest way to learn a
 system is to watch the client talk to it. The recorder is a gate man in the middle: the patched
 client connects to the local gate port, the recorder terminates that handshake with its own
