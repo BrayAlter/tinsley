@@ -345,15 +345,23 @@ recording-prerequisite handling, decoder compatibility reporting, stale gate-tar
 GUI compatibility section fields, **Check Client Compatibility** and **Prepare Recording
 Environment** actions, prepared patch artifact validation, preparation/manual/unverified/verified
 distinction, Official Record gating while Incompatible, and isolation of the compatibility workflow
-from private profiles, previous manifests and client files. The self-test passed 165/165 checks on
-2026-12-25 against the branch backend.
+from private profiles, previous manifests and client files. The self-test passed 169/169 checks on 2026-12-25 against the branch backend, including the
+12,000-entry bounded live-log burst, recovery active-duration/count derivation, and the
+accelerated 100,000-event recovery workload. The live activity display is now a bounded
+plain-text control rather than a RichTextBox; see `docs/RECORDER-CRASH-ANALYSIS.md` for the
+confirmed RichEdit crash investigation, recovery metadata fixes and remaining real-duration
+soak requirement.
 
-Real official gameplay recording with an actual game client/account is **not yet verified**;
-that requires the user's participation through the official launcher. Do not describe official
-real-client capture as verified until the checklist below is completed. Compatibility checks and
-synthetic fixtures never substitute for a permitted real recording. A version is shown as
-**Verified** only after a version-specific metadata record is marked by a successful permitted
-official gameplay capture; matching inventory and prerequisites only give **Unverified** until then.
+Real official gameplay recording with the official client/account was verified on 2026-12-25:
+session `20261225-202145-official` completed with capture verified (394 outgoing, 573 incoming
+application events, 866,091 raw bytes) and client `1.0.1.21` was marked **Verified**. A
+second, longer official session `20261225-203913-official` was interrupted by a GUI RichEdit
+crash after 2h 03m 34.189s of captured gameplay; its raw capture remained intact and was
+recovered separately. Compatibility checks and synthetic fixtures still never substitute for
+a permitted real recording when validating a new client version or feature. A version is
+shown as **Verified** only after a version-specific metadata record is marked by a successful
+permitted official gameplay capture; matching inventory and prerequisites only give
+**Unverified** until then.
 
 ## Minimal real-client verification checklist
 

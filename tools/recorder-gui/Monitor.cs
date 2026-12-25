@@ -67,7 +67,12 @@ namespace TinsleyRecorder
         public DateTime LastGrowthUtc = DateTime.UtcNow;
         public long Incoming;
         public long Outgoing;
+        public long FirstFrameEpochMs = -1;
         public long LastFrameEpochMs;
+        public long ActiveSpanMs
+        {
+            get { return FirstFrameEpochMs >= 0 && LastFrameEpochMs >= FirstFrameEpochMs ? LastFrameEpochMs - FirstFrameEpochMs : 0; }
+        }
         public bool SawAnyAppFrame;
         public long LastCmd = -1;
         // LastNotableAt removed: no longer tracked separately.
@@ -467,7 +472,8 @@ namespace TinsleyRecorder
             long len = ExtractLong(line, "len", 0);
             LastCmd = cmd;
             LastFrameEpochMs = tms;
-            SawAnyAppFrame = true;
+            if (FirstFrameEpochMs < 0) FirstFrameEpochMs = tms;
+            if (!SawAnyAppFrame) SawAnyAppFrame = true;
             if (dir == "C2S")
             {
                 Outgoing++;

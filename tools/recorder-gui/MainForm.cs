@@ -35,7 +35,7 @@ namespace TinsleyRecorder
         private DarkTextBox searchBox;
         private CheckBox autoScrollCheck;
         private DarkButton copyBtn, clearBtn;
-        private RichTextBox logBox;
+        private TextBox logBox;
         private Panel compatPanel;
         private Label compatStatusLabel, compatInstalledLabel, compatVerifiedLabel, compatMetadataLabel;
         private Label compatCheckedLabel, compatInventoryLabel, compatMessageLabel, compatPrepStatusLabel;
@@ -55,6 +55,13 @@ namespace TinsleyRecorder
         internal void TestSetSearch(string q) { searchBox.Text = q ?? ""; }
         internal void TestClearDisplay() { clearBtn.PerformClick(); }
         internal void TestRefreshUi() { UiTick(); }
+        internal void TestStressLog(int count)
+        {
+            for (int i = 0; i < count; i++)
+                engine.AddUi((i % 97 == 0) ? "warning" : "info", (i % 3 == 0) ? "IN" : "SYS",
+                    "Synthetic sustained log entry " + i + " with a representative payload length for stability testing.");
+            UiTick();
+        }
         internal ClientCompatibilityReport TestCompatibilityReport() { return lastCompatReport; }
         internal EnvironmentPreparationResult TestPreparationResult() { return lastPreparationResult; }
         internal void TestCheckCompatibility() { RunCompatibilityCheck(true); }
@@ -313,17 +320,19 @@ namespace TinsleyRecorder
             rightHeader.Resize += delegate { LayoutRightHeader(); };
             LayoutRightHeader();
 
-            logBox = new RichTextBox();
+            // Bounded plain-text multiline TextBox. The previous RichTextBox path crashed inside
+            // RichEd20.DLL during high-volume colored append/rebuild (see docs/RECORDER-CRASH-ANALYSIS.md).
+            logBox = new TextBox();
             logBox.Dock = DockStyle.Fill;
+            logBox.Multiline = true;
+            logBox.MaxLength = 1000000;
             logBox.BackColor = Theme.Panel;
             logBox.ForeColor = Theme.Text;
             logBox.BorderStyle = BorderStyle.FixedSingle;
             logBox.Font = Theme.Mono(9.5f);
             logBox.ReadOnly = true;
             logBox.WordWrap = true;
-            logBox.DetectUrls = false;
-            logBox.HideSelection = false;
-            logBox.ScrollBars = RichTextBoxScrollBars.Vertical;
+            logBox.ScrollBars = ScrollBars.Vertical;
             rightPanel.Controls.Add(logBox);
             rightPanel.Controls.SetChildIndex(logBox, 0);
             rightPanel.Controls.SetChildIndex(rightHeader, 1);
@@ -721,12 +730,20 @@ namespace TinsleyRecorder
                 foreach (LogEntry e in entries) allEntries.Add(e);
                 while (allEntries.Count > 5000) allEntries.RemoveAt(0);
             }
-            foreach (LogEntry e in entries)
+            if (entries.Count > 64)
             {
-                if (Matches(e)) AppendEntry(e);
+                // Burst path: one bounded rebuild instead of thousands of native append calls.
+                RebuildLog();
             }
-            if (autoScrollCheck.Checked) logBox.ScrollToCaret();
-            if (logBox.Lines.Length > 4500 || logBox.TextLength > 300000) RebuildLog();
+            else
+            {
+                foreach (LogEntry e in entries)
+                {
+                    if (Matches(e)) AppendEntry(e);
+                }
+                if (autoScrollCheck.Checked) logBox.ScrollToCaret();
+                if (logBox.Lines.Length > 2000 || logBox.TextLength > 180000) RebuildLog();
+            }
         }
 
         private bool Matches(LogEntry e)
@@ -748,20 +765,6 @@ namespace TinsleyRecorder
             return true;
         }
 
-        private static Color SeverityColor(string sev)
-        {
-            switch (sev)
-            {
-                case "success": return Theme.Success;
-                case "warning": return Theme.Warning;
-                case "error": return Theme.Error;
-                case "incoming": return Theme.Incoming;
-                case "outgoing": return Theme.Outgoing;
-                case "system": return Theme.Muted;
-                default: return Theme.Text;
-            }
-        }
-
         private static string SeverityTag(string sev)
         {
             switch (sev)
@@ -776,16 +779,17 @@ namespace TinsleyRecorder
             }
         }
 
-        private void AppendEntry(LogEntry e)
+        private static string FormatEntry(LogEntry e)
         {
             string dir = string.IsNullOrEmpty(e.Direction) ? "" : "[" + e.Direction + "] ";
-            string line = e.Timestamp.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " +
-                          SeverityTag(e.Severity).PadRight(4) + "  " + dir + e.Text;
-            logBox.SelectionStart = logBox.TextLength;
-            logBox.SelectionLength = 0;
-            logBox.SelectionColor = SeverityColor(e.Severity);
-            logBox.AppendText(line + "\n");
-            logBox.SelectionColor = Theme.Text;
+            return e.Timestamp.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " +
+                   SeverityTag(e.Severity).PadRight(4) + "  " + dir + e.Text;
+        }
+
+        private void AppendEntry(LogEntry e)
+        {
+            // Plain TextBox append only: no RichEdit selection/color/StreamOut native calls.
+            logBox.AppendText(FormatEntry(e) + "\r\n");
         }
 
         private void RebuildLog()
@@ -793,12 +797,23 @@ namespace TinsleyRecorder
             if (logBox == null) return;
             List<LogEntry> copy;
             lock (entriesLock) copy = new List<LogEntry>(allEntries);
-            logBox.SuspendLayout();
-            logBox.Clear();
+            var lines = new List<string>();
             foreach (LogEntry e in copy)
             {
-                if (Matches(e)) AppendEntry(e);
+                if (Matches(e)) lines.Add(FormatEntry(e));
             }
+            // Keep at most the most recent 1500 displayed lines or ~180 KB.
+            int start = lines.Count;
+            long chars = 0;
+            for (int i = lines.Count - 1; i >= 0; i--)
+            {
+                chars += lines[i].Length + 2;
+                if (chars > 180000 || lines.Count - i > 1500) break;
+                start = i;
+            }
+            string text = start < lines.Count ? string.Join("\r\n", lines.GetRange(start, lines.Count - start).ToArray()) + "\r\n" : "";
+            logBox.SuspendLayout();
+            logBox.Text = text;
             logBox.ResumeLayout();
             if (autoScrollCheck != null && autoScrollCheck.Checked)
             {

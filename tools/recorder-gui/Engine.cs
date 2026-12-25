@@ -2119,6 +2119,9 @@ namespace TinsleyRecorder
                 meta["interruption_reason"] = reason ?? "";
                 meta["incoming_events"] = monitor != null ? monitor.Incoming : 0;
                 meta["outgoing_events"] = monitor != null ? monitor.Outgoing : 0;
+                meta["active_duration_ms"] = monitor != null && monitor.ActiveSpanMs > 0 ? monitor.ActiveSpanMs : MiniJson.Long(meta, "active_duration_ms");
+                meta["last_app_event_t_ms"] = monitor != null ? monitor.LastFrameEpochMs : MiniJson.Long(meta, "last_app_event_t_ms");
+                meta["last_meta_save_utc"] = SessionStore.Iso(DateTime.UtcNow);
                 meta["capture_bytes"] = monitor != null ? monitor.TotalCaptureSize : 0;
                 meta["recorder_started"] = recorderStarted;
                 meta["preflight_passed"] = preflightPassed;
@@ -2174,6 +2177,20 @@ namespace TinsleyRecorder
                         if (started == DateTime.MinValue) started = ended;
                         long outCount = MiniJson.Long(d, "outgoing_events");
                         long inCount = MiniJson.Long(d, "incoming_events");
+                        long recFirst, recLast, recMaxGap, recApps, recC2S, recS2C;
+                        RecoverCaptureStats(sdir, out recFirst, out recLast, out recMaxGap, out recApps, out recC2S, out recS2C);
+                        if (recApps > 0)
+                        {
+                            outCount = recC2S;
+                            inCount = recS2C;
+                            d["incoming_events"] = inCount;
+                            d["outgoing_events"] = outCount;
+                            d["recovered_app_events_from_raw"] = recApps;
+                            d["recovered_first_app_event_ms"] = recFirst;
+                            d["recovered_last_app_event_ms"] = recLast;
+                            d["recovered_max_inter_event_gap_ms"] = recMaxGap;
+                            d["recovered_capture_span_ms"] = recLast >= recFirst ? recLast - recFirst : 0;
+                        }
                         bool anyTraffic = outCount > 0 || inCount > 0;
                         bool both = outCount > 0 && inCount > 0;
                         var bounds = MiniJson.AsList(d.ContainsKey("connection_boundaries") ? d["connection_boundaries"] : null);
@@ -2181,14 +2198,16 @@ namespace TinsleyRecorder
                         d["finalization_status"] = "interrupted";
                         d["capture_status"] = both ? "verified" : (anyTraffic ? "partial" : "empty");
                         d["gameplay_captured"] = both;
-                        d["game_connection_established"] = bounds.Count > 0;
+                        d["game_connection_established"] = bounds.Count > 0 || recApps > 0;
                         d["recorder_started"] = MiniJson.Long(d, "recorder_pid") > 0;
                         d["diagnosis"] = "Recording interrupted: application closed before the recording session was finalized";
                         d["interrupted"] = true;
                         d["interruption_reason"] = "Application closed before the recording session was finalized";
                         d["ended_at"] = SessionStore.Iso(ended);
                         d["duration_ms"] = Math.Max(0, (long)(ended - started).TotalMilliseconds);
-                        d["active_duration_ms"] = MiniJson.Long(d, "active_duration_ms");
+                        long activeFromEvents = recApps > 0 && recLast >= recFirst ? recLast - recFirst : 0;
+                        long existingActive = MiniJson.Long(d, "active_duration_ms");
+                        d["active_duration_ms"] = Math.Max(existingActive, activeFromEvents);
                         d["capture_complete"] = false;
                         d["session_dir"] = sdir;
                         var metaObj = new Dictionary<string, object>(d);
@@ -2236,6 +2255,49 @@ namespace TinsleyRecorder
                         try { p.Kill(); } catch { }
                         try { p.WaitForExit(2000); } catch { }
                     }
+                }
+            }
+            catch { }
+        }
+
+        private static void RecoverCaptureStats(string sdir, out long firstMs, out long lastMs, out long maxGap, out long appEvents, out long c2s, out long s2c)
+        {
+            firstMs = -1; lastMs = -1; maxGap = 0; appEvents = 0; c2s = 0; s2c = 0;
+            try
+            {
+                string serverDir = Path.Combine(sdir, "server");
+                if (!Directory.Exists(serverDir)) return;
+                foreach (string path in Directory.GetFiles(serverDir, "mitm-*.log"))
+                {
+                    long prev = -1;
+                    try
+                    {
+                        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var sr = new StreamReader(fs, Encoding.UTF8, true, 65536))
+                        {
+                            string line;
+                            while ((line = sr.ReadLine()) != null)
+                            {
+                                if (line.Length == 0 || line[0] != '{') continue;
+                                if (line.IndexOf("\"kind\":\"app\"", StringComparison.Ordinal) < 0) continue;
+                                int ti = line.IndexOf("\"t_ms\":", StringComparison.Ordinal);
+                                if (ti < 0) continue;
+                                ti += 7;
+                                int tj = ti;
+                                while (tj < line.Length && (char.IsDigit(line[tj]) || line[tj] == '-')) tj++;
+                                long tms;
+                                if (!long.TryParse(line.Substring(ti, tj - ti), NumberStyles.Integer, CultureInfo.InvariantCulture, out tms)) continue;
+                                appEvents++;
+                                if (firstMs < 0 || tms < firstMs) firstMs = tms;
+                                if (lastMs < 0 || tms > lastMs) lastMs = tms;
+                                if (prev >= 0 && tms >= prev && tms - prev > maxGap) maxGap = tms - prev;
+                                prev = tms;
+                                if (line.IndexOf("\"dir\":\"c2s\"", StringComparison.OrdinalIgnoreCase) >= 0) c2s++;
+                                else if (line.IndexOf("\"dir\":\"s2c\"", StringComparison.OrdinalIgnoreCase) >= 0) s2c++;
+                            }
+                        }
+                    }
+                    catch { }
                 }
             }
             catch { }

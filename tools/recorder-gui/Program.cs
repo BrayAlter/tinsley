@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -6,6 +8,48 @@ namespace TinsleyRecorder
 {
     internal static class Program
     {
+        private static string crashLogPath = "";
+        private static readonly object crashLogLock = new object();
+
+        private static void WriteCrashLog(string kind, object error)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(crashLogPath))
+                {
+                    AppConfig c = AppConfig.Load();
+                    crashLogPath = Path.Combine(c.DataDir, "crash.log");
+                }
+                string dir = Path.GetDirectoryName(crashLogPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                Exception ex = error as Exception;
+                var sb = new StringBuilder();
+                sb.Append(DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")).Append(" ").Append(kind);
+                if (ex != null)
+                {
+                    sb.Append(": ").Append(ex.GetType().FullName).Append(": ").Append(ex.Message).AppendLine();
+                    sb.AppendLine(ex.StackTrace ?? "");
+                    if (ex.InnerException != null) sb.AppendLine("Inner: " + ex.InnerException.GetType().FullName + ": " + ex.InnerException.Message);
+                }
+                else sb.AppendLine(": " + (error == null ? "unknown" : Convert.ToString(error)));
+                lock (crashLogLock)
+                    File.AppendAllText(crashLogPath, sb.ToString() + Environment.NewLine, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static void InstallCrashHandlers()
+        {
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
+            {
+                WriteCrashLog("UI thread unhandled exception", e.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                WriteCrashLog("AppDomain unhandled exception (terminating=" + e.IsTerminating + ")", e.ExceptionObject);
+            };
+        }
+
         [STAThread]
         private static int RunPrepareEnvironmentCli()
         {
@@ -85,6 +129,8 @@ namespace TinsleyRecorder
                 try
                 {
                     AppConfig cfg = AppConfig.Load();
+                    crashLogPath = Path.Combine(cfg.DataDir, "crash.log");
+                    InstallCrashHandlers();
                     Application.Run(new MainForm(cfg));
                     return 0;
                 }

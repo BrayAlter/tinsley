@@ -918,6 +918,10 @@ namespace TinsleyRecorder
                 string fakeDir = Path.Combine(recRoot, "private", fakeId);
                 Directory.CreateDirectory(Path.Combine(fakeDir, "server"));
                 File.WriteAllText(Path.Combine(fakeDir, "server", "partial.txt"), "preserved", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(fakeDir, "server", "mitm-1-1.log"),
+                    "{\"kind\":\"app\",\"t_ms\":1000,\"dir\":\"c2s\",\"cmd\":10001,\"len\":10}\n" +
+                    "{\"kind\":\"app\",\"t_ms\":2000,\"dir\":\"s2c\",\"cmd\":10002,\"len\":5}\n" +
+                    "{\"kind\":\"app\",\"t_ms\":62000,\"dir\":\"c2s\",\"cmd\":10303,\"len\":10}\n", Encoding.UTF8);
                 var fakeMeta = new Dictionary<string, object>();
                 fakeMeta["id"] = fakeId;
                 fakeMeta["environment"] = "private";
@@ -925,14 +929,60 @@ namespace TinsleyRecorder
                 fakeMeta["status"] = "recording";
                 fakeMeta["started_at"] = SessionStore.Iso(DateTime.UtcNow.AddMinutes(-5));
                 fakeMeta["session_dir"] = fakeDir;
+                fakeMeta["saved_dir"] = Path.Combine(tempRoot, "empty-client-saved");
                 fakeMeta["baseline_logs"] = new List<object>();
                 SessionStore.AtomicWrite(Path.Combine(fakeDir, "session.json"), MiniJson.Serialize(fakeMeta));
-                engine.RecoverInterruptedSessions();
+                AppConfig recoverCfg = BaseConfig(recRoot, saved);
+                recoverCfg.RepoRoot = Path.Combine(tempRoot, "isolated-recovery-repo");
+                var recoverEngine = new RecorderEngine(recoverCfg);
+                recoverEngine.RecoverInterruptedSessions();
                 var recoveredMeta = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(Path.Combine(fakeDir, "session.json"), Encoding.UTF8)));
                 Check(MiniJson.Str(recoveredMeta, "status") == "interrupted" && MiniJson.Bool(recoveredMeta, "interrupted"), "unfinished session recovered as interrupted");
                 Check(File.Exists(Path.Combine(fakeDir, "server", "partial.txt")), "recovery preserved existing partial files");
                 Check(File.Exists(Path.Combine(fakeDir, "MANIFEST.sha256")) && File.Exists(Path.Combine(fakeDir, "README.txt")), "recovery wrote manifest and README");
-                Check(engine.RecoveredSessions.Contains(fakeId), "recovered session reported");
+                Check(recoverEngine.RecoveredSessions.Contains(fakeId), "recovered session reported");
+                Check(MiniJson.Long(recoveredMeta, "active_duration_ms") == 61000 &&
+                      MiniJson.Long(recoveredMeta, "recovered_capture_span_ms") == 61000 &&
+                      MiniJson.Long(recoveredMeta, "recovered_max_inter_event_gap_ms") == 60000 &&
+                      MiniJson.Long(recoveredMeta, "recovered_app_events_from_raw") == 3 &&
+                      MiniJson.Long(recoveredMeta, "outgoing_events") == 2 && MiniJson.Long(recoveredMeta, "incoming_events") == 1 &&
+                      !MiniJson.Bool(recoveredMeta, "capture_complete") && MiniJson.Str(recoveredMeta, "status") == "interrupted",
+                    "recovery computes active duration, raw counts and idle gap from preserved capture without marking complete");
+
+                // 5a. Accelerated high-volume recovery workload: 100,000 synthetic app events (~20 h equivalent volume at 1.4/s).
+                string stressId = "20990102-000000-private";
+                string stressDir = Path.Combine(recRoot, "private", stressId);
+                Directory.CreateDirectory(Path.Combine(stressDir, "server"));
+                var stressSb = new StringBuilder(100000 * 80);
+                for (int i = 0; i < 100000; i++)
+                {
+                    stressSb.Append("{\"kind\":\"app\",\"t_ms\":").Append(i * 100)
+                        .Append(",\"dir\":\"").Append((i % 2 == 0) ? "c2s" : "s2c")
+                        .Append("\",\"cmd\":").Append((i % 2 == 0) ? "10001" : "10002")
+                        .Append(",\"len\":64}\n");
+                }
+                File.WriteAllText(Path.Combine(stressDir, "server", "mitm-stress.log"), stressSb.ToString(), Encoding.UTF8);
+                var stressMeta = new Dictionary<string, object>();
+                stressMeta["id"] = stressId;
+                stressMeta["environment"] = "private";
+                stressMeta["environment_label"] = "Tinsley Private Server";
+                stressMeta["status"] = "recording";
+                stressMeta["started_at"] = SessionStore.Iso(DateTime.UtcNow.AddMinutes(-5));
+                stressMeta["session_dir"] = stressDir;
+                stressMeta["saved_dir"] = Path.Combine(tempRoot, "empty-client-saved");
+                stressMeta["baseline_logs"] = new List<object>();
+                SessionStore.AtomicWrite(Path.Combine(stressDir, "session.json"), MiniJson.Serialize(stressMeta));
+                var stressWatch = Stopwatch.StartNew();
+                recoverEngine.RecoverInterruptedSessions();
+                stressWatch.Stop();
+                var stressOut = MiniJson.AsDict(MiniJson.Parse(File.ReadAllText(Path.Combine(stressDir, "session.json"), Encoding.UTF8)));
+                Check(MiniJson.Long(stressOut, "active_duration_ms") == 9999900 &&
+                      MiniJson.Long(stressOut, "outgoing_events") == 50000 && MiniJson.Long(stressOut, "incoming_events") == 50000 &&
+                      MiniJson.Long(stressOut, "recovered_app_events_from_raw") == 100000 &&
+                      MiniJson.Long(stressOut, "recovered_max_inter_event_gap_ms") == 100,
+                    "accelerated 100,000-event recovery parses span/counts/gap accurately");
+                Check(stressWatch.Elapsed.TotalSeconds < 20.0,
+                    "accelerated 100,000-event recovery completes in bounded time (" + stressWatch.ElapsedMilliseconds + " ms)");
 
                 // 5b. Actual crashed app process recovery: child records, gets killed, parent recovers and stops orphan backend.
                 string crashRoot = Path.Combine(tempRoot, "recordings-crash");
@@ -992,6 +1042,13 @@ namespace TinsleyRecorder
                     form.Show();
                     Application.DoEvents();
                     Check(form.Visible, "application window starts and is visible");
+                    form.TestStressLog(12000);
+                    Pump(100);
+                    Check(form.TestLogLength > 0 && form.TestLogLength <= 185000 &&
+                          form.TestLogText.IndexOf("Synthetic sustained log entry 11999", StringComparison.Ordinal) >= 0,
+                        "bounded plain-text live log survives 12,000-entry burst without RichEdit crash");
+                    form.TestClearDisplay();
+                    Pump(150);
                     form.OnRecordClick();
                     bool uiWaiting = WaitFor(delegate { return form.Engine.GetSnapshot().State == RecorderState.WaitingForGameConnection; }, 15000);
                     Check(uiWaiting, "UI Record control starts backend and reaches Waiting for game connection");
