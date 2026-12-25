@@ -169,7 +169,7 @@ def main():
     out_path = Path(args.out)
     proc = subprocess.run(
         [str(exe), "replay", "--capture", str(req_path), "--out", str(out_path),
-         "--account", acct, "--wait-ms", "15"],
+         "--account", acct, "--wait-ms", "80"],
         cwd=str(ROOT), capture_output=True, text=True,
     )
     if proc.returncode != 0:

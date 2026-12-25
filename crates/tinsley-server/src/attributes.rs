@@ -87,7 +87,10 @@ pub struct TempAttr {
 pub const ATTR_SOURCE_INIT: u32 = 1;
 pub const ATTR_SOURCE_LEVEL: u32 = 2;
 pub const ATTR_SOURCE_MOTIVE: u32 = 3;
+pub const ATTR_SOURCE_TALENT: u32 = 4;
 pub const ATTR_SOURCE_EQUIPMENT: u32 = 5;
+pub const ATTR_SOURCE_BUFF: u32 = 6;
+pub const ATTR_SOURCE_CONSTELLATION: u32 = 8;
 
 /// One `PBAttribDetailSourceElem` row (per-source attribute contribution).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

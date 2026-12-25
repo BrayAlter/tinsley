@@ -661,6 +661,18 @@ pub struct WorldSkillState {
     pub node_levels: BTreeMap<String, u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CoffeeState {
+    #[serde(default)]
+    pub best: BTreeMap<u32, u32>,
+    #[serde(default)]
+    pub stars: BTreeMap<u32, Vec<u32>>,
+    #[serde(default)]
+    pub active_stage: u32,
+    #[serde(default)]
+    pub claims: u32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct IntelState {
     #[serde(default)]
@@ -758,6 +770,8 @@ pub struct DungeonActive {
     #[serde(default)]
     pub finish_counts: BTreeMap<String, u32>,
     #[serde(default)]
+    pub rewards_claimed: BTreeMap<String, u32>,
+    #[serde(default)]
     pub next_play_id: u64,
 }
 
@@ -837,9 +851,19 @@ pub struct State {
     #[serde(default)]
     pub world_skill: WorldSkillState,
     #[serde(default)]
+    pub talents: BTreeMap<String, BTreeMap<u32, u32>>,
+    #[serde(default)]
     pub observe_collection: BTreeMap<u32, u32>,
     #[serde(default)]
+    pub urban_memory_exp: u32,
+    #[serde(default)]
+    pub urban_memory_level: u32,
+    #[serde(default)]
+    pub expose_counts: BTreeMap<u64, u32>,
+    #[serde(default)]
     pub wind_roads: Vec<u32>,
+    #[serde(default)]
+    pub coffee: CoffeeState,
     #[serde(default)]
     pub intel: IntelState,
     #[serde(default)]
@@ -941,8 +965,13 @@ impl Default for State {
             affinity: AffinityState::default(),
             constellation: ConstellationState::default(),
             world_skill: WorldSkillState::default(),
+            talents: BTreeMap::new(),
             observe_collection: BTreeMap::new(),
+            urban_memory_exp: 0,
+            urban_memory_level: 1,
+            expose_counts: BTreeMap::new(),
             wind_roads: Vec::new(),
+            coffee: CoffeeState::default(),
             intel: IntelState::default(),
             case: CaseState::default(),
             shop_purchases: BTreeMap::new(),
@@ -2027,6 +2056,116 @@ fn owned_attr_details(tb: &Tables, st: &State, inst: u64) -> Vec<crate::attribut
                         col,
                         val,
                     );
+                }
+            }
+        }
+    }
+
+    // Talent attribute nodes (P_TalentAttributeContentTable) contribute to
+    // the official OutsideAttributeSource.Talent (4) bucket.
+    if let Some(g) = crate::systems::tables() {
+        if let Some(nodes) = st.talents.get(&inst.to_string()) {
+            for (&node_id, &lvl) in nodes.iter() {
+                if lvl == 0 {
+                    continue;
+                }
+                for row in g.rows_where("p_talentattributecontenttable", "CharacterID", cid) {
+                    if crate::systems::u32v(row, "NodeID") != node_id {
+                        continue;
+                    }
+                    let name = row
+                        .get("AttributeType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let raw = u64::from(crate::systems::u32v(row, "AttributeValue"));
+                    if raw == 0 {
+                        continue;
+                    }
+                    if let Some((aid, base, col)) = attr_column_parts(tb, name) {
+                        let val = config_wire_value(base, raw, 10_000, col);
+                        add_attr_part(
+                            &mut map,
+                            aid,
+                            crate::attributes::ATTR_SOURCE_TALENT,
+                            col,
+                            val,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Constellation activated points (source 8) and active outside buffs (source 6).
+    if let Some(g) = crate::systems::tables() {
+        let pts = st
+            .constellation
+            .activated
+            .get(&cid.to_string())
+            .cloned()
+            .unwrap_or_default();
+        if !pts.is_empty() {
+            for row in g.rows_where("p_constellationtable", "CharacterID", cid) {
+                let point = crate::systems::u32v(row, "Point");
+                if !pts.contains(&point) {
+                    continue;
+                }
+                let types = row
+                    .get("AttributeType")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let vals = row
+                    .get("AttributeValue")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for (i, tv) in types.iter().enumerate() {
+                    let name = tv.as_str().unwrap_or("");
+                    let raw = vals
+                        .get(i)
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    if name.is_empty() || raw == 0 {
+                        continue;
+                    }
+                    if let Some((aid, base, col)) = attr_column_parts(tb, name) {
+                        let val = config_wire_value(base, raw, 10_000, col);
+                        add_attr_part(
+                            &mut map,
+                            aid,
+                            crate::attributes::ATTR_SOURCE_CONSTELLATION,
+                            col,
+                            val,
+                        );
+                    }
+                }
+            }
+        }
+        for buff in st.buffs.iter() {
+            if let Some(row) = g.row("p_outsidebufftable", buff.id) {
+                for (tn, vn) in [
+                    ("TempAttributeType1", "TempAttributeValue1"),
+                    ("TempAttributeType2", "TempAttributeValue2"),
+                    ("TempAttributeType3", "TempAttributeValue3"),
+                    ("ImmediateAttributeType1", "ImmediateAttributeValue1"),
+                    ("ImmediateAttributeType2", "ImmediateAttributeValue2"),
+                ] {
+                    let name = row.get(tn).and_then(|v| v.as_str()).unwrap_or("");
+                    let raw = row.get(vn).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+                    if name.is_empty() || raw == 0 {
+                        continue;
+                    }
+                    if let Some((aid, base, col)) = attr_column_parts(tb, name) {
+                        let val = config_wire_value(base, raw, 10_000, col);
+                        add_attr_part(
+                            &mut map,
+                            aid,
+                            crate::attributes::ATTR_SOURCE_BUFF,
+                            col,
+                            val,
+                        );
+                    }
                 }
             }
         }

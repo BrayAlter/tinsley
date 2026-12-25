@@ -95,6 +95,7 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         20207 => Some((20210, dungeon_enter_already(ctx))),
         20208 => Some((20209, dungeon_current_data(body, ctx))),
         20212 => Some((20213, dungeon_group_unlock(body, ctx))),
+        22600 => Some((22601, business_reward(body, ctx))),
         20703 => Some((20704, dungeon_full_data(ctx))),
         10600 => Some((CMD_SC_BUFF_SYNC, buff_sync(ctx))),
         104 => Some((CMD_NTF_GM_TEXT, gm_command(body, ctx))),
@@ -1133,6 +1134,128 @@ fn dungeon_current_data(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     put_varint_field(&mut info, 4, ctx.state.dungeon.continuous.max(1) as u64);
     put_bytes_field_always(&mut out, 2, &info);
     out
+}
+
+fn json_show_items(data_dir: &std::path::Path, drop_id: u32) -> Vec<(u32, u32)> {
+    let Ok(raw) = std::fs::read(data_dir.join("drops.json")) else { return Vec::new() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else { return Vec::new() };
+    let Some(d) = v.get(drop_id.to_string()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for key in ["fixed", "show"] {
+        if let Some(arr) = d.get(key).and_then(|x| x.as_array()) {
+            for e in arr {
+                let id = e.get(0).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                let cnt = e.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                if id != 0 && cnt != 0 {
+                    let pair = (id, cnt);
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn business_supplemental(
+    data_dir: &std::path::Path,
+    param: u32,
+    authored: &[(u32, u32)],
+) -> Vec<(u32, u32)> {
+    let Ok(raw) = std::fs::read(data_dir.join("business_rewards.json")) else { return Vec::new() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else { return Vec::new() };
+    let Some(arr) = v
+        .get("supplemental")
+        .and_then(|x| x.get(param.to_string()))
+        .and_then(|x| x.get("supplemental_items"))
+        .and_then(|x| x.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in arr {
+        let id = e.get("item_id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let num = e.get("item_num").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        if id != 0 && num != 0 && !authored.contains(&(id, num)) {
+            out.push((id, num));
+        }
+    }
+    out
+}
+
+fn business_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let method = field_varint(&f, 1).unwrap_or(0) as u32;
+    let rid = field_bytes(&f, 2).map(parse_fields).unwrap_or_default();
+    let btype = field_varint(&rid, 1).unwrap_or(0) as u32;
+    let param = field_varint(&rid, 2).unwrap_or(0) as u32;
+    let echo_id = |b: &mut Vec<u8>| {
+        let mut id = Vec::new();
+        put_varint_field(&mut id, 1, btype as u64);
+        put_varint_field(&mut id, 2, param as u64);
+        put_bytes_field_always(b, 3, &id);
+    };
+    let err = |code: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, code as u64);
+        if method != 0 { put_varint_field(&mut b, 2, method as u64); }
+        echo_id(&mut b);
+        b
+    };
+    if btype != 1 || method > 1 || param == 0 { return err(1); }
+    let Some(tb) = pg::tables() else { return err(1) };
+    let Some(dcfg) = tb.dungeon(param as u64) else { return err(2) };
+    let key = param.to_string();
+    let cleared = ctx.state.dungeon.finish_counts.get(&key).copied().unwrap_or(0);
+    let claimed = ctx.state.dungeon.rewards_claimed.get(&key).copied().unwrap_or(0);
+    if cleared == 0 || claimed >= cleared {
+        return err(3);
+    }
+    let mut rewards: Vec<(u32, u32)> = Vec::new();
+    if let Some(arr) = dcfg.get("reward_drop").and_then(|x| x.as_array()) {
+        for dv in arr {
+            let did = dv.as_u64().unwrap_or(0) as u32;
+            if did == 0 { continue; }
+            for pair in json_show_items(ctx.data_dir, did) {
+                if !rewards.contains(&pair) { rewards.push(pair); }
+            }
+        }
+    }
+    for pair in business_supplemental(ctx.data_dir, param, &rewards) {
+        rewards.push(pair);
+    }
+    if rewards.is_empty() { return err(4); }
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    pg::grant_items(tb, &mut st, &mut items, &mut roster, &rewards, 13, 1, &mut frames);
+    let extra = if method == 1 { rewards.clone() } else { Vec::new() };
+    if !extra.is_empty() {
+        pg::grant_items(tb, &mut st, &mut items, &mut roster, &extra, 13, 1, &mut frames);
+    }
+    st.dungeon.rewards_claimed.insert(key, claimed + 1);
+    if !commit(ctx, st, items, roster, frames, true) {
+        return err(1);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    if method != 0 { put_varint_field(&mut b, 2, method as u64); }
+    echo_id(&mut b);
+    for (iid, cnt) in rewards {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, iid as u64);
+        put_varint_field(&mut e, 2, cnt as u64);
+        put_bytes_field_always(&mut b, 4, &e);
+    }
+    for (iid, cnt) in extra {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, iid as u64);
+        put_varint_field(&mut e, 2, cnt as u64);
+        put_bytes_field_always(&mut b, 5, &e);
+    }
+    b
 }
 
 fn dungeon_group_unlock(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {

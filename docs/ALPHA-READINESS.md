@@ -72,3 +72,11 @@ Real-client verified, Partial, Unsupported, Deferred.
 - Gate 4 mechanics tests: PASS for affinity 42/53 quota/gift, Event=3 letter delivery and type 2 atomic item spend (`tools/capture/test_gate4_mechanics.py`).
 - Checkpoint selftest PASS; protected tester4 snapshot read-only.
 - Real-client: tester4 confirmed Revelation pull animation/result screen, detailed 20806/20807 attributes, character upgrades refreshing displayed attributes, motive leveling to 20 and natural main-story progression into 11003 at the cafe ordering step. Cafe NPC table/transform and interaction-record fixes, motive/character ascension world-level off-by-one fixes and the Wallborne Maze reset/config fixes are implemented and automatically tested (see `docs/TESTER4-CAFE-ASCENSION-MAZE-20261225.md`); real-client retest pending. Checkpoint `pre_cafe_20261224_2330` preserved.
+
+
+## 2026-12-26 continuation status
+- Deployment gate: restored two-process recorder architecture; `recording_preflight.py --mode prestart` PASS; synthetic traffic path verified through public port 40000.
+- New automated coverage: `test_batchde_gameplay.py` PASS (talents, urban memory, coffee, expose, wind roads, business rewards); all previously passing gameplay suites remain PASS (112 Rust tests, 14 Python suites); `test_gameplay_systems.py` PASS 86/86; `test_prologue_flow.py` 19 temp-team temp-character failures remain open.
+- Newly implemented: talents, urban memory full observe lifecycle, coffee stage lifecycle, expose queries/counts, wind-road catalog and unlock, business rewards 22600/22601, task-driven collection unlocks, attribute source slots 4/6/8.
+- Still not real-client verified: all second-session features. Evidence gaps documented in `docs/PROGRESSION-INTEGRITY-REVIEW.md` and `docs/OVERNIGHT-2026-12-25-REPORT.md`.
+- Recorder soak: 10-minute initial soak found and documented handle leak; 3-minute post-fix soak stable (handles 119->121, 0 bad JSON, 37.8 MB WS); details in `docs/RECORDER-SOAK-2026-12-26.md`.

@@ -97,7 +97,7 @@ def build_requests(account: str, gender: int):
     return reqs
 
 
-def run_one(account: str, gender: int, wait_ms: int = 15):
+def run_one(account: str, gender: int, wait_ms: int = 80, port: int = 40000):
     import extract_battle_rows as eb
 
     data_dir = ROOT / "data"
@@ -117,7 +117,7 @@ def run_one(account: str, gender: int, wait_ms: int = 15):
     exe = ROOT / "target" / "release" / "tinsley-tools.exe"
     proc = subprocess.run(
         [str(exe), "replay", "--capture", str(req_path), "--out", str(out_path),
-         "--account", account, "--wait-ms", str(wait_ms)],
+         "--account", account, "--wait-ms", str(wait_ms), "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(ROOT), capture_output=True, text=True,
     )
     if proc.returncode != 0:
@@ -314,9 +314,10 @@ def run_one(account: str, gender: int, wait_ms: int = 15):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--suffix", default="", help="append a suffix to the test account names")
+    ap.add_argument("--port", type=int, default=40000)
     args = ap.parse_args()
     for name, gender in [("prologue-hugin", 1), ("prologue-munin", 2)]:
-        run_one(name + args.suffix, gender)
+        run_one(name + args.suffix, gender, port=args.port)
 
 
 if __name__ == "__main__":

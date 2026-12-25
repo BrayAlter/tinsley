@@ -887,3 +887,15 @@ only on the current step, explaining the prepare-without-play log line.
   housing, affinity, constellation, world skill tree, intel, letters, blind box, exchange,
   case handling, dungeon state and temporary characters, task action validation, shop 202
   reconciliation, motive refine and team-edit reward fixes, plus synthetic gameplay selftest.
+
+
+## 2026-12-26 second-session additions
+- Talents `10500-10504`: implemented query/level-up/notification, authored table costs/prerequisites and persistence (`test_batchde_gameplay.py` PASS; source 4 attributes table-driven, official 20807 post-talent observation unavailable).
+- Attribute sources: enabled Talent=4, Buff=6, Constellation=8 slots; constellation direct AttributeType rows and outside-buff Temp/Immediate rows included; AffixID table and source-6 identity remain evidence gaps.
+- Urban memory `10810-10813`: persisted observe collection, memory level/EXP, source-67 first reward and duplicate rejection; `10821/10824/10825` unsampled.
+- Coffee `23500-23509`: full stage/start/active/finish/replay lifecycle from extracted coffee tables; replay risk cost caveat; only stage 33671001 observed.
+- Expose `20019/20020/20023/20024/20025`: line/region queries and victory-driven expose count persistence.
+- Wind roads `21206-21210`: official 21207 catalog (13 groups/186 roads), unlock push/echo/persistence; cost currency unproven.
+- Business rewards `22600/22601`: authored repeatable-dungeon mapping + drop show/fixed + evidence-pinned extras, unclaimed finish eligibility and persistence.
+- Task-driven collection unlock: type-2 world objects unlock by completed step id and push collection status; battle unlock path retained.
+- Recorder deployment: two-process 41000 PS / 40000 MITM / 8080 HTTP restored and preflight PASS; recorder UDP task handle leak fixed (soak 119->121 handles after 180.9 s).

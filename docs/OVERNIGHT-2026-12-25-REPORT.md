@@ -99,3 +99,47 @@
 - Evidence-gated: Partner Debut trial enemy spawn, Wallborne Maze movable ball, patrol respawn timing, 20909 combat scaling.
 - Minimal targeted recordings later: one in-battle attribute+equipment snapshot (Batch D); one dungeon 204051 reward claim + open companion invite/gift flow; one Partner Debut trial entry and Wallborne Maze board interaction.
 - Recommended next session: test client-side side-task availability first, then implement authored business reward table and talent data extraction.
+
+
+---
+
+# Overnight continuation — 2026-12-26
+
+## Deployment gate restored
+
+- Merged `feature/gameplay-recorder-gui` into `feature/official-gameplay-systems` (history preserved, backup ref `backup/overnight-81ebae2`). The gameplay branch now contains the recorder profile, official snapshot guards, pause controls and recorder GUI files without discarding gameplay commits.
+- Deployed the verified two-process architecture: PS internal `127.0.0.1:41000` advertising public gate `40000` + HTTP `8080`; recorder MITM `127.0.0.1:40000` forwarding to `41000` + HTTP `18080`; logs `recon/server_ps.log` and `data/recorder.log`.
+- `recording_preflight.py --mode prestart` PASS: listeners `41000/8080/40000/18080`, both advertised gate endpoints `40000`, no direct client bypass. Synthetic replay login through port `40000` recorded a valid capture (`data/logs/mitm-*.log`) and received PS responses; synthetic account was cleaned up.
+- Soak: initial 601.4 s / 298 cycles found a recorder handle leak (122 -> 1,028 handles) from detached UDP tasks. Fixed in `mitm.rs` by moving the watcher spawn after handshakes and aborting all UDP tasks on close. Verification soak 180.9 s / 90 cycles: handles 119 -> 121 (max 121), 0 failures, 0 bad JSON lines, 0 recorder errors, working set ~37.8 MB. Details in `docs/RECORDER-SOAK-2026-12-26.md`; results in `docs/recorder-soak-results.json` and `docs/recorder-soak-leakfix-results.json`.
+
+## Additional gameplay implementation
+
+- **Talents (Batch D):** extracted the authored talent tables from `BaseSpecial-1.0.0.17` (`p_talentnodetable`, `p_talenttemplatetable`, `p_talentcontenttable`, `p_talentattributecontenttable`, `p_talentskillcontenttable`) and implemented `10500/10501` query, `10502/10503` level-up, `10504` push, persistence (`State::talents`), item/currency costs with `10212`/`10404`, `20802` refresh, prerequisite/parent/character-level/break checks, and talent attribute source 4 contributions. Official 10502 sequences (nodes 6,7,1,2,3) matched final-count/currency semantics. Not all nodes/tables beyond the extracted layer were cross-checked against a post-talent `20807`; source 4 numbers were inferred from the client enum and table, not observed in 20807.
+- **Attribute pipeline:** added source constants Talent=4, Buff=6, Constellation=8; constellation table AttributeType rows and active outside-buff Temp/Immediate rows are mapped into `owned_attr_details` as table-driven contributions. AffixID indirection for constellation (`510011/510012`) lacks an extracted affix table; buff identity for the observed MAXHP multi 1600 source 6 remains unproven. Level/break template arithmetic mismatch (13,695,696 vs 1234/2337) remains open for dedicated parity work.
+- **Urban memory (Batch E):** implemented `10810/10811` and `10812/10813`, persisted `observe_collection` state, level and EXP, first-observation reward source 67, duplicate prevention, and 10811 push. Added extracted `p_urbanmemorylevelgrouptable`/`p_urbanmemorylevelegrouptable` tables. `10821/10824/10825` bodies remain unsampled and unimplemented.
+- **Coffee (Batch E):** implemented full `23500-23509` lifecycle from extracted `p_coffeestage/p_coffeeconfig/p_coffeeingre/p_coffeeaddins`: stage list/unlock chain, start, active stage with unlocked ingredient/addin lists, finish with best score/stars persistence and rank rewards (observed ordering star1=B, star2=A, star3=S for 20/20/10), replay claim with risk-cost caveat, push frames. Multi-stage rewards beyond 33671001 are table-driven but only stage 33671001 was observed; replay risk value consumption is not enforced because the risk-value state was not established.
+- **Expose (Batch E):** implemented `20019/20020` line echo (empty request -> empty response) and `20023/20024` region count query, plus victory-triggered `20025` increment/persistence from `20902` battle_end_info block id (official first count 1, second 2).
+- **Wind roads (Batch E):** generated `data/wind_roads.json` from the official 21207 catalog (13 subregions, 186 roads) plus observed unlockable 11112702 -> 100001001001; implemented `21206/21207`, `21209` unlock with `21208` push and `21210` echo, persistence. Cost currency and complete unlock prerequisites remain unproven (observed 10404 currency change not enforced).
+- **Business rewards (Batch A remainder):** implemented `22600/22601` with authored repeatable-dungeon mapping (`203061 -> 331601`, `204051 -> 337051`), drop fixed/show rewards, unclaimed-finish eligibility and persistence. Added `data/business_rewards.json` evidence-pinned extras missing from the older drop table (203061 `11406001 x17`; 204051 five equipment items). Generic live-reward table unavailable; claim error codes inferred.
+- **Task-driven collections:** added `unlock_task_collection_step` matching `unlock_type=2` world objects to completed step ids (param = step id, verified from task steps 9021 -> 902102 and 11214601 -> 1121460104), pushing collection status frames; battle unlock path preserved.
+- **Type-36 wait regression:** restricted automatic type-36 server-wait completion to side/case tasks; main-task wait remains client-report driven so legacy report acceptance is preserved (`test_integrated_gameplay.py` PASS).
+
+## Regression suite
+
+Against isolated scratch data and the new release binary:
+- Rust workspace/server tests: 112 passed, 0 failed.
+- `test_affinity_per_level.py`, `test_affinity_trust.py`, `test_batchde_gameplay.py`, `test_evidence_board.py`, `test_gate4_mechanics.py`, `test_npc_lifecycle.py`, `test_partner_debut.py`, `test_patrol_monsters.py`, `test_revelation_lifecycle.py`, `test_shop_motive.py`, `test_side_tasks.py`, `test_wallborne_maze.py`, `test_integrated_gameplay.py`, `test_server_waits.py`: PASS.
+- `test_gameplay_systems.py` PASS (86 requests, 86 grouped replies) when `TINSLEY_PROTOS_DIR` and `TINSLEY_MSGID_FILE` point at local extraction (the script defaults were updated to allow `--port`/80 ms waits for proxy/direct parity).
+- `test_prologue_flow.py` still reports 19 failures confined to prologue temp-team 12/13 pushes/attribute frames; role/brief checks pass. Not caused by the new systems' unit paths (unchanged since baseline), but it remains an open regression item to diagnose.
+- Side-task integrity: `docs/PROGRESSION-INTEGRITY-REVIEW.md`; global 69 authored roots, tester4 clone active 73 = 69 roots + 4 pre-existing tasks, no invalid/future roots; official 228 initial type-2 set differs due to local table layer gap.
+
+## Remaining limitations / evidence gaps
+
+- Live 1.0.1.21 task/business/drop tables not extracted; business extras are evidence-pinned for 203061/204051 only.
+- Talent table layer is 1.0.0.17; source 4 attribute values and extra_level semantics unverified in official 20807.
+- Constellation AffixID table missing; constellation source 8 only covers direct AttributeType rows.
+- Buff source 6 identity unknown; current implementation uses active outside-buff table rows (Temp/Immediate) as best table-driven approximation.
+- Character level/break attribute parity check 13,695,696 vs local template unresolved.
+- Coffee replay risk cost and multi-stage observation limited; 10821/10824/10825 and 10821 obtain-item push unsampled.
+- Wind-road unlock cost not consumed; catalog sourced from official 21207 evidence.
+- Prologue temp-team 12/13 test failures remain open.

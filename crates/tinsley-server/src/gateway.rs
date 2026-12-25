@@ -386,6 +386,38 @@ fn load_collect_runtime(data_dir: &std::path::Path) -> CollectRuntime {
     out
 }
 
+fn unlock_task_collection_step(
+    data_dir: &std::path::Path,
+    account: &str,
+    step_id: u64,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) {
+    if step_id == 0 {
+        return;
+    }
+    let Some(rt) = COLLECT_RUNTIME.get() else { return };
+    let mut cst = load_collect_state(data_dir, account);
+    let mut newly: Vec<u64> = Vec::new();
+    for (&w_uid, w) in &rt.world {
+        if w.unlock_type == 2
+            && w.unlock_param == step_id
+            && !cst.unlocked_world.contains(&w_uid)
+        {
+            cst.unlocked_world.push(w_uid);
+            newly.push(w_uid);
+        }
+    }
+    if newly.is_empty() {
+        return;
+    }
+    newly.sort_unstable();
+    save_collect_state(data_dir, account, &cst);
+    frames.push((
+        proto::CMD_SC_COLLECTION_DATA_NTF,
+        proto::sc_collection_reset_list_ntf(&newly, 1),
+    ));
+}
+
 /// Return the official completed CollectionStatus for a template:
 /// AutoDestroy templates disappear (3=DESTROYED); persistent ones stay in the
 /// world in the collected-visible state (2=COLLECTED).
@@ -3220,6 +3252,10 @@ async fn session(
                                                             } else {
                                                                 pstate = pst;
                                                             }
+                                                            if let Some(ad) = engine.tables.action(action_id) {
+                                                                let sid = ad.step_id.trim().parse::<u64>().unwrap_or(0);
+                                                                unlock_task_collection_step(&cfg.data_dir, &account, sid, &mut sframes);
+                                                            }
                                                             if !sframes.iter().any(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE) {
                                                                 sframes.push((
                                                                     tasks::CMD_SC_TASK_ACTION_UPDATE,
@@ -3371,6 +3407,10 @@ async fn session(
                                                                 );
                                                             }
                                                             frames = engine.on_action_update(st, action_id, task_type, progress);
+                                                            if let Some(ad) = action_def_pre {
+                                                                let sid = ad.step_id.trim().parse::<u64>().unwrap_or(0);
+                                                                unlock_task_collection_step(&cfg.data_dir, &account, sid, &mut frames);
+                                                            }
                                                             if !spend_frames.is_empty() {
                                                                 let at = frames
                                                                     .iter()
@@ -4985,6 +5025,30 @@ async fn session(
                                                     // (battle_type 2, play id = authored cluster id)
                                                     // persist the kill and push 21502. Dungeon/task
                                                     // battles and defeats never register a patrol kill.
+                                                    // Victory in an open-world battle increments the
+                                                    // sub-region expose count (official 20025 push).
+                                                    if result == 1 {
+                                                        if let Some(be) = proto::field_bytes(&f, 7) {
+                                                            let bf = proto::parse_fields(be);
+                                                            let block_id = proto::field_varint(&bf, 2).unwrap_or(0);
+                                                            if block_id != 0 {
+                                                                let cnt = pstate
+                                                                    .expose_counts
+                                                                    .get(&block_id)
+                                                                    .copied()
+                                                                    .unwrap_or(0)
+                                                                    .saturating_add(1);
+                                                                pstate.expose_counts.insert(block_id, cnt);
+                                                                if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                                    warn!("#{n} expose count save failed: {e}");
+                                                                }
+                                                                extra.push((
+                                                                    proto::CMD_SC_20025,
+                                                                    proto::sc_expose_region_count_ntf(block_id, cnt),
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
                                                     if result == 1
                                                         && battle_type == 2
                                                         && play_id != 0

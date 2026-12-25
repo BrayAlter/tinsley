@@ -55,9 +55,20 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         22510 => Some((22511, mini_multi_exchange(body, ctx))),
         24480 => Some((24481, blindbox_data())),
         24482 => Some((24483, blindbox_draw(body, ctx))),
+        10500 => Some((10501, talent_query(ctx))),
+        10502 => Some((10503, talent_level_up(body, ctx))),
         10700 => Some((10701, case_data(body, ctx))),
         10810 => Some((10811, urban_memory_info(ctx))),
         10812 => Some((10813, urban_memory_observe(body, ctx))),
+        21206 => Some((21207, wind_roads_info(ctx))),
+        21209 => Some((21210, wind_road_unlock(body, ctx))),
+        20019 => Some((20020, expose_line_data(body))),
+        20023 => Some((20024, expose_region_count(body, ctx))),
+        23500 => Some((23501, coffee_stage_info(ctx))),
+        23502 => Some((23503, coffee_start(body, ctx))),
+        23504 => Some((23505, coffee_finish(body, ctx))),
+        23506 => Some((23507, coffee_claim(body, ctx))),
+        23508 => Some((23509, coffee_active(ctx))),
         10702 => Some((10703, case_clue_put(body, ctx))),
         10707 => Some((10708, case_evidence_decrypted(body, ctx))),
         10710 => Some((10711, case_back(body, ctx))),
@@ -1424,6 +1435,528 @@ fn affinity_rollback(_body: &[u8], _ctx: &mut Ctx) -> Vec<u8> {
 }
 
 fn affinity_memoir_list_dummy() {}
+fn coffee_packed_u32s(fields: &[Field<'_>], num: u32) -> Vec<u32> {
+    let Some(b) = proto::field_bytes(fields, num) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let mut v: u64 = 0;
+        let mut sh = 0u32;
+        while i < b.len() {
+            let x = b[i];
+            i += 1;
+            v |= u64::from(x & 0x7f) << sh;
+            if x < 0x80 { break; }
+            sh += 7;
+            if sh >= 64 { break; }
+        }
+        out.push(v as u32);
+    }
+    out
+}
+
+fn unpack_u64s(fields: &[Field<'_>], num: u32) -> Vec<u64> {
+    let Some(b) = proto::field_bytes(fields, num) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let mut v: u64 = 0;
+        let mut sh = 0u32;
+        while i < b.len() {
+            let x = b[i];
+            i += 1;
+            v |= u64::from(x & 0x7f) << sh;
+            if x < 0x80 { break; }
+            sh += 7;
+            if sh >= 64 { break; }
+        }
+        out.push(v);
+    }
+    out
+}
+
+#[derive(serde::Deserialize, Default)]
+struct WindRoadFile {
+    #[serde(default)]
+    groups: Vec<WindRoadGroup>,
+    #[serde(default)]
+    unlockable: Vec<WindRoadUnlock>,
+}
+#[derive(serde::Deserialize, Default, Clone)]
+struct WindRoadGroup {
+    sub_region_id: u64,
+    #[serde(default)]
+    wind_road_id: Vec<u64>,
+}
+#[derive(serde::Deserialize, Default, Clone)]
+struct WindRoadUnlock {
+    wind_road_id: u64,
+    sub_region_id: u64,
+}
+
+fn wind_road_catalog(ctx: &Ctx) -> WindRoadFile {
+    std::fs::read(ctx.data_dir.join("wind_roads.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<WindRoadFile>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn wind_roads_info(ctx: &Ctx) -> Vec<u8> {
+    let cat = wind_road_catalog(ctx);
+    let mut out = Vec::new();
+    for g in cat.groups.iter() {
+        let mut ids = g.wind_road_id.clone();
+        for extra in ctx.state.wind_roads.iter() {
+            if let Some(u) = cat.unlockable.iter().find(|u| u.wind_road_id == u64::from(*extra)) {
+                if u.sub_region_id == g.sub_region_id && !ids.contains(&u.wind_road_id) {
+                    ids.push(u.wind_road_id);
+                }
+            }
+        }
+        if ids.is_empty() { continue; }
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, g.sub_region_id);
+        proto::put_packed_varints(&mut e, 2, &ids);
+        put_bytes_field_always(&mut out, 2, &e);
+    }
+    out
+}
+
+fn wind_road_unlock(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let road_id = field_varint(&f, 1).unwrap_or(0);
+    let cat = wind_road_catalog(ctx);
+    let mut sub = cat
+        .unlockable
+        .iter()
+        .find(|u| u.wind_road_id == road_id)
+        .map(|u| u.sub_region_id)
+        .unwrap_or(0);
+    if sub == 0 {
+        for g in cat.groups.iter() {
+            if g.wind_road_id.contains(&road_id) {
+                sub = g.sub_region_id;
+                break;
+            }
+        }
+    }
+    let mut reply = Vec::new();
+    put_varint_field(&mut reply, 1, 0);
+    put_varint_field(&mut reply, 2, road_id);
+    if sub == 0 {
+        return reply;
+    }
+    let baseline = cat
+        .groups
+        .iter()
+        .find(|g| g.sub_region_id == sub)
+        .map(|g| g.wind_road_id.contains(&road_id))
+        .unwrap_or(false);
+    let mut st = ctx.state.clone();
+    let already = baseline || st.wind_roads.contains(&(road_id as u32));
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if !already {
+        st.wind_roads.push(road_id as u32);
+        let mut data = Vec::new();
+        put_varint_field(&mut data, 1, sub);
+        proto::put_packed_varints(&mut data, 2, &[road_id]);
+        let mut ntf = Vec::new();
+        put_bytes_field_always(&mut ntf, 2, &data);
+        frames.push((proto::CMD_SC_21208, ntf));
+        if !pn::commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), frames, false) {
+            return reply;
+        }
+    }
+    reply
+}
+
+fn expose_line_data(body: &[u8]) -> Vec<u8> {
+    let f = parse_fields(body);
+    let ids = unpack_u64s(&f, 1);
+    let mut out = Vec::new();
+    for id in ids {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id);
+        put_bytes_field_always(&mut out, 2, &e);
+    }
+    out
+}
+
+fn expose_region_count(body: &[u8], ctx: &Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let ids = unpack_u64s(&f, 1);
+    let mut out = Vec::new();
+    for id in ids {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id);
+        if let Some(c) = ctx.state.expose_counts.get(&id).copied() {
+            if c > 0 {
+                put_varint_field(&mut e, 2, c as u64);
+            }
+        }
+        put_bytes_field_always(&mut out, 2, &e);
+    }
+    out
+}
+
+fn coffee_item_pairs(vals: &[String]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for s in vals {
+        let mut parts = s.split('=');
+        let id = parts.next().and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0);
+        let cnt = parts.next().and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0);
+        if id != 0 && cnt != 0 {
+            out.push((id, cnt));
+        }
+    }
+    out
+}
+
+fn coffee_stage_unlocked(g: &gp::Gameplay, completed: &std::collections::BTreeMap<u32, u32>, row: &serde_json::Value) -> bool {
+    let args = listv_str(row, "Args");
+    if args.is_empty() {
+        return true;
+    }
+    let need = u32v(row, "NeedCount").max(1);
+    let got = args
+        .iter()
+        .filter_map(|s| s.trim().parse::<u32>().ok())
+        .filter(|id| completed.contains_key(id))
+        .count() as u32;
+    let _ = g;
+    got >= need
+}
+
+fn coffee_stage_info(ctx: &Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    let Some(g) = gp::tables() else { return out };
+    let mut rows: Vec<(u32, &serde_json::Value)> = g
+        .rows("p_coffeestage")
+        .into_iter()
+        .map(|(_, r)| (u32v(r, "ID"), r))
+        .collect();
+    rows.sort_by_key(|(id, _)| *id);
+    for (id, row) in rows {
+        let best = ctx.state.coffee.best.get(&id).copied();
+        let unlocked = coffee_stage_unlocked(g, &ctx.state.coffee.best, row);
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id as u64);
+        if let Some(b) = best {
+            put_varint_field(&mut e, 2, 2);
+            put_varint_field(&mut e, 3, b as u64);
+            if let Some(st) = ctx.state.coffee.stars.get(&id) {
+                if !st.is_empty() {
+                    let vals: Vec<u64> = st.iter().map(|v| *v as u64).collect();
+                    proto::put_packed_varints(&mut e, 4, &vals);
+                }
+            }
+        } else if unlocked {
+            put_varint_field(&mut e, 2, 1);
+        } else {
+            put_varint_field(&mut e, 6, u32v(row, "NeedCount").max(1) as u64);
+        }
+        put_bytes_field_always(&mut out, 2, &e);
+    }
+    out
+}
+
+fn coffee_start(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let stage_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let err = |code: u32, sid: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, code as u64);
+        put_varint_field(&mut b, 2, sid as u64);
+        b
+    };
+    let Some(g) = gp::tables() else { return err(1, stage_id) };
+    let Some(row) = g.row("p_coffeestage", stage_id).cloned() else { return err(2, stage_id) };
+    if ctx.state.coffee.best.get(&stage_id).is_none()
+        && !coffee_stage_unlocked(g, &ctx.state.coffee.best, &row)
+    {
+        return err(3, stage_id);
+    }
+    let mut st = ctx.state.clone();
+    st.coffee.active_stage = stage_id;
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if !pn::commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), std::mem::take(&mut frames), false) {
+        return err(1, stage_id);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, stage_id as u64);
+    b
+}
+
+fn coffee_finish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let stage_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let total_score = field_varint(&f, 2).unwrap_or(0) as u32;
+    let stars: Vec<u32> = coffee_packed_u32s(&f, 3);
+    let Some(g) = gp::tables() else { return {
+        let mut b = Vec::new(); put_varint_field(&mut b, 1, 1); b } };
+    let Some(row) = g.row("p_coffeestage", stage_id).cloned() else {
+        let mut b = Vec::new(); put_varint_field(&mut b, 1, 2); return b; };
+    if ctx.state.coffee.best.get(&stage_id).is_none()
+        && !coffee_stage_unlocked(g, &ctx.state.coffee.best, &row)
+    {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 3);
+        b
+    } else {
+        let mut st = ctx.state.clone();
+        let mut items = ctx.items.clone();
+        let mut roster = ctx.roster.clone();
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        let prev = st.coffee.best.get(&stage_id).copied().unwrap_or(0);
+        let is_new_best = total_score > prev;
+        if is_new_best {
+            st.coffee.best.insert(stage_id, total_score);
+            st.coffee.stars.insert(stage_id, stars.clone());
+        }
+        // Rank reward order observed officially: star 1 -> B, star 2 -> A,
+        // star 3 -> S (33671001 index_star [1,2,3] -> 20,20,10).
+        let mut reward_pairs: Vec<(u32, u32)> = Vec::new();
+        for &sidx in stars.iter() {
+            let key = match sidx {
+                1 => "RankRewardB",
+                2 => "RankRewardA",
+                3 => "RankRewardS",
+                _ => continue,
+            };
+            for pair in coffee_item_pairs(&listv_str(&row, key)) {
+                reward_pairs.push(pair);
+            }
+        }
+        if !reward_pairs.is_empty() {
+            if let Some(pt) = pg::tables() {
+                pg::grant_items(pt, &mut st, &mut items, &mut roster, &reward_pairs, 97, 1, &mut frames);
+            }
+        }
+        st.coffee.active_stage = 0;
+        if !pn::commit(ctx, st, items, roster, frames, true) {
+            let mut b = Vec::new(); put_varint_field(&mut b, 1, 1); return b;
+        }
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 0);
+        put_varint_field(&mut b, 2, stage_id as u64);
+        put_varint_field(&mut b, 3, total_score as u64);
+        if !stars.is_empty() {
+            let vals: Vec<u64> = stars.iter().map(|v| *v as u64).collect();
+            proto::put_packed_varints(&mut b, 4, &vals);
+        }
+        for (iid, cnt) in reward_pairs {
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, iid as u64);
+            put_varint_field(&mut e, 2, cnt as u64);
+            put_bytes_field_always(&mut b, 5, &e);
+        }
+        if is_new_best { put_varint_field(&mut b, 6, 1); }
+        b
+    }
+}
+
+fn coffee_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let stage_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let times = field_varint(&f, 2).unwrap_or(1).clamp(1, 99) as u32;
+    let err = |code: u32| -> Vec<u8> {
+        let mut b = Vec::new(); put_varint_field(&mut b, 1, code as u64); b
+    };
+    if ctx.state.coffee.best.get(&stage_id).is_none() { return err(2); }
+    let Some(g) = gp::tables() else { return err(1) };
+    let Some(row) = g.row("p_coffeestage", stage_id).cloned() else { return err(2) };
+    let mut rewards = coffee_item_pairs(&listv_str(&row, "ReplayReward"));
+    for (_, c) in rewards.iter_mut() { *c = c.saturating_mul(times); }
+    if rewards.is_empty() { return err(3); }
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if let Some(pt) = pg::tables() {
+        pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 98, 1, &mut frames);
+    }
+    st.coffee.claims = st.coffee.claims.saturating_add(times);
+    if !pn::commit(ctx, st, items, roster, frames, true) { return err(1); }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    for (iid, cnt) in rewards {
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, iid as u64);
+        put_varint_field(&mut e, 2, cnt as u64);
+        put_bytes_field_always(&mut b, 2, &e);
+    }
+    b
+}
+
+fn coffee_active(ctx: &Ctx) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    if ctx.state.coffee.active_stage != 0 {
+        put_varint_field(&mut b, 2, ctx.state.coffee.active_stage as u64);
+    }
+    if let Some(g) = gp::tables() {
+        let mut ingre: Vec<u64> = Vec::new();
+        let mut rows: Vec<(u32, &serde_json::Value)> = g.rows("p_coffeeingre").into_iter().map(|(_, r)| (u32v(r, "ID"), r)).collect();
+        rows.sort_by_key(|(id, _)| *id);
+        for (id, row) in rows {
+            if coffee_stage_unlocked(g, &ctx.state.coffee.best, row) { ingre.push(id as u64); }
+        }
+        if !ingre.is_empty() { proto::put_packed_varints(&mut b, 3, &ingre); }
+        let mut addins: Vec<u64> = Vec::new();
+        let mut rows: Vec<(u32, &serde_json::Value)> = g.rows("p_coffeeaddins").into_iter().map(|(_, r)| (u32v(r, "ID"), r)).collect();
+        rows.sort_by_key(|(id, _)| *id);
+        for (id, row) in rows {
+            if coffee_stage_unlocked(g, &ctx.state.coffee.best, row) { addins.push(id as u64); }
+        }
+        if !addins.is_empty() { proto::put_packed_varints(&mut b, 4, &addins); }
+    }
+    b
+}
+
+fn talent_node_info(node_id: u32, level: u32) -> Vec<u8> {
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, node_id as u64);
+    put_varint_field(&mut e, 2, level as u64);
+    e
+}
+
+fn talent_query(ctx: &Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &cid in ctx.roster.iter() {
+        let inst = proto::owned_inst_id(cid);
+        let mut ti = Vec::new();
+        put_varint_field(&mut ti, 1, inst);
+        if let Some(nodes) = ctx.state.talents.get(&inst.to_string()) {
+            let mut list: Vec<(u32, u32)> = nodes
+                .iter()
+                .filter(|(_, lv)| **lv > 0)
+                .map(|(&n, &l)| (n, l))
+                .collect();
+            list.sort_unstable();
+            for (nid, lv) in list {
+                put_bytes_field_always(&mut ti, 2, &talent_node_info(nid, lv));
+            }
+        }
+        put_bytes_field_always(&mut out, 2, &ti);
+    }
+    out
+}
+
+fn talent_level_up(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let inst = field_varint(&f, 1).unwrap_or(0);
+    let node_id = field_varint(&f, 2).unwrap_or(0) as u32;
+    let err = |code: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, code as u64);
+        b
+    };
+    let Some(cid) = proto::owned_character_id(inst) else { return err(2) };
+    if !ctx.roster.contains(&cid) || node_id == 0 {
+        return err(2);
+    }
+    let Some(g) = gp::tables() else { return err(1) };
+    let Some(pt) = pg::tables() else { return err(1) };
+    let tpl = g
+        .rows_where("p_talenttemplatetable", "CharacterID", cid)
+        .first()
+        .map(|r| u32v(r, "TemplateID"))
+        .unwrap_or(0);
+    let node = g
+        .rows_where("p_talentnodetable", "TemplateID", tpl)
+        .into_iter()
+        .find(|r| u32v(r, "NodeID") == node_id)
+        .cloned();
+    let Some(node) = node else { return err(2) };
+    let unlock = u32v(&node, "UnlockLevel");
+    let cs = ctx.state.char_get(inst).cloned().unwrap_or_default();
+    if unlock > 0 && cs.level < unlock {
+        return err(3);
+    }
+    let cur_map = ctx.state.talents.get(&inst.to_string()).cloned().unwrap_or_default();
+    for pid in gp::listv(&node, "ParentIDList") {
+        if cur_map.get(&pid).copied().unwrap_or(0) == 0 {
+            return err(4);
+        }
+    }
+    let cur_lv = cur_map.get(&node_id).copied().unwrap_or(0);
+    let skill_row = g
+        .rows_where("p_talentskillcontenttable", "CharacterID", cid)
+        .into_iter()
+        .find(|r| u32v(r, "NodeID") == node_id && u32v(r, "Level") == cur_lv + 1)
+        .cloned();
+    let (cost_row, next_lv, is_skill) = if let Some(row) = skill_row {
+        let need_break = u32v(&row, "BreakLevel");
+        if need_break > 0 && cs.break_level < need_break {
+            return err(4);
+        }
+        (row, cur_lv + 1, true)
+    } else {
+        let attr_row = g
+            .rows_where("p_talentattributecontenttable", "CharacterID", cid)
+            .into_iter()
+            .find(|r| u32v(r, "NodeID") == node_id)
+            .cloned();
+        match attr_row {
+            Some(row) => {
+                if cur_lv >= 1 {
+                    return err(5);
+                }
+                (row, 1, false)
+            }
+            None => return err(2),
+        }
+    };
+    let _ = is_skill;
+    let costs = row_items(&cost_row, &["ItemIDList"], &["ItemCountList"]);
+    let money = u32v(&cost_row, "MoneyCount");
+    for &(iid, cnt) in costs.iter() {
+        if pg::bag_count(ctx.items, iid) < cnt {
+            return err(6);
+        }
+    }
+    if money > 0 && ctx.state.wallet(1) < u64::from(money) {
+        return err(6);
+    }
+    let mut st = ctx.state.clone();
+    let mut items = ctx.items.clone();
+    let roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if money > 0 {
+        st.spend_money(1, u64::from(money));
+        frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(1), 1)));
+    }
+    let mut changed: Vec<(u32, u32)> = Vec::new();
+    for &(iid, cnt) in costs.iter() {
+        let left = pg::bag_count(&items, iid).saturating_sub(cnt);
+        pg::bag_set_count(&mut items, iid, left);
+        changed.push((iid, left));
+    }
+    if !changed.is_empty() {
+        frames.push(pn::bag_change_frame(14, &changed));
+    }
+    st.talents
+        .entry(inst.to_string())
+        .or_default()
+        .insert(node_id, next_lv);
+    // Official 10502 success also refreshes the character's 20802 overview
+    // attributes and pushes 10504 before the 10503 response.
+    frames.extend(pn::attrib_ntf_for_state(&st, &[inst]));
+    let mut ntf = Vec::new();
+    put_varint_field(&mut ntf, 1, inst);
+    put_bytes_field_always(&mut ntf, 2, &talent_node_info(node_id, next_lv));
+    frames.push((proto::CMD_SC_10504, ntf));
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return err(1);
+    }
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, 0);
+    put_varint_field(&mut b, 2, inst);
+    put_bytes_field_always(&mut b, 3, &talent_node_info(node_id, next_lv));
+    b
+}
+
 
 fn urban_memory_info(ctx: &Ctx) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1449,22 +1982,38 @@ fn urban_memory_info(ctx: &Ctx) -> Vec<u8> {
 fn urban_memory_observe(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let cfg_id = field_varint(&f, 1).unwrap_or(0) as u32;
-    let mut reply = |state: u32| -> Vec<u8> {
+    let mut build = |code: u32, state: u32, level: u32, exp: u32| -> Vec<u8> {
         let mut b = Vec::new();
-        put_varint_field(&mut b, 1, 0);
+        put_varint_field(&mut b, 1, code as u64);
         put_varint_field(&mut b, 2, cfg_id as u64);
         put_varint_field(&mut b, 3, state as u64);
+        put_varint_field(&mut b, 4, level as u64);
+        put_varint_field(&mut b, 5, exp as u64);
         b
     };
-    let Some(g) = gp::tables() else { return reply(0) };
+    let Some(g) = gp::tables() else { return build(1, 0, 0, 0) };
     let Some(row) = g.row("p_observecollectiontable", cfg_id).cloned() else {
-        return reply(0);
+        return build(1, 0, 0, 0);
     };
     if ctx.state.observe_collection.get(&cfg_id).copied().unwrap_or(0) == 2 {
-        return reply(2);
+        return build(0, 2, ctx.state.urban_memory_level.max(1), ctx.state.urban_memory_exp);
     }
     let mut st = ctx.state.clone();
     st.observe_collection.insert(cfg_id, 2);
+    let observe_exp: u32 = {
+        let vals = gp::listv(&row, "ObserveExp");
+        if vals.is_empty() { 100 } else { vals.iter().sum() }
+    };
+    st.urban_memory_exp = st.urban_memory_exp.saturating_add(observe_exp);
+    let mut thresholds: Vec<u32> = g
+        .rows("p_urbanmemorylevelegrouptable")
+        .into_iter()
+        .map(|(_, r)| u32v(r, "LevelExp"))
+        .filter(|v| *v > 0)
+        .collect();
+    thresholds.sort_unstable();
+    let level = 1 + thresholds.iter().filter(|t| **t <= st.urban_memory_exp).count() as u32;
+    st.urban_memory_level = st.urban_memory_level.max(level);
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -1482,17 +2031,15 @@ fn urban_memory_observe(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 67, 1, &mut frames);
         }
     }
-    // Push updated urban-memory/observe list before the 10813 response.
-    let mut extra_ctx_state = st.clone();
     let info = {
         let mut tmp = Vec::new();
         let mut um = Vec::new();
         put_varint_field(&mut um, 1, 1001);
         put_bytes_field_always(&mut tmp, 2, &um);
-        let mut ids: Vec<u32> = extra_ctx_state.observe_collection.keys().copied().collect();
+        let mut ids: Vec<u32> = st.observe_collection.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
-            let state = extra_ctx_state.observe_collection.get(&id).copied().unwrap_or(0);
+            let state = st.observe_collection.get(&id).copied().unwrap_or(0);
             if state == 0 { continue; }
             let mut e = Vec::new();
             put_varint_field(&mut e, 1, id as u64);
@@ -1502,11 +2049,12 @@ fn urban_memory_observe(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         tmp
     };
     frames.push((proto::CMD_SC_10811, info));
-    let _ = &mut extra_ctx_state;
+    let final_level = st.urban_memory_level;
+    let final_exp = st.urban_memory_exp;
     if !pn::commit(ctx, st, items, roster, frames, true) {
-        return reply(0);
+        return build(1, 0, 0, 0);
     }
-    reply(2)
+    build(0, 2, final_level, final_exp)
 }
 
 // ---------------------------------------------------------------------------

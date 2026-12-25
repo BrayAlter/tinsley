@@ -2994,3 +2994,32 @@ mod map_ready_tests {
         assert_eq!(field_varint(&parse_fields(&subs[0]), 1), Some(100_001_001_002));
     }
 }
+
+pub const CMD_CS_10502: u32 = 10502;
+pub const CMD_SC_10503: u32 = 10503;
+pub const CMD_SC_10504: u32 = 10504;
+pub const CMD_CS_23500: u32 = 23500;
+pub const CMD_SC_23501: u32 = 23501;
+pub const CMD_CS_23502: u32 = 23502;
+pub const CMD_SC_23503: u32 = 23503;
+pub const CMD_CS_23504: u32 = 23504;
+pub const CMD_SC_23505: u32 = 23505;
+pub const CMD_CS_23506: u32 = 23506;
+pub const CMD_SC_23507: u32 = 23507;
+pub const CMD_CS_23508: u32 = 23508;
+pub const CMD_SC_23509: u32 = 23509;
+pub const CMD_SC_20025: u32 = 20025;
+pub fn sc_expose_region_count_ntf(block_id: u64, expose_count: u32) -> Vec<u8> {
+    let mut e = Vec::new();
+    put_varint_field(&mut e, 1, block_id);
+    put_varint_field(&mut e, 2, expose_count as u64);
+    let mut b = Vec::new();
+    put_bytes_field_always(&mut b, 1, &e);
+    b
+}
+
+pub const CMD_SC_21208: u32 = 21208;
+pub const CMD_CS_21209: u32 = 21209;
+pub const CMD_SC_21210: u32 = 21210;
+pub const CMD_CS_22600: u32 = 22600;
+pub const CMD_SC_22601: u32 = 22601;
