@@ -38,9 +38,10 @@ namespace TinsleyRecorder
         private RichTextBox logBox;
         private Panel compatPanel;
         private Label compatStatusLabel, compatInstalledLabel, compatVerifiedLabel, compatMetadataLabel;
-        private Label compatCheckedLabel, compatInventoryLabel, compatMessageLabel;
-        private DarkButton compatCheckBtn;
+        private Label compatCheckedLabel, compatInventoryLabel, compatMessageLabel, compatPrepStatusLabel;
+        private DarkButton compatCheckBtn, compatPrepareBtn;
         private ClientCompatibilityReport lastCompatReport;
+        private EnvironmentPreparationResult lastPreparationResult;
         private bool closingAfterStop;
         private bool suppressEnvEvent;
         internal bool TestModeNoDialogs;
@@ -55,12 +56,15 @@ namespace TinsleyRecorder
         internal void TestClearDisplay() { clearBtn.PerformClick(); }
         internal void TestRefreshUi() { UiTick(); }
         internal ClientCompatibilityReport TestCompatibilityReport() { return lastCompatReport; }
+        internal EnvironmentPreparationResult TestPreparationResult() { return lastPreparationResult; }
         internal void TestCheckCompatibility() { RunCompatibilityCheck(true); }
+        internal void TestPrepareEnvironment() { RunPrepareEnvironment(); }
+        internal bool TestIsRecordEnabled() { return recordBtn.Enabled; }
         internal string TestCompatibilityMessages()
         {
             return compatStatusLabel.Text + "\n" + compatInstalledLabel.Text + "\n" + compatVerifiedLabel.Text + "\n" +
                    compatMetadataLabel.Text + "\n" + compatCheckedLabel.Text + "\n" + compatInventoryLabel.Text + "\n" +
-                   compatMessageLabel.Text;
+                   compatPrepStatusLabel.Text + "\n" + compatMessageLabel.Text;
         }
 
         public MainForm(AppConfig config)
@@ -144,6 +148,7 @@ namespace TinsleyRecorder
                 cfg.Environment = envCombo.SelectedIndex == 1 ? "private" : "official";
                 cfg.Save();
                 engine.AddUi("info", "SYS", "Recording environment selected: " + cfg.EnvLabel + ". Output folder: " + Path.Combine(cfg.RecordingsRoot, cfg.EnvFolder));
+                if (cfg.Environment == "official") RunCompatibilityCheck(false);
                 UiTick();
             };
             leftPanel.Controls.Add(envCombo);
@@ -328,7 +333,7 @@ namespace TinsleyRecorder
             // Official client compatibility section, above the live activity header.
             compatPanel = new Panel();
             compatPanel.Dock = DockStyle.Top;
-            compatPanel.Height = 190;
+            compatPanel.Height = 224;
             compatPanel.BackColor = Theme.PanelAlt;
             compatPanel.Paint += delegate(object s, PaintEventArgs e)
             {
@@ -341,14 +346,22 @@ namespace TinsleyRecorder
             compatTitle.ForeColor = Theme.Text;
             compatTitle.Left = 14; compatTitle.Top = 10; compatTitle.AutoSize = true;
             compatPanel.Controls.Add(compatTitle);
-            compatCheckBtn = new DarkButton("Check Client Compatibility", Theme.Accent);
-            compatCheckBtn.Width = 196; compatCheckBtn.Height = 28;
+            compatCheckBtn = new DarkButton("Check Client Compatibility", Theme.PanelAlt);
+            compatCheckBtn.Width = 190; compatCheckBtn.Height = 28;
             compatCheckBtn.Font = Theme.Ui(8.5f, true);
             compatCheckBtn.Top = 8;
-            compatCheckBtn.Left = Math.Max(260, compatPanel.ClientSize.Width - compatCheckBtn.Width - 14);
+            compatCheckBtn.Left = Math.Max(320, compatPanel.ClientSize.Width - compatCheckBtn.Width - 14);
             compatCheckBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             compatCheckBtn.Click += delegate { RunCompatibilityCheck(true); };
             compatPanel.Controls.Add(compatCheckBtn);
+            compatPrepareBtn = new DarkButton("Prepare Recording Environment", Theme.Accent);
+            compatPrepareBtn.Width = 220; compatPrepareBtn.Height = 28;
+            compatPrepareBtn.Font = Theme.Ui(8.5f, true);
+            compatPrepareBtn.Top = 8;
+            compatPrepareBtn.Left = Math.Max(240, compatCheckBtn.Left - compatPrepareBtn.Width - 8);
+            compatPrepareBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            compatPrepareBtn.Click += delegate { RunPrepareEnvironment(); };
+            compatPanel.Controls.Add(compatPrepareBtn);
             compatStatusLabel = AddCompatLabel(14, 36, 420);
             compatStatusLabel.Font = Theme.Ui(10f, true);
             compatInstalledLabel = AddCompatLabel(14, 62, 360);
@@ -356,12 +369,15 @@ namespace TinsleyRecorder
             compatMetadataLabel = AddCompatLabel(14, 86, 360);
             compatCheckedLabel = AddCompatLabel(390, 86, 360);
             compatInventoryLabel = AddCompatLabel(14, 110, 760);
-            compatMessageLabel = AddCompatLabel(14, 136, 760);
-            compatMessageLabel.Height = 46;
+            compatPrepStatusLabel = AddCompatLabel(14, 134, 760);
+            compatPrepStatusLabel.Height = 36;
+            compatMessageLabel = AddCompatLabel(14, 176, 760);
+            compatMessageLabel.Height = 40;
             compatPanel.Resize += delegate
             {
                 int w = compatPanel.ClientSize.Width;
-                if (compatCheckBtn != null) compatCheckBtn.Left = Math.Max(260, w - compatCheckBtn.Width - 14);
+                if (compatCheckBtn != null) compatCheckBtn.Left = Math.Max(320, w - compatCheckBtn.Width - 14);
+                if (compatPrepareBtn != null) compatPrepareBtn.Left = Math.Max(240, compatCheckBtn.Left - compatPrepareBtn.Width - 8);
                 if (compatVerifiedLabel != null) compatVerifiedLabel.Left = Math.Min(390, Math.Max(300, w / 2));
                 if (compatCheckedLabel != null) compatCheckedLabel.Left = compatVerifiedLabel.Left;
                 if (compatInstalledLabel != null) compatInstalledLabel.Width = Math.Max(180, compatVerifiedLabel.Left - 24);
@@ -369,6 +385,7 @@ namespace TinsleyRecorder
                 if (compatVerifiedLabel != null) compatVerifiedLabel.Width = Math.Max(180, w - compatVerifiedLabel.Left - 14);
                 if (compatCheckedLabel != null) compatCheckedLabel.Width = Math.Max(180, w - compatCheckedLabel.Left - 14);
                 if (compatInventoryLabel != null) compatInventoryLabel.Width = Math.Max(200, w - 28);
+                if (compatPrepStatusLabel != null) compatPrepStatusLabel.Width = Math.Max(200, w - 28);
                 if (compatMessageLabel != null) compatMessageLabel.Width = Math.Max(200, w - 28);
             };
             rightPanel.Controls.SetChildIndex(logBox, 0);
@@ -394,7 +411,9 @@ namespace TinsleyRecorder
             {
                 ClientCompatibilityReport r = ClientCompatibility.Check(cfg, true);
                 lastCompatReport = r;
+                lastPreparationResult = null;
                 UpdateCompatibilityUi();
+                UpdatePreparationUi(null);
                 string sev = r.Status == "incompatible" ? "error" : (r.Status == "unverified" ? "warning" : "success");
                 engine.AddUi(sev, "SYS", "Client compatibility: " + r.StatusText + ". " + r.Message);
                 if (explicitAction)
@@ -408,12 +427,59 @@ namespace TinsleyRecorder
                         engine.AddUi("info", "SYS", "Compatibility report: " + r.ReportTextFile);
                 }
                 DrainNow();
+                UiTick();
             }
             catch (Exception ex)
             {
                 engine.AddUi("error", "SYS", "Client compatibility check failed: " + ex.Message);
                 DrainNow();
             }
+        }
+
+        internal void RunPrepareEnvironment()
+        {
+            if (engine.IsActive) return;
+            try
+            {
+                engine.AddUi("info", "SYS", "Prepare Recording Environment: starting supported read-only preparation (no client files will be modified).");
+                EnvironmentPreparationResult prep = ClientCompatibility.Prepare(cfg);
+                lastPreparationResult = prep;
+                lastCompatReport = prep.Report;
+                UpdateCompatibilityUi();
+                UpdatePreparationUi(prep);
+                foreach (string s in prep.CompletedSteps) engine.AddUi("info", "SYS", "Preparation completed: " + s);
+                if (!prep.PreparedPatchValid && prep.PreparedPatchPath.Length > 0 && !prep.Report.RecordingPatchPresent)
+                    engine.AddUi("info", "SYS", "Prepared patch artifact status: " + prep.PreparedPatchPath + " (" + prep.PreparedPatchStatus + ").");
+                foreach (string s in prep.ManualSteps) engine.AddUi("warning", "SYS", "Manual requirement / next step: " + s);
+                string sev = prep.PreparationStatus == "prepared_verified" ? "success" :
+                    (prep.PreparationStatus == "prepared_unverified" ? "warning" : "error");
+                engine.AddUi(sev, "SYS", "Prepare Recording Environment result [" + prep.PreparationStatus + "]: " + prep.PreparationText);
+                if (!string.IsNullOrEmpty(prep.PreparationFile))
+                    engine.AddUi("info", "SYS", "Preparation record: " + prep.PreparationFile);
+                if (prep.Report != null && !string.IsNullOrEmpty(prep.Report.ReportTextFile))
+                    engine.AddUi("info", "SYS", "Compatibility report: " + prep.Report.ReportTextFile);
+                DrainNow();
+                UiTick();
+            }
+            catch (Exception ex)
+            {
+                engine.AddUi("error", "SYS", "Prepare Recording Environment failed: " + ex.Message);
+                DrainNow();
+                UiTick();
+            }
+        }
+
+        private void UpdatePreparationUi(EnvironmentPreparationResult prep)
+        {
+            if (prep == null)
+            {
+                compatPrepStatusLabel.Text = "Preparation: not run. Click Prepare Recording Environment to run supported read-only preparation and recheck compatibility.";
+                compatPrepStatusLabel.ForeColor = Theme.Muted;
+                return;
+            }
+            compatPrepStatusLabel.Text = "Preparation: " + prep.PreparationText;
+            compatPrepStatusLabel.ForeColor = prep.PreparationStatus == "prepared_verified" ? Theme.Success :
+                (prep.PreparationStatus == "prepared_unverified" ? Theme.Warning : Theme.Error);
         }
 
         private void UpdateCompatibilityUi()
@@ -427,6 +493,8 @@ namespace TinsleyRecorder
                 compatMetadataLabel.Text = "Recording metadata: unknown";
                 compatCheckedLabel.Text = "Last compatibility check: never";
                 compatInventoryLabel.Text = "Package inventory: not checked";
+                compatPrepStatusLabel.Text = "Preparation: not run. Click Prepare Recording Environment to run supported read-only preparation and recheck compatibility.";
+                compatPrepStatusLabel.ForeColor = Theme.Muted;
                 compatMessageLabel.Text = "Click Check Client Compatibility to inspect the official client and recording prerequisites.";
                 compatMessageLabel.ForeColor = Theme.Muted;
                 return;
@@ -491,6 +559,14 @@ namespace TinsleyRecorder
         internal void OnRecordClick()
         {
             if (engine.IsActive) return;
+            if (cfg.Environment == "official" && (lastCompatReport == null || lastCompatReport.Status == "incompatible"))
+            {
+                string msg = "Record is disabled for Official Server until recording prerequisites are satisfied. Click Prepare Recording Environment and follow the manual requirements listed in the preparation log.";
+                engine.AddUi("error", "SYS", msg);
+                DrainNow();
+                if (!TestModeNoDialogs) DarkDialog.Show(this, "Official recording not ready", msg, new[] { "OK" });
+                return;
+            }
             StartPlan plan = engine.BuildPlan();
             if (plan.Errors.Count > 0)
             {
@@ -774,8 +850,13 @@ namespace TinsleyRecorder
             statusLabel.ForeColor = snap.State == RecorderState.Error ? Theme.Error :
                 (snap.State == RecorderState.NoGameplayCaptured || snap.State == RecorderState.PartialCapture) ? Theme.Warning : Theme.Text;
             bool active = engine.IsActive;
+            bool compatAllowsRecord = true;
+            if (cfg.Environment == "official")
+                compatAllowsRecord = lastCompatReport != null && lastCompatReport.Status != "incompatible";
             recordBtn.Enabled = !active && (snap.State == RecorderState.Idle || snap.State == RecorderState.Completed ||
-                snap.State == RecorderState.NoGameplayCaptured || snap.State == RecorderState.PartialCapture || snap.State == RecorderState.Error);
+                snap.State == RecorderState.NoGameplayCaptured || snap.State == RecorderState.PartialCapture || snap.State == RecorderState.Error) && compatAllowsRecord;
+            compatCheckBtn.Enabled = !active;
+            compatPrepareBtn.Enabled = !active;
             bool canPause = snap.State == RecorderState.Recording || snap.State == RecorderState.CaptureStalled ||
                             snap.State == RecorderState.Reconnecting || snap.State == RecorderState.WaitingForGameConnection;
             bool canResume = snap.State == RecorderState.Paused;

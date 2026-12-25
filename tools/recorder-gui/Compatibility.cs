@@ -62,6 +62,7 @@ namespace TinsleyRecorder
         public string DecoderSummary = "";
         public string ObservedGate = "";
         public string SnapshotTarget = "";
+        public bool RealClientCaptureVerified;
 
         public Dictionary<string, object> ToDict()
         {
@@ -74,6 +75,7 @@ namespace TinsleyRecorder
             d["status"] = Status;
             d["status_text"] = StatusText;
             d["message"] = Message;
+            d["real_client_capture_verified"] = RealClientCaptureVerified;
             d["last_checked_utc"] = LastCheckedUtc;
             d["metadata_outdated"] = MetadataOutdated;
             d["manifest_readable"] = ManifestReadable;
@@ -126,6 +128,19 @@ namespace TinsleyRecorder
         }
     }
 
+    internal class EnvironmentPreparationResult
+    {
+        public ClientCompatibilityReport Report;
+        public string PreparationStatus = "manual_steps_remaining";
+        public string PreparationText = "";
+        public string PreparationFile = "";
+        public string PreparedPatchPath = "";
+        public bool PreparedPatchValid;
+        public string PreparedPatchStatus = "";
+        public readonly List<string> CompletedSteps = new List<string>();
+        public readonly List<string> ManualSteps = new List<string>();
+    }
+
     internal static class ClientCompatibility
     {
         private static readonly Regex VersionRx = new Regex(@"(?<!\d)(\d+\.\d+\.\d+\.\d+)(?!\d)", RegexOptions.Compiled);
@@ -142,6 +157,22 @@ namespace TinsleyRecorder
         {
             source = "";
             if (string.IsNullOrEmpty(savedDir)) return "";
+            // The client records the exact installed hotfix version in Saved/Version/Version.txt.
+            try
+            {
+                string versionFile = Path.Combine(savedDir, "Version", "Version.txt");
+                if (File.Exists(versionFile))
+                {
+                    string text = File.ReadAllText(versionFile, Encoding.UTF8).Trim();
+                    Match vm = VersionRx.Match(text);
+                    if (vm.Success && vm.Groups[1].Value == text)
+                    {
+                        source = "Saved/Version/Version.txt";
+                        return vm.Groups[1].Value;
+                    }
+                }
+            }
+            catch { }
             String best = "";
             Version bestVersion = null;
             string paks = Path.Combine(savedDir, "PersistentDownloadDir", "Paks");
@@ -759,6 +790,7 @@ namespace TinsleyRecorder
             // Version-specific metadata: preserve history and never mark a version verified just because inventory was readable.
             Dictionary<string, object> meta = string.IsNullOrEmpty(r.InstalledVersion) ? null : ReadVersionMetadata(root, r.InstalledVersion);
             bool verifiedMeta = meta != null && MiniJson.Bool(meta, "compatibility_verified");
+            r.RealClientCaptureVerified = meta != null && MiniJson.Bool(meta, "real_client_capture_verified");
             if (verifiedMeta)
             {
                 // Verification is bound to the manifest version and manifest file fingerprint used for that verification.
@@ -857,6 +889,158 @@ namespace TinsleyRecorder
                 }
             }
             return r;
+        }
+
+        public static string PreparedPatchesRoot(AppConfig cfg)
+        {
+            string root = CompatibilityRoot(cfg).TrimEnd('\\', '/');
+            string parent = Path.GetDirectoryName(root);
+            if (string.IsNullOrEmpty(parent)) parent = root;
+            return Path.Combine(parent, "prepared", "patches");
+        }
+
+        public static string PreparedPatchPath(AppConfig cfg, string version)
+        {
+            return Path.Combine(PreparedPatchesRoot(cfg), SafeName(version), "pakchunk0-zzPatch-WindowsClient_999_P.pak");
+        }
+
+        private static bool ValidatePreparedPatchArtifact(string path, int httpPort, out string status)
+        {
+            status = "";
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                status = "not present";
+                return false;
+            }
+            try
+            {
+                string text = Encoding.ASCII.GetString(File.ReadAllBytes(path));
+                bool authTrue = text.IndexOf("IsAuth=True", StringComparison.Ordinal) >= 0;
+                bool authFalse = text.IndexOf("IsAuth=False", StringComparison.Ordinal) >= 0;
+                bool endpoint = text.IndexOf("127.0.0.1:" + httpPort, StringComparison.Ordinal) >= 0;
+                bool logging = text.IndexOf("BlockSavedLogFile=False", StringComparison.Ordinal) >= 0;
+                if (!authTrue || authFalse)
+                {
+                    status = authFalse ? "invalid: contains private IsAuth=False mode" : "invalid: missing IsAuth=True";
+                    return false;
+                }
+                if (!endpoint)
+                {
+                    status = "invalid: does not point at configured local HTTP port " + httpPort;
+                    return false;
+                }
+                if (!logging)
+                {
+                    status = "valid keep-auth endpoint, but BlockSavedLogFile=False is missing";
+                    return false;
+                }
+                status = "validated keep-auth patch artifact for local HTTP port " + httpPort + " (not installed by the recorder)";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                status = "cannot read prepared patch artifact: " + ex.Message;
+                return false;
+            }
+        }
+
+        public static EnvironmentPreparationResult Prepare(AppConfig cfg)
+        {
+            var result = new EnvironmentPreparationResult();
+            DateTime prepStart = DateTime.UtcNow;
+            // First pass: detect version, create version-specific metadata and read-only inventory/report snapshots.
+            ClientCompatibilityReport first = Check(cfg, true);
+            result.CompletedSteps.Add("Detected installed official client version " +
+                (first.InstalledVersion.Length > 0 ? first.InstalledVersion : "(unknown)") +
+                (first.InstalledVersionSource.Length > 0 ? " from " + first.InstalledVersionSource : "") + ".");
+            result.CompletedSteps.Add("Ran compatibility check and generated read-only package inventory: " + first.PackageSummaryText() + ".");
+            if (first.MetadataOutdated)
+                result.CompletedSteps.Add("Identified outdated recording metadata: client " + first.InstalledVersion +
+                    " vs recording metadata " + first.ManifestVersion + ". This is a metadata/prerequisite mismatch, not a broken official client.");
+            result.CompletedSteps.Add("Ensured version-specific metadata files exist for the installed version and recording metadata version; previous versions and manifests were preserved, not overwritten.");
+            result.CompletedSteps.Add("Client installation was only read for file names, paths and sizes; no client file was modified, injected, restored or redirected.");
+
+            result.PreparedPatchPath = PreparedPatchPath(cfg, first.InstalledVersion);
+            string patchStatus;
+            result.PreparedPatchValid = ValidatePreparedPatchArtifact(result.PreparedPatchPath, cfg.PsHttpPort, out patchStatus);
+            result.PreparedPatchStatus = patchStatus;
+            if (result.PreparedPatchValid)
+                result.CompletedSteps.Add("Validated prepared authorized keep-auth recording patch artifact: " + result.PreparedPatchPath +
+                    " (" + patchStatus + "). It is intentionally not copied into the official client.");
+
+            // Recheck compatibility after the supported preparation steps and report generation.
+            ClientCompatibilityReport second = Check(cfg, true);
+            result.Report = second;
+
+            if (!second.RecordingPatchPresent && result.PreparedPatchValid)
+            {
+                result.ManualSteps.Add("A prepared authorized keep-auth recording patch artifact for client " + first.InstalledVersion +
+                    " and local HTTP port " + cfg.PsHttpPort + " is ready at " + result.PreparedPatchPath +
+                    ". Manual step: review and install it into the official client's Content/Paks using the established authorized workflow. The recorder does not copy, restore or inject client files automatically.");
+            }
+            foreach (string ins in second.Instructions)
+            {
+                if (!second.RecordingPatchPresent && result.PreparedPatchValid &&
+                    ins.StartsWith("Restore or install the previously established authorized keep-auth recording patch", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                result.ManualSteps.Add(ins);
+            }
+
+            if (second.Status == "incompatible")
+            {
+                result.PreparationStatus = "manual_steps_remaining";
+                result.PreparationText = "Preparation completed all supported automatic read-only steps; manual requirements remain. Record is disabled until client compatibility is no longer Incompatible.";
+            }
+            else if (second.Status == "unverified")
+            {
+                result.PreparationStatus = "prepared_unverified";
+                result.PreparationText = "Preparation completed supported read-only steps; compatibility is UNVERIFIED. Actual gameplay capture is not verified until a permitted real official gameplay recording succeeds. Record is enabled.";
+            }
+            else
+            {
+                result.PreparationStatus = "prepared_verified";
+                result.PreparationText = second.RealClientCaptureVerified
+                    ? "Preparation completed supported read-only steps; compatibility is VERIFIED and a permitted real-client gameplay capture is recorded for client " + second.InstalledVersion + "."
+                    : "Preparation completed supported read-only steps; compatibility metadata is VERIFIED, but actual gameplay capture is not yet verified for client " + second.InstalledVersion + ".";
+            }
+
+            try
+            {
+                string root = CompatibilityRoot(cfg);
+                string prepDir = Path.Combine(root, "preparation");
+                Directory.CreateDirectory(prepDir);
+                string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                string file = Path.Combine(prepDir, stamp + "-" + SafeName(second.InstalledVersion.Length > 0 ? second.InstalledVersion : "unknown") + ".json");
+                var d = new Dictionary<string, object>();
+                d["prepared_at_utc"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+                d["elapsed_ms"] = (long)(DateTime.UtcNow - prepStart).TotalMilliseconds;
+                d["installed_version"] = second.InstalledVersion;
+                d["installed_version_source"] = second.InstalledVersionSource;
+                d["metadata_version"] = second.ManifestVersion;
+                d["compatibility_status"] = second.Status;
+                d["preparation_status"] = result.PreparationStatus;
+                d["preparation_text"] = result.PreparationText;
+                d["read_only_client"] = true;
+                d["client_files_modified"] = false;
+                d["real_client_capture_verified"] = second.RealClientCaptureVerified;
+                d["prepared_patch_artifact_path"] = result.PreparedPatchPath;
+                d["prepared_patch_artifact_valid"] = result.PreparedPatchValid;
+                d["prepared_patch_artifact_status"] = result.PreparedPatchStatus;
+                var completed = new List<object>();
+                foreach (string s in result.CompletedSteps) completed.Add(s);
+                var manual = new List<object>();
+                foreach (string s in result.ManualSteps) manual.Add(s);
+                d["completed_steps"] = completed;
+                d["manual_steps"] = manual;
+                d["compatibility_report"] = second.ToDict();
+                d["report_json_file"] = second.ReportJsonFile;
+                d["report_text_file"] = second.ReportTextFile;
+                d["inventory_file"] = second.InventoryFile;
+                AtomicWrite(file, MiniJson.Serialize(d));
+                result.PreparationFile = file;
+            }
+            catch { }
+            return result;
         }
 
         public static string StatusColorName(string status)

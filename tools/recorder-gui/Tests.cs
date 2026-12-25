@@ -655,6 +655,8 @@ namespace TinsleyRecorder
                 Directory.CreateDirectory(compatNewDir);
                 Directory.CreateDirectory(Path.Combine(compatPaks, "BaseSpecial-1.0.1.9-001"));
                 Directory.CreateDirectory(Path.Combine(compatSaved, "Logs"));
+                Directory.CreateDirectory(Path.Combine(compatSaved, "Version"));
+                File.WriteAllText(Path.Combine(compatSaved, "Version", "Version.txt"), "1.0.1.21\n", Encoding.UTF8);
                 File.WriteAllText(Path.Combine(compatSaved, "Logs", "GameCompat.log"), "Connected to compat-gate.invalid:31111\n", Encoding.UTF8);
                 File.WriteAllText(Path.Combine(compatOldDir, "pak-one.pak"), "0123456789", Encoding.ASCII);
                 File.WriteAllText(Path.Combine(compatOldDir, "pak-one.ucas"), "12345", Encoding.ASCII);
@@ -693,8 +695,15 @@ namespace TinsleyRecorder
                 string compatSavedBefore = SnapshotTree(compatSaved);
                 ClientCompatibilityReport cr1 = ClientCompatibility.Check(compatCfg, true);
                 Check(cr1.InstalledVersion == "1.0.1.21", "compatibility detects installed official client 1.0.1.21 by numeric version order: " + cr1.InstalledVersion);
-                Check(cr1.InstalledVersionSource.IndexOf("BaseSpecial-1.0.1.21-001", StringComparison.OrdinalIgnoreCase) >= 0,
-                    "compatibility reports installed version source package: " + cr1.InstalledVersionSource);
+                Check(cr1.InstalledVersionSource.IndexOf("Version/Version.txt", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "compatibility reports installed version source from Saved/Version/Version.txt: " + cr1.InstalledVersionSource);
+                string detectSaved = Path.Combine(compatBase, "detect-fallback", "Saved");
+                Directory.CreateDirectory(Path.Combine(detectSaved, "PersistentDownloadDir", "Paks", "BaseSpecial-1.0.1.9-001"));
+                Directory.CreateDirectory(Path.Combine(detectSaved, "PersistentDownloadDir", "Paks", "BaseSpecial-1.0.1.21-001"));
+                string detectSource;
+                string detectVersion = ClientCompatibility.DetectInstalledVersion(detectSaved, out detectSource);
+                Check(detectVersion == "1.0.1.21" && detectSource.IndexOf("BaseSpecial-1.0.1.21-001", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "package-directory fallback detects newest numeric version over lexical order: " + detectVersion + " / " + detectSource);
                 Check(cr1.ManifestVersion == "1.0.1.16" && cr1.MetadataOutdated, "compatibility detects outdated recording metadata version 1.0.1.16");
                 Check(cr1.Status == "incompatible" && cr1.StatusText == "Incompatible", "updated client with outdated metadata is Incompatible");
                 Check(cr1.InstalledPackages == 5 && cr1.ManifestPackages == 4 && cr1.AddedCount == 2 && cr1.RemovedCount == 1 && cr1.ModifiedCount == 1,
@@ -741,6 +750,28 @@ namespace TinsleyRecorder
                       File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.21.json"), Encoding.UTF8) == metaNewBefore,
                     "historical version-specific metadata preserved across repeated checks");
 
+                // Prepare workflow with missing prerequisites and a prepared authorized patch artifact.
+                string preparedArtifactPath = ClientCompatibility.PreparedPatchPath(compatCfg, "1.0.1.21");
+                Directory.CreateDirectory(Path.GetDirectoryName(preparedArtifactPath));
+                File.WriteAllText(preparedArtifactPath,
+                    "IsAuth=True\nClientUrlQueryUrlRelease=\"http://127.0.0.1:43480/query_client_url\"\nBlockSavedLogFile=False\n", Encoding.ASCII);
+                EnvironmentPreparationResult prepManual = ClientCompatibility.Prepare(compatCfg);
+                Check(prepManual.PreparationStatus == "manual_steps_remaining" && prepManual.Report.Status == "incompatible",
+                    "Prepare with outdated metadata/missing patch reports manual steps remaining and keeps Incompatible");
+                Check(prepManual.PreparedPatchValid && prepManual.CompletedSteps.Any(delegate(string s) { return s.IndexOf("Validated prepared authorized keep-auth recording patch artifact", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "Prepare validates the prepared keep-auth patch artifact without installing it");
+                Check(prepManual.ManualSteps.Any(delegate(string s) { return s.IndexOf("prepared authorized keep-auth recording patch artifact", StringComparison.OrdinalIgnoreCase) >= 0 && s.IndexOf("does not copy", StringComparison.OrdinalIgnoreCase) >= 0; }) &&
+                      prepManual.ManualSteps.Any(delegate(string s) { return s.IndexOf("NEW version-specific manifest", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "Prepare lists clear minimal manual steps for patch installation and manifest refresh");
+                Check(prepManual.CompletedSteps.Any(delegate(string s) { return s.IndexOf("read-only package inventory", StringComparison.OrdinalIgnoreCase) >= 0; }) &&
+                      prepManual.CompletedSteps.Any(delegate(string s) { return s.IndexOf("no client file was modified", StringComparison.OrdinalIgnoreCase) >= 0; }),
+                    "Prepare records supported read-only preparation steps");
+                Check(File.Exists(prepManual.PreparationFile), "Prepare writes a versioned preparation record");
+                Check(SnapshotTree(compatSaved) == compatSavedBefore, "Prepare workflow leaves official client files untouched");
+                Check(File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.16.json"), Encoding.UTF8) == metaOldBytes &&
+                      SessionStore.Sha256File(compatOldManifest) == compatOldManifestHash,
+                    "Prepare workflow preserves previous version metadata and recording manifest");
+
                 // Complete prerequisites for 1.0.1.21: new manifest matching installed files, keep-auth patch, new metadata.
                 var newFiles = new Dictionary<string, long>();
                 newFiles["pak-one.pak"] = 10;
@@ -761,13 +792,36 @@ namespace TinsleyRecorder
                 Check(cr2.Message.IndexOf("has not been verified", StringComparison.OrdinalIgnoreCase) >= 0 &&
                       cr2.Instructions.Any(delegate(string s) { return s.IndexOf("permitted real official gameplay recording", StringComparison.OrdinalIgnoreCase) >= 0; }),
                     "unverified status is explained and requires permitted real recording verification");
+                EnvironmentPreparationResult prepUnverified = ClientCompatibility.Prepare(compatCfg);
+                Check(prepUnverified.PreparationStatus == "prepared_unverified" && prepUnverified.Report.Status == "unverified" && !prepUnverified.Report.RealClientCaptureVerified,
+                    "Prepare with valid prerequisites stays Unverified until permitted real gameplay capture");
+                Check(prepUnverified.PreparationText.IndexOf("UNVERIFIED", StringComparison.Ordinal) >= 0 &&
+                      prepUnverified.PreparationText.IndexOf("Actual gameplay capture is not verified", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "Prepare result clearly distinguishes preparation/unverified from verified gameplay capture: " + prepUnverified.PreparationText);
                 Check(File.ReadAllText(Path.Combine(compatMetaRoot, "versions", "1.0.1.16.json"), Encoding.UTF8) == metaOldBytes,
                     "older version metadata remains byte-identical after newer version check");
                 Check(SessionStore.Sha256File(compatOldManifest) == compatOldManifestHash, "previous manifest remains untouched after new manifest check");
+                using (var readyForm = new MainForm(compatCfg))
+                {
+                    readyForm.TestModeNoDialogs = true;
+                    readyForm.Show();
+                    Application.DoEvents();
+                    readyForm.TestRefreshUi();
+                    Check(readyForm.TestIsRecordEnabled(), "Record is enabled for Official Server when prerequisites are satisfied and compatibility is Unverified");
+                    readyForm.TestPrepareEnvironment();
+                    Check(readyForm.TestPreparationResult() != null && readyForm.TestPreparationResult().PreparationStatus == "prepared_unverified" &&
+                          readyForm.TestLogText.IndexOf("Prepare Recording Environment result [prepared_unverified]", StringComparison.Ordinal) >= 0,
+                        "GUI Prepare Recording Environment runs, rechecks compatibility and reports unverified state");
+                    readyForm.Close();
+                    Application.DoEvents();
+                }
                 Check(ClientCompatibility.MarkRecordingVerified(compatCfg, "1.0.1.21", "compat-selftest-session"), "verified recording marker updates version metadata");
                 ClientCompatibilityReport cr3 = ClientCompatibility.Check(compatCfg, true);
-                Check(cr3.Status == "verified" && cr3.StatusText == "Verified" && cr3.LastVerifiedVersion == "1.0.1.21",
+                Check(cr3.Status == "verified" && cr3.StatusText == "Verified" && cr3.LastVerifiedVersion == "1.0.1.21" && cr3.RealClientCaptureVerified,
                     "verified recording version yields Verified status and last verified recording version: " + cr3.Status + " / " + cr3.LastVerifiedVersion);
+                EnvironmentPreparationResult prepVerified = ClientCompatibility.Prepare(compatCfg);
+                Check(prepVerified.PreparationStatus == "prepared_verified" && prepVerified.PreparationText.IndexOf("permitted real-client gameplay capture is recorded", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "Prepare distinguishes compatibility verified with recorded gameplay capture from unverified state");
                 Check(File.Exists(Path.Combine(compatMetaRoot, "versions", "history", "1.0.1.21-" + "archive.json")) ||
                       Directory.GetFiles(Path.Combine(compatMetaRoot, "versions", "history"), "1.0.1.21-*.json").Length > 0,
                     "verification archives prior version metadata in history");
@@ -821,6 +875,16 @@ namespace TinsleyRecorder
                     Check(compatForm.TestLogText.IndexOf("Client compatibility: Incompatible", StringComparison.Ordinal) >= 0 &&
                           compatForm.TestLogText.IndexOf("Compatibility next step 1:", StringComparison.Ordinal) >= 0,
                         "Check Client Compatibility action logs report and actionable next steps");
+                    compatForm.TestRefreshUi();
+                    Check(!compatForm.TestIsRecordEnabled(), "Record is disabled for Official Server while compatibility is Incompatible");
+                    compatForm.TestPrepareEnvironment();
+                    Check(compatForm.TestPreparationResult() != null &&
+                          compatForm.TestPreparationResult().PreparationStatus == "manual_steps_remaining" &&
+                          compatForm.TestLogText.IndexOf("Prepare Recording Environment result [manual_steps_remaining]", StringComparison.Ordinal) >= 0,
+                        "Prepare Recording Environment reports remaining manual requirements");
+                    Check(compatForm.TestLogText.IndexOf("Manual requirement / next step:", StringComparison.Ordinal) >= 0 &&
+                          compatForm.TestIsRecordEnabled() == false,
+                        "Prepare logs manual instructions and keeps Record disabled until prerequisites are satisfied");
                     compatForm.Close();
                     Application.DoEvents();
                 }

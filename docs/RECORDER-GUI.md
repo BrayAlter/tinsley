@@ -39,8 +39,9 @@ modify gameplay, official server state, security or anti-cheat behaviour.
 Official updates are handled through a version-specific compatibility workflow rather than a
 single fixed manifest:
 
-- The installed official client version is detected from the newest numeric version found in the
-  package directory tree (not by lexical filename order).
+- The installed official client version is detected from `Saved/Version/Version.txt` when present,
+  with a fallback to the newest numeric version found in the package directory tree (not by
+  lexical filename order).
 - The recorder compares the installed client version with the version in the configured official
   recording manifest. A version difference is reported as **outdated recording metadata**, not as
   a damaged official client. A healthy updated client must not be repaired or reinstalled for this
@@ -61,6 +62,12 @@ single fixed manifest:
 - A successful verified official gameplay session marks that installed version verified in its
   metadata. Existing metadata for other versions and all previous manifests and recordings are
   preserved. Reports and inventory snapshots are timestamped and appended, never overwritten.
+- A prepared authorized keep-auth recording patch artifact can be generated with the existing
+  `tinsley-tools patch --keep-auth --base-url http://127.0.0.1:8080 --out ...` workflow and placed
+  under `data/recorder_gui/prepared/patches/<version>/pakchunk0-zzPatch-WindowsClient_999_P.pak`.
+  The preparation workflow validates its keep-auth flag, local endpoint and logging setting but
+  never installs it; installing the reviewed artifact into the official client remains a manual
+  authorized step.
 - Decoder compatibility is reported separately: the capture analyzer and command dictionary remain
   operational for the existing capture format, while new or changed commands, protobuf fields and
   tables added by an official update require revalidation or re-extraction against a permitted
@@ -75,17 +82,50 @@ data/recorder_gui/compatibility/
   reports/<stamp>-<version>.json       full compatibility report
   reports/<stamp>-<version>.txt        human-readable report with next steps and package diff
   inventory/<stamp>-<version>.json     read-only package inventory snapshot
+  preparation/<stamp>-<version>.json   versioned preparation result and manual requirements
   latest-report.json                   copy of the most recent report
+data/recorder_gui/prepared/patches/<version>/
+  pakchunk0-zzPatch-WindowsClient_999_P.pak  prepared authorized keep-auth patch artifact (never installed automatically)
 ```
 
 The same check is available without opening the window:
 
 ```
 TinsleyGameplayRecorder.exe --compat-check
+TinsleyGameplayRecorder.exe --prepare
 ```
 
-The command prints the status, package summary, findings and next steps, writes the same report
-files, and exits with code 2 when the status is Incompatible (0 for Verified/Unverified).
+`--compat-check` prints the status, package summary, findings and next steps, writes the same
+report files, and exits with code 2 when the status is Incompatible (0 for Verified/Unverified).
+`--prepare` runs the same preparation workflow as the desktop button and exits with code 2 while
+manual requirements remain.
+
+## Prepare Recording Environment
+
+The **Prepare Recording Environment** button runs the supported automatic preparation workflow:
+
+1. Detects the installed official client version and runs the compatibility check.
+2. Identifies outdated recording metadata without treating the healthy client as damaged.
+3. Ensures version-specific metadata, read-only package inventory and compatibility report files
+   exist, preserving older versions, manifests and reports.
+4. Validates a prepared authorized keep-auth recording patch artifact if one exists under
+   `data/recorder_gui/prepared/patches/<version>/`. The artifact is never copied, injected or
+   restored into the client automatically.
+5. Rechecks compatibility and writes a versioned preparation record containing completed steps and
+   remaining manual requirements.
+6. Reports one of three distinct preparation states:
+   - `manual_steps_remaining`: supported automatic steps are complete, but manual prerequisites
+     remain. Official **Record** stays disabled while compatibility is Incompatible.
+   - `prepared_unverified`: prerequisites are satisfied and **Record** is enabled, but this client
+     version has not yet produced a permitted real gameplay capture. Compatibility remains
+     **Unverified** until a successful official recording marks it verified.
+   - `prepared_verified`: compatibility metadata for this client version is verified with a
+     recorded permitted real-client gameplay capture. Preparation alone never marks a version
+     verified.
+
+Official Server **Record** is enabled only when compatibility is not Incompatible; private mode is
+unaffected. Preparation never modifies official client files, official services, authentication
+or update behavior.
 
 ## Starting a recording
 
@@ -302,9 +342,11 @@ and lexically misleading versions), outdated recording metadata detection, read-
 inventory generation and added/removed/modified diff counts, version-specific metadata creation and
 preservation across checks and versions, Verified/Unverified/Incompatible status accuracy, missing
 recording-prerequisite handling, decoder compatibility reporting, stale gate-target detection,
-GUI compatibility section fields and **Check Client Compatibility** action, and isolation of the
-compatibility workflow from private profiles and previous manifests. The self-test passed 149/149
-checks on 2026-12-25 against the branch backend.
+GUI compatibility section fields, **Check Client Compatibility** and **Prepare Recording
+Environment** actions, prepared patch artifact validation, preparation/manual/unverified/verified
+distinction, Official Record gating while Incompatible, and isolation of the compatibility workflow
+from private profiles, previous manifests and client files. The self-test passed 165/165 checks on
+2026-12-25 against the branch backend.
 
 Real official gameplay recording with an actual game client/account is **not yet verified**;
 that requires the user's participation through the official launcher. Do not describe official
@@ -315,12 +357,14 @@ official gameplay capture; matching inventory and prerequisites only give **Unve
 
 ## Minimal real-client verification checklist
 
-0. Run **Check Client Compatibility** (or `TinsleyGameplayRecorder.exe --compat-check`). Resolve an
-   **Incompatible** result as instructed: for an official update this normally means refreshing the
-   version-specific official recording manifest, restoring the authorized keep-auth recording patch,
-   and refreshing the captured directory snapshot/gate target. Do not repair a healthy official
-   client for a metadata mismatch. An **Unverified** result means prerequisites match and a
-   permitted recording is needed to verify the version.
+0. Run **Prepare Recording Environment** (or `TinsleyGameplayRecorder.exe --prepare`), which also
+   performs the compatibility check. Resolve a `manual_steps_remaining` / **Incompatible** result
+   as instructed: for an official update this normally means refreshing the version-specific
+   official recording manifest, installing the reviewed authorized keep-auth recording patch
+   artifact (if one is validated/prepared), and refreshing the captured directory snapshot/gate
+   target. Do not repair a healthy official client for a metadata mismatch. A
+   `prepared_unverified` result means prerequisites match, Record is enabled, and a permitted
+   recording is needed to verify the version and enable automatic verification metadata.
 1. Confirm `data/server_info_official.json` exists and Settings shows the correct official gate
    target and client Saved folder.
 2. Launch `TinsleyGameplayRecorder.exe`, keep **Official Server** selected, click **Record**, and
