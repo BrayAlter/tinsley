@@ -24,9 +24,9 @@ Real-client verified, Partial, Unsupported, Deferred.
 | --- | --- | --- |
 | Case/clue/stage catalog and types 7/8/17/18/34/35/36 | Implemented: types 7/8/18/34/35/36 auto tested; type 17 partial mode2 | integrated 4n/4o; `test_evidence_board.py` PASS; real-client pending |
 | First Motive grant/equip/unequip | Implemented, auto tested, real-client retest pending | `P_MotiveTable.Identity` exported and compared instead of `MotiveType`; new-char/empty-slot/replace/transfer tests; first-time equipment wear audited |
-| Acquaintances trust rewards | Implemented, auto tested, real-client retest pending | `claimed_reward_level` field 7; positive-Exp level thresholds; claim-all-unlocked once with persistence; `test_affinity_trust.py` PASS |
+| Acquaintances trust rewards | Implemented, auto tested, real-client retest pending | `claimed_reward_level` field 7; official per-level `P_AffinityLevel.Exp` progression with deterministic legacy migration, 22333 invite +30/limit/counts and 22306 invite-gift letter/memoir push; trust reward source 65; rollback empty 22336; `test_affinity_trust.py` + `test_affinity_per_level.py` PASS |
 | Partner Debut / UpCharacterTrial activity 1008 | Implemented, automatically tested, real-client retest pending | Official 21701 row with feature_lock 17; 4 trial tasks; SubType 10 dungeon finish progress; reward claim and idempotence; temp team 23302 on trial entry, preserved on trial map entry, 23303 cleanup on leave; `test_partner_debut.py` PASS; 1012 Red Rose schedule evidence-gated |
-| Open-world hostile NPC patrol transforms | Implemented, automatically tested, real-client retest pending | Extracted `p_patrolmonsterclustertable`; `data/patrol_monsters.json` 313 clusters/22 blocks with exact official 21504 transforms; `21503`/`21504` block filtering; `test_patrol_monsters.py` PASS; 21502 cooldown and per-account visibility filter evidence-gated |
+| Open-world hostile NPC patrol transforms | Implemented, automatically tested, real-client retest pending | Extracted `p_patrolmonsterclustertable`; `data/patrol_monsters.json` 313 clusters/22 blocks with exact official 21504 transforms and leading empty placeholder; `21503`/`21504` block filtering; victory-only 20902 kill registration, persisted `patrol_kills`, packed 21501 `cd_monsters` and 21502 push; `test_patrol_monsters.py` PASS; exact respawn/cooldown timing evidence-gated |
 | Lorin/newcomer presentation | Implemented, auto tested | 10107/23916/10206/10217; pending real client |
 | Character/team/motive/inventory reward persistence | Implemented, partial transaction coverage | journal for finalization; additional interruption cases pending |
 | Map/instance entry-exit-return | Implemented, partially real-client verified | tester4 early exit/city return; normal full Mind Palace pending |
@@ -62,7 +62,8 @@ Real-client verified, Partial, Unsupported, Deferred.
 
 ## Verification summary
 
-- Rust workspace tests: 111 passed, 0 failed.
+- Rust workspace tests: 112 passed, 0 failed.
+- New overnight gameplay suites: side tasks `test_side_tasks.py` PASS (75 active root side tasks, 9007 reward +20 EXP via real drop 500001, 9006 unlock wave, case 3001 publish tasks + idempotent republish); patrol `test_patrol_monsters.py` PASS (placeholder, 21501 packed kill list, 21502 victory-only push, persistence, defeat/non-patrol rejection); affinity `test_affinity_per_level.py` PASS (+30 invite, daily limit, invite-gift +400 -> L3 310, letter 31150017, memoir 27, empty rollback).
 - Integrated synthetic replay: PASS across 30 synthetic accounts (cases 4n/4o, Mind Palace 4/4b/4f, finalization 4k/4l/4m, clock 4g).
 - Evidence Board suite: PASS (`tools/capture/test_evidence_board.py`); shop/motive suite: PASS (`test_shop_motive.py`); affinity trust suite: PASS (`test_affinity_trust.py`); Partner Debut suite: PASS (`test_partner_debut.py`); patrol monsters suite: PASS (`test_patrol_monsters.py`); existing NPC, Wallborne Maze, Revelation, server-wait, Gate4 and integrated suites all PASS.
 - Dedicated NPC lifecycle test: PASS (`tools/capture/test_npc_lifecycle.py`): table-derived cafe NPC 17010100, 24461/24462 transform, 24500-24503 interaction record persistence, 10303 cafe action, shop 202 ordering and reconnect.
