@@ -837,6 +837,10 @@ pub struct State {
     #[serde(default)]
     pub world_skill: WorldSkillState,
     #[serde(default)]
+    pub observe_collection: BTreeMap<u32, u32>,
+    #[serde(default)]
+    pub wind_roads: Vec<u32>,
+    #[serde(default)]
     pub intel: IntelState,
     #[serde(default)]
     pub case: CaseState,
@@ -937,6 +941,8 @@ impl Default for State {
             affinity: AffinityState::default(),
             constellation: ConstellationState::default(),
             world_skill: WorldSkillState::default(),
+            observe_collection: BTreeMap::new(),
+            wind_roads: Vec::new(),
             intel: IntelState::default(),
             case: CaseState::default(),
             shop_purchases: BTreeMap::new(),

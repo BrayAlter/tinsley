@@ -4,7 +4,7 @@
 use crate::progression::{self as pg, State};
 use crate::progression_net::{self as pn, Ctx};
 use crate::proto::{self, field_varint, parse_fields, put_bytes_field_always, put_varint, put_varint_field, Field};
-use crate::systems::{self as gp, row_items, u32v};
+use crate::systems::{self as gp, listv_str, row_items, u32v};
 use crate::systems_extras::{event_add, put_item_id_count, put_packed_u32};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -56,6 +56,8 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         24480 => Some((24481, blindbox_data())),
         24482 => Some((24483, blindbox_draw(body, ctx))),
         10700 => Some((10701, case_data(body, ctx))),
+        10810 => Some((10811, urban_memory_info(ctx))),
+        10812 => Some((10813, urban_memory_observe(body, ctx))),
         10702 => Some((10703, case_clue_put(body, ctx))),
         10707 => Some((10708, case_evidence_decrypted(body, ctx))),
         10710 => Some((10711, case_back(body, ctx))),
@@ -1422,6 +1424,90 @@ fn affinity_rollback(_body: &[u8], _ctx: &mut Ctx) -> Vec<u8> {
 }
 
 fn affinity_memoir_list_dummy() {}
+
+fn urban_memory_info(ctx: &Ctx) -> Vec<u8> {
+    let mut out = Vec::new();
+    // c_urbanmemorytable currently carries the single authored memory 1001.
+    let mut um = Vec::new();
+    put_varint_field(&mut um, 1, 1001);
+    put_bytes_field_always(&mut out, 2, &um);
+    let mut ids: Vec<u32> = ctx.state.observe_collection.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let state = ctx.state.observe_collection.get(&id).copied().unwrap_or(0);
+        if state == 0 {
+            continue;
+        }
+        let mut e = Vec::new();
+        put_varint_field(&mut e, 1, id as u64);
+        put_varint_field(&mut e, 2, state as u64);
+        put_bytes_field_always(&mut out, 3, &e);
+    }
+    out
+}
+
+fn urban_memory_observe(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let cfg_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let mut reply = |state: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 0);
+        put_varint_field(&mut b, 2, cfg_id as u64);
+        put_varint_field(&mut b, 3, state as u64);
+        b
+    };
+    let Some(g) = gp::tables() else { return reply(0) };
+    let Some(row) = g.row("p_observecollectiontable", cfg_id).cloned() else {
+        return reply(0);
+    };
+    if ctx.state.observe_collection.get(&cfg_id).copied().unwrap_or(0) == 2 {
+        return reply(2);
+    }
+    let mut st = ctx.state.clone();
+    st.observe_collection.insert(cfg_id, 2);
+    let mut items = ctx.items.clone();
+    let mut roster = ctx.roster.clone();
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut rewards: Vec<(u32, u32)> = Vec::new();
+    for s in listv_str(&row, "RewardItem") {
+        let mut parts = s.split('=');
+        let id = parts.next().and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0);
+        let cnt = parts.next().and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0);
+        if id != 0 && cnt != 0 {
+            rewards.push((id, cnt));
+        }
+    }
+    if !rewards.is_empty() {
+        if let Some(pt) = pg::tables() {
+            pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 67, 1, &mut frames);
+        }
+    }
+    // Push updated urban-memory/observe list before the 10813 response.
+    let mut extra_ctx_state = st.clone();
+    let info = {
+        let mut tmp = Vec::new();
+        let mut um = Vec::new();
+        put_varint_field(&mut um, 1, 1001);
+        put_bytes_field_always(&mut tmp, 2, &um);
+        let mut ids: Vec<u32> = extra_ctx_state.observe_collection.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let state = extra_ctx_state.observe_collection.get(&id).copied().unwrap_or(0);
+            if state == 0 { continue; }
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, id as u64);
+            put_varint_field(&mut e, 2, state as u64);
+            put_bytes_field_always(&mut tmp, 3, &e);
+        }
+        tmp
+    };
+    frames.push((proto::CMD_SC_10811, info));
+    let _ = &mut extra_ctx_state;
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return reply(0);
+    }
+    reply(2)
+}
 
 // ---------------------------------------------------------------------------
 // Constellation
