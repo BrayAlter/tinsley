@@ -26,6 +26,7 @@ pub struct CaseDef {
     pub start_stage: Option<u32>,
     pub multi_ending: bool,
     pub reward: u32,
+    pub task_ids: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +94,7 @@ pub fn load(path: &Path) -> Option<Catalog> {
                     start_stage: if start == 0 { None } else { Some(start) },
                     multi_ending: u32v(&server, "multi_ending") != 0,
                     reward: u32v(&server, "reward"),
+                    task_ids: u32s(v, "task_ids"),
                 },
             );
         }
@@ -143,6 +145,17 @@ pub fn load(path: &Path) -> Option<Catalog> {
 
 pub fn catalog() -> Option<&'static Catalog> {
     CATALOG.get().and_then(|o| o.as_ref())
+}
+
+/// Authored case task ids activated when this case is published.
+pub fn case_task_ids(case_id: u32) -> Option<Vec<u32>> {
+    let cat = catalog()?;
+    let def = cat.cases.get(&case_id)?;
+    if def.task_ids.is_empty() {
+        None
+    } else {
+        Some(def.task_ids.clone())
+    }
 }
 
 pub fn gain_time_now() -> u64 {
@@ -1052,6 +1065,7 @@ mod tests {
                     start_stage,
                     multi_ending: false,
                     reward: 0,
+                    task_ids: Vec::new(),
                 },
             );
         }

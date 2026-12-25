@@ -3226,6 +3226,13 @@ async fn session(
                                                                     tasks::sc_task_action_update(action_id, task_type, progress, 1),
                                                                 ));
                                                             }
+                                                            // Side completion finalizes rewards through the
+                                                            // shared deferred award queue; flush it in this
+                                                            // reply burst (this branch continues before the
+                                                            // normal end-of-request flush).
+                                                            if !pending_awards.is_empty() {
+                                                                sframes.append(&mut pending_awards);
+                                                            }
                                                             for (rcmd, rbody) in sframes {
                                                                 let envbytes = proto::build_envelope(rcmd, &rbody);
                                                                 if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
@@ -4176,6 +4183,26 @@ async fn session(
                                                         == 0;
                                                     if reply_ok {
                                                         if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            if env.cmd == 10712 {
+                                                                if let Some((cid, fresh)) = prog_reply
+                                                                    .as_ref()
+                                                                    .and_then(|(_, rb)| case_publish_reply_info(&env.body, rb))
+                                                                {
+                                                                    if fresh {
+                                                                        let mut cf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                        start_case_tasks(
+                                                                            engine,
+                                                                            cid,
+                                                                            task_state.as_ref(),
+                                                                            &mut pstate,
+                                                                            &cfg.data_dir,
+                                                                            &account,
+                                                                            &mut cf,
+                                                                        );
+                                                                        extra.extend(cf);
+                                                                    }
+                                                                }
+                                                            }
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
                                                                 if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
@@ -4320,6 +4347,15 @@ async fn session(
                                                         .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
                                                         .collect();
                                                     info!("#{n} account '{account}' progression loaded: wallet1={} chars={} motives={} equipment={} roster={roster:?}", pstate.wallet(1), pstate.chars.len(), pstate.motives.len(), pstate.equipment.len());
+                                                    if let (Some(engine), Some(st)) = (
+                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                        task_state.as_ref(),
+                                                    ) {
+                                                        let mut rf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                        if ensure_root_side_tasks(engine, Some(st), &mut pstate, &cfg.data_dir, &account, &mut rf) > 0 {
+                                                            extra.extend(rf);
+                                                        }
+                                                    }
                                                     {
                                                         // Repair saves stranded by the old
                                                         // 10013->10015 instance-exit bug and prune
@@ -6824,6 +6860,10 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
                                                         }
                                                         if let Some(st) = task_state.as_ref() {
+                                                            let mut rf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            if ensure_root_side_tasks(engine, Some(st), &mut pstate, &cfg.data_dir, &account, &mut rf) > 0 {
+                                                                extra.extend(rf);
+                                                            }
                                                             let pd = encode_player_task_data_with_side(st, &pstate, &engine.tables);
                                                             let mut b = Vec::new();
                                                             proto::put_bytes_field(&mut b, 4, &pd);
@@ -7348,6 +7388,182 @@ async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Re
         }
     }
 }
+/// Activate authored POI root side tasks (task_type 2 with no authored
+/// predecessor). Subsequent side tasks only start when a finished task lists
+/// them in `next`, matching official unlock waves. This is idempotent and is
+/// also the existing-account reconciliation: an account with previous story
+/// progress gains any authored root side tasks it never received, without
+/// touching protected accounts directly.
+fn ensure_root_side_tasks(
+    engine: &tasks::TaskEngine,
+    main: Option<&TaskState>,
+    pstate: &mut crate::progression::State,
+    data_dir: &std::path::Path,
+    account: &str,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> usize {
+    let Some(m) = main else { return 0 };
+    if m.task_id == tasks::FIRST_TASK_ID && m.finished.is_empty() {
+        return 0;
+    }
+    let mut has_predecessor = std::collections::HashSet::<u32>::new();
+    for def in engine.tables.tasks.values() {
+        for nid in &def.next {
+            has_predecessor.insert(*nid);
+        }
+    }
+    let mut roots: Vec<u32> = engine
+        .tables
+        .tasks
+        .iter()
+        .filter_map(|(k, def)| {
+            let id = k.parse::<u32>().ok()?;
+            if def.task_type == 2
+                && def.active != 0
+                && !def.steps.is_empty()
+                && !has_predecessor.contains(&id)
+                && def.steps.iter().any(|s| {
+                    s.parse::<u64>()
+                        .map(|sid| engine.tables.step(sid).is_some())
+                        .unwrap_or(false)
+                })
+            {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+    let mut started = 0usize;
+    for tid in roots {
+        let key = tid.to_string();
+        if pstate.side_tasks.contains_key(&key)
+            || pstate.accepted_tasks.contains(&tid)
+            || pstate.completed_tasks.contains(&tid)
+            || m.task_id == tid
+            || m.finished.iter().any(|(t, _)| *t == tid)
+        {
+            continue;
+        }
+        let Some(ts) = TaskState::start(&engine.tables, tid) else { continue };
+        pstate
+            .side_tasks
+            .insert(key, crate::progression::SideTask::from_state(&ts));
+        let td = ts.encode_task_data(&engine.tables);
+        frames.push((
+            tasks::CMD_SC_TASK_PROGRESS_NTF,
+            tasks::sc_task_progress_ntf(&td, tasks::UPDATE_NEW),
+        ));
+        started += 1;
+    }
+    if started > 0 {
+        if let Err(e) = pstate.save(data_dir, account) {
+            warn!("root side task save failed: {e}");
+        }
+        info!("activated {started} root side tasks");
+    }
+    started
+}
+
+/// Start authored case `task_ids` after a case is published. The current main
+/// task is driven by the shared finalizer; the other case tasks become
+/// persistent side tasks and immediately evaluate satisfied server waits.
+fn start_case_tasks(
+    engine: &tasks::TaskEngine,
+    case_id: u32,
+    main: Option<&TaskState>,
+    pstate: &mut crate::progression::State,
+    data_dir: &std::path::Path,
+    account: &str,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> usize {
+    let Some(mut ids) = crate::cases::case_task_ids(case_id) else { return 0 };
+    // Some standalone case quests have no action parameter linking them back
+    // to the case. When every linked task shares one numeric family prefix
+    // (e.g. case 3001 -> all 701xx authored tasks), include the unstarted
+    // authored tasks in that family. This is data-driven and skipped when a
+    // case spans multiple task families.
+    let prefixes: std::collections::HashSet<String> = ids
+        .iter()
+        .map(|t| t.to_string())
+        .filter(|s| s.len() >= 5)
+        .map(|s| s[..3].to_string())
+        .collect();
+    if prefixes.len() == 1 {
+        let pref = prefixes.iter().next().cloned().unwrap_or_default();
+        let all_match = ids.iter().all(|t| t.to_string().starts_with(&pref));
+        if all_match && !pref.is_empty() {
+            let mut extra: Vec<u32> = engine
+                .tables
+                .tasks
+                .keys()
+                .filter_map(|k| k.parse::<u32>().ok())
+                .filter(|t| t.to_string().starts_with(&pref))
+                .collect();
+            ids.extend(extra.drain(..));
+            ids.sort_unstable();
+            ids.dedup();
+        }
+    }
+    let mut started = 0usize;
+    for tid in ids {
+        if main
+            .map(|m| m.task_id == tid || m.finished.iter().any(|(t, _)| *t == tid))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let key = tid.to_string();
+        if pstate.side_tasks.contains_key(&key)
+            || pstate.accepted_tasks.contains(&tid)
+            || pstate.completed_tasks.contains(&tid)
+        {
+            continue;
+        }
+        let Some(def) = engine.tables.task(tid) else { continue };
+        if def.steps.is_empty() {
+            continue;
+        }
+        let Some(ts) = TaskState::start(&engine.tables, tid) else { continue };
+        pstate
+            .side_tasks
+            .insert(key, crate::progression::SideTask::from_state(&ts));
+        let td = ts.encode_task_data(&engine.tables);
+        frames.push((
+            tasks::CMD_SC_TASK_PROGRESS_NTF,
+            tasks::sc_task_progress_ntf(&td, tasks::UPDATE_NEW),
+        ));
+        started += 1;
+    }
+    if started > 0 {
+        if let Err(e) = pstate.save(data_dir, account) {
+            warn!("case task save failed: {e}");
+        }
+        info!("case {case_id} publish started {started} tasks");
+    }
+    started
+}
+
+/// Parse a successful 10712 publish reply: (case_id, newly_published).
+fn case_publish_reply_info(req_body: &[u8], reply_body: &[u8]) -> Option<(u32, bool)> {
+    let rq = proto::parse_fields(req_body);
+    let case_id = proto::field_varint(&rq, 1).unwrap_or(0) as u32;
+    if case_id == 0 {
+        return None;
+    }
+    let rp = proto::parse_fields(reply_body);
+    let result = proto::field_varint(&rp, 1).unwrap_or(0);
+    let already = proto::field_varint(&rp, 3).unwrap_or(0) != 0;
+    let phase = proto::field_varint(&rp, 4).unwrap_or(0);
+    if result == 0 && phase != 0 {
+        Some((case_id, !already))
+    } else {
+        None
+    }
+}
+
 /// The player level the live service reports. A new account is level 1 during
 /// the prologue and level 3 by the time the first chapter opens, and the live
 /// server sends no level-up notification, so it is derived from story progress.
@@ -7388,7 +7604,7 @@ fn start_parallel_successors(
             let Some(def) = engine.tables.task(nid) else {
                 continue;
             };
-            if def.task_type != tasks::QUEST_MAIN || def.steps.is_empty() {
+            if !matches!(def.task_type, tasks::QUEST_MAIN | 2) || def.steps.is_empty() {
                 continue;
             }
             let Some(ts) = TaskState::start(&engine.tables, nid) else {
@@ -7819,6 +8035,15 @@ fn server_wait_satisfied(
             let shop = def.server_param1.trim().to_string();
             pstate.shop_purchases.get(&shop).copied().unwrap_or(0) > 0
         }
+        36 => {
+            let case_id = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            let stage_id = def.server_param2.trim().parse::<u32>().unwrap_or(0);
+            case_id != 0
+                && stage_id != 0
+                && crate::cases::catalog()
+                    .and_then(|cat| crate::cases::stage_wait_satisfied(&pstate.case, cat, case_id, stage_id).ok())
+                    .unwrap_or(false)
+        }
         2 => {
             let cost = crate::item_spend::parse_cost(&def.server_param1);
             crate::item_spend::owns_all(items, &cost)
@@ -7945,7 +8170,7 @@ fn progress_server_waits(
         let mut did = false;
         for aid in acts {
             let Some(def) = engine.tables.action(aid) else { continue };
-            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 42 | 52 | 53) {
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 36 | 41 | 42 | 52 | 53) {
                 continue;
             }
             if st.progress.get(&aid).copied().unwrap_or(0) >= 1 {
