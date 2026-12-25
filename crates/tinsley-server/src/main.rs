@@ -40,6 +40,11 @@ async fn main() {
         .init();
 
     let cfg = Config::from_env();
+    if let Err(e) = validate_critical_data(&cfg.data_dir) {
+        tracing::error!("startup data validation failed: {e}");
+        eprintln!("tinsley-server: startup data validation failed: {e}");
+        std::process::exit(2);
+    }
     // Dev utility: replay a list of "<action_id> <task_type> <progress>" lines
     // through the task engine and print the resulting state, then exit.
     if let Ok(path) = std::env::var("TINSLEY_REPLAY_ACTIONS") {
@@ -88,4 +93,69 @@ async fn main() {
     let _ = tokio::signal::ctrl_c().await;
     http.abort();
     gate.abort();
+}
+
+fn validate_critical_data(dir: &std::path::Path) -> Result<(), String> {
+    let files = [
+        "gameplay.json",
+        "progression.json",
+        "tasks.json",
+        "drops.json",
+        "case_catalog.json",
+        "collection.json",
+        "expose.json",
+        "npcs.json",
+        "patrol_monsters.json",
+        "wind_roads.json",
+        "business_rewards.json",
+        "case_publish_tasks.json",
+    ];
+    let mut parsed = std::collections::BTreeMap::<String, serde_json::Value>::new();
+    for f in files {
+        let path = dir.join(f);
+        let raw = std::fs::read(&path)
+            .map_err(|e| format!("missing required dataset {}: {e}", path.display()))?;
+        let v: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid JSON dataset {}: {e}", path.display()))?;
+        parsed.insert(f.to_string(), v);
+    }
+    if let Some(g) = parsed.get("gameplay.json").and_then(|v| v.as_object()) {
+        for key in [
+            "p_observecollectiontable",
+            "p_coffeestage",
+            "p_coffeeingre",
+            "p_coffeeaddins",
+            "p_talentnodetable",
+            "p_talenttemplatetable",
+            "p_talentattributecontenttable",
+            "p_talentskillcontenttable",
+            "p_constellationtable",
+            "p_outsidebufftable",
+        ] {
+            if !g.contains_key(key) {
+                return Err(format!("gameplay.json missing required table {key}"));
+            }
+        }
+    } else {
+        return Err("gameplay.json is not a JSON object".to_string());
+    }
+    if let Some(t) = parsed.get("tasks.json").and_then(|v| v.as_object()) {
+        for key in ["tasks", "steps", "actions"] {
+            if !t.contains_key(key) {
+                return Err(format!("tasks.json missing required key {key}"));
+            }
+        }
+    } else {
+        return Err("tasks.json is not a JSON object".to_string());
+    }
+    if let Some(p) = parsed.get("progression.json").and_then(|v| v.as_object()) {
+        for key in ["attr_enum", "items", "repeatable_dungeons"] {
+            if !p.contains_key(key) {
+                return Err(format!("progression.json missing required key {key}"));
+            }
+        }
+    } else {
+        return Err("progression.json is not a JSON object".to_string());
+    }
+    Ok(())
 }

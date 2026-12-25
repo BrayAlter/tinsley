@@ -2023,14 +2023,19 @@ fn owned_attr_details(tb: &Tables, st: &State, inst: u64) -> Vec<crate::attribut
                 );
             }
         } else if let Some(sub) = tb.sub_equipment(eq.tid) {
-            let rare = 1;
+            // Equipment rarity comes from the authored item row (e.g. 71403011
+            // rare=3, 71201111 rare=1), not a hardcoded value.
+            let rare = tb
+                .item(eq.tid)
+                .map(|it| json_u32(it.get("rare"), 1))
+                .unwrap_or(1);
             let lvl = json_u32(sub.get("level"), 20);
             if let Some(group) = tb.sub_attr_group(json_u32(sub.get("attr_group"), 0)) {
                 for pair in group.get("main_attrs").and_then(|x| x.as_array()).into_iter().flatten() {
                     let name = json_str(pair.get(0), "");
                     let raw = json_u64(pair.get(1), 0);
                     let sid = json_u32(pair.get(2), 0);
-                    let sc = tb.sub_attr_scale(sid, rare, lvl).unwrap_or(10_000);
+                    let sc = tb.sub_attr_scale(sid, rare as i32, lvl).unwrap_or(10_000);
                     let Some((aid, base, col)) = attr_column_parts(tb, name) else { continue };
                     let val = config_wire_value(base, raw, sc, col);
                     add_attr_part(
