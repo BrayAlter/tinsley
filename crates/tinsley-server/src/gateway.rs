@@ -6051,7 +6051,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                     );
                                                                 }
                                                                 let mut pf = Vec::new();
-                                                                progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut pf);
+                                                                progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut pf, false);
                                                                 tframes.extend(pf);
                                                             }
                                                             let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
@@ -8193,6 +8193,7 @@ fn progress_server_waits(
     data_dir: &Path,
     account: &str,
     frames: &mut Vec<(u32, Vec<u8>)>,
+    include_type36: bool,
 ) -> bool {
     let mut changed = false;
     for _ in 0..8 {
@@ -8200,7 +8201,9 @@ fn progress_server_waits(
         let mut did = false;
         for aid in acts {
             let Some(def) = engine.tables.action(aid) else { continue };
-            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 36 | 41 | 42 | 52 | 53) {
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 42 | 52 | 53)
+                && !(include_type36 && def.server_target_type == 36)
+            {
                 continue;
             }
             if st.progress.get(&aid).copied().unwrap_or(0) >= 1 {
@@ -8303,6 +8306,7 @@ fn progress_main_with_finalize(
         data_dir,
         account,
         frames,
+        false,
     );
     if st.finished.len() > prev_fin {
         let finished_now: Vec<u32> = st.finished[prev_fin..].iter().map(|(t, _)| *t).collect();
@@ -8364,6 +8368,7 @@ fn progress_side_waits(
             data_dir,
             account,
             &mut wf,
+            true,
         ) {
             continue;
         }
