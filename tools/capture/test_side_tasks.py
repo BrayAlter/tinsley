@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Side-task catalog, root reconciliation, unlock waves and case-publish tasks.
-
-Runs against an isolated local test server / data directory. Covers:
-  * authored POI roots activate idempotently on login and task-list query
-  * completing a root with a reward drop applies team EXP from the real drop
-  * completing a task with authored `next` starts successor side tasks
-  * publishing case 3001 starts its authored task_ids as side tasks
-"""
+"""Side-task progression: successor closure, reward transaction, case publish."""
 import argparse
 import json
 import sys
@@ -21,111 +14,107 @@ if str(HERE) not in sys.path:
 import test_integrated_gameplay as base  # noqa: E402
 import test_server_waits as w  # noqa: E402
 
-fv, fb = base.fv, base.fb
+fv = base.fv
+fb = base.fb
+parse_fields = base.parse_fields
+get_var = base.get_var
+get_bytes = base.get_bytes
+get_var_from = base.get_var_from
+get_bytes_from = base.get_bytes_from
+replies_of = base.replies_of
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=41006)
     ap.add_argument("--http-port", type=int, default=8086)
-    ap.add_argument("--data-dir", default=str(ROOT / "data"))
+    ap.add_argument("--data-dir", required=True)
     ap.add_argument("--tools-exe", default=str(ROOT / "target" / "release" / "tinsley-tools.exe"))
     args = ap.parse_args()
     data_dir = Path(args.data_dir)
-    tasks = json.loads((data_dir / "tasks.json").read_text())
     rp = w.Replay(args.port, Path(args.tools_exe), data_dir)
-    stamp = str(int(time.time()))[-6:]
     failures = []
+    stamp = str(int(time.time()))[-6:]
 
     def check(cond, msg):
         if not cond:
             failures.append(msg)
 
-    def act_rows(acct, aid, ttype=2):
-        body = fv(1, aid) + fv(2, ttype) + fv(3, 1)
-        return rp.run(acct, base.login(acct) + [(10303, body)])
-
-    def act(acct, aid, ttype=2):
-        return act_rows(acct, aid, ttype)[-1]
-
     def all_frames(row):
-        return list(row["decoded"])
+        return row.get("decoded", [])
 
     def any_row_frames(rows, update_type):
-        out = []
         for row in rows:
-            out.extend(task_frames(row, update_type))
-        return out
+            for cmd, body in all_frames(row):
+                if cmd != 10302:
+                    continue
+                f = parse_fields(body)
+                if (get_var_from(f, 2) or 0) == update_type:
+                    return True
+        return False
 
-    def task_frames(row, update_type):
-        out = []
-        for cmd, body in row["decoded"]:
-            if cmd != 10302:
-                continue
-            f = base.parse_fields(body)
-            td = base.get_bytes_from(f, 1)
-            tf = base.parse_fields(td) if td else []
-            tid = base.get_var_from(tf, 1)
-            ut = base.get_var_from(f, 2) or 0
-            if ut == update_type:
-                out.append(tid)
-        return out
+    def act_rows(acct, action_id):
+        # Fresh connection keeps deterministic state for simple client steps.
+        prog = w.read_prog(data_dir, acct)
+        return rp.run(acct, base.login(acct) + [(10303, fv(1, action_id) + fv(2, 2) + fv(3, 1))])
 
-    # Side task roots + reward + unlock wave.
+    def act(acct, action_id):
+        return act_rows(acct, action_id)
+
+    # Successor closure: seed one finished task (9006) and verify only its
+    # authored next successors activate; roots such as 9007 stay dormant.
     acct = f"itestside{stamp}"
-    w.seed_progress(
-        data_dir, acct, 11003, 0,
-        finished=[[10001, 1], [11001, 1], [11002, 1]],
+    idx = json.loads((data_dir / "tasks.json").read_text())["tasks"]["11003"]["steps"].index("11003001")
+    w.seed_progress(data_dir, acct, 11003, idx, finished=[[10001, 1], [11001, 1], [11002, 1]])
+    w.seed_prog(
+        data_dir, acct,
+        team_level=13, team_exp=530, world_level=1, world_level_max=1,
+        wallet={"1": 0}, completed_tasks=[9006],
     )
-    w.seed_prog(data_dir, acct, team_level=13, team_exp=530, world_level=1, world_level_max=1, wallet={"1": 0})
     rows = rp.run(acct, base.login(acct))
     prog = w.read_prog(data_dir, acct)
     side = prog.get("side_tasks", {})
-    check("9006" in side, "authored root 9006 not activated")
-    check("9007" in side, "authored root 9007 not activated")
-    check(len(side) >= 69, f"expected at least 69 root side tasks, got {len(side)}")
-    new_ids = any_row_frames(rows, 1)
-    check(9006 in new_ids, "root 9006 missing from 10302 NEW burst")
-
-    # Reconnect/task-list query is idempotent: no duplicate roots or tasks.
-    before = dict(side)
+    check("11241124" in side, "9006 successor 11241124 not activated")
+    check("9000" in side and "9003" in side, "9006 successor closure missing 9000/9003")
+    check("9007" not in side, "untriggered root 9007 was auto-activated")
+    check(len(side) == 25, f"expected 25 successor-closure tasks, got {len(side)}")
+    before = set(side.keys())
     rows2 = rp.run(acct, base.login(acct))
-    prog2 = w.read_prog(data_dir, acct)
-    check(set(prog2.get("side_tasks", {})) == set(before), "root activation not idempotent on reconnect")
+    check(set(w.read_prog(data_dir, acct).get("side_tasks", {})) == before,
+          "successor activation not idempotent on reconnect")
 
-    # Complete root 9007 (three client steps, reward drop 500001 -> +20 team EXP).
-    act(acct, 90070000)
-    act(acct, 90070100)
-    rows_last = act_rows(acct, 90070200)
+    # Complete 11241124 (one client step): its 25 successors activate; 11241201 appears.
+    act_rows(acct, 112411240100)
     prog3 = w.read_prog(data_dir, acct)
-    check("9007" not in prog3.get("side_tasks", {}), "9007 not removed after completion")
-    check(9007 in prog3.get("completed_tasks", []), "9007 not recorded completed")
-    check((prog3.get("team_level"), prog3.get("team_exp")) == (14, 0),
-          f"side reward team exp wrong: {(prog3.get('team_level'), prog3.get('team_exp'))}")
-    lvl_frames = [b for c, b in all_frames(rows_last[-1]) if c == 10117]
+    side3 = prog3.get("side_tasks", {})
+    check("11241124" not in side3, "11241124 not removed after completion")
+    check(11241124 in prog3.get("completed_tasks", []), "11241124 not recorded completed")
+    check("11241201" in side3, "11241124 successor 11241201 not activated")
+    check(len(side3) >= 25 - 1 + 24, f"successor wave too small: {len(side3)}")
+
+    # Complete 11241201 (three client steps) -> authored drop 500001 -> +20 EXP.
+    act(acct, 112412010000)
+    act(acct, 112412010100)
+    rows_last = act(acct, 112412010200)
+    prog4 = w.read_prog(data_dir, acct)
+    check("11241201" not in prog4.get("side_tasks", {}), "11241201 still active after completion")
+    check(11241201 in prog4.get("completed_tasks", []), "11241201 not recorded completed")
+    check((prog4.get("team_level"), prog4.get("team_exp")) == (14, 0),
+          f"side reward team exp wrong: {(prog4.get('team_level'), prog4.get('team_exp'))}")
+    lvl_frames = []
     for rr in rows_last:
         lvl_frames.extend(b for c, b in all_frames(rr) if c == 10117)
-    check(bool(lvl_frames), "no 10117 team level update for side task reward")
     saw_lvl = False
     for b in lvl_frames:
-        f = base.parse_fields(b)
-        upd = base.get_bytes_from(f, 1) or b""
-        uf = base.parse_fields(upd)
-        if (base.get_var_from(uf, 3), base.get_var_from(uf, 4) or 0) == (14, 0):
+        f = parse_fields(b)
+        upd = get_bytes_from(f, 1) or b""
+        uf = parse_fields(upd)
+        if (get_var_from(uf, 3), get_var_from(uf, 4) or 0) == (14, 0):
             saw_lvl = True
             break
-    check(saw_lvl, "no 10117 frame with team level 14 / exp 0")
+    check(saw_lvl, "no 10117 frame with team level 14 / exp 0 for side reward")
 
-    # Complete root 9006: authored `next` includes ~50 side tasks including the
-    # recorded unlock wave roots 11241124 / 11251125.
-    act(acct, 90060100)
-    prog4 = w.read_prog(data_dir, acct)
-    side4 = prog4.get("side_tasks", {})
-    for tid in (9000, 9003, 11241124, 11251125, 11241124):
-        check(str(tid) in side4, f"9006 successor {tid} not activated")
-    check("9006" not in side4, "9006 still active after completion")
-
-    # Case publish starts authored case task_ids (case 3001).
+    # Case 3001 publish uses evidence-pinned publish tasks and never starts unobserved 701xx tasks.
     acct2 = f"itestcase{stamp}"
     w.seed_progress(data_dir, acct2, 70100, 0, finished=[[10001, 1], [11001, 1]])
     w.seed_prog(
@@ -143,10 +132,19 @@ def main():
     for tid in (70107, 70113, 70118, 70123, 70125):
         check(str(tid) in side5, f"case 3001 publish missing task {tid}")
     check("70100" not in side5, "current main case task 70100 duplicated as side task")
-    new_case_tasks = any_row_frames(row3, 1)
+    check("70101" not in side5 and "70105" not in side5 and "70127" not in side5,
+          "unobserved 701xx task auto-started by case publish")
+    new_case_tasks = []
+    for row in row3:
+        for cmd, body in all_frames(row):
+            if cmd != 10302:
+                continue
+            f = parse_fields(body)
+            if (get_var_from(f, 2) or 0) == 1:
+                td = get_bytes_from(f, 1) or b""
+                new_case_tasks.append(get_var_from(parse_fields(td), 1))
     for tid in (70107, 70113, 70118, 70123, 70125):
         check(tid in new_case_tasks, f"case task {tid} missing from 10302 NEW burst")
-    # Re-publishing must not duplicate tasks or emit new task starts.
     row4 = rp.run(acct2, base.login(acct2) + [(10712, fv(1, 3001))])
     check(not any_row_frames(row4, 1), "re-publish emitted 10302 NEW for existing case tasks")
     check(set(w.read_prog(data_dir, acct2).get("side_tasks", {})) == set(side5),
@@ -159,7 +157,7 @@ def main():
         for f in failures:
             print(" -", f)
         raise SystemExit(1)
-    print(f"PASS: {len(side)} root side tasks; 9007 reward +20 EXP; 9006 unlock wave; case 3001 publish tasks")
+    print(f"PASS: successor closure 25 -> wave; 11241201 reward +20 EXP; case 3001 exact publish tasks")
 
 
 if __name__ == "__main__":

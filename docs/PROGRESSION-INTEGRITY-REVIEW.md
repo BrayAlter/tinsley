@@ -40,3 +40,17 @@ Implemented:
 - Official initial type2 count mismatch remains a table-revision gap.
 - Case 3001 family expansion assumption remains for client verification.
 - Tester4 protected files were not modified; tester4 clone login left team level/exp and existing task progress unchanged.
+
+
+## Correction after worker evidence review (2026-12-26)
+
+The earlier conclusion that activating all authored roots was legitimate was incorrect. DeepSeek worker review of the full timeline established:
+- Official initial `10301` at `t_ms=9469` has 240 processing tasks (12 main, 228 type 2) and 31 finished tasks. All 228 active type-2 tasks are exactly `next` successors of finished tasks; none of the 69 authored roots is in the initial snapshot. Roots were never observed starting in `10302/10303/10304/10315` frames during the session.
+- `p_taskaccepttable` has only type-1 main tasks; `p_taskacceptcond` never references POI roots; no type-15 action targets a root. Authored POI roots have no observed accept trigger.
+- Therefore `ensure_root_side_tasks` was wrong to auto-start all roots. It now reconciles only `next` successors of finished tasks (`main.finished` and persisted `completed_tasks`); existing type-15-started and existing `side_tasks` are preserved. It never auto-starts roots. This matches the official successor-closure model and is idempotent on reconnect.
+
+Also corrected:
+- `test_side_tasks.py` now verifies successor closure (seed finished 9006 -> 25 activated successors including main-successor union; no root 9007), successor wave after finishing 11241124, reward +20 EXP on successor 11241201, and exact case 3001 publish list.
+- Case 3001 family expansion over-started ~26 unobserved 701xx tasks. `start_case_tasks` now uses `data/case_publish_tasks.json`, evidence-pinned to official publish NEW frames: `[70107, 70113, 70118, 70123, 70125]` (70113 was NEW via type-15 before publish; included for parity). Other cases fall back to `case_catalog.json` `task_ids` without family expansion.
+- Business reward table `p_businessrewardtable` remains unavailable/0-byte in the local extraction; the implemented authored mapping plus evidence-pinned `data/business_rewards.json` extras remains the supported approach.
+- Natural tester4 reputation requires successor-closure activation, side reward finalisation and business rewards; direct EXP patching remains prohibited. The earlier statement that roots were safe is superseded by this correction.

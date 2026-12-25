@@ -143,3 +143,8 @@ Against isolated scratch data and the new release binary:
 - Coffee replay risk cost and multi-stage observation limited; 10821/10824/10825 and 10821 obtain-item push unsampled.
 - Wind-road unlock cost not consumed; catalog sourced from official 21207 evidence.
 - Prologue temp-team 12/13 test failures remain open.
+
+
+## Correction: side-task model and case publish (worker finding)
+
+Worker 1's full evidence review found that the official initial 10301 snapshot (240 tasks, 228 type-2) consists entirely of `next` successors of the 31 finished tasks; none of the 69 authored roots was active, and no official frame started them. The earlier root reconciliation was therefore wrong. It was replaced with successor-closure reconciliation; `test_side_tasks.py` was rewritten and passes (25 successor-closure tasks from finished 9006, finishing 11241124 starts its 25-task wave, finishing 11241201 grants +20 EXP, root 9007 stays dormant). Case 3001 family expansion was replaced by evidence-pinned `data/case_publish_tasks.json` `[70107,70113,70118,70123,70125]`, avoiding ~26 unobserved 701xx starts. Deployment was rebuilt and restarted with this fix.

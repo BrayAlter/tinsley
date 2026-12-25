@@ -7482,12 +7482,10 @@ async fn udp_relay(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Re
         }
     }
 }
-/// Activate authored POI root side tasks (task_type 2 with no authored
-/// predecessor). Subsequent side tasks only start when a finished task lists
-/// them in `next`, matching official unlock waves. This is idempotent and is
-/// also the existing-account reconciliation: an account with previous story
-/// progress gains any authored root side tasks it never received, without
-/// touching protected accounts directly.
+/// Reconcile side tasks as the successor closure of finished tasks, matching
+/// the official 10301 snapshot (228 initial type-2 tasks are all `next`
+/// successors of finished tasks; authored roots are never auto-activated).
+/// Type-15 started tasks remain in `side_tasks`. Idempotent on reconnect.
 fn ensure_root_side_tasks(
     engine: &tasks::TaskEngine,
     main: Option<&TaskState>,
@@ -7497,41 +7495,37 @@ fn ensure_root_side_tasks(
     frames: &mut Vec<(u32, Vec<u8>)>,
 ) -> usize {
     let Some(m) = main else { return 0 };
-    if m.task_id == tasks::FIRST_TASK_ID && m.finished.is_empty() {
+    if m.task_id == tasks::FIRST_TASK_ID && m.finished.is_empty() && pstate.completed_tasks.is_empty() {
         return 0;
     }
-    let mut has_predecessor = std::collections::HashSet::<u32>::new();
-    for def in engine.tables.tasks.values() {
-        for nid in &def.next {
-            has_predecessor.insert(*nid);
+    let mut finished_ids: Vec<u32> = pstate.completed_tasks.clone();
+    for (t, _) in m.finished.iter() {
+        if !finished_ids.contains(t) {
+            finished_ids.push(*t);
         }
     }
-    let mut roots: Vec<u32> = engine
-        .tables
-        .tasks
-        .iter()
-        .filter_map(|(k, def)| {
-            let id = k.parse::<u32>().ok()?;
-            if def.task_type == 2
-                && def.active != 0
-                && !def.steps.is_empty()
-                && !has_predecessor.contains(&id)
-                && def.steps.iter().any(|s| {
+    let mut successors: Vec<u32> = Vec::new();
+    for fid in finished_ids {
+        let Some(def) = engine.tables.task(fid) else { continue };
+        for nid in &def.next {
+            let Some(nd) = engine.tables.task(*nid) else { continue };
+            if nd.task_type == 2
+                && nd.active != 0
+                && !nd.steps.is_empty()
+                && nd.steps.iter().any(|s| {
                     s.parse::<u64>()
                         .map(|sid| engine.tables.step(sid).is_some())
                         .unwrap_or(false)
                 })
             {
-                Some(id)
-            } else {
-                None
+                successors.push(*nid);
             }
-        })
-        .collect();
-    roots.sort_unstable();
-    roots.dedup();
+        }
+    }
+    successors.sort_unstable();
+    successors.dedup();
     let mut started = 0usize;
-    for tid in roots {
+    for tid in successors {
         let key = tid.to_string();
         if pstate.side_tasks.contains_key(&key)
             || pstate.accepted_tasks.contains(&tid)
@@ -7554,9 +7548,9 @@ fn ensure_root_side_tasks(
     }
     if started > 0 {
         if let Err(e) = pstate.save(data_dir, account) {
-            warn!("root side task save failed: {e}");
+            warn!("successor side task save failed: {e}");
         }
-        info!("activated {started} root side tasks");
+        info!("activated {started} successor side tasks");
     }
     started
 }
@@ -7573,34 +7567,17 @@ fn start_case_tasks(
     account: &str,
     frames: &mut Vec<(u32, Vec<u8>)>,
 ) -> usize {
-    let Some(mut ids) = crate::cases::case_task_ids(case_id) else { return 0 };
-    // Some standalone case quests have no action parameter linking them back
-    // to the case. When every linked task shares one numeric family prefix
-    // (e.g. case 3001 -> all 701xx authored tasks), include the unstarted
-    // authored tasks in that family. This is data-driven and skipped when a
-    // case spans multiple task families.
-    let prefixes: std::collections::HashSet<String> = ids
-        .iter()
-        .map(|t| t.to_string())
-        .filter(|s| s.len() >= 5)
-        .map(|s| s[..3].to_string())
-        .collect();
-    if prefixes.len() == 1 {
-        let pref = prefixes.iter().next().cloned().unwrap_or_default();
-        let all_match = ids.iter().all(|t| t.to_string().starts_with(&pref));
-        if all_match && !pref.is_empty() {
-            let mut extra: Vec<u32> = engine
-                .tables
-                .tasks
-                .keys()
-                .filter_map(|k| k.parse::<u32>().ok())
-                .filter(|t| t.to_string().starts_with(&pref))
-                .collect();
-            ids.extend(extra.drain(..));
-            ids.sort_unstable();
-            ids.dedup();
-        }
+    let mut ids: Vec<u32> = std::fs::read(data_dir.join("case_publish_tasks.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("cases").and_then(|c| c.get(case_id.to_string())).and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect::<Vec<u32>>()))
+        .or_else(|| crate::cases::case_task_ids(case_id))
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return 0;
     }
+    ids.sort_unstable();
+    ids.dedup();
     let mut started = 0usize;
     for tid in ids {
         if main
