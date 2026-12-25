@@ -65,6 +65,27 @@ def role_id_for(account: str) -> int:
     return 1_000_000_000 + (h % 3_000_000_000)
 
 
+
+
+def task_step_actions(start_step: str, stop_step: str):
+    """10303 updates for task 10001 steps from start_step up to stop_step (exclusive).
+
+    The official client only requests story temp teams when the current task step
+    is inside the authored [step_start, step_end] interval; advancing through the
+    real task actions keeps the fixture authentic instead of relaxing gateway
+    stale-interval validation.
+    """
+    tasks = json.loads((ROOT / "data/tasks.json").read_text(encoding="utf-8"))
+    steps = tasks["tasks"]["10001"]["steps"]
+    i0 = steps.index(start_step)
+    i1 = steps.index(stop_step)
+    out = []
+    for sid in steps[i0:i1]:
+        for aid in tasks["steps"][sid].get("actions", []):
+            body = fv(1, int(aid)) + fv(2, 1) + fv(3, 1)
+            out.append({"kind": "app", "dir": "c2s", "cmd": 10303, "body": body.hex()})
+    return out
+
 def build_requests(account: str, gender: int):
     reqs = []
 
@@ -81,7 +102,9 @@ def build_requests(account: str, gender: int):
     add(10015, fv(2, 100001001001) + fv(3, 2))
     # Story temp teams: opening partner team (team 12), then prologue pair
     # (team 13) with the selected detective in slot 1.
+    reqs.extend(task_step_actions("1000107", "1000139"))
     add(10132, fv(1, 6) + fb(2, fv(1, 100010146) + fv(2, 1)))
+    reqs.extend(task_step_actions("1000139", "1000177"))
     add(10132, fv(1, 6) + fb(2, fv(1, 100010135) + fv(2, 1)))
     # Initial boss: play_data from the official prologue battle request
     # (type 4, play id 100017601, attr ids 42011,42012,17,15 and 7 monsters).
@@ -197,6 +220,7 @@ def run_one(account: str, gender: int, wait_ms: int = 80, port: int = 40000):
     check(t12.get("inst_id#1") != 1009001, f"team12 temp inst id reused template id: {t12}")
     check(len(t12.get("attrib_data#4", [])) == 13, f"team12 temp attrs wrong: {len(t12.get('attrib_data#4', []))}")
     r12 = team12[0] if team12 else {}
+    check((r12.get("result#1") or 0) == 0, f"team12 10133 rejected: {r12.get('result#1')}")
     cur12 = r12.get("cur_team#4", {})
     td12 = cur12.get("team_data#4", {})
     check(r12.get("team_type#2") == 6, f"team12 team_type: {r12.get('team_type#2')}")
@@ -219,6 +243,8 @@ def run_one(account: str, gender: int, wait_ms: int = 80, port: int = 40000):
     del13 = [d for c, d in g13 if c == 23303]
     add13 = [d for c, d in g13 if c == 23302]
     team13 = [d for c, d in g13 if c == 10133]
+    check(team13 and (team13[0].get("result#1") or 0) == 0,
+          f"team13 10133 rejected: {team13[0].get('result#1') if team13 else None}")
     def unpack_hex_varints(hex_s):
         raw = bytes.fromhex(hex_s)
         out = []

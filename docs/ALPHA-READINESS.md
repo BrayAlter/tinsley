@@ -76,7 +76,7 @@ Real-client verified, Partial, Unsupported, Deferred.
 
 ## 2026-12-26 continuation status
 - Deployment gate: restored two-process recorder architecture; `recording_preflight.py --mode prestart` PASS; synthetic traffic path verified through public port 40000.
-- New automated coverage: `test_batchde_gameplay.py` PASS (talents, urban memory, coffee, expose, wind roads, business rewards); all previously passing gameplay suites remain PASS (112 Rust tests, 14 Python suites); `test_gameplay_systems.py` PASS 86/86; `test_prologue_flow.py` 19 temp-team temp-character failures remain open.
+- New automated coverage: `test_batchde_gameplay.py` PASS (talents, urban memory, coffee, expose, wind roads, business rewards); all previously passing gameplay suites remain PASS (112 Rust tests, 14 Python suites); `test_gameplay_systems.py` PASS 86/86; `test_prologue_flow.py` PASS both Hugin and Munin after advancing task 10001 via real 10303 actions before 10132 (outdated fixture, not a server regression).
 - Newly implemented: talents, urban memory full observe lifecycle, coffee stage lifecycle, expose queries/counts, wind-road catalog and unlock, business rewards 22600/22601, task-driven collection unlocks, attribute source slots 4/6/8.
 - Still not real-client verified: all second-session features. Evidence gaps documented in `docs/PROGRESSION-INTEGRITY-REVIEW.md` and `docs/OVERNIGHT-2026-12-25-REPORT.md`.
 - Recorder soak: 10-minute initial soak found and documented handle leak; 3-minute post-fix soak stable (handles 119->121, 0 bad JSON, 37.8 MB WS); details in `docs/RECORDER-SOAK-2026-12-26.md`.

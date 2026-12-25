@@ -804,7 +804,7 @@ only on the current step, explaining the prepare-without-play log line.
   `20010` teleport echo/persistence, containers/children/chest reward ordering and `10744`
   bag dot, duplicate prevention, `20101` relog restore, and red-dot `10741`/`10742`/`10743`
   state and read persistence.
-- `tools/capture/test_prologue_flow.py`: both genders pass.
+- `tools/capture/test_prologue_flow.py`: both genders pass after fixture advances task 10001 via real 10303 actions to authored steps 1000139 and 1000177 before 10132; gateway stale-interval validation is preserved and the test now also asserts 10133 result=0.
 - `tools/capture/test_gameplay_systems.py`: 86 requests, 86 grouped replies pass.
 
 ### Remaining uncertainties and evidence needs

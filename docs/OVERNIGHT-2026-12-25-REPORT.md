@@ -148,3 +148,21 @@ Against isolated scratch data and the new release binary:
 ## Correction: side-task model and case publish (worker finding)
 
 Worker 1's full evidence review found that the official initial 10301 snapshot (240 tasks, 228 type-2) consists entirely of `next` successors of the 31 finished tasks; none of the 69 authored roots was active, and no official frame started them. The earlier root reconciliation was therefore wrong. It was replaced with successor-closure reconciliation; `test_side_tasks.py` was rewritten and passes (25 successor-closure tasks from finished 9006, finishing 11241124 starts its 25-task wave, finishing 11241201 grants +20 EXP, root 9007 stays dormant). Case 3001 family expansion was replaced by evidence-pinned `data/case_publish_tasks.json` `[70107,70113,70118,70123,70125]`, avoiding ~26 unobserved 701xx starts. Deployment was rebuilt and restarted with this fix.
+
+
+---
+
+# Continuation session — 2026-12-26 (Alpha stabilization)
+
+- Baseline commit: `244bcd1`; deployment preserved on two-process recorder architecture (41000 PS / 40000 recorder / 8080 / 18080).
+- Recorder soak: extended 60-minute isolated soak started (scratch ports 41100/40100); results pending/recorded separately.
+- Tester4 fresh clone after successor-closure fix: reputation 13/530 unchanged; active side tasks remain the 4 pre-existing tasks (`111002, 99971, 99972, 99988`); no root auto-activation; no artificial EXP; main task 41012 remains at step 6 and action 4101200600 returns 1203 on isolated clone (existing checkpoint state anomaly documented). No new legitimate EXP-yielding side task available under authored successor closure.
+- Generated data reproducibility: added `tools/capture/gen_batchde_tables.py`, `gen_wind_road_catalog.py`, `gen_business_reward_supplement.py`, `validate_gameplay_data.py`, `docs/GENERATED-DATA.md`, `docs/DATA-COMPATIBILITY-1.0.1.21.md`; added server startup critical-data validation (`validate_critical_data`) that exits with clear error on missing/invalid datasets (not yet deployed until next build gate).
+- Version data audit: found latest local patch layers 1.0.1.17 (questmain task updates) and 1.0.1.18 (`c_affixtable`, `c_affixatomtable`, `c_buffdata`, collection/equipment updates); POI tables remain 1.0.0.17 and official 228 initial type-2 tasks are reproducible by successor closure. Affix atoms are conditional trigger behaviors, explaining why constellation source 8 cannot simply use AffixID; raw latest tables extracted locally to `recon/tables_latest/` for future work.
+- Prologue regression and attribute/combat specialist investigations dispatched concurrently; outcomes will be appended after completion.
+
+
+## Continuation resolution — prologue and attribute/combat specialist
+
+- All 19 prologue failures were diagnosed as one outdated-fixture cascade: `test_prologue_flow.py` sent story temp-team `10132` requests at task step 1000107, outside authored team-12/13 intervals. Gateway stale-interval rejection was correct. The fixture now advances task 10001 via 26 real 10303 actions to step 1000139 before team 12, then 44 actions to step 1000177 before team 13, and asserts `10133 result=0`. Test PASS for both Hugin and Munin (previous 19 failures: 0; server temp-team logic unchanged).
+- Astra specialist attribute/combat report written to `docs/ASTRA-ATTRIBUTE-COMBAT.md`: reproduced 5,393 non-resource attribute triples across 535 observations; resolved L20 discrepancy as break-index comparison error (scale 1941 before break, 2337 after); recorded constellation activation was 1003 (not 1001); all 74 battle-entry character snapshots matched ten attribute mappings; 48/51 monster snapshots matched local rows; located affix/buff tables in 1.0.1.18 layer. High-confidence code fix applied: equipment rarity now read from authored item row instead of hardcoded 1 (`progression.rs`); Rust tests still 112/112. Remaining unapplied high-confidence recommendation: independent current HP/liquid state instead of MAXHP cloning in 20801/20802; recorded as next attribute work.

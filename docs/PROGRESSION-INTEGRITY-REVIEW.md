@@ -54,3 +54,17 @@ Also corrected:
 - Case 3001 family expansion over-started ~26 unobserved 701xx tasks. `start_case_tasks` now uses `data/case_publish_tasks.json`, evidence-pinned to official publish NEW frames: `[70107, 70113, 70118, 70123, 70125]` (70113 was NEW via type-15 before publish; included for parity). Other cases fall back to `case_catalog.json` `task_ids` without family expansion.
 - Business reward table `p_businessrewardtable` remains unavailable/0-byte in the local extraction; the implemented authored mapping plus evidence-pinned `data/business_rewards.json` extras remains the supported approach.
 - Natural tester4 reputation requires successor-closure activation, side reward finalisation and business rewards; direct EXP patching remains prohibited. The earlier statement that roots were safe is superseded by this correction.
+
+
+## Tester4 clone verification after successor-closure fix (2026-12-26 continuation)
+
+Fresh isolated clone created from `data/checkpoints/tester4_pre_overnight_20261225` in the scratch data copy only; protected tester4 files untouched.
+
+Original / after correct-reconciliation login:
+- Reputation: team level 13, team exp 530 (unchanged).
+- Main task: 41012, step index 6, step 41012006, progress `[[4101200600, 1]]`, finished list includes `[10001, 11001, 11002, 11003, 41005, 41012]` with task_type 1.
+- Completed task ledger: `[91001, 91003, 41014]` (unchanged).
+- Active side tasks before and after: `['111002', '99971', '99972', '99988']` (4); newly activated legitimate successors: none; roots activated: none.
+- The four existing side tasks are pre-existing dev/utility tasks, not authored EXP-yielding POI roots; 99988 has a server wait `team_level >= 16`, and 99971/99972/111002 use test-style client params. No new EXP path was fabricated.
+- Submitting the current main action `4101200600` through the normal 10303 path on an isolated clone returned 10304 result 1203 and did not advance; this suggests tester4's main state is already recorded as finished in its finished list while still persisted at step 6. The blocker is now documented as an existing checkpoint state anomaly, not caused by root reconciliation.
+- Remaining blocker: tester4 has no currently active authored EXP-yielding side task under the correct successor-closure model; reaching the `99988` team-level-16 wait requires EXP from sources such as main story tasks or business rewards, which cannot be forced. Do not inject EXP or complete quests artificially.
