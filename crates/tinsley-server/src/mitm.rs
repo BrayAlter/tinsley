@@ -352,6 +352,79 @@ pub async fn run(
     };
     log_msg(&file, format!("mitm #{n} from {peer} -> {target}"));
 
+    // Answer the client's UDP heartbeats ourselves (they only carry timing),
+    // so the game keeps its connection while we record the TCP channel.
+    let mut udp_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let client_udp = UdpSocket::bind(("0.0.0.0", 0)).await.ok();
+    let udp_port = client_udp
+        .as_ref()
+        .and_then(|u| u.local_addr().ok())
+        .map(|a| a.port())
+        .unwrap_or(0);
+    let (ckeys, client_conn) = match handshake_with_client(&mut client, udp_port).await {
+        Ok(k) => k,
+        Err(e) => {
+            log_msg(&file, format!("client handshake failed: {e}"));
+            info!("#{n} mitm client handshake failed: {e}");
+            return;
+        }
+    };
+    log_msg(
+        &file,
+        format!(
+            "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"client_handshake_ok\",\"cmd\":0,\"len\":0,\"body\":\"\"}}",
+            t0.elapsed().as_millis()
+        ),
+    );
+    // Read the client's UDP socket from the very first byte: the client starts
+    // heartbeating as soon as its handshake lands, and anything that arrives
+    // before the tunnel is up must not be lost or it drops the session.
+    let (udp_tx, udp_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, std::net::SocketAddr)>(256);
+    let client_udp = client_udp.map(std::sync::Arc::new);
+    if let Some(sock) = client_udp.clone() {
+        let f = file.clone();
+        udp_tasks.push(tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((nread, from)) = sock.recv_from(&mut buf).await else { break };
+                log_msg(&f, format!("udp client {nread}B from {from}"));
+                if udp_tx.send((buf[..nread].to_vec(), from)).await.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    let mut upstream = match TcpStream::connect(&target).await {
+        Ok(s) => s,
+        Err(e) => {
+            log_msg(&file, format!("upstream connect failed: {e}"));
+            info!("#{n} mitm upstream connect failed: {e}");
+            return;
+        }
+    };
+    let ukeys = match handshake_with_upstream(&mut upstream).await {
+        Ok(k) => k,
+        Err(e) => {
+            log_msg(&file, format!("upstream handshake failed: {e}"));
+            info!("#{n} mitm upstream handshake failed: {e}");
+            return;
+        }
+    };
+    log_msg(
+        &file,
+        format!(
+            "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"upstream_handshake_ok\",\"cmd\":0,\"len\":0,\"body\":\"conn=0x{:x};udp={}\"}}",
+            t0.elapsed().as_millis(),
+            ukeys.conn_id,
+            ukeys.udp_port
+        ),
+    );
+    info!(
+        "#{n} recording {peer} <-> {target} -> {}",
+        log_path.display()
+    );
+
     // Pause/resume watcher: keeps forwarding untouched, flushes the capture
     // file and writes explicit markers at every control transition.
     let t0_watch = t0;
@@ -385,78 +458,6 @@ pub async fn run(
             }
         }
     });
-
-    // Answer the client's UDP heartbeats ourselves (they only carry timing),
-    // so the game keeps its connection while we record the TCP channel.
-    let client_udp = UdpSocket::bind(("0.0.0.0", 0)).await.ok();
-    let udp_port = client_udp
-        .as_ref()
-        .and_then(|u| u.local_addr().ok())
-        .map(|a| a.port())
-        .unwrap_or(0);
-    let (ckeys, client_conn) = match handshake_with_client(&mut client, udp_port).await {
-        Ok(k) => k,
-        Err(e) => {
-            log_msg(&file, format!("client handshake failed: {e}"));
-            info!("#{n} mitm client handshake failed: {e}");
-            return;
-        }
-    };
-    log_msg(
-        &file,
-        format!(
-            "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"client_handshake_ok\",\"cmd\":0,\"len\":0,\"body\":\"\"}}",
-            t0.elapsed().as_millis()
-        ),
-    );
-    // Read the client's UDP socket from the very first byte: the client starts
-    // heartbeating as soon as its handshake lands, and anything that arrives
-    // before the tunnel is up must not be lost or it drops the session.
-    let (udp_tx, udp_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, std::net::SocketAddr)>(256);
-    let client_udp = client_udp.map(std::sync::Arc::new);
-    if let Some(sock) = client_udp.clone() {
-        let f = file.clone();
-        tokio::spawn(async move {
-            let mut buf = [0u8; 2048];
-            loop {
-                let Ok((nread, from)) = sock.recv_from(&mut buf).await else { break };
-                log_msg(&f, format!("udp client {nread}B from {from}"));
-                if udp_tx.send((buf[..nread].to_vec(), from)).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-
-    let mut upstream = match TcpStream::connect(&target).await {
-        Ok(s) => s,
-        Err(e) => {
-            log_msg(&file, format!("upstream connect failed: {e}"));
-            info!("#{n} mitm upstream connect failed: {e}");
-            return;
-        }
-    };
-    let ukeys = match handshake_with_upstream(&mut upstream).await {
-        Ok(k) => k,
-        Err(e) => {
-            log_msg(&file, format!("upstream handshake failed: {e}"));
-            info!("#{n} mitm upstream handshake failed: {e}");
-            return;
-        }
-    };
-    log_msg(
-        &file,
-        format!(
-            "{{\"t_ms\":{},\"dir\":\"sys\",\"kind\":\"upstream_handshake_ok\",\"cmd\":0,\"len\":0,\"body\":\"conn=0x{:x};udp={}\"}}",
-            t0.elapsed().as_millis(),
-            ukeys.conn_id,
-            ukeys.udp_port
-        ),
-    );
-    info!(
-        "#{n} recording {peer} <-> {target} -> {}",
-        log_path.display()
-    );
 
     // Tunnel the client's UDP channel to the live gate. The gate keeps its own
     // registration state, so the client's datagrams have to reach it and its
@@ -495,7 +496,7 @@ pub async fn run(
                 let up_conn = ukeys.conn_id;
                 let t0_u = t0;
                 let mut rx = udp_rx;
-                tokio::spawn(async move {
+                udp_tasks.push(tokio::spawn(async move {
                     let mut seq: u64 = 1;
                     while let Some((bytes, from)) = rx.recv().await {
                         if let Ok(mut g) = last.lock() {
@@ -511,7 +512,7 @@ pub async fn run(
                             let _ = u_udp.send_to(&d, up_addr).await;
                         }
                     }
-                });
+                }));
             }
 
             // gate -> client
@@ -523,7 +524,7 @@ pub async fn run(
                 let k_out = ckeys.s2c_udp;
                 let cli_conn = client_conn;
                 let t0_u = t0;
-                tokio::spawn(async move {
+                udp_tasks.push(tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let mut seq: u64 = 1;
                     loop {
@@ -541,14 +542,14 @@ pub async fn run(
                             }
                         }
                     }
-                });
+                }));
             }
         } else {
             // No tunnel: keep draining so the tap task is not blocked.
-            tokio::spawn(async move {
+            udp_tasks.push(tokio::spawn(async move {
                 let mut rx = udp_rx;
                 while rx.recv().await.is_some() {}
-            });
+            }));
         }
     }
 
@@ -650,6 +651,9 @@ pub async fn run(
     });
     let _ = tokio::join!(a, b);
     watch.abort();
+    for h in udp_tasks {
+        h.abort();
+    }
     if let Ok(mut f) = file.lock() {
         let _ = f.flush();
     }

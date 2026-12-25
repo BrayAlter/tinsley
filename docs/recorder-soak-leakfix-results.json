@@ -1,0 +1,481 @@
+{
+  "started_epoch": 1798218270.3781476,
+  "duration_seconds": 180.9,
+  "cycles": 90,
+  "failures": [],
+  "failure_count": 0,
+  "captures_touched": 90,
+  "captures_with_bad_json": 0,
+  "total_app_events": 990,
+  "captures": [
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1581,
+      "file": "mitm-1798218270-1.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1583,
+      "file": "mitm-1798218272-2.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1580,
+      "file": "mitm-1798218274-3.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1580,
+      "file": "mitm-1798218276-4.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1580,
+      "file": "mitm-1798218278-5.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1581,
+      "file": "mitm-1798218280-6.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1582,
+      "file": "mitm-1798218282-7.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1581,
+      "file": "mitm-1798218284-8.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1580,
+      "file": "mitm-1798218286-9.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1585,
+      "file": "mitm-1798218288-10.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1585,
+      "file": "mitm-1798218290-11.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1585,
+      "file": "mitm-1798218292-12.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1587,
+      "file": "mitm-1798218294-13.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1586,
+      "file": "mitm-1798218296-14.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1586,
+      "file": "mitm-1798218298-15.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1588,
+      "file": "mitm-1798218300-16.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1585,
+      "file": "mitm-1798218302-17.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1586,
+      "file": "mitm-1798218304-18.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1588,
+      "file": "mitm-1798218306-19.log"
+    },
+    {
+      "app": 11,
+      "nonapp": 2,
+      "bad": 0,
+      "size": 1585,
+      "file": "mitm-1798218308-20.log"
+    }
+  ],
+  "samples": [
+    {
+      "t": 0.5,
+      "cycles": 1,
+      "recorder": {
+        "ws": 37793792,
+        "pm": 31256576,
+        "cpu": 0.125,
+        "handles": 119,
+        "threads": 29
+      },
+      "ps": {
+        "ws": 39714816,
+        "pm": 33304576,
+        "cpu": 0.90625,
+        "handles": 124,
+        "threads": 25
+      }
+    },
+    {
+      "t": 10.6,
+      "cycles": 6,
+      "recorder": {
+        "ws": 37851136,
+        "pm": 31313920,
+        "cpu": 0.203125,
+        "handles": 121,
+        "threads": 29
+      },
+      "ps": {
+        "ws": 39944192,
+        "pm": 33402880,
+        "cpu": 1.234375,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 20.6,
+      "cycles": 11,
+      "recorder": {
+        "ws": 37855232,
+        "pm": 31313920,
+        "cpu": 0.21875,
+        "handles": 121,
+        "threads": 29
+      },
+      "ps": {
+        "ws": 40079360,
+        "pm": 33402880,
+        "cpu": 1.640625,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 30.7,
+      "cycles": 16,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.265625,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40267776,
+        "pm": 33402880,
+        "cpu": 1.96875,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 42.7,
+      "cycles": 22,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.296875,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40394752,
+        "pm": 33402880,
+        "cpu": 2.25,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 52.7,
+      "cycles": 27,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.328125,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40509440,
+        "pm": 33443840,
+        "cpu": 2.578125,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 62.7,
+      "cycles": 32,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.34375,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40534016,
+        "pm": 33443840,
+        "cpu": 2.8125,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 72.7,
+      "cycles": 37,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.40625,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40554496,
+        "pm": 33443840,
+        "cpu": 3.5,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 82.7,
+      "cycles": 42,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.40625,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40570880,
+        "pm": 33443840,
+        "cpu": 4,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 92.8,
+      "cycles": 47,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.40625,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40574976,
+        "pm": 33443840,
+        "cpu": 4.40625,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 102.8,
+      "cycles": 52,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.453125,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.640625,
+        "handles": 128,
+        "threads": 25
+      }
+    },
+    {
+      "t": 112.8,
+      "cycles": 57,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.46875,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.6875,
+        "handles": 126,
+        "threads": 25
+      }
+    },
+    {
+      "t": 122.9,
+      "cycles": 62,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.46875,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.71875,
+        "handles": 126,
+        "threads": 25
+      }
+    },
+    {
+      "t": 132.9,
+      "cycles": 67,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.46875,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.796875,
+        "handles": 126,
+        "threads": 25
+      }
+    },
+    {
+      "t": 142.9,
+      "cycles": 72,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.46875,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.828125,
+        "handles": 126,
+        "threads": 25
+      }
+    },
+    {
+      "t": 153.0,
+      "cycles": 77,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.5,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.875,
+        "handles": 126,
+        "threads": 25
+      }
+    },
+    {
+      "t": 163.1,
+      "cycles": 82,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.515625,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.9375,
+        "handles": 126,
+        "threads": 25
+      }
+    },
+    {
+      "t": 173.2,
+      "cycles": 87,
+      "recorder": {
+        "ws": 37806080,
+        "pm": 31223808,
+        "cpu": 0.515625,
+        "handles": 121,
+        "threads": 26
+      },
+      "ps": {
+        "ws": 40579072,
+        "pm": 33443840,
+        "cpu": 4.984375,
+        "handles": 126,
+        "threads": 25
+      }
+    }
+  ],
+  "recorder_log_error_warn_lines": 0,
+  "final_recorder_pid": 16496,
+  "final_ps_pid": 10524
+}
