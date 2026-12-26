@@ -984,6 +984,10 @@ fn affinity_gift(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     }
     *st.affinity.gifts_today.entry(key.clone()).or_insert(0) = used.saturating_add(count);
     affinity_upsert(&mut st, cid, exp_gain, count, false);
+    // Daily Mission 4 (gift any character, subtype 124). Official successful
+    // 22307 replies advance this mission; previously the event was never
+    // recorded so the gift mission stayed at 0 despite completed gifts.
+    crate::systems_extras::event_add(&mut st, 124, count);
     // Official 22306 reply carries the updated entry in 22307 and does not
     // invent a 22303 update_type 4 frame. Gift-via-invite additionally pushes
     // the authored letter 31150017 and memoir event type 27, param=letter id.

@@ -112,6 +112,20 @@ def main():
         info = at.decode_info(info_raw)
         check((info.get("level"), info.get("exp")) == (3, 310),
               f"gift: expected per-level L3 exp310, got {info}")
+    # Daily Mission 4 (gift any character, subtype 124) must advance.
+    row_d, _ = call(acct2, [(21150, b"")])
+    rep_d = replies_of(row_d, 21151)
+    if rep_d:
+        data = base.get_bytes_from(parse_fields(rep_d[0]), 2) or b""
+        ml = base.get_bytes_from(parse_fields(data), 2) or b""
+        dprog = {}
+        for ff, ww, xx in parse_fields(ml):
+            if ff == 1 and ww == 2:
+                itf = parse_fields(xx)
+                dprog[get_var_from(itf, 1)] = get_var_from(itf, 2) or 0
+        check(dprog.get(4) == 1, f"daily gift mission 4 progress expected 1, got {dprog}")
+    else:
+        check(False, "daily query 21151 missing")
     all_reps = [(c, b) for r in rows for c, b in r["decoded"]]
     check(not any(c == 22303 and (get_var_from(parse_fields(b), 2) or 0) == 4 for c, b in all_reps),
           "gift: invented 22303 update_type 4 still emitted")

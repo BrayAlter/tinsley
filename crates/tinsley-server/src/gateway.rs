@@ -1159,6 +1159,7 @@ struct EventCtx<'a> {
     task_state: &'a Option<TaskState>,
     world: &'a WorldState,
     login_days: u32,
+    house_count: u32,
 }
 
 fn event_task_done(st: &Option<TaskState>, task_id: u32) -> bool {
@@ -1246,6 +1247,9 @@ fn event_progress(sub: u32, args: &[String], ctx: &EventCtx) -> Option<u32> {
             Some(cnt)
         }
         138 => Some(ctx.login_days),
+        // Phase Plan 103 (GES_AddHouseAny): authored NeedCount 2; official
+        // 20503 purchases advanced 10852 progress. Count owned houses.
+        29 => Some(ctx.house_count),
         _ => None,
     }
 }
@@ -3680,6 +3684,7 @@ async fn session(
                                                         task_state: &task_state,
                                                         world: &ws_now,
                                                         login_days: days_now,
+                                                        house_count: pstate.house.owned.len() as u32,
                                                     };
                                                     if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                                                         frames.push(fr);
@@ -4027,6 +4032,7 @@ async fn session(
                 task_state: &task_state,
                 world: &ws,
                 login_days: days_now,
+                house_count: pstate.house.owned.len() as u32,
             };
             if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                 replies.push(fr);
@@ -5554,7 +5560,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if let Some(tables) = NEWBIE_TABLES.get().and_then(|o| o.as_ref()) {
                                                         let days_now = load_login_days(&cfg.data_dir, &account);
                                                         let ws_now = load_world_state(&cfg.data_dir, &account);
-                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now };
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32 };
                                                         let mut st = load_newbie_state(&cfg.data_dir, &account);
                                                         newbie_reconcile(tables, &mut st, &ctx);
                                                         save_newbie_state(&cfg.data_dir, &account, &st);
@@ -5610,7 +5616,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if let Some(defs) = ACT_TASKS.get().and_then(|m| m.get(&activity_id)) {
                                                         let days_now = load_login_days(&cfg.data_dir, &account);
                                                         let ws_now = load_world_state(&cfg.data_dir, &account);
-                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now };
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32 };
                                                         let mut st = load_acttask_state(&cfg.data_dir, &account);
                                                         acttask_reconcile(defs, &mut st, &ctx);
                                                         save_acttask_state(&cfg.data_dir, &account, &st);
@@ -5655,7 +5661,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if let Some(defs) = ACT_TASKS.get().and_then(|m| m.get(&activity_id)).cloned() {
                                                         let days_now = load_login_days(&cfg.data_dir, &account);
                                                         let ws_now = load_world_state(&cfg.data_dir, &account);
-                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now };
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32 };
                                                         let mut st = load_acttask_state(&cfg.data_dir, &account);
                                                         acttask_reconcile(&defs, &mut st, &ctx);
                                                         for d in &defs {
@@ -6021,6 +6027,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 task_state: &task_state,
                                                                 world: &ws_now,
                                                                 login_days: days_now,
+                                                                house_count: pstate.house.owned.len() as u32,
                                                             };
                                                             if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                                                                 extra.push(fr);
@@ -6066,6 +6073,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             task_state: &task_state,
                                                             world: &ws_now,
                                                             login_days: days_now,
+                                                            house_count: pstate.house.owned.len() as u32,
                                                         };
                                                         if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                                                             extra.push(fr);
