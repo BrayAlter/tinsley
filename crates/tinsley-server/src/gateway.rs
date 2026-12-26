@@ -8414,7 +8414,13 @@ fn server_wait_satisfied(
                 return false;
             }
             if npc != 0 {
-                return npc_map_id(npc) == Some(map_id);
+                if npc_map_id(npc) == Some(map_id) { return true; }
+                // Instance-local authored NPC placement: steps such as 11004072
+                // place a city NPC inside map zone 213 while the global NPC table
+                // lists only the city instance. The action's authored map_id is
+                // authoritative when the player is in that zone instance.
+                let amap = def.map_id as u64;
+                return amap != 0 && map_id / 1_000_000_000 == amap;
             }
             want_map != 0 && want_map == map_id
         }

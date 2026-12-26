@@ -43,5 +43,12 @@ Checkpoint: `17f1373` on `feature/official-gameplay-systems`.
 8. **Final report — NOT DONE**
    - Regenerate consolidated blocker report + minimized recording plan after above; preserve accounts/checkpoints.
 
+## Progress after 17f1373
+- Removed the default seeded-prerequisite fallback from `quest_progression_framework.py`; conflicts/map barriers are again reported as not_drivable, not counted as passes.
+- Real server fix: type31 wait accepts instance-local authored NPC placement when action `map_id` zone matches current map (11004072 / NPC 12020016 in map zone 213). Gateway 114 tests pass; deployed preflight PASS.
+- Real framework fix: for type31 actions whose authored map_id > 100 (instance-local NPC), do not move maps before reporting.
+- Verified naturally: task **11004 passes** through its full chain (actions, map transitions, type31, type46).
+- Remaining side-chain failure: 11009 still fails at main step14/15 because its type20 prerequisite 11004 is driven as a side task by the batched side driver and does not produce FINISH/step completion there (side_actions=81, side_finished empty). 11004 itself passes as a main task. Next: make the side-task driver execute the same map transition that works in the main driver (likely step72 type46 / map exit path), then retest 11009 and the 18-quest group.
+
 ## Exact limit
-This turn hit context/execution limit after an oversized npc map dump. No gameplay changes were made after `17f1373`; repository is clean at `17f1373`. Continue from item 1 using the diagnosis above.
+Hit context limit again. Committed verified changes in follow-up commit. Continue item 1 from the 11009 side-task 11004 finish discrepancy above; items 2-8 unchanged.

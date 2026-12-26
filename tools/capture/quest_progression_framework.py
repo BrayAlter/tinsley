@@ -203,15 +203,9 @@ def main():
      if pprob or not pseq:
       dep_problem=f'type20 prerequisite task {p}: {pprob or "no actions"}'; break
      ptypes=[int(x.get('server_target_type') or 0) for _,x in pseq]
-     allowed_p=DRIVER_TYPES-{20}
+     allowed_p=(DRIVER_TYPES-{20})|MAP_TYPES
      badp=[x for x in ptypes if x not in allowed_p]
      if badp:
-      if set(badp) <= (MAP_TYPES | {31}):
-       # Seeded-prerequisite category: prerequisite is itself executable as a
-       # main task elsewhere; here seed its completion to verify the dependent
-       # wait/finalization without claiming natural multi-quest progression.
-       if p not in dep_ids: dep_ids.append(p); seeded_deps.add(p)
-       continue
       dep_problem=f'type20 prerequisite task {p} needs server target types {sorted(set(badp))}'; break
      if any(int(x.get('server_target_type') or 0)==17 and (x.get('server_param2') or '').strip()=='2' for _,x in pseq):
       dep_problem=f'type20 prerequisite task {p} uses type17 mode2 (evidence barrier)'; break
@@ -235,20 +229,9 @@ def main():
    seed_actions=list(alltask)
    for p,pt,pseq in side_specs: seed_actions.extend([ad for _,ad in pseq])
    conflict=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main)
-   if conflict and dep_ids:
-    # Sequential-ending fixture fallback: seed prerequisite completions instead
-    # of conflicting current_stage values; marked seeded_prerequisite below.
-    seeded_deps.update(dep_ids); side_specs=[]
-    conflict=seed(data,acct,tid,qtype,[ad for _,ad in seq],{},catalog,main_as_side=as_side_main)
    if conflict:
     results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict})
     counts['not_drivable']+=1; cleanup_account(data,acct); continue
-   if seeded_deps:
-    prg=json.loads((data/f'prog_{acct}.json').read_text())
-    prg['completed_tasks']=sorted(set(prg.get('completed_tasks',[]))|{int(x) for x in seeded_deps})
-    # remove any seeded side tasks for fallback prerequisites
-    for x in seeded_deps: prg.get('side_tasks',{}).pop(str(x),None)
-    (data/f'prog_{acct}.json').write_text(json.dumps(prg))
    reqs=[]; meta=[]
    SIDE_AUTO_TYPES={3,6,18,20,31,36,41,44,52,54}
    rid=base.role_id_for(acct)
@@ -262,6 +245,8 @@ def main():
       target=(ad.get('server_param1') or '').strip()
       if st==31 and not (target.isdigit() and int(target)!=0):
        p2=(ad.get('server_param2') or '').strip(); target=str(npc_maps.get(int(p2),'')) if p2.isdigit() else ''
+      if st==31 and int(ad.get('map_id') or 0)>100:
+       target=''  # instance-local authored NPC placement; interact in current instance
       for req in map_requests(rid,target):
        reqs.append(req); meta.append(('map',p,aid))
       if st==31:
@@ -292,6 +277,8 @@ def main():
      target=(ad.get('server_param1') or '').strip()
      if st==31 and not (target.isdigit() and int(target)!=0):
       p2=(ad.get('server_param2') or '').strip(); target=str(npc_maps.get(int(p2),'')) if p2.isdigit() else ''
+     if st==31 and int(ad.get('map_id') or 0)>100:
+      target=''  # instance-local authored NPC placement
      for req in map_requests(rid,target):
       reqs.append(req); meta.append(('map',tid,aid)); main_req_count+=1
      if st==31:
