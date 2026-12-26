@@ -28,7 +28,7 @@ def main():
  prog=json.loads((data/f'prog_{acct}.json').read_text()); side=prog.get('side_tasks',{})
  ck('1001' in side and '9006' in side, f'initial POIs missing: {sorted(side)}')
  added=set(side)-set(before)
- ck(added=={'1001','9006'}, f'unexpected fresh activation: {sorted(added)}')
+ ck(added=={'1001','9006','22125'}, f'unexpected fresh activation: {sorted(added)}')
  # reconnect idempotent
  rp.run(acct,base.login(acct))
  ck(set(json.loads((data/f'prog_{acct}.json').read_text()).get('side_tasks',{}))==set(side),'reconnect changed side tasks')
@@ -36,7 +36,7 @@ def main():
  rows=rp.run(acct,base.login(acct)+[(10013,base.fv(1,rid)+base.fv(2,100001001001)+base.fv(3,0)),(10015,base.fv(1,rid)+base.fv(2,100001001001)+base.fv(3,0)),(10303,base.fv(1,90060100)+base.fv(2,2)+base.fv(3,1))])
  prog=json.loads((data/f'prog_{acct}.json').read_text()); side=prog.get('side_tasks',{})
  ck(9006 in (prog.get('completed_tasks') or []), f'9006 not completed: {prog.get("completed_tasks")}')
- ck(side.get('9000') is not None and len(side)==24, f'expected 24 side tasks after 9006 wave (1001 + 4 existing + 19), got {len(side)}')
+ ck(side.get('9000') is not None and side.get('22125') is not None and len(side)==25, f'expected 25 side tasks after 9006 wave (existing + 1001/9006/22125 + 19 successors), got {len(side)}')
  ck('9007' not in side,'unrelated root 9007 activated')
  for p in data.glob(f'*{acct}*'):
   try: p.unlink()

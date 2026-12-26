@@ -7545,8 +7545,8 @@ fn ensure_root_side_tasks(
         }
     }
     let mut successors: Vec<u32> = Vec::new();
-    for fid in finished_ids {
-        let Some(def) = engine.tables.task(fid) else { continue };
+    for fid in &finished_ids {
+        let Some(def) = engine.tables.task(*fid) else { continue };
         for nid in &def.next {
             let Some(nd) = engine.tables.task(*nid) else { continue };
             if nd.task_type == 2
@@ -7565,6 +7565,59 @@ fn ensure_root_side_tasks(
     successors.sort_unstable();
     successors.dedup();
     let mut started = 0usize;
+    // Official initial snapshot has 22125 active (accept_conds empty, unlock
+    // condition already met). Empty-condition offers are auto-started on
+    // login; conditional offers still require the client's 10316 report.
+    let mut auto_offers: Vec<(u32, u32)> = Vec::new();
+    if let Some(tb) = crate::progression::tables() {
+        for (tid, ttype, _unlock, done) in
+            crate::progression::available_accept_tasks(tb, pstate, &finished_ids)
+        {
+            if !done.is_empty() || pstate.accepted_tasks.contains(&tid) {
+                continue;
+            }
+            let empty_conds = tb
+                .accept_defs()
+                .into_iter()
+                .find(|d| d.task_id == tid && d.task_type == ttype)
+                .map(|d| d.accept_conds.is_empty())
+                .unwrap_or(false);
+            if empty_conds {
+                auto_offers.push((tid, ttype));
+            }
+        }
+    }
+    for (tid, ttype) in auto_offers {
+        if pstate.side_tasks.contains_key(&tid.to_string()) || pstate.accepted_tasks.contains(&tid) {
+            continue;
+        }
+        let Some(ts) = TaskState::start(&engine.tables, tid) else { continue };
+        pstate.accepted_tasks.push(tid);
+        if !pstate.unlock_notified.contains(&tid) {
+            pstate.unlock_notified.push(tid);
+        }
+        pstate.side_tasks.insert(
+            tid.to_string(),
+            crate::progression::SideTask {
+                task_id: tid,
+                task_type: ttype,
+                step_idx: 0,
+                progress: Vec::new(),
+                finished: Vec::new(),
+                subquest: false,
+            },
+        );
+        let data = ts.encode_task_data(&engine.tables);
+        frames.push((
+            crate::tasks::CMD_SC_TASK_PROGRESS_NTF,
+            crate::tasks::sc_task_progress_ntf(&data, crate::tasks::UPDATE_NEW),
+        ));
+        frames.push((
+            10315,
+            crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ttype)]),
+        ));
+        started += 1;
+    }
     for tid in initial_pois.into_iter().chain(successors.into_iter()) {
         let key = tid.to_string();
         if pstate.side_tasks.contains_key(&key)

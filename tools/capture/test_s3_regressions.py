@@ -40,10 +40,12 @@ def main():
     if t==1: unlock.append(b)
    if c==10301: pdbody=b
  ck(bool(unlock),'login did not emit 10315 type 1 unlock frame')
+ prog=json.loads((data/f'prog_{a1}.json').read_text())
+ ck('22125' in prog.get('side_tasks',{}),'22125 empty-condition offer did not auto-start')
  if unlock:
   # info field2 repeated; count
   infos=sum(1 for f,wv,x in base.parse_fields(unlock[0]) if f==2 and wv==2)
-  ck(infos==19,f'expected 19 unlock infos, got {infos}')
+  ck(infos==18,f'expected 18 unlock infos (22125 auto-started), got {infos}')
  if pdbody:
   proc,fin=task_lists(pdbody); overlap=set(proc)&set(fin)
   ck(not overlap,f'processing/finished overlap: {overlap}')

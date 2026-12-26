@@ -938,6 +938,71 @@ fn task_accept_cond_update(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     if !st.client_accept_conds.contains(&cond_id) {
         st.client_accept_conds.push(cond_id);
     }
+    // Official sequence (10316 cond 3103331): 10315 type 2 CondUpdate,
+    // 10302 NEW task data, 10315 type 4 AcceptSuccess, then 10317 reply.
+    // Evaluate all authored offers that use this client condition and whose
+    // unlock + accept conditions are now satisfied; never start other roots.
+    if let Some(engine) = ctx.engine {
+        let finished = main_finished_ids(ctx);
+        let mut auto_start: Vec<(u32, u32, Vec<u32>)> = Vec::new();
+        for def in tb.accept_defs() {
+            if def.task_id == 0
+                || !def.accept_conds.contains(&cond_id)
+                || st.accepted_tasks.contains(&def.task_id)
+                || st.completed_tasks.contains(&def.task_id)
+                || st.side_tasks.contains_key(&def.task_id.to_string())
+                || finished.contains(&def.task_id)
+            {
+                continue;
+            }
+            if !pg::accept_unlocked(tb, &st, &def, &finished)
+                || !pg::accept_ready(tb, &st, &def, &finished)
+            {
+                continue;
+            }
+            let done: Vec<u32> = def
+                .accept_conds
+                .iter()
+                .copied()
+                .filter(|c| pg::accept_cond_met(tb, &st, *c, &finished))
+                .collect();
+            auto_start.push((def.task_id, def.task_type, done));
+        }
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        for (tid, ttype, done) in auto_start {
+            st.accepted_tasks.push(tid);
+            if !st.unlock_notified.contains(&tid) {
+                st.unlock_notified.push(tid);
+            }
+            st.side_tasks.insert(
+                tid.to_string(),
+                pg::SideTask {
+                    task_id: tid,
+                    task_type: ttype,
+                    step_idx: 0,
+                    progress: Vec::new(),
+                    finished: Vec::new(),
+                    subquest: false,
+                },
+            );
+            frames.push((
+                10315,
+                sc_task_accept_ntf_raw(2, &[(tid, ttype, done)], &[]),
+            ));
+            if let Some(ts) = TaskState::start(&engine.tables, tid) {
+                let data = ts.encode_task_data(&engine.tables);
+                frames.push((
+                    crate::tasks::CMD_SC_TASK_PROGRESS_NTF,
+                    crate::tasks::sc_task_progress_ntf(&data, crate::tasks::UPDATE_NEW),
+                ));
+            }
+            frames.push((10315, sc_task_accept_ntf_raw(4, &[], &[(tid, ttype)])));
+        }
+        if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), frames, false) {
+            return reply(1, cond_id);
+        }
+        return reply(0, cond_id);
+    }
     if !commit(ctx, st, ctx.items.clone(), ctx.roster.clone(), Vec::new(), false) {
         return reply(1, cond_id);
     }
