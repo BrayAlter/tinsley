@@ -1600,6 +1600,50 @@ fn reward_task_server_action(
 /// the reward handler existed (tester4 reached 11002033 without the first
 /// Motive from step 11002018). Table-driven over every step earlier than the
 /// current step of the active main task; grants each unclaimed reward once.
+/// One-time idempotent recovery for case mutating actions on active parallel
+/// tasks whose effects were skipped before the parallel case-action path
+/// existed (7 unlock case, 8 grant authored clues, 34 complete task stage).
+fn recover_missed_side_case_actions(
+    engine: &tasks::TaskEngine,
+    pstate: &mut crate::progression::State,
+) -> usize {
+    if crate::cases::catalog().is_none() {
+        return 0;
+    }
+    let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
+    let mut recovered = 0usize;
+    for key in keys {
+        let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
+        let ts = saved.to_state();
+        let Some(task) = engine.tables.task(ts.task_id) else { continue };
+        for (idx, sid) in task.steps.iter().enumerate() {
+            if idx >= ts.step_idx {
+                break;
+            }
+            if let Ok(step_id) = sid.parse::<u64>() {
+                if let Some(step) = engine.tables.step(step_id) {
+                    for aid in &step.actions {
+                        if let Ok(a) = aid.parse::<u64>() {
+                            if let Some(def) = engine.tables.action(a) {
+                                if matches!(def.server_target_type, 7 | 8 | 34) {
+                                    let before = format!("{:?}", pstate.case.unlocked_cases);
+                                    if evaluate_case_action(pstate, def).is_ok() {
+                                        let after = format!("{:?}", pstate.case.unlocked_cases);
+                                        if before != after {
+                                            recovered += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    recovered
+}
+
 fn recover_missed_parallel_rewards(
     engine: &tasks::TaskEngine,
     pstate: &mut crate::progression::State,
@@ -3232,6 +3276,38 @@ async fn session(
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                         if let Some(saved) = pstate.side_tasks.get(&tid.to_string()).cloned() {
                                                             let mut ts = saved.to_state();
+                                                            let mut pst = pstate.clone();
+                                                            // Parallel/side tasks own the same authored case-action
+                                                            // effects as main tasks (case unlock 7, clue grant 8,
+                                                            // clue wait 17, stage wait 18, task stage 34, hide 35,
+                                                            // stage gate 36). Evaluate them before advancing the
+                                                            // step and reject with the normal 1202 barrier on failure.
+                                                            let mut case_frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            let mut case_applied = false;
+                                                            if progress > 0 {
+                                                                if let Some(ad) = engine.tables.action(action_id) {
+                                                                    if matches!(ad.server_target_type, 7 | 8 | 17 | 18 | 34 | 35 | 36) {
+                                                                        match evaluate_case_action(&mut pst, ad) {
+                                                                            Ok(f) => { case_frames = f; case_applied = true; }
+                                                                            Err(e) => {
+                                                                                info!("#{n} side case action {action_id} pending barrier: {e}");
+                                                                                let rf = vec![(tasks::CMD_SC_TASK_ACTION_UPDATE, tasks::sc_task_action_update_result(1202, action_id, task_type, progress, 1))];
+                                                                                for (rcmd, rbody) in rf {
+                                                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                                                        tx_seq += 1;
+                                                                                        match socket.write_all(&fr).await {
+                                                                                            Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
+                                                                                            Err(e) => warn!("#{n} side case reject write failed: {e}"),
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                                continue;
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                             let prev_fin = ts.finished.len();
                                                             let prev_step = ts.step_idx;
                                                             let prev_prog = ts.progress.get(&action_id).copied().unwrap_or(0);
@@ -3247,7 +3323,6 @@ async fn session(
                                                             ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                             let finished = ts.finished.len() > prev_fin
                                                                 && ts.finished.iter().any(|(t, _)| *t == tid);
-                                                            let mut pst = pstate.clone();
                                                             if progressed && engine
                                                                 .tables
                                                                 .action(action_id)
@@ -3367,6 +3442,13 @@ async fn session(
                                                                     );
                                                                 }
                                                                 info!("#{n} side task {tid} finished");
+                                                            }
+                                                            if case_applied && !case_frames.is_empty() {
+                                                                let at = sframes
+                                                                    .iter()
+                                                                    .position(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+                                                                    .unwrap_or(sframes.len());
+                                                                sframes.splice(at..at, case_frames);
                                                             }
                                                             if let Err(e) = pst.save(&cfg.data_dir, &account) {
                                                                 warn!("#{n} side task {tid} save failed: {e}");
@@ -4727,6 +4809,12 @@ async fn session(
                                                         );
                                                         if nrec > 0 {
                                                             info!("#{n} login recovered {nrec} missed task server reward(s) for '{account}'");
+                                                        }
+                                                    }
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        let crec = recover_missed_side_case_actions(engine, &mut pstate);
+                                                        if crec > 0 {
+                                                            info!("#{n} login recovered {crec} missed parallel case action(s) for '{account}'");
                                                         }
                                                     }
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
