@@ -20,12 +20,16 @@ the driver (which imports server/protocol test helpers).  It has two jobs:
        blocker.  The per-quest ``disposition`` is ``evidence_blocker``.
    ``protocol_natural_pass``
        Report status is passed, provenance metadata is complete, the report
-       declares a natural driver with no declared prerequisites, the report's
-       ``tested_commit`` matches the reviewed fixture-model commit, and an
-       independent replication of the framework seed path at that basis finds
-       no completion-affecting fixture writes.  Baseline harness setup and
-       setup-only fixtures (side task activation, map position) are still
-       reported separately.
+       declares a natural driver with no declared prerequisites, and there are
+       no completion-affecting fixture writes.  For new-driver rows this is
+       established from complete, coherent observed runtime provenance
+       (``fixture_writes`` + ``fixture_provenance``) that is immutably tied to
+       the report's pinned build/inputs (matching commit, clean/fresh build,
+       binary/framework/compat hashes, dataset digests, task count/digest).
+       Legacy rows lacking runtime provenance still use the static seed audit
+       and require the report's ``tested_commit`` to match the reviewed
+       fixture-model commit.  Baseline harness setup and setup-only fixtures
+       (side task activation, map position) are still reported separately.
    ``protocol_fixture_assisted``
        Passed with explicit fixture provenance (declared seeded prerequisites,
        ``fixture_assisted: true``, or a non-empty ``completion_fixtures`` list),
@@ -35,25 +39,52 @@ the driver (which imports server/protocol test helpers).  It has two jobs:
        progression pass.
    ``protocol_unknown_unverified``
        Anything that cannot be counted as a verified protocol pass: incomplete
-       provenance metadata (kept unknown, never upgraded to natural), a natural
-       claim whose static audit basis is unproven (report ``tested_commit``
-       missing or different from the fixture-model commit; findings recorded as
-       ``disposition: inferred``), unknown verification_category,
-       failed/error results, driver-gap / missing-implementation not_drivable,
-       missing results, or real-client failures.
+       provenance metadata (kept unknown, never upgraded to natural), incomplete
+       or incoherent runtime fixture metadata, observed runtime provenance not
+       tied to a complete immutable build/input pin, a natural claim whose
+       static audit basis is unproven (report ``tested_commit`` missing or
+       different from the fixture-model commit without runtime provenance;
+       findings recorded as ``disposition: inferred``), unknown
+       verification_category, failed/error results, driver-gap /
+       missing-implementation not_drivable, missing results, or real-client
+       failures.
 
 Provenance and disposition rules
 --------------------------------
-The static fixture audit replicates the framework seed path at
-``FIXTURE_MODEL_COMMIT``.  Static audit of current code cannot prove actual
-writes performed by a different historical ``tested_commit``.  When the report
-commit differs or is missing, audit findings are recorded as inferred only
-(per-quest ``disposition == "inferred"`` and, when present,
-``inferred_completion_fixture_kinds``) and the quest stays in
-``protocol_unknown_unverified``.  Explicit fixture declarations from the report
-are honored regardless of commit basis because they are report-provided
-provenance, not an audit inference.  Passed rows missing required provenance
-metadata (``verification_category`` or ``seeded_prerequisites``) stay unknown.
+Two evidence paths are kept distinct:
+
+* Observed runtime provenance (new driver rows with ``fixture_writes`` and
+  ``fixture_provenance``).  The audit requires structural completeness and
+  coherence between row fields, provenance fields, write list, derived fixture
+  kinds and baseline defaults; a natural claim must also agree with the
+  independent static seed audit of the task inputs and match its task identity.
+  It is only certified when the report carries a complete immutable build/input
+  pin: ``provenance.schema_version``/``runner``, ``build.commit`` matching
+  ``tested_commit``, ``source_clean`` with no dirty paths, ``freshness.stale``
+  false, server/tools/framework/compat SHA-256 hashes, a ``datasets`` mapping
+  with valid digests whose ``dataset_set_sha256`` recomputes, and
+  ``task_count``/``task_ids_digest`` matching ``tasks.json``.  Such rows are
+  recorded with observed dispositions (``observed_natural``), never as
+  ``inferred``.
+* Static seed audit (legacy rows without runtime provenance).  It replicates
+  the framework seed path at ``FIXTURE_MODEL_COMMIT``.  Static audit of current
+  code cannot prove actual writes performed by a different historical
+  ``tested_commit``.  When the report commit differs or is missing, audit
+  findings are recorded as inferred only (per-quest ``disposition ==
+  "inferred"`` and, when present, ``inferred_completion_fixture_kinds``) and
+  the quest stays in ``protocol_unknown_unverified``.
+
+Explicit fixture declarations from the report are honored regardless of commit
+basis because they are report-provided provenance, not an audit inference.
+Passed rows missing required provenance metadata (``verification_category`` or
+``seeded_prerequisites``) stay unknown.
+
+Provisional compatibility metadata (``provisional_compatibility`` on result
+rows, including chain rows that report another task's provisional behavior) is
+surfaced in the report's ``provisional_compatibility``/``provisional_tasks``
+sections and warnings.  It is informational only and never upgrades a quest to
+natural, fixture-free, or real-client verified conformance.  Setup-only runtime
+writes remain separate from completion-affecting writes in every category.
 
 Blocked rows carry an explicit ``disposition``.  ``evidence_blocker`` is used
 only when the reported blocker matches the evidence-gated mechanism allowlist
@@ -66,7 +97,9 @@ status is never treated as evidence-blocked by default.
 Driver result schema contract (the driver is not imported)
 ----------------------------------------------------------
 Top level: ``generated``, ``tested_commit``, optional ``partial``, ``counts``,
-``results``.
+``results``, plus the sweep runner's ``provenance`` block (``schema_version``,
+``runner``, ``build`` pin, ``datasets``, ``dataset_set_sha256``, ``task_count``,
+``task_ids_digest``) for observed runtime recognition.
 Passed rows: ``task_id``, ``task_type``, ``status="passed"``,
 ``verification_category`` (string; natural_driver / seeded_prerequisite / ...),
 ``seeded_prerequisites`` (list, required; non-empty means fixture-assisted),
@@ -74,9 +107,14 @@ optional ``fixture_assisted`` (bool; true means fixture-assisted), optional
 ``completion_fixture_kinds`` or ``completion_fixtures`` (list of
 completion-affecting fixture kind strings; aliases accepted:
 ``completion_affecting_fixtures``, ``fixture_kinds``, ``seeded_fixtures``,
-``seeded_fixture_kinds``), optional structured ``fixture_writes`` entries with
-``completion_affecting: true``, optional ``setup_fixture_kinds`` (informational),
-plus ``finish`` / ``persisted_finish`` / ``errors``.
+``seeded_fixture_kinds``), optional structured ``fixture_writes`` entries
+(``kind``, ``completion_affecting`` bool, ``detail`` object, ``action_id``,
+``file``), optional ``fixture_provenance`` object (``schema_version`` 1,
+``account``, ``isolation``, ``baseline_defaults``, ``fixture_writes``,
+``completion_fixture_kinds``, ``setup_fixture_kinds``, ``completion_affecting``,
+``setup_only``, ``warnings``), optional ``setup_fixture_kinds`` (recorded
+separately, never completion-affecting), optional ``provisional_compatibility``
+list (informational only), plus ``finish`` / ``persisted_finish`` / ``errors``.
 Blocked rows: ``task_id``, ``status`` (``not_eligible_for_client_driver`` or
 ``not_drivable``), ``reason``.
 
@@ -98,6 +136,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import re
 import sys
@@ -112,6 +151,7 @@ DEFAULT_CATALOG = ROOT / "data/case_catalog.json"
 DEFAULT_NPCS = ROOT / "data/npcs.json"
 
 SCHEMA_VERSION = 2
+RUNTIME_PROVENANCE_SCHEMA_VERSION = 1
 
 CATEGORY_ORDER = [
     "real_client_verified",
@@ -124,9 +164,9 @@ CATEGORY_ORDER = [
 CATEGORY_DEFINITIONS = {
     "real_client_verified": "Explicit real-client ledger entry with evidence reference.",
     "evidence_blocked": "Blocked on documented evidence-gated mechanism (not protocol-tested); explicit evidence_blocker disposition.",
-    "protocol_natural_pass": "Protocol pass, complete metadata, declared natural, tested_commit matches fixture model commit, no completion-affecting fixture writes found by audit.",
-    "protocol_fixture_assisted": "Protocol pass with explicit or audited completion-affecting fixture provenance; not natural progression.",
-    "protocol_unknown_unverified": "Incomplete metadata, unproven audit basis (inferred), unknown/failed/missing-implementation/missing result, or real-client failure; never counted natural.",
+    "protocol_natural_pass": "Protocol pass with no completion-affecting fixture writes: complete, coherent observed runtime provenance immutably associated with the pinned build/inputs, or (for legacy rows) matching-commit static seed audit. Setup-only fixtures are reported separately.",
+    "protocol_fixture_assisted": "Protocol pass with explicit, observed runtime, or audited completion-affecting fixture provenance; not natural progression.",
+    "protocol_unknown_unverified": "Incomplete/incoherent metadata, unproven audit basis, runtime provenance not tied to a pinned build/inputs, unknown/failed/missing-implementation/missing result, or real-client failure; never counted natural.",
 }
 
 # Mirrors quest_progression_framework.py constants (driver file is not imported).
@@ -926,6 +966,501 @@ def commits_match(a, b):
     return False
 
 
+# ---------------------------------------------------------------------------
+# Runtime provenance / immutable build+input association helpers
+# ---------------------------------------------------------------------------
+
+def canonical_task_keys(tids):
+    """Same canonical ordering as the isolated sweep runner."""
+    return sorted((str(t) for t in tids), key=lambda x: (len(x), x))
+
+
+def tasks_digest(task_ids):
+    return hashlib.sha256(("\n".join(canonical_task_keys(task_ids))).encode("utf-8")).hexdigest()
+
+
+def dataset_set_digest(datasets):
+    """Same filename-sorted digest as the isolated sweep runner."""
+    lines = []
+    for name in sorted(datasets):
+        value = datasets[name]
+        digest = value.get("sha256") if isinstance(value, dict) else value
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError(f"invalid dataset digest for {name!r}")
+        lines.append(f"{name} {digest}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+
+
+def _valid_sha256(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-fA-F]{64}", value.strip()))
+
+
+def _valid_commit(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-fA-F]{7,40}", value.strip()))
+
+
+def fixture_key(write):
+    """Derive the driver's seeded_prerequisites key from a runtime fixture write."""
+    kind = write.get("kind")
+    detail = write.get("detail") or {}
+    if kind == "pre_seeded_completed_task_type54":
+        return str(detail.get("task_id"))
+    if kind in ("pre_owned_clue_type17", "auto_granted_stage_clue_type34"):
+        return f"clue:{detail.get('clue_id')}"
+    if kind in ("pre_finished_case_stage_type18", "pre_finished_case_stage_type36",
+                "pre_current_case_stage_type34"):
+        return f"case_stage:{detail.get('stage_id')}"
+    if kind == "pre_seeded_inventory_type2_3":
+        return f"item:{detail.get('item_id')}x{detail.get('count')}"
+    if kind == "pre_seeded_team_level_type6":
+        return f"team_level:{detail.get('team_level')}"
+    if kind == "pre_seeded_letter_reply_type41":
+        return f"letter_reply:{detail.get('letter_id')}:{detail.get('option_id')}"
+    if kind == "pre_seeded_shop_purchase_type52":
+        return f"shop_purchase:{detail.get('shop_id')}"
+    if kind == "pre_seeded_world_time_type26":
+        return f"world_time:{detail.get('world_time')}"
+    if kind == "map_position_override_type31":
+        return f"map_override:{detail.get('map_id')}"
+    if kind == "active_side_task_activation":
+        return f"side_task:{detail.get('task_id')}"
+    if kind == "main_task_as_side":
+        return f"main_as_side:{detail.get('task_id')}"
+    return str(kind)
+
+
+def inspect_runtime_provenance(row):
+    """Inspect per-row runtime fixture metadata emitted by the new driver.
+
+    Returns a dict describing presence, structural coherence, derived fixture
+    kinds and derived seeded-prerequisite keys.  A row is only runtime-complete
+    when all row/provenance/write/baseline metadata is present and mutually
+    coherent; anything less stays unverified instead of natural.
+    """
+    out = {
+        "present": False,
+        "complete": False,
+        "problems": [],
+        "writes": [],
+        "completion_fixture_kinds": [],
+        "setup_fixture_kinds": [],
+        "seeded_prerequisites": [],
+        "completion_affecting": False,
+        "baseline_defaults": None,
+        "account": None,
+    }
+    if not isinstance(row, dict):
+        return out
+    runtime_keys = (
+        "fixture_provenance", "fixture_writes", "completion_fixture_kinds",
+        "setup_fixture_kinds",
+    )
+    if not any(k in row for k in runtime_keys):
+        return out
+    out["present"] = True
+    problems = out["problems"]
+
+    prov = row.get("fixture_provenance")
+    if "fixture_provenance" not in row:
+        problems.append("missing fixture_provenance object")
+        prov = {}
+    elif not isinstance(prov, dict):
+        problems.append("fixture_provenance is not an object")
+        prov = {}
+    if isinstance(prov, dict):
+        sv = prov.get("schema_version")
+        if isinstance(sv, bool) or sv != RUNTIME_PROVENANCE_SCHEMA_VERSION:
+            problems.append("fixture_provenance schema_version missing/unsupported")
+        account = prov.get("account")
+        if not isinstance(account, str) or not account.strip():
+            problems.append("fixture_provenance account missing")
+        else:
+            out["account"] = account.strip()
+        isolation = prov.get("isolation")
+        if not isinstance(isolation, dict):
+            problems.append("fixture_provenance isolation missing")
+        else:
+            files = isolation.get("files_written")
+            if not isinstance(files, list) or not files or not all(
+                isinstance(x, str) and x.strip() for x in files
+            ):
+                problems.append("isolation.files_written missing/empty")
+            merge_behavior = isolation.get("merge_behavior")
+            if not isinstance(merge_behavior, str) or not merge_behavior.strip():
+                problems.append("isolation.merge_behavior missing")
+        baseline = prov.get("baseline_defaults")
+        if not isinstance(baseline, dict) or not baseline:
+            problems.append("fixture_provenance baseline_defaults missing")
+        else:
+            out["baseline_defaults"] = baseline
+            required_baseline = (
+                "start_task", "start_task_type", "start_step_idx", "items_default",
+                "migrated", "unlocked_cases_default", "completed_tasks_default",
+                "team_level_default", "side_tasks_activated",
+            )
+            missing_baseline = [k for k in required_baseline if k not in baseline]
+            if missing_baseline:
+                problems.append(
+                    "baseline_defaults missing field(s): " + ",".join(missing_baseline)
+                )
+            else:
+                st = baseline.get("start_task")
+                if isinstance(st, bool) or not isinstance(st, (int, str)):
+                    problems.append("baseline start_task invalid")
+                stt = baseline.get("start_task_type")
+                if isinstance(stt, bool) or not isinstance(stt, int):
+                    problems.append("baseline start_task_type missing/invalid")
+                if baseline.get("start_step_idx") != 0 or isinstance(baseline.get("start_step_idx"), bool):
+                    problems.append("baseline start_step_idx is not 0")
+                if baseline.get("items_default") != []:
+                    problems.append("baseline items_default is not empty")
+                if baseline.get("migrated") != 2:
+                    problems.append("baseline migrated is not 2")
+                if baseline.get("unlocked_cases_default") != [1001, 1002]:
+                    problems.append("baseline unlocked_cases_default is not [1001,1002]")
+                if baseline.get("completed_tasks_default") != []:
+                    problems.append("baseline completed_tasks_default is not empty")
+                if baseline.get("team_level_default") != 15:
+                    problems.append("baseline team_level_default is not 15")
+                if not isinstance(baseline.get("side_tasks_activated"), list):
+                    problems.append("baseline side_tasks_activated is not a list")
+            for key, expected in (
+                ("task_finish_claimed_default", []),
+                ("team_exp_default", 0),
+                ("letters_replied_default", []),
+                ("shop_purchases_default", {}),
+                ("world_time_default", 0),
+            ):
+                if key in baseline and baseline.get(key) != expected:
+                    problems.append(f"baseline {key} is not {expected!r}")
+
+        prov_writes = prov.get("fixture_writes")
+        if not isinstance(prov_writes, list):
+            problems.append("fixture_provenance fixture_writes missing/not a list")
+        row_writes = row.get("fixture_writes")
+        if "fixture_writes" not in row:
+            problems.append("row fixture_writes missing")
+        elif not isinstance(row_writes, list):
+            problems.append("row fixture_writes is not a list")
+        if isinstance(prov_writes, list) and isinstance(row_writes, list) and prov_writes != row_writes:
+            problems.append("row fixture_writes differ from fixture_provenance.fixture_writes")
+    else:
+        prov_writes = None
+        row_writes = row.get("fixture_writes")
+
+    writes = row_writes if isinstance(row_writes, list) else (
+        prov_writes if isinstance(prov_writes, list) else []
+    )
+    good_writes = []
+    for idx, write in enumerate(writes):
+        if not isinstance(write, dict):
+            problems.append(f"fixture_writes[{idx}] is not an object")
+            continue
+        kind = write.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            problems.append(f"fixture_writes[{idx}] kind missing")
+            continue
+        if not isinstance(write.get("completion_affecting"), bool):
+            problems.append(f"fixture_writes[{idx}] completion_affecting is not boolean")
+            continue
+        if not isinstance(write.get("detail"), dict):
+            problems.append(f"fixture_writes[{idx}] detail missing/not object")
+            continue
+        action_id = write.get("action_id")
+        if action_id is not None and not isinstance(action_id, str):
+            problems.append(f"fixture_writes[{idx}] action_id invalid")
+        file_name = write.get("file")
+        if file_name is not None and not isinstance(file_name, str):
+            problems.append(f"fixture_writes[{idx}] file invalid")
+        good_writes.append(write)
+    out["writes"] = list(good_writes)
+
+    derived_completion = sorted({
+        w["kind"] for w in good_writes if w.get("completion_affecting") is True
+    })
+    derived_setup = sorted({
+        w["kind"] for w in good_writes if w.get("completion_affecting") is False
+    })
+    out["completion_fixture_kinds"] = derived_completion
+    out["setup_fixture_kinds"] = derived_setup
+    out["completion_affecting"] = bool(derived_completion)
+    try:
+        derived_seeded = sorted({
+            fixture_key(w) for w in good_writes if w.get("completion_affecting") is True
+        })
+    except Exception:  # noqa: BLE001 - defensive against malformed detail values
+        derived_seeded = None
+        problems.append("completion fixture write details malformed")
+    out["seeded_prerequisites"] = derived_seeded or []
+
+    def check_kind_field(label, obj, key, expected):
+        if not isinstance(obj, dict) or key not in obj:
+            problems.append(f"{label} {key} missing")
+            return
+        val = obj.get(key)
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            problems.append(f"{label} {key} is not a list of strings")
+        elif sorted(set(val)) != sorted(set(expected)):
+            problems.append(f"{label} {key} does not match fixture_writes")
+
+    check_kind_field("fixture_provenance", prov, "completion_fixture_kinds", derived_completion)
+    check_kind_field("fixture_provenance", prov, "setup_fixture_kinds", derived_setup)
+    check_kind_field("row", row, "completion_fixture_kinds", derived_completion)
+    check_kind_field("row", row, "setup_fixture_kinds", derived_setup)
+
+    if isinstance(prov, dict):
+        for flag, expected in (
+            ("completion_affecting", bool(derived_completion)),
+            ("setup_only", bool(derived_setup) and not derived_completion),
+        ):
+            if flag not in prov:
+                problems.append(f"fixture_provenance {flag} missing")
+            elif prov.get(flag) is not expected:
+                problems.append(f"fixture_provenance {flag} contradicts fixture_writes")
+        if "warnings" in prov and not isinstance(prov.get("warnings"), list):
+            problems.append("fixture_provenance warnings is not a list")
+
+    declared_vc_raw = row.get("verification_category")
+    declared_vc = declared_vc_raw.strip().lower() if isinstance(declared_vc_raw, str) else None
+    if derived_completion:
+        if declared_vc not in FIXTURE_CATEGORIES:
+            problems.append("verification_category does not declare observed completion fixtures")
+    else:
+        if declared_vc not in NATURAL_CATEGORIES:
+            problems.append("verification_category does not declare natural driver")
+    if "fixture_assisted" not in row or not isinstance(row.get("fixture_assisted"), bool):
+        problems.append("row fixture_assisted missing/not boolean")
+    elif row.get("fixture_assisted") is not bool(derived_completion):
+        problems.append("row fixture_assisted contradicts fixture_writes")
+    declared_seeded = row.get("seeded_prerequisites")
+    if not isinstance(declared_seeded, list):
+        problems.append("row seeded_prerequisites missing/not a list")
+    elif derived_seeded is not None and sorted({str(x) for x in declared_seeded}) != derived_seeded:
+        problems.append("row seeded_prerequisites does not match completion fixture writes")
+
+    baseline = out["baseline_defaults"]
+    if isinstance(baseline, dict) and isinstance(baseline.get("side_tasks_activated"), list):
+        activation_ids = set()
+        for write in good_writes:
+            kind = write.get("kind")
+            if kind not in ("active_side_task_activation", "main_task_as_side"):
+                continue
+            detail = write.get("detail") or {}
+            if detail.get("task_id") is not None:
+                activation_ids.add(str(detail.get("task_id")))
+        baseline_ids = {str(x) for x in baseline.get("side_tasks_activated", [])}
+        if activation_ids != baseline_ids:
+            problems.append("baseline side_tasks_activated does not match activation writes")
+
+    out["complete"] = not problems
+    return out
+
+
+def evaluate_build_input_association(results_doc, tasks_doc, compat_doc):
+    """Validate the report-level immutable build + input pin.
+
+    The isolated sweep pins commit, binary/framework/compat hashes, dataset
+    hashes (with a recomputable set digest), task count and task-id digest.
+    Rows with observed runtime provenance can only be certified clean when this
+    association is complete and coherent with the audit inputs.
+    """
+    problems = []
+    info = {
+        "present": False,
+        "ok": False,
+        "problems": problems,
+        "build_commit": None,
+        "commit_matches_build": False,
+        "source_clean": False,
+        "fresh_build": False,
+        "datasets_verified": False,
+        "tasks_digest_verified": False,
+        "compat_ids_match": None,
+    }
+    if not isinstance(results_doc, dict):
+        problems.append("results report is not an object")
+        return info
+    prov = results_doc.get("provenance")
+    if not isinstance(prov, dict):
+        problems.append("missing report provenance object")
+        return info
+    info["present"] = True
+    sv = prov.get("schema_version")
+    if isinstance(sv, bool) or sv != RUNTIME_PROVENANCE_SCHEMA_VERSION:
+        problems.append("report provenance schema_version missing/unsupported")
+    runner = prov.get("runner")
+    if not isinstance(runner, str) or not runner.strip():
+        problems.append("report provenance runner missing")
+
+    build = prov.get("build")
+    if not isinstance(build, dict):
+        problems.append("report provenance build pin missing")
+        build = {}
+    commit = build.get("commit")
+    info["build_commit"] = commit
+    tested = results_doc.get("tested_commit")
+    commit_ok = _valid_commit(commit)
+    tested_ok = _valid_commit(tested)
+    if not commit_ok:
+        problems.append("build pin commit missing/invalid")
+    if not tested_ok:
+        problems.append("results tested_commit missing/invalid")
+    if commit_ok and tested_ok:
+        if commits_match(tested, commit):
+            info["commit_matches_build"] = True
+        else:
+            problems.append(f"tested_commit {tested!r} does not match build pin commit {commit!r}")
+    commit_short = build.get("commit_short")
+    if commit_short is not None:
+        if not _valid_commit(commit_short) or not commits_match(commit_short, commit):
+            problems.append("build commit_short is not a prefix of build commit")
+    source_clean = build.get("source_clean")
+    dirty = build.get("dirty_source_paths")
+    if source_clean is not True:
+        problems.append("build source_clean is not true")
+    if not isinstance(dirty, list):
+        problems.append("build dirty_source_paths missing/not a list")
+    elif dirty:
+        problems.append(f"build source tree was dirty at pin: {dirty[:5]}")
+    info["source_clean"] = source_clean is True and isinstance(dirty, list) and not dirty
+    for field in ("server_sha256", "tools_sha256", "framework_sha256", "compat_report_sha256"):
+        if not _valid_sha256(build.get(field)):
+            problems.append(f"build {field} missing/invalid sha256")
+    freshness = build.get("freshness")
+    fresh_ok = False
+    if not isinstance(freshness, dict):
+        problems.append("build freshness missing")
+    else:
+        stale = freshness.get("stale")
+        if not isinstance(stale, bool):
+            problems.append("build freshness.stale missing/not boolean")
+        elif stale:
+            problems.append("build freshness reports a stale build")
+        else:
+            fresh_ok = True
+        for key in ("server_stale", "tools_stale"):
+            if key in freshness and freshness.get(key) is not False:
+                problems.append(f"build freshness.{key} is not false")
+                fresh_ok = False
+    info["fresh_build"] = fresh_ok
+
+    datasets = prov.get("datasets")
+    dataset_ok = False
+    if not isinstance(datasets, dict) or not datasets:
+        problems.append("report provenance datasets missing/empty")
+    else:
+        normalized = {}
+        bad = []
+        for name, value in datasets.items():
+            digest = value.get("sha256") if isinstance(value, dict) else value
+            if not isinstance(name, str) or not name:
+                bad.append(repr(name))
+                continue
+            if not _valid_sha256(digest):
+                bad.append(str(name))
+                continue
+            normalized[name] = digest.strip().lower()
+        if bad:
+            problems.append("report provenance datasets with invalid digest: " + ",".join(sorted(bad)[:10]))
+        if "tasks.json" not in normalized:
+            problems.append("report provenance datasets missing tasks.json")
+        ds_digest = prov.get("dataset_set_sha256")
+        if not _valid_sha256(ds_digest):
+            problems.append("report provenance dataset_set_sha256 missing/invalid")
+        elif not bad:
+            try:
+                computed = dataset_set_digest(normalized)
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"report provenance datasets invalid: {exc}")
+            else:
+                if computed != ds_digest.strip().lower():
+                    problems.append("report provenance dataset_set_sha256 does not match datasets")
+                else:
+                    dataset_ok = True
+    info["datasets_verified"] = dataset_ok
+
+    task_count = prov.get("task_count")
+    count_ok = isinstance(task_count, int) and not isinstance(task_count, bool) and task_count > 0
+    if not count_ok:
+        problems.append("report provenance task_count missing/invalid")
+    task_digest_field = prov.get("task_ids_digest")
+    if not _valid_sha256(task_digest_field):
+        problems.append("report provenance task_ids_digest missing/invalid")
+    tasks = tasks_doc.get("tasks", {}) if isinstance(tasks_doc, dict) else {}
+    if not isinstance(tasks, dict) or not tasks:
+        problems.append("tasks data unavailable to verify report task universe")
+    else:
+        if count_ok and task_count != len(tasks):
+            problems.append(f"report task_count {task_count} != tasks data count {len(tasks)}")
+        if _valid_sha256(task_digest_field):
+            if tasks_digest(tasks.keys()) != task_digest_field.strip().lower():
+                problems.append("report task_ids_digest does not match tasks data")
+            else:
+                info["tasks_digest_verified"] = True
+        if isinstance(compat_doc, dict):
+            quests = compat_doc.get("quests")
+            if isinstance(quests, list):
+                compat_ids = {
+                    str(q["task_id"]) for q in quests
+                    if isinstance(q, dict) and q.get("task_id") is not None
+                }
+                task_ids = {str(x) for x in tasks}
+                if compat_ids != task_ids:
+                    problems.append("compatibility report task ids do not match tasks data")
+                    info["compat_ids_match"] = False
+                else:
+                    info["compat_ids_match"] = True
+    info["ok"] = not problems
+    return info
+
+
+def parse_provisional_compatibility(row, warnings=None):
+    """Surface provisional-compatibility entries attached to a result row.
+
+    These entries are informational and can never upgrade a quest to natural,
+    fixture-free, or real-client verified conformance.
+    """
+    if not isinstance(row, dict) or "provisional_compatibility" not in row:
+        return []
+    raw = row.get("provisional_compatibility")
+    source = str(row.get("task_id")) if row.get("task_id") is not None else "?"
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        if warnings is not None:
+            warnings.append(f"row {source} provisional_compatibility is not a list; ignored")
+        return []
+    out = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            if warnings is not None:
+                warnings.append(f"row {source} provisional_compatibility[{idx}] is not an object; ignored")
+            continue
+        tid = item.get("task_id")
+        if tid is None:
+            if warnings is not None:
+                warnings.append(f"row {source} provisional_compatibility[{idx}] missing task_id; ignored")
+            continue
+        conformance = item.get("conformance_verified")
+        if conformance is True and warnings is not None:
+            warnings.append(
+                f"row {source} provisional_compatibility entry for task {tid} claims "
+                "conformance_verified=true; provisional metadata is not conformance evidence"
+            )
+        out.append({
+            "task_id": str(tid),
+            "character_id": item.get("character_id"),
+            "character_name": item.get("character_name"),
+            "mechanism": item.get("mechanism"),
+            "server_behavior": item.get("server_behavior"),
+            "conformance_verified": conformance if isinstance(conformance, bool) else False,
+            "counts_as_conformance": False,
+            "note": str(item.get("note") or ""),
+            "source_report_task": source,
+        })
+    return out
+
+
 def explicit_completion_fixtures(row, warnings=None):
     """Declared completion-affecting fixture kinds/flag from a passed result row."""
     out = []
@@ -1068,6 +1603,7 @@ def verify_report(
 
     evidence_types = derive_evidence_types(compat_doc)
     verified_rc, failed_rc, _ = normalize_real_client_ledger(real_client_doc, errors, warnings)
+    build_assoc = evaluate_build_input_association(results_doc, tasks_doc, compat_doc)
 
     universe = set(result_by_id) | set(compat_by_id)
     if not compat_by_id and not result_by_id and isinstance(tasks, dict):
@@ -1127,7 +1663,8 @@ def verify_report(
         audit_basis = "inferred_current_code"
         warnings.append(
             f"results report tested_commit {tested_commit_raw!r} does not match fixture model commit "
-            f"{model_commit_display!r}; static audit of current code cannot prove past writes; natural claims stay unknown (inferred)"
+            f"{model_commit_display!r}; static audit of current code cannot prove past writes; natural claims "
+            "without complete observed runtime provenance stay unknown (inferred)"
         )
     if results_doc.get("partial"):
         warnings.append("results report is marked partial")
@@ -1159,12 +1696,26 @@ def verify_report(
         "mislabeled_natural": 0,
         "natural_claims_missing_audited_seeded_completion": 0,
         "type20_side_activation_quests": 0,
+        "runtime_provenance_passed_present": 0,
+        "runtime_provenance_passed_complete": 0,
+        "runtime_provenance_passed_incomplete": 0,
+        "runtime_observed_natural": 0,
+        "runtime_observed_fixture_assisted": 0,
+        "runtime_build_association_unverified": 0,
+        "runtime_static_audit_conflict": 0,
+        "runtime_identity_mismatch": 0,
+        "runtime_setup_only_passes": 0,
+        "runtime_provisional_rows": 0,
+        "runtime_provisional_entries": 0,
     }
     dispositions = collections.Counter()
     mislabeled_ids = []
     inferred_fixture_ids = []
     missing_audit_ids = []
     provisional_hits = []
+    provisional_entries = []
+    runtime_observed_any = False
+    runtime_inferred_any = False
 
     def audit_for(tid):
         if not isinstance(tasks_doc, dict) or not tasks:
@@ -1176,6 +1727,12 @@ def verify_report(
         status = str(row.get("status") if row else "missing_result")
         reason = str(row.get("reason") or "") if row else "no result row"
         audit = audit_for(tid) if row and status == "passed" else None
+        runtime = inspect_runtime_provenance(row) if row and status == "passed" else None
+        row_provisional = parse_provisional_compatibility(row, warnings) if row else []
+        if row_provisional:
+            meta["runtime_provisional_rows"] += 1
+            meta["runtime_provisional_entries"] += len(row_provisional)
+            provisional_entries.extend(row_provisional)
         category = "protocol_unknown_unverified"
         subcategory = ""
         disposition = "unknown"
@@ -1184,6 +1741,9 @@ def verify_report(
         setup_kinds = []
         inferred_fixture_kinds = []
         declared_fixture_kinds = []
+        entry_audit_basis = None
+        static_audit_completion = []
+        static_audit_setup = []
         declared_vc_raw = row.get("verification_category") if row else None
         declared_vc = declared_vc_raw.strip().lower() if isinstance(declared_vc_raw, str) else None
         declared_seeded = row.get("seeded_prerequisites") if row else None
@@ -1207,6 +1767,8 @@ def verify_report(
             passed_total += 1
             problems = passed_metadata_problems(row)
             declared_fixture_kinds = explicit_completion_fixtures(row, warnings)
+            runtime_present = bool(runtime and runtime["present"])
+            runtime_complete = bool(runtime_present and runtime["complete"])
             if problems:
                 if "verification_category" in problems:
                     meta["passed_missing_verification_category"] += 1
@@ -1221,19 +1783,126 @@ def verify_report(
                 subcategory = "contradictory_metadata"
                 disposition = "declared_fixture"
                 detail = "declared natural but seeded_prerequisites is non-empty"
+                if runtime_complete:
+                    fixture_kinds = list(runtime["completion_fixture_kinds"])
+                    setup_kinds = list(runtime["setup_fixture_kinds"])
+                    entry_audit_basis = "runtime_provenance_observed"
             elif declared_fixture_kinds:
                 meta["explicit_fixture_declared_passes"] += 1
                 category = "protocol_fixture_assisted"
                 subcategory = "explicit_fixture_declaration"
                 disposition = "declared_fixture"
                 detail = "explicit completion-affecting fixture declaration: " + ",".join(declared_fixture_kinds)
+                if runtime_complete:
+                    fixture_kinds = list(runtime["completion_fixture_kinds"])
+                    setup_kinds = list(runtime["setup_fixture_kinds"])
+                    entry_audit_basis = "runtime_provenance_observed"
             elif declared_vc in FIXTURE_CATEGORIES or declared_seeded:
                 category = "protocol_fixture_assisted"
                 subcategory = "declared_fixture"
                 disposition = "declared_fixture"
                 detail = "declared fixture verification_category or seeded_prerequisites"
+                if runtime_complete:
+                    fixture_kinds = list(runtime["completion_fixture_kinds"])
+                    setup_kinds = list(runtime["setup_fixture_kinds"])
+                    entry_audit_basis = "runtime_provenance_observed"
             elif declared_vc in NATURAL_CATEGORIES:
-                if audit is None:
+                if runtime_present:
+                    identity_problems = []
+                    static_conflicts = []
+                    static_unavailable = []
+                    baseline = runtime["baseline_defaults"] if isinstance(runtime.get("baseline_defaults"), dict) else {}
+                    if runtime_complete:
+                        start_task = baseline.get("start_task")
+                        if str(start_task) != str(tid):
+                            identity_problems.append(
+                                f"baseline start_task {start_task!r} != result task_id {tid!r}"
+                            )
+                        if row.get("task_type") is not None and str(baseline.get("start_task_type")) != str(row.get("task_type")):
+                            identity_problems.append(
+                                f"baseline start_task_type {baseline.get('start_task_type')!r} != result task_type {row.get('task_type')!r}"
+                            )
+                        if audit is None:
+                            static_unavailable.append("tasks data unavailable for independent seed audit")
+                        elif not audit.get("available"):
+                            static_unavailable.append("task not found in tasks data for independent seed audit")
+                        elif audit.get("problem"):
+                            static_unavailable.append(
+                                "independent seed audit unavailable: " + str(audit["problem"])
+                            )
+                        elif audit.get("conflict"):
+                            static_conflicts.append(
+                                "independent seed audit conflict: " + str(audit["conflict"])
+                            )
+                        else:
+                            static_audit_completion = list(audit["completion_fixture_kinds"])
+                            static_audit_setup = list(audit["setup_fixture_kinds"])
+                            if static_audit_completion:
+                                static_conflicts.append(
+                                    "independent seed audit finds completion-affecting fixture writes: "
+                                    + ",".join(static_audit_completion)
+                                )
+                            if sorted(static_audit_setup) != sorted(runtime["setup_fixture_kinds"]):
+                                static_conflicts.append(
+                                    "runtime setup fixtures ("
+                                    + ",".join(runtime["setup_fixture_kinds"])
+                                    + ") differ from static seed audit ("
+                                    + ",".join(static_audit_setup)
+                                    + ")"
+                                )
+                            if isinstance(baseline.get("task_as_side"), bool):
+                                if baseline.get("task_as_side") != bool(audit.get("main_as_side")):
+                                    static_conflicts.append(
+                                        "baseline task_as_side disagrees with static seed audit"
+                                    )
+                    if not runtime_complete:
+                        category = "protocol_unknown_unverified"
+                        subcategory = "runtime_provenance_incomplete"
+                        disposition = "incomplete_provenance"
+                        detail = "incomplete/incoherent runtime fixture provenance: " + "; ".join(
+                            runtime["problems"][:6]
+                        )
+                    elif identity_problems:
+                        meta["runtime_identity_mismatch"] += 1
+                        category = "protocol_unknown_unverified"
+                        subcategory = "runtime_provenance_identity_mismatch"
+                        disposition = "incoherent_provenance"
+                        detail = "; ".join(identity_problems)
+                    elif static_conflicts:
+                        meta["runtime_static_audit_conflict"] += 1
+                        category = "protocol_unknown_unverified"
+                        subcategory = "runtime_provenance_static_conflict"
+                        disposition = "incoherent_provenance"
+                        detail = "; ".join(static_conflicts)
+                    elif static_unavailable:
+                        meta["audit_unavailable_passed"] += 1
+                        missing_audit_ids.append(tid)
+                        category = "protocol_unknown_unverified"
+                        subcategory = "fixture_audit_unavailable"
+                        disposition = "unknown"
+                        detail = "; ".join(static_unavailable)
+                    elif not build_assoc["ok"]:
+                        meta["runtime_build_association_unverified"] += 1
+                        category = "protocol_unknown_unverified"
+                        subcategory = "unverified_build_input_association"
+                        disposition = "unknown"
+                        detail = "runtime fixture provenance not tied to complete immutable build/input pin: " + "; ".join(
+                            build_assoc["problems"][:8]
+                        )
+                    else:
+                        meta["runtime_observed_natural"] += 1
+                        category = "protocol_natural_pass"
+                        fixture_kinds = []
+                        setup_kinds = list(runtime["setup_fixture_kinds"])
+                        if setup_kinds:
+                            meta["runtime_setup_only_passes"] += 1
+                            subcategory = "observed_setup_fixtures_reported"
+                        else:
+                            subcategory = "observed_clean_natural"
+                        disposition = "observed_natural"
+                        entry_audit_basis = "runtime_provenance_observed"
+                        runtime_observed_any = True
+                elif audit is None:
                     meta["audit_unavailable_passed"] += 1
                     missing_audit_ids.append(tid)
                     category = "protocol_unknown_unverified"
@@ -1265,6 +1934,8 @@ def verify_report(
                     meta["audit_available_passed"] += 1
                     fixture_kinds = audit["completion_fixture_kinds"]
                     setup_kinds = audit["setup_fixture_kinds"]
+                    static_audit_completion = list(fixture_kinds)
+                    static_audit_setup = list(setup_kinds)
                     if commit_basis == "matched_tested_commit":
                         if fixture_kinds:
                             meta["audit_fixture_assisted"] += 1
@@ -1308,6 +1979,7 @@ def verify_report(
                             )
                         category = "protocol_unknown_unverified"
                         disposition = "inferred"
+                        runtime_inferred_any = True
             else:
                 category = "protocol_unknown_unverified"
                 subcategory = "unknown_verification_category"
@@ -1356,6 +2028,14 @@ def verify_report(
                         meta["natural_claims_missing_audited_seeded_completion"] += 1
                 if audit["setup_fixture_kinds"] and "active_side_task_activation" in audit["setup_fixture_kinds"]:
                     meta["type20_side_activation_quests"] += 1
+            if runtime is not None and runtime["present"]:
+                meta["runtime_provenance_passed_present"] += 1
+                if runtime["complete"]:
+                    meta["runtime_provenance_passed_complete"] += 1
+                    if runtime["completion_fixture_kinds"] and category == "protocol_fixture_assisted":
+                        meta["runtime_observed_fixture_assisted"] += 1
+                else:
+                    meta["runtime_provenance_passed_incomplete"] += 1
 
         if fixture_kinds:
             for k in fixture_kinds:
@@ -1376,19 +2056,92 @@ def verify_report(
             "category": category,
             "subcategory": subcategory,
             "disposition": disposition,
-            "audit_basis": audit_basis,
+            "audit_basis": entry_audit_basis or audit_basis,
             "declared_verification_category": declared_vc_raw if isinstance(declared_vc_raw, str) else None,
             "declared_seeded_prerequisites": declared_seeded if isinstance(declared_seeded, list) else None,
             "declared_completion_fixtures": declared_fixture_kinds,
             "audit_completion_fixture_kinds": fixture_kinds,
             "inferred_completion_fixture_kinds": inferred_fixture_kinds,
             "audit_setup_fixture_kinds": setup_kinds,
+            "runtime_provenance_present": bool(runtime and runtime["present"]),
+            "runtime_provenance_complete": bool(runtime and runtime["present"] and runtime["complete"]),
+            "runtime_provenance_problems": list(runtime["problems"]) if runtime and runtime["present"] else [],
+            "runtime_completion_fixture_kinds": list(runtime["completion_fixture_kinds"]) if runtime and runtime["present"] else [],
+            "runtime_setup_fixture_kinds": list(runtime["setup_fixture_kinds"]) if runtime and runtime["present"] else [],
+            "runtime_seeded_prerequisites": list(runtime["seeded_prerequisites"]) if runtime and runtime["present"] else [],
+            "static_audit_completion_fixture_kinds": static_audit_completion,
+            "static_audit_setup_fixture_kinds": static_audit_setup,
         }
+        if row_provisional:
+            entry["provisional_compatibility"] = row_provisional
         if detail is not None:
             entry["detail"] = detail
         if row and row.get("reason"):
             entry["reason"] = row["reason"]
         per_quest.append(entry)
+
+    # Surface provisional compatibility metadata from rows (including chain rows
+    # that describe a provisional behavior on another task) separately from
+    # fixture provenance and conformance claims.
+    provisional_compatibility = []
+    provisional_by_key = {}
+    for pe in provisional_entries:
+        key = (pe["task_id"], pe.get("mechanism"), pe.get("character_id"))
+        existing = provisional_by_key.get(key)
+        if existing is None:
+            item = dict(pe)
+            src = item.pop("source_report_task", None)
+            item["source_report_tasks"] = [src] if src is not None else []
+            provisional_by_key[key] = item
+            provisional_compatibility.append(item)
+        else:
+            src = pe.get("source_report_task")
+            if src is not None and src not in existing["source_report_tasks"]:
+                existing["source_report_tasks"].append(src)
+            if not existing.get("note") and pe.get("note"):
+                existing["note"] = pe["note"]
+    for item in provisional_compatibility:
+        item["source_report_tasks"] = sorted(
+            set(item.get("source_report_tasks") or []), key=lambda x: (len(x), x)
+        )
+    for tid in sorted(universe, key=lambda x: (len(x), x)):
+        if tid not in PROVISIONAL_TASKS:
+            continue
+        existing = next((x for x in provisional_compatibility if x["task_id"] == tid), None)
+        if existing is None:
+            provisional_compatibility.append({
+                "task_id": tid,
+                "character_id": None,
+                "character_name": None,
+                "mechanism": None,
+                "server_behavior": None,
+                "conformance_verified": False,
+                "counts_as_conformance": False,
+                "note": PROVISIONAL_TASKS[tid],
+                "source_report_tasks": [],
+            })
+        elif not existing.get("note"):
+            existing["note"] = PROVISIONAL_TASKS[tid]
+    provisional_compatibility.sort(key=lambda x: (len(x["task_id"]), x["task_id"]))
+    provisional_tasks = list(provisional_hits)
+    seen_provisional_ids = {x["task_id"] for x in provisional_tasks}
+    for item in provisional_compatibility:
+        if item["task_id"] in seen_provisional_ids:
+            continue
+        seen_provisional_ids.add(item["task_id"])
+        provisional_tasks.append({
+            "task_id": item["task_id"],
+            "note": item.get("note") or "provisional compatibility behavior",
+        })
+    provisional_tasks.sort(key=lambda x: (len(x["task_id"]), x["task_id"]))
+
+    if commit_basis == "commit_mismatch":
+        if runtime_observed_any and not runtime_inferred_any:
+            audit_basis = "runtime_provenance_observed"
+        elif runtime_observed_any and runtime_inferred_any:
+            audit_basis = "mixed_runtime_observed_and_inferred"
+        else:
+            audit_basis = "inferred_current_code"
 
     meta["mislabeled_natural"] = len(mislabeled_ids)
     meta["passed_total"] = passed_total
@@ -1410,12 +2163,25 @@ def verify_report(
         warnings.append(
             f"{meta['audit_unavailable_passed']} passed rows could not be independently audited (kept unknown, not natural)"
         )
+    if meta["runtime_provenance_passed_incomplete"]:
+        warnings.append(
+            f"{meta['runtime_provenance_passed_incomplete']} passed rows have incomplete/incoherent runtime fixture provenance (kept unknown)"
+        )
+    if meta["runtime_static_audit_conflict"]:
+        warnings.append(
+            f"{meta['runtime_static_audit_conflict']} passed rows' runtime provenance conflicts with the independent seed audit (kept unknown)"
+        )
+    if meta["runtime_build_association_unverified"]:
+        warnings.append(
+            f"{meta['runtime_build_association_unverified']} passed rows with observed runtime provenance lack a complete immutable build/input association (kept unknown)"
+        )
     if duplicate_result_ids:
         warnings.append(f"duplicate result task ids: {sorted(set(duplicate_result_ids))[:20]}")
-    if provisional_hits:
+    if provisional_tasks:
         warnings.append(
             "provisional-behavior tasks present in report: "
-            + ", ".join(x["task_id"] for x in provisional_hits)
+            + ", ".join(x["task_id"] for x in provisional_tasks)
+            + " (provisional, not conformance-verified)"
         )
 
     total = len(universe)
@@ -1438,6 +2204,19 @@ def verify_report(
             "catalog_available": isinstance(catalog_doc, dict),
             "npcs_maps_loaded": len(npc_maps),
             "real_client_ledger_entries": len(verified_rc) + len(failed_rc),
+            "build_input_association": {
+                "ok": build_assoc["ok"],
+                "present": build_assoc["present"],
+                "problems": list(build_assoc["problems"]),
+                "commit_matches_build": build_assoc["commit_matches_build"],
+                "source_clean": build_assoc["source_clean"],
+                "fresh_build": build_assoc["fresh_build"],
+                "datasets_verified": build_assoc["datasets_verified"],
+                "tasks_digest_verified": build_assoc["tasks_digest_verified"],
+                "compat_ids_match": build_assoc["compat_ids_match"],
+            },
+            "runtime_provenance_passed_rows": meta["runtime_provenance_passed_present"],
+            "runtime_observed_natural": meta["runtime_observed_natural"],
         },
         "total": total,
         "categories": categories,
@@ -1454,7 +2233,17 @@ def verify_report(
         "mislabeled_natural_ids": sorted(mislabeled_ids, key=lambda x: (len(x), x)),
         "inferred_fixture_ids": sorted(inferred_fixture_ids, key=lambda x: (len(x), x)),
         "audit_unavailable_ids": sorted(missing_audit_ids, key=lambda x: (len(x), x)),
-        "provisional_tasks": provisional_hits,
+        "runtime_provenance": {
+            "passed_rows_present": meta["runtime_provenance_passed_present"],
+            "passed_rows_complete": meta["runtime_provenance_passed_complete"],
+            "passed_rows_incomplete": meta["runtime_provenance_passed_incomplete"],
+            "observed_natural": meta["runtime_observed_natural"],
+            "observed_fixture_assisted": meta["runtime_observed_fixture_assisted"],
+            "build_input_association_ok": build_assoc["ok"],
+        },
+        "build_input_association": build_assoc,
+        "provisional_compatibility": provisional_compatibility,
+        "provisional_tasks": provisional_tasks,
         "integrity": {
             "ok": not errors,
             "errors": errors,
@@ -1528,6 +2317,9 @@ def format_report_text(report):
         f"Universe: {report['total']} quests (compat rows: {inp['compat_quests']}, "
         f"tasks data: {inp['tasks_available']}, catalog: {inp['catalog_available']}, "
         f"npc maps: {inp['npcs_maps_loaded']})",
+        f"Build/input association: {'OK' if inp.get('build_input_association', {}).get('ok') else 'incomplete'} "
+        f"(runtime-provenanced passed rows: {inp.get('runtime_provenance_passed_rows', 0)}, "
+        f"observed natural: {inp.get('runtime_observed_natural', 0)})",
         "",
         "Five-category accounting",
         "------------------------",
@@ -1566,6 +2358,17 @@ def format_report_text(report):
         "mislabeled_natural",
         "natural_claims_missing_audited_seeded_completion",
         "type20_side_activation_quests",
+        "runtime_provenance_passed_present",
+        "runtime_provenance_passed_complete",
+        "runtime_provenance_passed_incomplete",
+        "runtime_observed_natural",
+        "runtime_observed_fixture_assisted",
+        "runtime_build_association_unverified",
+        "runtime_static_audit_conflict",
+        "runtime_identity_mismatch",
+        "runtime_setup_only_passes",
+        "runtime_provisional_rows",
+        "runtime_provisional_entries",
     ):
         lines.append(f"  {k:<42} {m.get(k, 0):>5}")
     if report["fixture_kind_quests"]:
@@ -1581,11 +2384,22 @@ def format_report_text(report):
         lines.append("Evidence-blocked breakdown")
         for k, v in report["evidence_blocked_breakdown"].items():
             lines.append(f"  {k:<42} {v:>5}")
-    if report["provisional_tasks"]:
+    if report.get("provisional_compatibility") or report.get("provisional_tasks"):
         lines.append("")
-        lines.append("Provisional behavior referenced by passed rows")
-        for x in report["provisional_tasks"]:
-            lines.append(f"  {x['task_id']}: {x['note']}")
+        lines.append("Provisional compatibility (informational, not conformance-verified)")
+        for item in report.get("provisional_compatibility") or []:
+            srcs = item.get("source_report_tasks") or []
+            via = f" [reported by rows: {','.join(srcs)}]" if srcs else ""
+            lines.append(
+                f"  task {item['task_id']}: mechanism={item.get('mechanism')} "
+                f"character={item.get('character_id')} conformance_verified="
+                f"{item.get('conformance_verified')}{via}"
+            )
+            if item.get("note"):
+                lines.append(f"    {item['note']}")
+        if not report.get("provisional_compatibility"):
+            for x in report.get("provisional_tasks") or []:
+                lines.append(f"  {x['task_id']}: {x['note']}")
     lines.append("")
     integ = report["integrity"]
     lines.append(f"Integrity: {'PASS (no errors)' if integ['ok'] else 'FAIL'} — "

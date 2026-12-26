@@ -2,6 +2,7 @@
 """Tests for tools/capture/quest_verification_audit.py (standalone, no driver import)."""
 from __future__ import annotations
 
+import collections
 import contextlib
 import io
 import json
@@ -16,6 +17,185 @@ if str(HERE) not in sys.path:
 import quest_verification_audit as audit  # noqa: E402
 
 MODEL_COMMIT = audit.FIXTURE_MODEL_COMMIT
+FRESH_COMMIT = "c" * 40
+
+
+def _sha(ch):
+    return ch * 64
+
+
+def _runtime_write(kind, completion, detail, action_id=None, file="prog_test.json"):
+    return {
+        "kind": kind,
+        "completion_affecting": bool(completion),
+        "action_id": None if action_id is None else str(action_id),
+        "detail": detail,
+        "file": file,
+    }
+
+
+def _runtime_baseline(tid, task_type=1, side_tasks=(), **overrides):
+    baseline = {
+        "role_id": 1,
+        "gender": 1,
+        "role_name": "Tester",
+        "second_role_name": "Partner",
+        "named": True,
+        "map_id": 101001001001,
+        "start_task": int(tid),
+        "start_task_type": int(task_type),
+        "start_step_idx": 0,
+        "task_as_side": False,
+        "items_default": [],
+        "migrated": 2,
+        "unlocked_cases_default": [1001, 1002],
+        "completed_tasks_default": [],
+        "task_finish_claimed_default": [],
+        "team_level_default": 15,
+        "team_exp_default": 0,
+        "letters_replied_default": [],
+        "shop_purchases_default": {},
+        "world_time_default": 0,
+        "side_tasks_activated": sorted(str(x) for x in side_tasks),
+    }
+    baseline.update(overrides)
+    return baseline
+
+
+def _runtime_provenance(acct, baseline, writes):
+    completion_kinds = sorted({w["kind"] for w in writes if w["completion_affecting"]})
+    setup_kinds = sorted({w["kind"] for w in writes if not w["completion_affecting"]})
+    return {
+        "schema_version": 1,
+        "account": acct,
+        "isolation": {
+            "files_written": [f"progress_{acct}.json", f"prog_{acct}.json"],
+            "merge_behavior": "state files replaced, not merged",
+        },
+        "baseline_defaults": baseline,
+        "fixture_writes": list(writes),
+        "completion_fixture_kinds": completion_kinds,
+        "setup_fixture_kinds": setup_kinds,
+        "completion_affecting": bool(completion_kinds),
+        "setup_only": bool(setup_kinds) and not completion_kinds,
+        "warnings": [],
+    }
+
+
+def _runtime_result(tid, task_type=1, writes=None, baseline=None, provisional=None, **over):
+    writes = list(writes or [])
+    baseline = baseline if baseline is not None else _runtime_baseline(tid, task_type)
+    prov = _runtime_provenance(f"qaudtest{tid}", baseline, writes)
+    completion = sorted({w["kind"] for w in writes if w["completion_affecting"]})
+    setup = sorted({w["kind"] for w in writes if not w["completion_affecting"]})
+    seeded = sorted({audit.fixture_key(w) for w in writes if w["completion_affecting"]})
+    row = _result(
+        tid,
+        task_type=task_type,
+        verification_category="seeded_prerequisite" if completion else "natural_driver",
+        seeded_prerequisites=seeded,
+        fixture_assisted=bool(completion),
+        fixture_writes=writes,
+        fixture_provenance=prov,
+        completion_fixture_kinds=completion,
+        setup_fixture_kinds=setup,
+        pointer_handoff=False,
+        fixture_notes="test runtime provenance",
+    )
+    if provisional is not None:
+        row["provisional_compatibility"] = provisional
+    row.update(over)
+    return row
+
+
+def _build_pin(commit=FRESH_COMMIT, **over):
+    pin = {
+        "commit": commit,
+        "commit_short": commit[:7],
+        "source_clean": True,
+        "dirty_source_paths": [],
+        "server_path": "target/release/tinsley-server.exe",
+        "server_sha256": _sha("1"),
+        "tools_path": "target/release/tinsley-tools.exe",
+        "tools_sha256": _sha("2"),
+        "framework_sha256": _sha("3"),
+        "compat_report_sha256": _sha("4"),
+        "server_binary_mtime_ns": 100,
+        "tools_binary_mtime_ns": 100,
+        "freshness": {
+            "server_stale": False,
+            "tools_stale": False,
+            "stale": False,
+            "server_newest_source": "crates/tinsley-server/src/lib.rs",
+            "server_newest_source_mtime_ns": 50,
+            "tools_newest_source": "crates/tinsley-tools/src/main.rs",
+            "tools_newest_source_mtime_ns": 50,
+        },
+    }
+    pin.update(over)
+    return pin
+
+
+def _report_provenance(commit=FRESH_COMMIT, task_ids=(), pin_over=None, prov_over=None):
+    datasets = {
+        "tasks.json": _sha("a"),
+        "case_catalog.json": _sha("b"),
+        "npcs.json": _sha("d"),
+        "progression.json": _sha("e"),
+    }
+    prov = {
+        "schema_version": 1,
+        "runner": "tools/capture/run_isolated_quest_sweep.py",
+        "build": _build_pin(commit, **(pin_over or {})),
+        "datasets": datasets,
+        "dataset_set_sha256": audit.dataset_set_digest(datasets),
+        "task_count": len(list(task_ids)),
+        "task_ids_digest": audit.tasks_digest(task_ids),
+        "shard_count": 1,
+        "shard_attempts": [],
+        "retry_attempts": [],
+        "stage": {"name": "stage-main"},
+        "validator": {"ok": True},
+        "warnings": [],
+    }
+    prov.update(prov_over or {})
+    return prov
+
+
+def _fresh_report(results, data=None, compat=None, commit=FRESH_COMMIT,
+                  pin_over=None, prov_over=None, **top_over):
+    task_ids = list(data["tasks"].keys()) if data else [r["task_id"] for r in results]
+    if compat is None and data:
+        compat = {
+            "quests": [
+                {"task_id": tid, "unsupported_server_target_types": []}
+                for tid in audit.canonical_task_keys(task_ids)
+            ]
+        }
+    counts = dict(collections.Counter(str(r.get("status")) for r in results))
+    doc = {
+        "generated": "2026-12-27T00:00:00Z",
+        "tested_commit": commit,
+        "counts": counts,
+        "provenance": _report_provenance(commit, task_ids, pin_over, prov_over),
+        "results": results,
+    }
+    doc.update(top_over)
+    return doc, compat
+
+
+def _provisional_entry(task_id="11002", conformance=False, **over):
+    entry = {
+        "task_id": str(task_id),
+        "character_id": 1004,
+        "character_name": "Lorin",
+        "mechanism": "step_entry_scripted_character_unlock",
+        "server_behavior": "grant_step_scripted_characters",
+        "conformance_verified": conformance,
+        "note": "Provisional compatibility behavior: step-entry scripted character unlock; official tutorial gacha not conformance-verified.",
+    }
+    entry.update(over)
+    return entry
 
 
 def _action(st, p1="", p2="", p3="", necessary=True, map_id=0):
@@ -496,6 +676,320 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(report["dispositions"]["unknown_blocker"], 1)
         self.assertEqual(audit.classify_blocked_reason("not_eligible_for_client_driver", "mystery", set()),
                          (False, "not_eligible_unclassified"))
+
+    def test_fresh_runtime_provenance_recognized_clean_natural_and_setup_separate(self):
+        data = make_data([
+            ("1001", 1, [("a1", 0)]),
+            ("1013", 1, [("a13", 20, "2001", "", "")]),
+            ("2001", 2, [("a14", 0)]),
+            ("11002", 1, [("a15", 0)]),
+        ])
+        results = [
+            _runtime_result("1001"),
+            _runtime_result(
+                "1013",
+                writes=[_runtime_write(
+                    "active_side_task_activation", False,
+                    {"task_id": "2001", "task_type": 2, "step_idx": 0},
+                )],
+                baseline=_runtime_baseline("1013", 1, side_tasks=["2001"]),
+            ),
+            _runtime_result("2001", task_type=2),
+            _runtime_result("11002", provisional=[_provisional_entry()]),
+        ]
+        doc, compat = _fresh_report(results, data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["total"], 4)
+        self.assertEqual(sum(report["categories"].values()), 4)
+        # Fresh commit is still a mismatch against the hard-coded static model,
+        # but complete observed runtime provenance + build/input pin is accepted.
+        self.assertEqual(report["inputs"]["commit_basis"], "commit_mismatch")
+        self.assertEqual(report["inputs"]["audit_basis"], "runtime_provenance_observed")
+        self.assertFalse(report["inputs"]["tested_commit_matches_fixture_model"])
+        assoc = report["inputs"]["build_input_association"]
+        self.assertTrue(assoc["ok"], assoc["problems"])
+        self.assertTrue(assoc["commit_matches_build"])
+        self.assertTrue(assoc["source_clean"])
+        self.assertTrue(assoc["fresh_build"])
+        self.assertTrue(assoc["datasets_verified"])
+        self.assertTrue(assoc["tasks_digest_verified"])
+        self.assertTrue(assoc["compat_ids_match"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 4)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 0)
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        self.assertEqual(by_id["1001"]["category"], "protocol_natural_pass")
+        self.assertEqual(by_id["1001"]["subcategory"], "observed_clean_natural")
+        self.assertEqual(by_id["1001"]["disposition"], "observed_natural")
+        self.assertEqual(by_id["1001"]["audit_basis"], "runtime_provenance_observed")
+        self.assertTrue(by_id["1001"]["runtime_provenance_complete"])
+        self.assertTrue(by_id["1001"]["runtime_provenance_present"])
+        # Setup-only runtime writes are recorded separately, not as fixtures.
+        self.assertEqual(by_id["1013"]["category"], "protocol_natural_pass")
+        self.assertEqual(by_id["1013"]["subcategory"], "observed_setup_fixtures_reported")
+        self.assertEqual(by_id["1013"]["disposition"], "observed_natural")
+        self.assertEqual(by_id["1013"]["audit_setup_fixture_kinds"], ["active_side_task_activation"])
+        self.assertEqual(by_id["1013"]["runtime_setup_fixture_kinds"], ["active_side_task_activation"])
+        self.assertEqual(by_id["1013"]["audit_completion_fixture_kinds"], [])
+        self.assertEqual(report["setup_fixture_kind_quests"], {"active_side_task_activation": 1})
+        self.assertEqual(report["fixture_kind_quests"], {})
+        self.assertEqual(report["metadata"]["runtime_setup_only_passes"], 1)
+        self.assertEqual(report["metadata"]["runtime_observed_natural"], 4)
+        self.assertEqual(report["metadata"]["inferred_clean_natural_claims"], 0)
+        self.assertEqual(report["metadata"]["inferred_fixture_assisted_claims"], 0)
+        self.assertEqual(report["metadata"]["audit_basis_commit_mismatch"], 0)
+        # Provisional compatibility is surfaced from the row but never conformance.
+        provisional = {x["task_id"]: x for x in report["provisional_compatibility"]}
+        self.assertIn("11002", provisional)
+        p = provisional["11002"]
+        self.assertEqual(p["mechanism"], "step_entry_scripted_character_unlock")
+        self.assertFalse(p["conformance_verified"])
+        self.assertFalse(p["counts_as_conformance"])
+        self.assertIn("11002", p["source_report_tasks"])
+        self.assertEqual(by_id["11002"]["category"], "protocol_natural_pass")
+        self.assertNotEqual(by_id["11002"]["category"], "real_client_verified")
+        self.assertTrue(any("provisional" in w.lower() for w in report["integrity"]["warnings"]))
+
+    def test_observed_runtime_fixture_assisted_and_static_cross_check_fixture(self):
+        data = make_data([
+            ("1002", 1, [("a2", 17, "501#502", "0", "")]),
+            ("1003", 1, [("a3", 20, "2001", "", "")]),
+            ("2001", 2, [("a4", 0)]),
+        ])
+        clue_writes = [
+            _runtime_write("pre_owned_clue_type17", True, {"clue_id": 501, "deduced": True}, action_id="a2"),
+            _runtime_write("pre_owned_clue_type17", True, {"clue_id": 502, "deduced": True}, action_id="a2"),
+        ]
+        results = [
+            _runtime_result("1002", writes=clue_writes),
+            _runtime_result(
+                "1003",
+                writes=[_runtime_write(
+                    "active_side_task_activation", False,
+                    {"task_id": "2001", "task_type": 2, "step_idx": 0},
+                )],
+                baseline=_runtime_baseline("1003", 1, side_tasks=["2001"]),
+            ),
+            _runtime_result("2001", task_type=2),
+        ]
+        doc, compat = _fresh_report(results, data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        self.assertEqual(by_id["1002"]["category"], "protocol_fixture_assisted")
+        self.assertEqual(by_id["1002"]["subcategory"], "explicit_fixture_declaration")
+        self.assertEqual(by_id["1002"]["disposition"], "declared_fixture")
+        self.assertEqual(by_id["1002"]["audit_completion_fixture_kinds"], ["pre_owned_clue_type17"])
+        self.assertEqual(by_id["1002"]["runtime_completion_fixture_kinds"], ["pre_owned_clue_type17"])
+        self.assertEqual(by_id["1002"]["runtime_seeded_prerequisites"], ["clue:501", "clue:502"])
+        self.assertEqual(report["fixture_kind_quests"], {"pre_owned_clue_type17": 1})
+        self.assertEqual(report["metadata"]["runtime_observed_fixture_assisted"], 1)
+        self.assertEqual(by_id["1003"]["category"], "protocol_natural_pass")
+        self.assertEqual(report["setup_fixture_kind_quests"], {"active_side_task_activation": 1})
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 1)
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 2)
+        # A synthetic natural claim for the same fixture-needing task with empty
+        # runtime writes must conflict with the independent seed audit.
+        fixture_data = make_data([("1002", 1, [("a2", 17, "501#502", "0", "")])])
+        fake = _runtime_result("1002")
+        fake_doc, fake_compat = _fresh_report([fake], data=fixture_data)
+        fake_report = audit.verify_report(
+            fake_doc, compat_doc=fake_compat, tasks_doc=fixture_data, catalog_doc={}, npcs_doc={},
+        )
+        fq = {q["task_id"]: q for q in fake_report["quests"]}["1002"]
+        self.assertEqual(fq["category"], "protocol_unknown_unverified")
+        self.assertEqual(fq["subcategory"], "runtime_provenance_static_conflict")
+        self.assertEqual(fq["disposition"], "incoherent_provenance")
+        self.assertEqual(fake_report["metadata"]["runtime_static_audit_conflict"], 1)
+
+    def test_chain_row_provisional_compatibility_surfaced_separately(self):
+        data = make_data([("41012", 1, [("a0", 0)])])
+        writes = [
+            _runtime_write("active_side_task_activation", False, {"task_id": "91001", "task_type": 1, "step_idx": 0}),
+            _runtime_write("active_side_task_activation", False, {"task_id": "91003", "task_type": 1, "step_idx": 0}),
+            _runtime_write(
+                "pre_finished_case_stage_type18", True,
+                {"stage_id": 1002103, "unlocked_case": 1002},
+                action_id="1100322000",
+            ),
+        ]
+        baseline = _runtime_baseline(
+            "41012", 1, side_tasks=["91001", "91003"],
+            start_task=11002, start_task_type=1,
+        )
+        row = _runtime_result(
+            "41012", writes=writes, baseline=baseline,
+            provisional=[_provisional_entry()],
+        )
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 1)
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["categories"]["real_client_verified"], 0)
+        self.assertEqual(report["fixture_kind_quests"], {"pre_finished_case_stage_type18": 1})
+        self.assertEqual(report["setup_fixture_kind_quests"], {"active_side_task_activation": 1})
+        # Provisional entry reported by the chain row for 11002 is surfaced.
+        pc = {x["task_id"]: x for x in report["provisional_compatibility"]}
+        self.assertIn("11002", pc)
+        self.assertEqual(pc["11002"]["source_report_tasks"], ["41012"])
+        self.assertEqual(pc["11002"]["mechanism"], "step_entry_scripted_character_unlock")
+        self.assertFalse(pc["11002"]["conformance_verified"])
+        self.assertFalse(pc["11002"]["counts_as_conformance"])
+        self.assertTrue(any(x["task_id"] == "11002" for x in report["provisional_tasks"]))
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        self.assertEqual(by_id["41012"]["audit_setup_fixture_kinds"], ["active_side_task_activation"])
+        self.assertEqual(len(by_id["41012"]["provisional_compatibility"]), 1)
+        self.assertEqual(by_id["41012"]["provisional_compatibility"][0]["task_id"], "11002")
+        self.assertTrue(report["metadata"]["runtime_provisional_entries"] >= 1)
+
+    def test_chain_row_audit_without_report_provenance_stays_fixture_assisted(self):
+        data = make_data([("41012", 1, [("a0", 0)])])
+        writes = [
+            _runtime_write("active_side_task_activation", False, {"task_id": "91001", "task_type": 1, "step_idx": 0}),
+            _runtime_write("active_side_task_activation", False, {"task_id": "91003", "task_type": 1, "step_idx": 0}),
+            _runtime_write(
+                "pre_finished_case_stage_type18", True,
+                {"stage_id": 1002103, "unlocked_case": 1002},
+                action_id="1100322000",
+            ),
+        ]
+        baseline = _runtime_baseline(
+            "41012", 1, side_tasks=["91001", "91003"],
+            start_task=11002, start_task_type=1,
+        )
+        row = _runtime_result(
+            "41012", writes=writes, baseline=baseline,
+            provisional=[_provisional_entry()],
+        )
+        report = audit.verify_report(
+            {"generated": "t", "tested_commit": "test", "counts": {"passed": 1}, "results": [row]},
+            compat_doc=None, tasks_doc=None, catalog_doc=None, npcs_doc=None,
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["41012"]
+        self.assertEqual(q["category"], "protocol_fixture_assisted")
+        self.assertEqual(q["subcategory"], "explicit_fixture_declaration")
+        self.assertEqual(q["disposition"], "declared_fixture")
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 1)
+
+    def test_incoherent_runtime_provenance_stays_unknown(self):
+        data = make_data([("1001", 1, [("a1", 0)])])
+
+        # Missing structural provenance piece.
+        row = _runtime_result("1001")
+        del row["fixture_provenance"]["isolation"]
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={})
+        q = {x["task_id"]: x for x in report["quests"]}["1001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_incomplete")
+        self.assertEqual(q["disposition"], "incomplete_provenance")
+        self.assertTrue(q["runtime_provenance_problems"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["metadata"]["runtime_provenance_passed_incomplete"], 1)
+
+        # Completion-kind claim not backed by writes.
+        row = _runtime_result("1001")
+        row["fixture_provenance"]["completion_fixture_kinds"] = ["pre_owned_clue_type17"]
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={})
+        q = {x["task_id"]: x for x in report["quests"]}["1001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_incomplete")
+
+        # Baseline start identity does not match the result task.
+        row = _runtime_result("1001", baseline=_runtime_baseline("1001", start_task=9999))
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={})
+        q = {x["task_id"]: x for x in report["quests"]}["1001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_identity_mismatch")
+        self.assertEqual(q["disposition"], "incoherent_provenance")
+        self.assertEqual(report["metadata"]["runtime_identity_mismatch"], 1)
+
+        # Synthetic natural claim (empty writes) on a task whose authored
+        # actions require a completion-affecting fixture.
+        fixture_data = make_data([("1002", 1, [("a2", 17, "501#502", "0", "")])])
+        fake = _runtime_result("1002")
+        doc, compat = _fresh_report([fake], data=fixture_data)
+        report = audit.verify_report(doc, compat_doc=compat, tasks_doc=fixture_data, catalog_doc={}, npcs_doc={})
+        q = {x["task_id"]: x for x in report["quests"]}["1002"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_static_conflict")
+        self.assertEqual(q["disposition"], "incoherent_provenance")
+
+        # Complete runtime metadata without tasks data cannot be independently
+        # checked and therefore cannot be counted natural.
+        row = _runtime_result("1001")
+        doc, _ = _fresh_report([row], data=data)
+        report = audit.verify_report(doc, compat_doc=None, tasks_doc=None, catalog_doc=None, npcs_doc=None)
+        q = {x["task_id"]: x for x in report["quests"]}["1001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "fixture_audit_unavailable")
+        self.assertEqual(q["disposition"], "unknown")
+
+    def test_build_input_association_tamper_keeps_observed_rows_unknown(self):
+        data = make_data([("1001", 1, [("a1", 0)])])
+        base_doc, base_compat = _fresh_report([_runtime_result("1001")], data=data)
+        good = audit.verify_report(
+            base_doc, compat_doc=base_compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertEqual(good["categories"]["protocol_natural_pass"], 1)
+        self.assertTrue(good["inputs"]["build_input_association"]["ok"])
+
+        mutations = [
+            ("missing provenance", lambda d: d.pop("provenance")),
+            ("build commit mismatch", lambda d: d["provenance"]["build"].__setitem__("commit", "d" * 40)),
+            ("dirty source tree", lambda d: d["provenance"]["build"].__setitem__("source_clean", False)),
+            ("dirty paths", lambda d: d["provenance"]["build"].__setitem__("dirty_source_paths", ["crates/x.rs"])),
+            ("stale build", lambda d: d["provenance"]["build"]["freshness"].__setitem__("stale", True)),
+            ("missing freshness", lambda d: d["provenance"]["build"].pop("freshness")),
+            ("missing framework hash", lambda d: d["provenance"]["build"].pop("framework_sha256")),
+            ("bad server hash", lambda d: d["provenance"]["build"].__setitem__("server_sha256", "not-a-sha")),
+            ("missing provenance schema", lambda d: d["provenance"].pop("schema_version")),
+            ("tampered dataset set digest", lambda d: d["provenance"].__setitem__("dataset_set_sha256", "0" * 64)),
+            ("bad dataset digest", lambda d: d["provenance"]["datasets"].__setitem__("tasks.json", "xyz")),
+            ("missing tasks dataset", lambda d: d["provenance"]["datasets"].pop("tasks.json")),
+            ("tampered task ids digest", lambda d: d["provenance"].__setitem__("task_ids_digest", "0" * 64)),
+            ("wrong task count", lambda d: d["provenance"].__setitem__("task_count", 2)),
+            ("missing task ids digest", lambda d: d["provenance"].pop("task_ids_digest")),
+        ]
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                doc = json.loads(json.dumps(base_doc))
+                mutate(doc)
+                report = audit.verify_report(
+                    doc, compat_doc=json.loads(json.dumps(base_compat)), tasks_doc=data,
+                    catalog_doc={}, npcs_doc={},
+                )
+                q = {x["task_id"]: x for x in report["quests"]}["1001"]
+                self.assertFalse(report["inputs"]["build_input_association"]["ok"], label)
+                self.assertTrue(report["inputs"]["build_input_association"]["problems"], label)
+                self.assertEqual(q["category"], "protocol_unknown_unverified", label)
+                self.assertEqual(q["subcategory"], "unverified_build_input_association", label)
+                self.assertEqual(q["disposition"], "unknown", label)
+                self.assertEqual(report["metadata"]["runtime_build_association_unverified"], 1, label)
+                self.assertEqual(report["categories"]["protocol_natural_pass"], 0, label)
+
+    def test_provisional_conformance_claim_not_trusted_as_verification(self):
+        data = make_data([("1001", 1, [("a1", 0)])])
+        row = _runtime_result("1001", provisional=[_provisional_entry(conformance=True)])
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={})
+        pc = {x["task_id"]: x for x in report["provisional_compatibility"]}["11002"]
+        self.assertTrue(pc["conformance_verified"])
+        self.assertFalse(pc["counts_as_conformance"])
+        self.assertEqual(report["categories"]["real_client_verified"], 0)
+        self.assertTrue(any("not conformance evidence" in w for w in report["integrity"]["warnings"]))
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
 
     def test_cli_fixture_audit_and_verify(self):
         buf = io.StringIO()
