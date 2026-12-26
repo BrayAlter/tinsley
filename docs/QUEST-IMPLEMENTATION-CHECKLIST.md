@@ -94,3 +94,9 @@ Hit context limit again. Committed verified changes in follow-up commit. Continu
 - Natural map/chain 18-group targeted rerun: all 18 pass (11002, 11004, 11007, 11008, 11009, 11011, 11014, 11015, 11017, 11024, 11026, 11036, 21135, 70107, 70108, 70119, 111014, 11233802); 11009 initial shard-style miss passed on retest.
 - Full 4-shard natural sweep running; report regeneration next.
 - Remaining open: checklist items 2-8 (case34 sequential, type53, local predicates, battle candidates, resources, full lifecycle audit, verification split, final report).
+
+## Full natural sweep checkpoint (commit b99d665)
+- Consolidated executable report regenerated: **797 passed / 48 not_drivable / 62 not_eligible / 3 failed** (11035, 11037, 11038 fail 1202 on first action `1103x00100`; 11031 passed on sequential retest). No seeded fallback.
+- Verification categories reported via per-result `verification_category=natural_driver` and `seeded_prerequisites=[]`; `newcomer_chars/newcomer_events` recorded.
+- First checklist item closed except documented evidence blockers: 80712/80715/80717 (type54 p3=0 prereq), 21122 (type23/37 prereq), 111001/111002 (type41 p2=0), type17 mode2 and 11002 official tutorial-gacha conformance (provisional compat only).
+- Remaining open: investigate 11035/11037/11038 1202; case34 sequential; type53 41012; local predicate research; battle candidates; resources; lifecycle audit; verification split; final evidence plan.
