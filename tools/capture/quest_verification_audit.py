@@ -123,7 +123,14 @@ Driver result schema contract (the driver is not imported)
 Top level: ``generated``, ``tested_commit``, optional ``partial``, ``counts``,
 ``results``, plus the sweep runner's ``provenance`` block (``schema_version``,
 ``runner``, ``build`` pin, ``datasets``, ``dataset_set_sha256``, ``task_count``,
-``task_ids_digest``) for observed runtime recognition.
+``task_ids_digest``) for observed runtime recognition. A partial report may
+also carry a ``scope`` object (``kind``, ``task_ids``, ``task_count``,
+``task_ids_digest``, ``universe_task_count``, ``universe_task_ids_digest``,
+``unrun: {count, task_ids_digest}``): when present and valid, only the named
+scope rows are accounted in the five categories, ``result`` rows must cover
+that scope exactly, and the unrun complement is reported separately (never as
+``missing_result`` or ``protocol_unknown_unverified``). Reports without a
+``scope`` keep the legacy partial behavior.
 Passed rows: ``task_id``, ``task_type``, ``status="passed"``,
 ``verification_category`` (string; natural_driver / seeded_prerequisite / ...),
 ``seeded_prerequisites`` (list, required; non-empty means fixture-assisted),
@@ -196,7 +203,10 @@ Pass the same staged data files the pinned sweep used, especially
 ``gameplay.json`` (p_letters / p_letter_replycontent), so type41/50 letter-wait
 derivability and seed writes are independently re-checked against the authored
 tables.  Passed rows whose letter wait cannot be re-derived from the supplied
-tables stay unknown instead of being upgraded to natural.
+tables stay unknown instead of being upgraded to natural.  The same CLI accepts
+a partial smoke report (``partial: true`` plus a validated ``scope``): only the
+declared scope is accounted in the five categories and the unrun complement is
+reported separately.
 
 Real-client ledger schema (all optional):
   {"schema_version": 1, "source": "...", "quests": [
@@ -2377,6 +2387,122 @@ def evaluate_build_input_association(results_doc, tasks_doc, compat_doc):
     return info
 
 
+def evaluate_partial_scope(results_doc, tasks_doc, compat_doc):
+    """Validate an optional partial-report ``scope`` declaration.
+
+    A scoped partial report names the exact tested task subset (canonical task
+    ids, count and digest) plus the digest/count of the unrun complement of the
+    full authored universe.  Only those scoped rows are accounted in the five
+    verification categories; unrun tasks are reported separately and are never
+    folded into ``protocol_unknown_unverified`` or ``missing_result``.  Reports
+    without a ``scope`` block keep the legacy behavior (partial merely
+    downgrades missing results to a warning).
+    """
+    problems = []
+    info = {
+        "declared": False,
+        "valid": False,
+        "partial": bool(results_doc.get("partial")) if isinstance(results_doc, dict) else False,
+        "kind": None,
+        "task_ids": [],
+        "task_count": 0,
+        "task_ids_digest": None,
+        "universe_task_count": None,
+        "universe_task_ids_digest": None,
+        "unrun_count": None,
+        "unrun_task_ids_digest": None,
+        "unknown_scope_ids": [],
+        "problems": problems,
+    }
+    if not isinstance(results_doc, dict):
+        problems.append("results report is not an object")
+        return info
+    partial = bool(results_doc.get("partial"))
+    if "scope" not in results_doc or results_doc.get("scope") is None:
+        return info
+    info["declared"] = True
+    if not partial:
+        problems.append("scope declared on a report not marked partial")
+        return info
+    scope = results_doc.get("scope")
+    if not isinstance(scope, dict):
+        problems.append("partial report scope is not an object")
+        return info
+    raw_ids = scope.get("task_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        problems.append("partial report scope.task_ids missing/empty")
+        return info
+    if any(
+        isinstance(x, bool) or not isinstance(x, (str, int)) or not str(x).strip()
+        for x in raw_ids
+    ):
+        problems.append("partial report scope.task_ids contains invalid ids")
+        return info
+    ids = [str(x) for x in raw_ids]
+    if len(set(ids)) != len(ids):
+        problems.append("partial report scope.task_ids contains duplicates")
+    canonical = canonical_task_keys(ids)
+    digest = tasks_digest(canonical)
+    count = scope.get("task_count")
+    if isinstance(count, bool) or not isinstance(count, int):
+        problems.append("partial report scope.task_count missing/invalid")
+    elif count != len(ids):
+        problems.append(f"partial report scope.task_count {count} != {len(ids)} declared task ids")
+    if scope.get("task_ids_digest") != digest:
+        problems.append("partial report scope.task_ids_digest does not match scope.task_ids")
+    kind = scope.get("kind")
+    if kind is not None and (not isinstance(kind, str) or not kind.strip()):
+        problems.append("partial report scope.kind is empty/not a string")
+
+    tasks = tasks_doc.get("tasks", {}) if isinstance(tasks_doc, dict) else {}
+    task_ids = {str(x) for x in tasks.keys()} if isinstance(tasks, dict) else set()
+    compat_ids = set()
+    if isinstance(compat_doc, dict):
+        for q in compat_doc.get("quests", []) or []:
+            if isinstance(q, dict) and q.get("task_id") is not None:
+                compat_ids.add(str(q["task_id"]))
+    universe_ids = task_ids | compat_ids
+    info["universe_task_count"] = len(universe_ids)
+    if universe_ids:
+        unknown = sorted(set(ids) - universe_ids)
+        info["unknown_scope_ids"] = unknown
+        if unknown:
+            problems.append(f"partial report scope names tasks outside universe: {unknown[:10]}")
+        uni_count = scope.get("universe_task_count")
+        if isinstance(uni_count, bool) or not isinstance(uni_count, int):
+            problems.append("partial report scope.universe_task_count missing/invalid")
+        elif uni_count != len(universe_ids):
+            problems.append(
+                f"partial report scope.universe_task_count {uni_count} != {len(universe_ids)}"
+            )
+        actual_uni_digest = tasks_digest(universe_ids)
+        info["universe_task_ids_digest"] = actual_uni_digest
+        if scope.get("universe_task_ids_digest") != actual_uni_digest:
+            problems.append("partial report scope.universe_task_ids_digest does not match task universe")
+        expected_unrun = universe_ids - set(ids)
+        info["unrun_count"] = len(expected_unrun)
+        info["unrun_task_ids_digest"] = tasks_digest(expected_unrun)
+        unrun = scope.get("unrun")
+        if not isinstance(unrun, dict):
+            problems.append("partial report scope.unrun missing/not an object")
+        else:
+            uc = unrun.get("count")
+            if isinstance(uc, bool) or not isinstance(uc, int):
+                problems.append("partial report scope.unrun.count missing/invalid")
+            elif uc != len(expected_unrun):
+                problems.append(f"partial report scope.unrun.count {uc} != {len(expected_unrun)}")
+            if unrun.get("task_ids_digest") != tasks_digest(expected_unrun):
+                problems.append("partial report scope.unrun.task_ids_digest does not match unrun complement")
+    info.update({
+        "valid": not problems,
+        "kind": kind if isinstance(kind, str) else None,
+        "task_ids": canonical,
+        "task_count": len(canonical),
+        "task_ids_digest": digest,
+    })
+    return info
+
+
 def parse_provisional_compatibility(row, warnings=None):
     """Surface provisional-compatibility entries attached to a result row.
 
@@ -2820,19 +2946,51 @@ def verify_report(
     evidence_types = derive_evidence_types(compat_doc)
     verified_rc, failed_rc, _ = normalize_real_client_ledger(real_client_doc, errors, warnings)
     build_assoc = evaluate_build_input_association(results_doc, tasks_doc, compat_doc)
+    scope_info = evaluate_partial_scope(results_doc, tasks_doc, compat_doc)
+    errors.extend(scope_info["problems"])
+    scoped_partial = bool(
+        scope_info["declared"]
+        and scope_info["valid"]
+        and scope_info["unrun_count"] is not None
+    )
 
-    universe = set(result_by_id) | set(compat_by_id)
-    if not compat_by_id and not result_by_id and isinstance(tasks, dict):
-        universe |= set(tasks)
+    all_known_ids = (
+        (set(result_by_id) | set(compat_by_id) | set(tasks))
+        if isinstance(tasks, dict)
+        else (set(result_by_id) | set(compat_by_id))
+    )
+    if scoped_partial:
+        universe = set(scope_info["task_ids"])
+    else:
+        universe = set(result_by_id) | set(compat_by_id)
+        if not compat_by_id and not result_by_id and isinstance(tasks, dict):
+            universe |= set(tasks)
     for tid in sorted(verified_rc):
-        if tid not in universe:
+        if tid not in all_known_ids:
             errors.append(f"real-client ledger references unknown task {tid}")
     for tid in sorted(failed_rc):
-        if tid not in universe:
+        if tid not in all_known_ids:
             errors.append(f"real-client ledger references unknown task {tid}")
 
     # Cross-report integrity.
-    if compat_by_id:
+    if scoped_partial:
+        scope_ids = set(scope_info["task_ids"])
+        missing_results = sorted(scope_ids - set(result_by_id))
+        extra_results = sorted(set(result_by_id) - scope_ids)
+        if missing_results:
+            errors.append(
+                f"scoped partial report missing results for {len(missing_results)} declared task(s): {missing_results[:20]}"
+            )
+        if extra_results:
+            errors.append(
+                f"scoped partial report has {len(extra_results)} result row(s) outside declared scope: {extra_results[:20]}"
+            )
+        unrun_n = scope_info["unrun_count"] if scope_info["unrun_count"] is not None else 0
+        warnings.append(
+            f"partial report: scope covers {len(scope_ids)} of {len(universe) + unrun_n} tasks; "
+            f"{unrun_n} unrun tasks excluded from categories"
+        )
+    elif compat_by_id:
         missing_results = sorted(set(compat_by_id) - set(result_by_id))
         extra_results = sorted(set(result_by_id) - set(compat_by_id))
         if missing_results and not results_doc.get("partial"):
@@ -3577,6 +3735,11 @@ def verify_report(
             "commit_basis": commit_basis,
             "audit_basis": audit_basis,
             "partial": bool(results_doc.get("partial")),
+            "partial_scope_declared": bool(scope_info["declared"]),
+            "partial_scope_valid": bool(scope_info["valid"]) if scope_info["declared"] else None,
+            "unrun_count": scope_info["unrun_count"] if scoped_partial else 0,
+            "unrun_task_ids_digest": scope_info["unrun_task_ids_digest"] if scoped_partial else None,
+            "accounting_universe_count": total,
             "compat_quests": len(compat_by_id),
             "tasks_available": bool(tasks),
             "catalog_available": isinstance(catalog_doc, dict),
@@ -3601,6 +3764,22 @@ def verify_report(
             "ordered_world_time_tasks": sorted(ORDERED_WORLD_TIME_TASKS),
         },
         "total": total,
+        "scope": {
+            "declared": bool(scope_info["declared"]),
+            "valid": bool(scope_info["valid"]) if scope_info["declared"] else None,
+            "kind": scope_info["kind"],
+            "task_count": scope_info["task_count"] if scoped_partial else None,
+            "task_ids_digest": scope_info["task_ids_digest"] if scoped_partial else None,
+            "universe_task_count": scope_info["universe_task_count"],
+            "universe_task_ids_digest": scope_info["universe_task_ids_digest"],
+            "unknown_scope_ids": list(scope_info["unknown_scope_ids"]),
+            "problems": list(scope_info["problems"]),
+        },
+        "unrun": {
+            "count": scope_info["unrun_count"] if scoped_partial else 0,
+            "task_ids_digest": scope_info["unrun_task_ids_digest"] if scoped_partial else None,
+            "excluded_from_categories": bool(scoped_partial),
+        },
         "categories": categories,
         "category_order": list(CATEGORY_ORDER),
         "category_definitions": dict(CATEGORY_DEFINITIONS),
@@ -3707,6 +3886,12 @@ def format_report_text(report):
         f"tasks data: {inp['tasks_available']}, catalog: {inp['catalog_available']}, "
         f"npc maps: {inp['npcs_maps_loaded']}, letter tables: "
         f"{inp.get('gameplay_letter_tables_available', False)})",
+        (
+            f"Partial scope: {report.get('scope', {}).get('task_count')} tested, "
+            f"{report.get('unrun', {}).get('count', 0)} unrun "
+            f"(excluded from categories; universe {report.get('scope', {}).get('universe_task_count')})"
+            if report.get("scope", {}).get("declared") else ""
+        ),
         f"Build/input association: {'OK' if inp.get('build_input_association', {}).get('ok') else 'incomplete'} "
         f"(runtime-provenanced passed rows: {inp.get('runtime_provenance_passed_rows', 0)}, "
         f"observed natural: {inp.get('runtime_observed_natural', 0)})",

@@ -30,6 +30,12 @@ Usage:
   python tools/capture/run_isolated_quest_sweep.py --smoke --smoke-tasks 1001
   python tools/capture/run_isolated_quest_sweep.py --full --expect-commit 772ec2a \\
       --dataset-lock <work-dir>/dataset-lock.json
+
+``--smoke`` writes ``smoke-report.json`` (audit-compatible pinned provenance,
+``partial: true``, explicit tested ``scope`` and separate ``unrun`` complement;
+never full 910-quest coverage) plus ``smoke-report.md`` and
+``smoke-summary.json``.  ``quest_verification_audit.py`` accounts only the
+declared scope and reports unrun tasks separately from failed/unknown rows.
 """
 from __future__ import annotations
 
@@ -928,11 +934,11 @@ def run_framework(
     return result
 
 
-def validate_result_rows(doc, label: str):
+def validate_result_rows(doc, label: str, *, allow_partial: bool = False):
     """Validate a framework document's row uniqueness and declared counts."""
     if not isinstance(doc, dict):
         raise SweepError(f"{label}: result document is not an object")
-    if doc.get("partial"):
+    if doc.get("partial") and not allow_partial:
         raise SweepError(f"{label}: report is marked partial")
     results = doc.get("results")
     if not isinstance(results, list):
@@ -1051,6 +1057,323 @@ def ordered_results(rows_by_id: dict, task_ids):
     ordered = [rows_by_id[tid] for tid in ids]
     counts = collections.Counter(str(r.get("status")) for r in ordered)
     return ordered, dict(sorted(counts.items()))
+
+
+# ---------------------------------------------------------------------------
+# Partial (smoke) report scope + audit-compatible provenance
+# ---------------------------------------------------------------------------
+
+SMOKE_SCOPE_KIND = "smoke_task_subset"
+
+
+def build_scope_block(scope_ids, all_task_ids, kind: str = SMOKE_SCOPE_KIND) -> dict:
+    """Declare the exact tested subset and the digest of the unrun complement.
+
+    ``all_task_ids`` is always the full authored 910-task universe so the
+    report's provenance stays identical to a full sweep while ``task_ids``
+    names only the rows actually run and returned.
+    """
+    all_ids = canonical_task_keys(all_task_ids)
+    scope = canonical_task_keys(scope_ids)
+    if not scope:
+        raise SweepError("scope must name at least one task")
+    if len(set(scope)) != len(scope):
+        raise SweepError("scope contains duplicate task ids")
+    if len(set(all_ids)) != len(all_ids):
+        raise SweepError("authored task universe contains duplicate task ids")
+    unknown = sorted(set(scope) - set(all_ids))
+    if unknown:
+        raise SweepError(f"scope tasks not in authored task universe: {unknown[:10]}")
+    scope_set = set(scope)
+    unrun = [tid for tid in all_ids if tid not in scope_set]
+    return {
+        "kind": kind,
+        "task_ids": scope,
+        "task_count": len(scope),
+        "task_ids_digest": tasks_digest(scope),
+        "universe_task_count": len(all_ids),
+        "universe_task_ids_digest": tasks_digest(all_ids),
+        "unrun": {
+            "count": len(unrun),
+            "task_ids_digest": tasks_digest(unrun),
+        },
+    }
+
+
+def build_smoke_report(
+    *,
+    pin: dict,
+    provenance: dict,
+    all_task_ids,
+    scope_ids,
+    rows_by_id: dict,
+    validator: dict,
+    stage: dict,
+    warnings,
+    generated: str | None = None,
+) -> dict:
+    """Build a partial smoke report using the full sweep's pinned provenance.
+
+    The report is explicitly marked partial, names the exact actual row ids,
+    and carries the same build/dataset/task-universe provenance fields the
+    audit requires for runtime-provenance certification.  It is never a full
+    910-task result document.
+    """
+    all_ids = canonical_task_keys(all_task_ids)
+    scope = build_scope_block(scope_ids, all_ids)
+    scope_ids_set = set(scope["task_ids"])
+    if set(rows_by_id) != scope_ids_set:
+        missing = sorted(scope_ids_set - set(rows_by_id))
+        extra = sorted(set(rows_by_id) - scope_ids_set)
+        raise SweepError(
+            f"smoke rows do not match declared scope: missing={missing[:10]} extra={extra[:10]}"
+        )
+    results = [rows_by_id[tid] for tid in scope["task_ids"]]
+    counts = collections.Counter(str(r.get("status")) for r in results)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generated": generated or iso_utc(),
+        "mode": "smoke",
+        "partial": True,
+        "full_sweep": False,
+        "tested_commit": pin["commit"],
+        "tested_commit_short": pin["commit_short"],
+        "scope": scope,
+        "unrun": {
+            "count": scope["unrun"]["count"],
+            "task_ids_digest": scope["unrun"]["task_ids_digest"],
+            "excluded_from_categories": True,
+        },
+        "counts": dict(sorted(counts.items())),
+        "results": results,
+        "provenance": {
+            "schema_version": SCHEMA_VERSION,
+            "runner": "tools/capture/run_isolated_quest_sweep.py",
+            "mode": "smoke",
+            "partial": True,
+            "build": pin,
+            "datasets": {k: v["sha256"] for k, v in sorted(provenance["datasets"].items())},
+            "dataset_set_sha256": provenance["dataset_set_sha256"],
+            "task_count": len(all_ids),
+            "task_ids_digest": tasks_digest(all_ids),
+            "scope": scope,
+            "stage": stage,
+            "validator": validator,
+            "warnings": list(warnings),
+        },
+    }
+
+
+def verify_partial_report(
+    report: dict,
+    tasks_doc: dict,
+    compat_doc: dict,
+    provenance: dict,
+    pin: dict,
+    scope_ids,
+    expected_task_count: int,
+    *,
+    catalog_doc=None,
+    npcs_doc=None,
+    gameplay_doc=None,
+    label: str = "smoke report",
+) -> dict:
+    """Strictly verify a scoped partial report against its pin and scope.
+
+    Unlike ``verify_merged_report`` this accepts the explicit partial scope,
+    but still requires exact row coverage of that scope, matching scope/unrun
+    digests, the same immutable build/dataset pin as a full sweep, and a clean
+    quest-verification audit where unrun tasks are accounted separately.
+    """
+    if not isinstance(report, dict):
+        raise SweepError(f"{label}: report is not an object")
+    if report.get("partial") is not True:
+        raise SweepError(f"{label}: report must be marked partial")
+    if report.get("mode") != "smoke":
+        raise SweepError(f"{label}: mode must be 'smoke', got {report.get('mode')!r}")
+    if report.get("full_sweep") is not False:
+        raise SweepError(f"{label}: partial report must declare full_sweep=false")
+
+    all_ids = canonical_task_keys((tasks_doc.get("tasks") or {}).keys())
+    if len(all_ids) != expected_task_count:
+        raise SweepError(f"expected {expected_task_count} tasks, found {len(all_ids)}")
+    if set(all_ids) != {
+        str(q.get("task_id")) for q in compat_doc.get("quests", []) if isinstance(q, dict)
+    }:
+        raise SweepError("compatibility report/tasks.json mismatch during partial verification")
+    expected_scope = canonical_task_keys(scope_ids)
+    if len(set(expected_scope)) != len(expected_scope) or not expected_scope:
+        raise SweepError(f"{label}: expected scope is empty or has duplicates")
+
+    scope = report.get("scope")
+    if not isinstance(scope, dict):
+        raise SweepError(f"{label}: missing scope object")
+    if scope.get("kind") != SMOKE_SCOPE_KIND:
+        raise SweepError(f"{label}: unexpected scope kind {scope.get('kind')!r}")
+    if scope.get("task_ids") != expected_scope:
+        raise SweepError(
+            f"{label}: scope task_ids mismatch: {scope.get('task_ids')!r} != {expected_scope!r}"
+        )
+    if scope.get("task_count") != len(expected_scope):
+        raise SweepError(
+            f"{label}: scope task_count {scope.get('task_count')!r} != {len(expected_scope)}"
+        )
+    if scope.get("task_ids_digest") != tasks_digest(expected_scope):
+        raise SweepError(f"{label}: scope task_ids_digest mismatch")
+    if scope.get("universe_task_count") != expected_task_count:
+        raise SweepError(
+            f"{label}: scope universe_task_count {scope.get('universe_task_count')!r} != {expected_task_count}"
+        )
+    if scope.get("universe_task_ids_digest") != tasks_digest(all_ids):
+        raise SweepError(f"{label}: scope universe_task_ids_digest mismatch")
+    expected_unrun = [tid for tid in all_ids if tid not in set(expected_scope)]
+    scope_unrun = scope.get("unrun")
+    if not isinstance(scope_unrun, dict):
+        raise SweepError(f"{label}: scope unrun block missing")
+    if scope_unrun.get("count") != len(expected_unrun):
+        raise SweepError(
+            f"{label}: unrun count {scope_unrun.get('count')!r} != {len(expected_unrun)}"
+        )
+    if scope_unrun.get("task_ids_digest") != tasks_digest(expected_unrun):
+        raise SweepError(f"{label}: unrun task_ids_digest mismatch")
+    top_unrun = report.get("unrun")
+    if isinstance(top_unrun, dict):
+        if top_unrun.get("count") != len(expected_unrun):
+            raise SweepError(f"{label}: top-level unrun count mismatch")
+        if top_unrun.get("task_ids_digest") != tasks_digest(expected_unrun):
+            raise SweepError(f"{label}: top-level unrun task_ids_digest mismatch")
+
+    rows = validate_result_rows(report, label, allow_partial=True)
+    if set(rows) != set(expected_scope):
+        missing = sorted(set(expected_scope) - set(rows))
+        extra = sorted(set(rows) - set(expected_scope))
+        raise SweepError(
+            f"{label}: result rows do not match declared scope missing={missing[:10]} extra={extra[:10]}"
+        )
+    ordered = [rows[tid] for tid in expected_scope]
+    counts = collections.Counter(str(r.get("status")) for r in ordered)
+    counts = dict(sorted(counts.items()))
+    if report.get("counts") != counts:
+        raise SweepError(f"{label}: declared counts mismatch: {report.get('counts')!r} != {counts!r}")
+    if report.get("tested_commit") != pin["commit"]:
+        raise SweepError(f"{label}: tested_commit does not match pinned commit")
+    if report.get("tested_commit_short") not in (None, pin["commit_short"]):
+        raise SweepError(f"{label}: tested_commit_short does not match pinned commit")
+
+    prov = report.get("provenance")
+    if not isinstance(prov, dict):
+        raise SweepError(f"{label}: missing report provenance object")
+    if prov.get("schema_version") != SCHEMA_VERSION:
+        raise SweepError(f"{label}: report provenance schema_version mismatch")
+    if prov.get("runner") != "tools/capture/run_isolated_quest_sweep.py":
+        raise SweepError(f"{label}: report provenance runner mismatch")
+    if prov.get("mode") != "smoke" or prov.get("partial") is not True:
+        raise SweepError(f"{label}: report provenance must declare smoke/partial")
+    build = prov.get("build")
+    if not isinstance(build, dict):
+        raise SweepError(f"{label}: report provenance build pin missing")
+    for field in (
+        "commit", "commit_short", "server_sha256", "tools_sha256",
+        "framework_sha256", "compat_report_sha256",
+        "source_clean", "dirty_source_paths", "freshness",
+    ):
+        if build.get(field) != pin.get(field):
+            raise SweepError(f"{label}: build pin {field} does not match expected pin")
+    expected_datasets = {k: v["sha256"] for k, v in provenance["datasets"].items()}
+    if prov.get("datasets") != expected_datasets:
+        raise SweepError(f"{label}: report provenance dataset hashes mismatch")
+    if prov.get("dataset_set_sha256") != provenance["dataset_set_sha256"]:
+        raise SweepError(f"{label}: report provenance dataset_set_sha256 mismatch")
+    if prov.get("task_count") != expected_task_count:
+        raise SweepError(
+            f"{label}: provenance task_count {prov.get('task_count')!r} != {expected_task_count}"
+        )
+    if prov.get("task_ids_digest") != tasks_digest(all_ids):
+        raise SweepError(f"{label}: provenance task_ids_digest mismatch")
+
+    audit_summary = None
+    try:
+        import quest_verification_audit as audit  # same directory, standalone
+        audit_report = audit.verify_report(
+            report,
+            compat_doc=compat_doc,
+            tasks_doc=tasks_doc,
+            catalog_doc=catalog_doc or {},
+            npcs_doc=npcs_doc or {},
+            gameplay_doc=gameplay_doc,
+        )
+        errors = audit_report.get("integrity", {}).get("errors", [])
+        if errors:
+            raise SweepError(f"quest verification audit errors: {errors[:10]}")
+        if audit_report.get("total") != len(expected_scope):
+            raise SweepError(
+                f"quest verification audit scope total {audit_report.get('total')} != {len(expected_scope)}"
+            )
+        audit_scope = audit_report.get("scope") or {}
+        if not audit_scope.get("declared") or audit_scope.get("valid") is not True:
+            raise SweepError(f"quest verification audit did not validate partial scope: {audit_scope.get('problems')}")
+        audit_unrun = audit_report.get("unrun") or {}
+        if audit_unrun.get("count") != len(expected_unrun):
+            raise SweepError(
+                f"quest verification audit unrun count {audit_unrun.get('count')} != {len(expected_unrun)}"
+            )
+        if audit_unrun.get("task_ids_digest") != tasks_digest(expected_unrun):
+            raise SweepError("quest verification audit unrun digest mismatch")
+        if sum((audit_report.get("categories") or {}).values()) != len(expected_scope):
+            raise SweepError("quest verification audit categories do not sum to scoped task count")
+        audit_summary = {
+            "ok": True,
+            "total": audit_report.get("total"),
+            "categories": audit_report.get("categories"),
+            "scope": audit_scope,
+            "unrun": audit_unrun,
+            "warnings": audit_report.get("integrity", {}).get("warnings", []),
+        }
+    except ImportError:
+        audit_summary = {"ok": False, "skipped": "quest_verification_audit.py not importable"}
+    return {
+        "task_count": len(ordered),
+        "counts": counts,
+        "unrun": {
+            "count": len(expected_unrun),
+            "task_ids_digest": tasks_digest(expected_unrun),
+        },
+        "audit": audit_summary,
+    }
+
+
+def render_smoke_markdown(report: dict, verification: dict | None = None) -> str:
+    scope = report["scope"]
+    counts = report["counts"]
+    prov = report["provenance"]
+    lines = [
+        "# Isolated quest smoke results (partial subset)",
+        "",
+        f"Generated {report['generated']} from isolated loopback stage.",
+        f"Tested commit: `{report['tested_commit']}`  ",
+        f"Dataset set sha256: `{prov['dataset_set_sha256']}`  ",
+        (
+            f"Scope: {scope['task_count']} of {scope['universe_task_count']} authored tasks "
+            f"tested; **not a full sweep**  "
+        ),
+        (
+            f"Unrun tasks: {scope['unrun']['count']} "
+            "(no result row; excluded from status counts and audit categories)"
+        ),
+        "",
+        "| Status | Tested quests |",
+        "|---|---:|",
+    ]
+    for k in sorted(counts):
+        lines.append(f"| {k} | {counts[k]} |")
+    lines += [
+        "",
+        f"Tested task ids: {', '.join(scope['task_ids'])}",
+        "",
+        "Protocol-level isolated simulation; not real-client verification.",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def render_markdown(report: dict) -> str:
@@ -1308,10 +1631,22 @@ def run_dry_run(args, ctx, work_dir: Path) -> int:
     return 0
 
 
+def load_optional_json(path: Path):
+    try:
+        p = Path(path)
+        if p.is_file():
+            return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return None
+
+
 def run_smoke(args, ctx, work_dir: Path) -> int:
     smoke_tasks = [x.strip() for x in str(args.smoke_tasks).split(",") if x.strip()]
     if not smoke_tasks:
         raise SweepError("--smoke-tasks must name at least one task")
+    if len(set(smoke_tasks)) != len(smoke_tasks):
+        raise SweepError("--smoke-tasks contains duplicate task ids")
     unknown = [t for t in smoke_tasks if t not in set(ctx["task_ids"])]
     if unknown:
         raise SweepError(f"smoke tasks not in authored 910-task universe: {unknown}")
@@ -1322,6 +1657,7 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
         verify_dataset_lock(ctx["lock"], prov, ctx["pin"], ctx["task_ids"])
     validator = run_validator(stage.data_dir)
     results = []
+    rows_by_id = {}
     stage_started = False
     stopped_rc = None
     try:
@@ -1354,13 +1690,23 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
                     meta["error"] = str(e)
             else:
                 meta["error"] = meta.get("error") or res.get("error") or "no result row"
+            if row is None:
+                # Explicit runner-level failure marker so the partial report
+                # still covers this scoped task; never a fabricated pass.
+                reason = meta.get("error") or "no result row"
+                row = {
+                    "task_id": tid,
+                    "status": "error",
+                    "errors": [f"runner: {reason}"],
+                    "runner_error": True,
+                    "runner_error_detail": str(reason),
+                }
+                meta["status"] = "error"
+                meta["runner_error"] = True
+            rows_by_id[tid] = row
             meta["stdout_tail"] = res.get("stdout_tail", "")
             meta["stderr_tail"] = res.get("stderr_tail", "")
             results.append(meta)
-            if not meta["ok"]:
-                raise SweepError(
-                    f"smoke task {tid} failed: {meta.get('error')}; server_log={stage.log_tail()}"
-                )
     finally:
         stopped_rc = stage.stop()
     # process identity/log verification while server object is stopped
@@ -1374,41 +1720,93 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
     server_log_copy = work_dir / "server-smoke.log"
     if stage.log_path.is_file():
         shutil.copyfile(stage.log_path, server_log_copy)
+    stage_log_tail = stage.log_tail(1500)
+    stage_block = {
+        "name": "stage-smoke",
+        "root": str(stage.root.resolve()),
+        "provenance_path": str(stage_prov_copy.resolve()),
+        "staged_data_dir": prov["staged_data_dir"],
+        "dataset_set_sha256": prov["dataset_set_sha256"],
+        "server_log": str(server_log_copy.resolve()),
+        "stage_started": stage_started,
+        "server_stop_returncode": stopped_rc,
+        "residue": residue,
+        "stage_data_deleted": not getattr(args, "keep_stage_data", False),
+    }
+    catalog_doc, npcs_doc = load_side_docs(stage.data_dir, args)
+    gameplay_doc = load_optional_json(stage.data_dir / "gameplay.json")
+    smoke_report = build_smoke_report(
+        pin=ctx["pin"],
+        provenance=prov,
+        all_task_ids=ctx["task_ids"],
+        scope_ids=smoke_tasks,
+        rows_by_id=rows_by_id,
+        validator=validator,
+        stage=stage_block,
+        warnings=ctx["warnings"],
+    )
+    verification = verify_partial_report(
+        smoke_report, ctx["tasks_doc"], ctx["compat_doc"], prov, ctx["pin"],
+        smoke_tasks, ctx.get("expected_task_count", len(ctx["task_ids"])),
+        catalog_doc=catalog_doc, npcs_doc=npcs_doc, gameplay_doc=gameplay_doc,
+        label="smoke report",
+    )
+    smoke_report_path = work_dir / "smoke-report.json"
+    smoke_report_md = work_dir / "smoke-report.md"
+    smoke_report_path.write_text(json.dumps(smoke_report, indent=1), encoding="utf-8")
+    smoke_report_md.write_text(render_smoke_markdown(smoke_report, verification) + "\n", encoding="utf-8")
+
     summary = {
         "mode": "smoke",
+        "partial": True,
         "generated": iso_utc(),
         "work_dir": str(work_dir.resolve()),
         "pin": ctx["pin"],
         "ports": {"gate": ctx["gate_port"], "http": ctx["http_port"], "loopback": LOOPBACK_HOST},
-        "stage": {
-            "provenance_path": str(stage_prov_copy.resolve()),
-            "staged_data_dir": prov["staged_data_dir"],
-            "dataset_set_sha256": prov["dataset_set_sha256"],
-            "server_log": str(server_log_copy.resolve()),
-            "stage_started": stage_started,
-            "server_stop_returncode": stopped_rc,
-            "residue": residue,
-            "stage_data_deleted": not args.keep_stage_data,
-        },
+        "stage": stage_block,
         "validator": validator,
         "tasks": results,
+        "scope": smoke_report["scope"],
+        "unrun": smoke_report["unrun"],
+        "smoke_report": str(smoke_report_path.resolve()),
+        "smoke_report_md": str(smoke_report_md.resolve()),
+        "verification": verification,
         "warnings": ctx["warnings"],
         "smoke_ok": all(r.get("ok") for r in results if "task_id" in r),
     }
     summary_path = work_dir / "smoke-summary.json"
     summary_path.write_text(json.dumps(summary, indent=1), encoding="utf-8")
     write_provenance_summary(work_dir, ctx, prov, {
-        "mode": "smoke", "validator": validator, "smoke_summary": str(summary_path.resolve()),
+        "mode": "smoke", "partial": True, "validator": validator,
+        "smoke_summary": str(summary_path.resolve()),
+        "smoke_report": str(smoke_report_path.resolve()),
+        "scope": smoke_report["scope"],
         "stage_started": stage_started, "server_stop_returncode": stopped_rc,
     })
-    if not args.keep_stage_data:
+    if not getattr(args, "keep_stage_data", False):
         shutil.rmtree(stage.root, ignore_errors=True)
-    print(f"SMOKE PASS work_dir={work_dir.resolve()}")
+    failed = [r for r in results if not r.get("ok")]
+    if failed:
+        print(f"SMOKE PARTIAL FAIL work_dir={work_dir.resolve()}")
+        print(f"  commit={ctx['pin']['commit_short']} server_sha256={ctx['pin']['server_sha256']}")
+        print(f"  tested={len(smoke_tasks)}/{len(ctx['task_ids'])} unrun={smoke_report['unrun']['count']}")
+        print(f"  report={smoke_report_path.resolve()}")
+        raise SweepError(
+            f"smoke task(s) failed: {[(r.get('task_id'), r.get('error')) for r in failed][:5]}; "
+            f"server_log={stage_log_tail}"
+        )
+    print(f"SMOKE PARTIAL PASS work_dir={work_dir.resolve()}")
     print(f"  commit={ctx['pin']['commit_short']} server_sha256={ctx['pin']['server_sha256']}")
     print(f"  ports=gate:{ctx['gate_port']},http:{ctx['http_port']} loopback={LOOPBACK_HOST} server_stop_rc={stopped_rc}")
-    print(f"  tasks={','.join(smoke_tasks)} statuses={','.join(str(r.get('status')) for r in results if 'task_id' in r)}")
+    print(
+        f"  tested={len(smoke_tasks)}/{len(ctx['task_ids'])} "
+        f"unrun={smoke_report['unrun']['count']} "
+        f"tasks={','.join(smoke_report['scope']['task_ids'])} "
+        f"statuses={','.join(str(r.get('status')) for r in smoke_report['results'])}"
+    )
     print(f"  stage_residue={residue['unexpected']}")
     print(f"  summary={summary_path.resolve()}")
+    print(f"  report={smoke_report_path.resolve()}")
     for w in ctx["warnings"]:
         print(f"  WARNING: {w}")
     return 0

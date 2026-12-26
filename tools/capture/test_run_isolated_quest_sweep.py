@@ -789,5 +789,307 @@ class FullRunParallelTests(unittest.TestCase):
                     self.assertFalse(child.name.startswith("stage-"))
 
 
+class PartialSmokeReportTests(unittest.TestCase):
+    def _setup(self, scope_count=2):
+        td = _tmpdir()
+        base = Path(td.name)
+        source = make_source(base / "source")
+        prov = sweep.stage_isolated_data(source, base / "stage")
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        pin = {
+            "commit": "a" * 40, "commit_short": "a" * 7,
+            "source_clean": True, "dirty_source_paths": [],
+            "server_path": "srv.exe", "server_sha256": "b" * 64,
+            "tools_path": "tools.exe", "tools_sha256": "c" * 64,
+            "framework_sha256": "d" * 64, "compat_report_sha256": "e" * 64,
+            "freshness": {
+                "server_stale": False, "tools_stale": False, "stale": False,
+                "server_newest_source": None, "server_newest_source_mtime_ns": 0,
+                "tools_newest_source": None, "tools_newest_source_mtime_ns": 0,
+            },
+        }
+        scope = ids[:scope_count]
+        rows_by_id = {tid: make_rows([tid])[tid] for tid in scope}
+        report = sweep.build_smoke_report(
+            pin=pin, provenance=prov, all_task_ids=ids, scope_ids=scope,
+            rows_by_id=rows_by_id, validator={"ok": True},
+            stage={"name": "stage-smoke"}, warnings=[],
+        )
+        return td, base, source, prov, tasks_doc, compat_doc, ids, pin, scope, rows_by_id, report
+
+    def _verify(self, report, tasks_doc, compat_doc, prov, pin, scope):
+        return sweep.verify_partial_report(
+            report, tasks_doc, compat_doc, prov, pin, scope, 910,
+            catalog_doc={}, npcs_doc={},
+        )
+
+    def test_partial_report_pins_scope_and_separates_unrun(self):
+        td, base, source, prov, tasks_doc, compat_doc, ids, pin, scope, rows, report = self._setup()
+        try:
+            self.assertTrue(report["partial"])
+            self.assertEqual(report["mode"], "smoke")
+            self.assertIs(report["full_sweep"], False)
+            self.assertEqual(report["scope"]["kind"], sweep.SMOKE_SCOPE_KIND)
+            self.assertEqual(report["scope"]["task_ids"], sweep.canonical_task_keys(scope))
+            self.assertEqual(report["scope"]["task_count"], len(scope))
+            self.assertEqual(report["scope"]["task_ids_digest"], sweep.tasks_digest(scope))
+            self.assertEqual(report["scope"]["universe_task_count"], 910)
+            self.assertEqual(report["scope"]["universe_task_ids_digest"], sweep.tasks_digest(ids))
+            expected_unrun = [tid for tid in ids if tid not in set(scope)]
+            self.assertEqual(report["scope"]["unrun"]["count"], 910 - len(scope))
+            self.assertEqual(report["scope"]["unrun"]["task_ids_digest"], sweep.tasks_digest(expected_unrun))
+            self.assertEqual([r["task_id"] for r in report["results"]], sweep.canonical_task_keys(scope))
+            self.assertEqual(report["counts"], {"passed": len(scope)})
+            prov_block = report["provenance"]
+            self.assertEqual(prov_block["build"], pin)
+            self.assertEqual(prov_block["task_count"], 910)
+            self.assertEqual(prov_block["task_ids_digest"], sweep.tasks_digest(ids))
+            self.assertEqual(prov_block["dataset_set_sha256"], prov["dataset_set_sha256"])
+            self.assertEqual(
+                prov_block["datasets"],
+                {k: v["sha256"] for k, v in prov["datasets"].items()},
+            )
+            verification = self._verify(report, tasks_doc, compat_doc, prov, pin, scope)
+            self.assertEqual(verification["task_count"], len(scope))
+            self.assertEqual(verification["unrun"]["count"], 910 - len(scope))
+            self.assertTrue(verification["audit"]["ok"])
+            self.assertEqual(verification["audit"]["total"], len(scope))
+            self.assertEqual(sum(verification["audit"]["categories"].values()), len(scope))
+            self.assertEqual(verification["audit"]["unrun"]["count"], 910 - len(scope))
+            md = sweep.render_smoke_markdown(report)
+            self.assertIn("not a full sweep", md)
+            self.assertIn(f"Unrun tasks: {910 - len(scope)}", md)
+            # Audit must not invent missing_result entries for the unrun tasks.
+            self.assertNotIn("missing_result", verification["audit"].get("categories", {}))
+        finally:
+            td.cleanup()
+
+    def test_partial_report_rejects_scope_and_hash_mismatches(self):
+        td, base, source, prov, tasks_doc, compat_doc, ids, pin, scope, rows, report = self._setup()
+        try:
+            cases = []
+
+            bad = json.loads(json.dumps(report))
+            bad["scope"]["task_ids_digest"] = "0" * 64
+            cases.append(("scope digest", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["scope"]["task_ids"] = sweep.canonical_task_keys(ids[:3])
+            cases.append(("scope ids", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["scope"]["unrun"]["count"] = 1
+            cases.append(("unrun count", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["scope"]["unrun"]["task_ids_digest"] = "1" * 64
+            cases.append(("unrun digest", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["scope"]["universe_task_ids_digest"] = "2" * 64
+            cases.append(("universe digest", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["results"].pop()
+            bad["counts"] = {"passed": len(scope) - 1}
+            cases.append(("missing scoped row", bad))
+
+            bad = json.loads(json.dumps(report))
+            extra = dict(bad["results"][0], task_id=ids[10])
+            bad["results"].append(extra)
+            bad["counts"] = {"passed": len(scope) + 1}
+            cases.append(("extra row", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["provenance"]["build"]["server_sha256"] = "f" * 64
+            cases.append(("server hash", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["provenance"]["build"]["commit"] = "f" * 40
+            cases.append(("build commit", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["provenance"]["datasets"]["tasks.json"] = "f" * 64
+            cases.append(("dataset hash", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["provenance"]["dataset_set_sha256"] = "f" * 64
+            cases.append(("dataset set digest", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["provenance"]["task_ids_digest"] = "f" * 64
+            cases.append(("provenance task digest", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["tested_commit"] = "0" * 40
+            cases.append(("tested commit", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["counts"] = {"passed": 1}
+            cases.append(("counts", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["partial"] = False
+            cases.append(("not partial", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["mode"] = "full"
+            cases.append(("full mode", bad))
+
+            bad = json.loads(json.dumps(report))
+            bad["full_sweep"] = True
+            cases.append(("full flag", bad))
+
+            for label, bad in cases:
+                with self.subTest(case=label):
+                    with self.assertRaises(sweep.SweepError):
+                        self._verify(bad, tasks_doc, compat_doc, prov, pin, scope)
+        finally:
+            td.cleanup()
+
+    def test_scope_block_rejects_bad_sets(self):
+        ids = sweep.canonical_task_keys(["1", "2", "3"])
+        with self.assertRaises(sweep.SweepError):
+            sweep.build_scope_block([], ids)
+        with self.assertRaises(sweep.SweepError):
+            sweep.build_scope_block(["1", "1"], ids)
+        with self.assertRaises(sweep.SweepError):
+            sweep.build_scope_block(["9"], ids)
+
+    def _run_smoke_fixture(self, framework_rows, expect_raise=False):
+        td = _tmpdir()
+        base = Path(td.name)
+        source = make_source(base / "source")
+        work = base / "work"
+        work.mkdir()
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        scope = [ids[0], ids[5]]
+        pin = {
+            "commit": "a" * 40, "commit_short": "a" * 7,
+            "source_clean": True, "dirty_source_paths": [],
+            "server_path": "srv.exe", "server_sha256": "b" * 64,
+            "tools_path": "tools.exe", "tools_sha256": "c" * 64,
+            "framework_sha256": "d" * 64, "compat_report_sha256": "e" * 64,
+            "freshness": {
+                "server_stale": False, "tools_stale": False, "stale": False,
+                "server_newest_source": None, "server_newest_source_mtime_ns": 0,
+                "tools_newest_source": None, "tools_newest_source_mtime_ns": 0,
+            },
+        }
+        ctx = {
+            "source_data": source, "tasks_doc": tasks_doc, "compat_doc": compat_doc,
+            "task_ids": ids, "pin": pin, "gate_port": 41120, "http_port": 8120,
+            "warnings": [], "lock": None,
+            "framework_path": str(base / "fw.py"),
+            "compat_report_path": str(base / "compat.json"),
+            "expected_task_count": 910,
+        }
+        args = SimpleNamespace(
+            smoke_tasks=",".join(scope), server_exe="srv.exe", tools_exe="tools.exe",
+            framework="fw.py", framework_timeout=60.0, keep_stage_data=False,
+        )
+        started, stopped = [], []
+
+        def fake_start(self, server_exe, gate_port, http_port, timeout=20.0):
+            started.append(self.name)
+            self.proc = mock.Mock(pid=9997)
+            self.ports = (gate_port, http_port)
+
+        def fake_stop(self):
+            rc = 0
+            if self.proc is not None:
+                stopped.append(self.name)
+                self.proc = None
+            return rc
+
+        def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
+                               *, shard_index=0, shard_count=1, task=None, timeout=1800.0):
+            row = framework_rows(task)
+            if row is None:
+                return {
+                    "ok": False, "returncode": 1, "duration_seconds": 0.01,
+                    "stdout_tail": "", "stderr_tail": "boom", "error": "framework failed",
+                }
+            return {
+                "ok": True, "returncode": 0, "duration_seconds": 0.01,
+                "stdout_tail": "", "stderr_tail": "",
+                "out_json": str(out_json), "out_md": str(out_md),
+                "doc": {"counts": {row["status"]: 1}, "results": [row]},
+                "out_sha256": "a" * 64,
+            }
+
+        try:
+            with mock.patch.object(sweep, "netstat_listeners", return_value={}), \
+                 mock.patch.object(sweep, "_bind_probe", return_value=True), \
+                 mock.patch.object(sweep, "run_validator", return_value={"ok": True}), \
+                 mock.patch.object(sweep, "run_framework", side_effect=fake_run_framework), \
+                 mock.patch.object(sweep, "verify_context_end"), \
+                 mock.patch.object(sweep.IsolatedStage, "start", fake_start), \
+                 mock.patch.object(sweep.IsolatedStage, "stop", fake_stop):
+                if expect_raise:
+                    with self.assertRaises(sweep.SweepError):
+                        sweep.run_smoke(args, ctx, work)
+                else:
+                    rc = sweep.run_smoke(args, ctx, work)
+                    self.assertEqual(rc, 0)
+            report = json.loads((work / "smoke-report.json").read_text(encoding="utf-8"))
+            summary = json.loads((work / "smoke-summary.json").read_text(encoding="utf-8"))
+            summary["_staged_tasks_sha256"] = json.loads(
+                (work / "stage-smoke.provenance.json").read_text(encoding="utf-8")
+            )["datasets"]["tasks.json"]["sha256"]
+            self.assertTrue(report["partial"])
+            self.assertEqual(report["scope"]["task_ids"], sweep.canonical_task_keys(scope))
+            self.assertEqual(summary["smoke_report"], str((work / "smoke-report.json").resolve()))
+            self.assertTrue((work / "smoke-report.md").is_file())
+            self.assertEqual(started, ["stage-smoke"])
+            self.assertEqual(stopped, ["stage-smoke"])
+            return report, summary
+        finally:
+            td.cleanup()
+
+    def test_run_smoke_emits_auditable_partial_report_with_actual_rows(self):
+        def rows(tid):
+            return {
+                "task_id": tid, "task_type": 1, "status": "passed",
+                "verification_category": "natural_driver",
+                "seeded_prerequisites": [], "errors": [],
+            }
+        report, summary = self._run_smoke_fixture(rows)
+        self.assertEqual(report["scope"]["task_count"], 2)
+        self.assertEqual(report["scope"]["unrun"]["count"], 908)
+        self.assertEqual(report["counts"], {"passed": 2})
+        self.assertEqual(
+            [r["task_id"] for r in report["results"]],
+            sweep.canonical_task_keys([r["task_id"] for r in report["results"]]),
+        )
+        self.assertEqual(report["provenance"]["build"]["commit"], "a" * 40)
+        self.assertEqual(report["provenance"]["datasets"]["tasks.json"],
+                         summary["_staged_tasks_sha256"])
+        self.assertTrue(report["provenance"]["partial"])
+
+    def test_run_smoke_failure_rows_stay_tested_not_unrun(self):
+        def rows(tid):
+            return {
+                "task_id": tid, "task_type": 1, "status": "failed",
+                "errors": ["scripted failure"],
+            }
+        report, summary = self._run_smoke_fixture(rows, expect_raise=True)
+        self.assertEqual(report["counts"], {"failed": 2})
+        self.assertEqual(report["scope"]["unrun"]["count"], 908)
+        self.assertEqual(len(report["results"]), 2)
+        self.assertFalse(summary["smoke_ok"])
+
+    def test_run_smoke_hard_framework_failure_is_error_not_unrun(self):
+        def rows(tid):
+            return None
+        report, summary = self._run_smoke_fixture(rows, expect_raise=True)
+        self.assertEqual(report["counts"], {"error": 2})
+        self.assertEqual(report["scope"]["unrun"]["count"], 908)
+        for row in report["results"]:
+            self.assertTrue(row.get("runner_error"))
+            self.assertEqual(row["status"], "error")
+        self.assertFalse(summary["smoke_ok"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

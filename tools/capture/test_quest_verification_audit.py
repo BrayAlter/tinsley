@@ -876,6 +876,139 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(by_id["2001"]["subcategory"], "missing_result")
         self.assertEqual(sum(report2["categories"].values()), report2["total"])
 
+    def test_partial_scope_accounts_only_tested_rows_and_reports_unrun(self):
+        data, compat, results, ledger = self._fixture()
+        all_ids = audit.canonical_task_keys(data["tasks"].keys())
+        scope_ids = audit.canonical_task_keys(["1001", "1005", "1009"])
+        unrun_ids = [tid for tid in all_ids if tid not in set(scope_ids)]
+        scope_rows = [r for r in results if r["task_id"] in set(scope_ids)]
+        scope = {
+            "kind": "smoke_task_subset",
+            "task_ids": scope_ids,
+            "task_count": len(scope_ids),
+            "task_ids_digest": audit.tasks_digest(scope_ids),
+            "universe_task_count": len(all_ids),
+            "universe_task_ids_digest": audit.tasks_digest(all_ids),
+            "unrun": {
+                "count": len(unrun_ids),
+                "task_ids_digest": audit.tasks_digest(unrun_ids),
+            },
+        }
+        doc = {
+            "generated": "t",
+            "tested_commit": MODEL_COMMIT,
+            "partial": True,
+            "mode": "smoke",
+            "full_sweep": False,
+            "scope": scope,
+            "unrun": {
+                "count": len(unrun_ids),
+                "task_ids_digest": audit.tasks_digest(unrun_ids),
+                "excluded_from_categories": True,
+            },
+            "counts": {
+                "passed": 1,
+                "not_eligible_for_client_driver": 1,
+                "failed": 1,
+            },
+            "results": scope_rows,
+        }
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["total"], 3)
+        self.assertEqual(sum(report["categories"].values()), 3)
+        self.assertTrue(report["scope"]["declared"])
+        self.assertTrue(report["scope"]["valid"])
+        self.assertEqual(report["scope"]["task_count"], 3)
+        self.assertEqual(report["unrun"]["count"], 10)
+        self.assertTrue(report["unrun"]["excluded_from_categories"])
+        self.assertEqual(report["unrun"]["task_ids_digest"], audit.tasks_digest(unrun_ids))
+        self.assertTrue(report["inputs"]["partial_scope_declared"])
+        self.assertTrue(report["inputs"]["partial_scope_valid"])
+        self.assertEqual(report["inputs"]["unrun_count"], 10)
+        self.assertEqual(report["inputs"]["accounting_universe_count"], 3)
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        self.assertEqual(set(by_id), set(scope_ids))
+        self.assertNotIn("missing_result", report["subcategories"])
+        self.assertEqual(by_id["1001"]["category"], "protocol_natural_pass")
+        self.assertEqual(by_id["1005"]["category"], "evidence_blocked")
+        self.assertEqual(by_id["1009"]["subcategory"], "failed")
+        self.assertTrue(any("10 unrun tasks excluded" in w for w in report["integrity"]["warnings"]))
+
+        # Scope digest tamper -> integrity error, scope invalid.
+        bad = json.loads(json.dumps(doc))
+        bad["scope"]["task_ids_digest"] = "0" * 64
+        rep_bad = audit.verify_report(
+            bad, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertFalse(rep_bad["integrity"]["ok"])
+        self.assertFalse(rep_bad["scope"]["valid"])
+        self.assertTrue(any("scope.task_ids_digest" in e for e in rep_bad["integrity"]["errors"]))
+
+        # Unrun digest/count tamper -> integrity error.
+        bad = json.loads(json.dumps(doc))
+        bad["scope"]["unrun"]["count"] = 1
+        rep_bad = audit.verify_report(
+            bad, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertFalse(rep_bad["integrity"]["ok"])
+        self.assertTrue(any("unrun.count" in e for e in rep_bad["integrity"]["errors"]))
+
+        bad = json.loads(json.dumps(doc))
+        bad["scope"]["unrun"]["task_ids_digest"] = "1" * 64
+        rep_bad = audit.verify_report(
+            bad, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertFalse(rep_bad["integrity"]["ok"])
+        self.assertTrue(any("unrun.task_ids_digest" in e for e in rep_bad["integrity"]["errors"]))
+
+        # Missing row inside declared scope is an integrity error.
+        bad = json.loads(json.dumps(doc))
+        bad["results"] = [r for r in bad["results"] if r["task_id"] != "1009"]
+        bad["counts"] = {"passed": 1, "not_eligible_for_client_driver": 1}
+        rep_bad = audit.verify_report(
+            bad, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertFalse(rep_bad["integrity"]["ok"])
+        self.assertTrue(any("scoped partial report missing results" in e for e in rep_bad["integrity"]["errors"]))
+        self.assertEqual(rep_bad["total"], 3)
+        self.assertEqual(sum(rep_bad["categories"].values()), 3)
+        self.assertEqual(
+            {q["task_id"]: q for q in rep_bad["quests"]}["1009"]["subcategory"],
+            "missing_result",
+        )
+
+        # Result row outside declared scope is an integrity error.
+        bad = json.loads(json.dumps(doc))
+        bad["results"].append(next(r for r in results if r["task_id"] == "2001"))
+        bad["counts"] = {"passed": 2, "not_eligible_for_client_driver": 1, "failed": 1}
+        rep_bad = audit.verify_report(
+            bad, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertFalse(rep_bad["integrity"]["ok"])
+        self.assertTrue(any("outside declared scope" in e for e in rep_bad["integrity"]["errors"]))
+
+        # Scope without partial flag or with unknown task is rejected.
+        bad = json.loads(json.dumps(doc))
+        bad["partial"] = False
+        rep_bad = audit.verify_report(
+            bad, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertFalse(rep_bad["integrity"]["ok"])
+        self.assertTrue(any("not marked partial" in e for e in rep_bad["integrity"]["errors"]))
+
+        bad = json.loads(json.dumps(doc))
+        bad["scope"]["task_ids"] = audit.canonical_task_keys(["1001", "1005", "9999"])
+        bad["scope"]["task_ids_digest"] = audit.tasks_digest(bad["scope"]["task_ids"])
+        bad["scope"]["task_count"] = 3
+        rep_bad = audit.verify_report(
+            bad, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertFalse(rep_bad["integrity"]["ok"])
+        self.assertTrue(any("outside universe" in e for e in rep_bad["integrity"]["errors"]))
+
     def test_commits_match_full_and_short_hashes(self):
         self.assertTrue(audit.commits_match(MODEL_COMMIT, MODEL_COMMIT + "0123456789"))
         self.assertTrue(audit.commits_match(MODEL_COMMIT.upper(), MODEL_COMMIT))
