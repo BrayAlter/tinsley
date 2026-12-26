@@ -150,9 +150,17 @@ fn is_open(p: &RulePool) -> bool {
     (p.start == 0 || now >= p.start) && (p.end == 0 || now <= p.end)
 }
 
+fn any_draw_done(ctx: &Ctx) -> bool {
+    ctx.state.gacha.values().any(|s| s.total_draws > 0)
+}
+
+fn pool_unlocked(p: &RulePool, ctx: &Ctx) -> bool {
+    is_open(p) && (any_draw_done(ctx) || p.id == 1001)
+}
+
 fn encode_pool_info(p: &RulePool, ctx: &Ctx) -> Vec<u8> {
     let s = pool_state(ctx, p);
-    let open = is_open(p);
+    let open = pool_unlocked(p, ctx);
     let mut b = Vec::new();
     if !open {
         put_varint_field(&mut b, 1, 1);
@@ -252,6 +260,16 @@ fn pool_info(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         if !req.is_empty() && !req.contains(&p.id) {
             continue;
         }
+        // Official 10723 lists only open repertoire pools (1001, 1002, 2001,
+        // 3001, 4001); phantom local pools hidden. A capped pool disappears
+        // after reaching max_draws (official 4001 at 50 draws).
+        if !p.is_open {
+            continue;
+        }
+        let ps = pool_state(ctx, p);
+        if p.max_draws != 0 && ps.total_draws >= p.max_draws {
+            continue;
+        }
         any_total |= ctx.state.gacha.get(&p.id.to_string()).map(|s| s.total_draws > 0).unwrap_or(false);
         any_mult |= ctx.state.gacha.get(&p.id.to_string()).map(|s| s.first_mult_done).unwrap_or(false);
         put_bytes_field_always(&mut out, 2, &encode_pool_info(p, ctx));
@@ -315,7 +333,7 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let Some(r) = rules() else { return error(1) };
     let Some(p) = r.pools.iter().find(|p| p.id == pool_id) else { return error(2) };
     let Some(pt) = pg::tables() else { return error(1) };
-    if !is_open(p) {
+    if !pool_unlocked(p, ctx) {
         return error(3);
     }
     let count = if is_mult { p.ten_cost } else { p.single_cost };

@@ -54,6 +54,21 @@ def parse_precious(body):
     return source, items
 
 
+
+
+def pool_states(rows):
+    out = None
+    for r in rows:
+        for c, b in r.get("decoded", []):
+            if c != 10723:
+                continue
+            states = []
+            for f, wt, x in base.parse_fields(b):
+                if f == 2 and wt == 2:
+                    states.append((base.get_var(x, 2), base.get_var(x, 1) or 0))
+            out = (states, base.get_var(b, 3), base.get_var(b, 4))
+    return out
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=41002)
@@ -85,17 +100,23 @@ def main():
     # --- Single pull tutorial: 10206 + automatic type-3 wait completion ---
     acct = f"itestrev{stamp}"
     seed_tutorial(acct, [[21100001, 5000]])
-    rows = rp.run(acct, login(acct))
+    rows = rp.run(acct, login(acct) + [(10722, b"")])
     check(not any(c == 10206 for r in rows for c, _ in r["decoded"]),
           "revelation: login emitted 10206 without a pull")
+    ps_before = pool_states(rows)
+    check(ps_before == ([(1001, 0), (1002, 1), (2001, 1), (3001, 1), (4001, 1)], 1, 1),
+          f"revelation: pre-tutorial banner states mismatch official: {ps_before}")
     st = w.read_task_progress(data_dir, acct)
     check(st.get("step_idx") == tasks["tasks"]["11002"]["steps"].index("11002061"),
           f"revelation: tutorial advanced before pull: step_idx={st.get('step_idx')}")
 
     # One single pull validates the single-pull presentation shape.
     before = {int(i): int(c) for i, c in w.read_progress(data_dir, acct).get("items", [])}
-    rows = rp.run(acct, login(acct) + [(10720, fv(1, 1001) + fv(3, 1798120000000))])
-    pull_row = rows[-1]
+    rows = rp.run(acct, login(acct) + [(10720, fv(1, 1001) + fv(3, 1798120000000)), (10722, b"")])
+    pull_row = [r for r in rows if any(c == 10721 for c, _ in r.get("decoded", []))][-1]
+    ps_after = pool_states(rows)
+    check(ps_after == ([(1001, 0), (1002, 0), (2001, 0), (3001, 0), (4001, 0)], None, 1),
+          f"revelation: post-tutorial banner states mismatch official: {ps_after}")
     decoded = pull_row["decoded"]
     cmds = [c for c, _ in decoded]
     check(10206 in cmds, "revelation: single pull missing 10206")
@@ -181,9 +202,14 @@ def main():
     # --- Multi pull: 10 presentation entries, extras and repeat conversion ---
     acct = f"itestrevm{stamp}"
     w.seed_progress(data_dir, acct, 11002, tasks["tasks"]["11002"]["steps"].index("11002059"),
-                    finished=[[10001, 1], [11001, 1]], items=[[21100001, 8]])
+                    finished=[[10001, 1], [11001, 1]], items=[[21100001, 9]])
     w.seed_roster(data_dir, acct, [1002, 1006])
     w.seed_prog(data_dir, acct)
+    # Official gating: the tutorial first single on 1001 unlocks the other
+    # repertoire pools before the 4001 multi pull below.
+    rows = rp.run(acct, login(acct) + [(10720, fv(1, 1001) + fv(3, 1798120000000))])
+    check(1004 in json.loads((data_dir / f"progress_{acct}_chars.json").read_text()),
+          "revelation multi-account: first 1001 single did not grant 1004")
     rows = rp.run(acct, login(acct) + [(10720, fv(1, 4001) + fv(2, 1) + fv(3, 1798120000001))])
     pull_row = rows[-1]
     decoded = pull_row["decoded"]
