@@ -10,6 +10,12 @@ and legitimate gameplay events. Current reusable drivers:
     active side task with its authored task_type and finished through its own
     authored actions, which fires the real side-task finish event and lets the
     server advance the main task's type-20 wait. No completed_tasks forcing.
+  * letter waits (41 reply / 50 read): when the authored Event=3 letter is
+    delivered by an active task and the exact reply option is derivable from
+    the authored p_letters/p_letter_replycontent tables, the driver sends a
+    real 23005 reply or 23003 read at the wait step. Undelivered or ambiguous
+    rows are deferred as not_drivable with the exact reason; no letter
+    read/reply state is seeded.
   * fixture-assisted affinity chain for 41012: starts at task 11002 step 0 and
     traverses 11002 -> 11003 -> 41005 -> 41012 through authored actions, a real
     10402 shop purchase, a real 23005 letter reply, type53 quota preparation at
@@ -40,8 +46,9 @@ import test_integrated_gameplay as base
 from test_server_waits import Replay, cleanup_account
 
 fv,fb=base.fv,base.fb
-DRIVER_TYPES={0,1,2,3,6,7,8,15,17,18,20,26,28,31,34,35,36,41,52,54}
+DRIVER_TYPES={0,1,2,3,6,7,8,15,17,18,20,26,28,31,34,35,36,41,50,52,54}
 MAP_TYPES={4,44,46}
+LETTER_WAIT_TYPES={41,50}
 
 # Fixture kinds mirror tools/capture/quest_verification_audit.py.
 COMPLETION_FIXTURE_KINDS = {
@@ -259,9 +266,6 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
      elif part.strip().isdigit():
       items.append([int(part.strip()),1])
       fixture_writes.append(_fixture_write('pre_seeded_inventory_type2_3',True,{'item_id':int(part.strip()),'count':1},action_id=aid,file=progress_file))
-   elif st==41 and int(p1) and int(p2):
-    replied.append([int(p1),int(p2)])
-    fixture_writes.append(_fixture_write('pre_seeded_letter_reply_type41',True,{'letter_id':int(p1),'option_id':int(p2)},action_id=aid,file=prog_file))
    elif st==52 and p1:
     shops[p1]=1
     fixture_writes.append(_fixture_write('pre_seeded_shop_purchase_type52',True,{'shop_id':p1},action_id=aid,file=prog_file))
@@ -339,6 +343,145 @@ def load_npc_maps(data_dir):
  except Exception: pass
  return out
 
+def load_letter_tables(data_dir):
+    try:
+        g = json.loads((Path(data_dir) / 'gameplay.json').read_text())
+    except Exception:
+        return {}, {}
+    letters = ((g.get('p_letters') or {}).get('rows') or {})
+    replies = ((g.get('p_letter_replycontent') or {}).get('rows') or {})
+    if not isinstance(letters, dict):
+        letters = {}
+    if not isinstance(replies, dict):
+        replies = {}
+    return letters, replies
+
+
+def _letter_row(letters, letter_id):
+    row = letters.get(str(letter_id))
+    if isinstance(row, dict):
+        return row
+    for value in letters.values():
+        if isinstance(value, dict) and int(value.get('ID') or 0) == int(letter_id):
+            return value
+    return None
+
+
+def _letter_reply_options(letters, replies, letter_id):
+    row = _letter_row(letters, letter_id)
+    if row is None:
+        return [], f'letter {letter_id} missing from p_letters'
+    temp = int(row.get('ReplyTemp') or 0)
+    if temp == 0:
+        return [], f'letter {letter_id} has no authored ReplyTemp'
+    opts = []
+    for value in replies.values():
+        if not isinstance(value, dict):
+            continue
+        if int(value.get('TempId') or 0) != temp:
+            continue
+        oid = int(value.get('OptionId') or 0)
+        if oid == 0:
+            return [], f'letter {letter_id} ReplyTemp {temp} has OptionId 0'
+        if oid not in opts:
+            opts.append(oid)
+    if not opts:
+        return [], f'letter {letter_id} ReplyTemp {temp} has no p_letter_replycontent rows'
+    return sorted(opts), None
+
+
+def _letter_event3_triggers(letters, letter_id):
+    row = _letter_row(letters, letter_id)
+    if row is None:
+        return None, f'letter {letter_id} missing from p_letters'
+    event = int(row.get('Event') or -1)
+    if event != 3:
+        return None, f'letter {letter_id} has Event={event} (not Event=3 task-receive delivery)'
+    args = row.get('TriggerIntArgs') or []
+    triggers = []
+    for x in args:
+        if isinstance(x, int) and not isinstance(x, bool) and x > 0:
+            triggers.append(x)
+    if not triggers:
+        return None, f'letter {letter_id} Event=3 has no TriggerIntArgs task id'
+    return triggers, None
+
+
+def _triggers_active(triggers, active_tasks):
+    return bool({str(x) for x in triggers} & {str(x) for x in active_tasks})
+
+
+def _resolve_letter_wait_action(aid, ad, letters, replies, active_tasks):
+    st = int(ad.get('server_target_type') or 0)
+    p1 = (ad.get('server_param1') or '').strip()
+    p2 = (ad.get('server_param2') or '').strip()
+    if st == 41:
+        if not p1.isdigit() or int(p1) == 0:
+            return None, f'action {aid} type41 has invalid/missing letter server_param1 {p1!r}'
+        letter = int(p1)
+        if p2 and not p2.isdigit():
+            return None, f'action {aid} type41 has non-numeric server_param2 {p2!r}'
+        p2v = int(p2) if p2.isdigit() else 0
+        opts, oerr = _letter_reply_options(letters, replies, letter)
+        if p2v != 0:
+            if oerr:
+                return None, f'action {aid} type41 letter {letter} option p2={p2v} cannot be validated: {oerr}'
+            if p2v not in opts:
+                return None, f'action {aid} type41 option p2={p2v} not in authored ReplyTemp options {opts} for letter {letter}'
+            option = p2v
+        else:
+            if oerr:
+                return None, f'action {aid} type41 letter {letter} p2=0 exact option not derivable: {oerr}'
+            if len(opts) != 1:
+                return None, f'action {aid} type41 letter {letter} p2=0 exact option not derivable: ReplyTemp authors {len(opts)} options {opts}'
+            option = opts[0]
+        triggers, terr = _letter_event3_triggers(letters, letter)
+        if terr:
+            return None, f'action {aid} type41 letter {letter} delivery not derivable: {terr}'
+        if not _triggers_active(triggers, active_tasks):
+            return None, (f'action {aid} type41 letter {letter} not delivered: Event=3 TriggerIntArgs '
+                          f'{triggers} matches no active task {sorted(active_tasks)}')
+        return {'wait_type': 41, 'letter': letter, 'option': option, 'request': 23005,
+                'trigger_int_args': triggers}, None
+    if st == 50:
+        if not p1.isdigit() or int(p1) == 0:
+            return None, f'action {aid} type50 has invalid/missing letter server_param1 {p1!r}'
+        letter = int(p1)
+        triggers, terr = _letter_event3_triggers(letters, letter)
+        if terr:
+            return None, f'action {aid} type50 letter {letter} delivery not derivable: {terr}'
+        if not _triggers_active(triggers, active_tasks):
+            return None, (f'action {aid} type50 letter {letter} not delivered: Event=3 TriggerIntArgs '
+                          f'{triggers} matches no active task {sorted(active_tasks)}')
+        return {'wait_type': 50, 'letter': letter, 'option': None, 'request': 23003,
+                'trigger_int_args': triggers}, None
+    return None, f'action {aid} unsupported letter wait type {st}'
+
+
+def plan_letter_waits(tid, seq, side_specs, letters, replies):
+    """Resolve every type41/50 wait up front from authored tables.
+
+    Returns (plans, problem). plans maps action_id string to
+    {wait_type, letter, option, request, trigger_int_args}. A non-None problem
+    means the task must be deferred as not_drivable rather than faking read or
+    reply completion.
+    """
+    active_tasks = {str(tid)} | {str(p) for p, _, _ in side_specs}
+    plans = {}
+    action_lists = [(str(tid), seq)]
+    for p, _, pseq in side_specs:
+        action_lists.append((str(p), pseq))
+    for owner, actions in action_lists:
+        for aid, ad in actions:
+            if int(ad.get('server_target_type') or 0) not in LETTER_WAIT_TYPES:
+                continue
+            plan, problem = _resolve_letter_wait_action(str(aid), ad, letters, replies, active_tasks)
+            if problem:
+                return {}, problem
+            plans[str(aid)] = plan
+    return plans, None
+
+
 def map_requests(rid, mid):
  mid=str(mid).strip()
  if not mid.isdigit(): return []
@@ -359,8 +502,8 @@ def task_finished(pr, prg, tid):
    if isinstance(x,int) and x==int(tid): return True
  return False
 
-SIDE_AUTO_TYPES = {3, 6, 18, 20, 31, 36, 41, 44, 52, 54}
-AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 52, 54}
+SIDE_AUTO_TYPES = {3, 6, 18, 20, 31, 36, 41, 44, 50, 52, 54}
+AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 50, 52, 54}
 CHAIN_41012 = ['11002', '11003', '41005', '41012']
 OWNED_BASE = 7_362_406_472_674_000_000
 SHOP_GOODS_11003 = {'202': 20100001}
@@ -989,6 +1132,7 @@ def main():
  report=json.loads((ROOT/'docs/reports/quest-compatibility-report.json').read_text())
  catalog=json.loads((data/'case_catalog.json').read_text()) if (data/'case_catalog.json').exists() else {}
  npc_maps=load_npc_maps(data)
+ letters,reply_rows=load_letter_tables(data)
  qmap={q['task_id']:q for q in report['quests']}
  ids=[a.task] if a.task else sorted(tasks.keys(), key=lambda x:(len(x),x))
  if not a.task and a.shard_count>1: ids=[tid for i,tid in enumerate(ids) if i % a.shard_count == a.shard_index]
@@ -999,10 +1143,13 @@ def main():
  for idx,tid in enumerate(ids):
   if a.task and tid!=a.task: continue
   q=qmap.get(str(tid)); t=tasks[tid]; qtype=int(t.get('task_type',1))
-  if q is None or q.get('unsupported_server_target_types'):
+  unsupported=[]
+  if q is not None:
+   unsupported=[x for x in (q.get('unsupported_server_target_types') or []) if str(x) not in {str(t) for t in LETTER_WAIT_TYPES}]
+  if q is None or unsupported:
    results.append({"task_id":tid,"status":"not_eligible_for_client_driver",
-    "reason":"unsupported server target types: "+','.join(str(x) for x in q.get('unsupported_server_target_types',[])) if q else 'not in scanner'})
-   counts['not_eligible']+=1; continue
+    "reason":("unsupported server target types: "+','.join(str(x) for x in unsupported)) if q is not None else 'not in scanner'})
+   counts['not_eligible_for_client_driver']+=1; continue
   if tid=='41012':
    acct=f'qaud{stamp}{os.getpid()%100000}{idx}{uuid.uuid4().hex[:4]}'
    cleanup_account(data,acct)
@@ -1031,8 +1178,6 @@ def main():
     bad_type=(aid,'17_mode2'); break
    if st==54 and (ad.get('server_param3') or '').strip()!='1':
     bad_type=(aid,'54_p3_0'); break
-   if st==41 and (ad.get('server_param2') or '').strip() in ('','0'):
-    bad_type=(aid,'41_p2_0'); break
   if bad_type:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":f"action {bad_type[0]} server target {bad_type[1]} needs dedicated driver"})
    counts['not_drivable']+=1; continue
@@ -1054,8 +1199,6 @@ def main():
       dep_problem=f'type20 prerequisite task {p} needs server target types {sorted(set(badp))}'; break
      if any(int(x.get('server_target_type') or 0)==17 and (x.get('server_param2') or '').strip()=='2' for _,x in pseq):
       dep_problem=f'type20 prerequisite task {p} uses type17 mode2 (evidence barrier)'; break
-     if any(int(x.get('server_target_type') or 0)==41 and (x.get('server_param2') or '').strip() in ('','0') for _,x in pseq):
-      dep_problem=f'type20 prerequisite task {p} uses type41 p2=0 (evidence barrier)'; break
      if any(int(x.get('server_target_type') or 0)==54 and (x.get('server_param3') or '').strip()!='1' for _,x in pseq):
       dep_problem=f'type20 prerequisite task {p} uses type54 p3=0 (evidence barrier)'; break
      dep_ids.append(p); side_specs.append((p,int(tasks[p].get('task_type',1)),pseq))
@@ -1085,6 +1228,10 @@ def main():
   if as_side_main and side_specs:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":"type28 dungeon-clear task combined with type20 prerequisites needs combined driver"})
    counts['not_drivable']+=1; continue
+  letter_plans,letter_problem=plan_letter_waits(tid,seq,side_specs,letters,reply_rows)
+  if letter_problem:
+   results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":letter_problem})
+   counts['not_drivable']+=1; continue
   acct=f'qaud{stamp}{os.getpid()%100000}{idx}{uuid.uuid4().hex[:4]}'
   cleanup_account(data,acct)
   seed_provenance=None
@@ -1106,6 +1253,13 @@ def main():
     smi=0
     for aid,ad in pseq:
      st=int(ad.get('server_target_type') or 0)
+     if st in LETTER_WAIT_TYPES:
+      plan=letter_plans[str(aid)]
+      if st==41:
+       reqs.append((23005,fv(1,plan['letter'])+fv(2,plan['option']))); meta.append(('letter_reply',p,aid))
+      else:
+       reqs.append((23003,fv(1,plan['letter']))); meta.append(('letter_read',p,aid))
+      smi+=1; continue
      if st in SIDE_AUTO_TYPES and ((st==20) or (st==44 and smi>0) or (st!=44 and smi>0)):
       smi+=1; continue
      if st in MAP_TYPES or st==31:
@@ -1129,7 +1283,7 @@ def main():
    main_seq=[]
    for mi,(aid,ad) in enumerate(seq):
     st=int(ad.get('server_target_type') or 0)
-    if st in AUTO_WAIT_TYPES:
+    if st in AUTO_WAIT_TYPES and st not in LETTER_WAIT_TYPES:
      continue
     if st==44 and mi>0: continue  # auto_complete_step_entry closes exit action when step becomes current
     main_seq.append((aid,ad))
@@ -1140,6 +1294,13 @@ def main():
     if as_side_main and st==28:
      did=(ad.get('server_param1') or '').strip()
      reqs.append((20204,fv(1,int(did))+fv(2,1))); meta.append(('dungeon',tid,aid)); main_req_count+=1
+    elif st in LETTER_WAIT_TYPES:
+     plan=letter_plans[str(aid)]
+     if st==41:
+      reqs.append((23005,fv(1,plan['letter'])+fv(2,plan['option']))); meta.append(('letter_reply',tid,aid))
+     else:
+      reqs.append((23003,fv(1,plan['letter']))); meta.append(('letter_read',tid,aid))
+     main_req_count+=1
     elif st in MAP_TYPES or st==31:
      target=(ad.get('server_param1') or '').strip()
      if st==31 and not (target.isdigit() and int(target)!=0):
@@ -1154,7 +1315,11 @@ def main():
      reqs.append((10303,fv(1,int(aid))+fv(2,qtype)+fv(3,1))); meta.append((main_kind,tid,aid)); main_req_count+=1
    rows=rp.run(acct,base.login(acct)+reqs)
    L=len(base.login(acct))
+   delivered_ids=set(_letter_23002_ids(rows[:L]))
    errs=[]; bad_reply=[]; step_adv=0; finish=False; side_finished=set()
+   for aid,plan in sorted(letter_plans.items()):
+    if plan['letter'] not in delivered_ids:
+     errs.append(f"letter {plan['letter']} for action {aid} was not delivered on login (23002)")
    for row in rows:
     for u in base.task_updates(row):
      if u[2]==2 and int(u[0])==int(tid): finish=True
@@ -1170,6 +1335,20 @@ def main():
       for b in reps:
        res=base.get_var(b,1)
        if res not in (None,0): bad_reply.append((owner,aid,res))
+    elif kind in ('letter_reply','letter_read'):
+     plan=letter_plans[str(aid)]
+     rcmd=23006 if kind=='letter_reply' else 23004
+     reps=base.replies_of(row,rcmd)
+     if not reps:
+      errs.append(f'{kind} {owner} action {aid}: missing {rcmd}')
+     else:
+      res=base.get_var(reps[0],1)
+      if res not in (None,0): bad_reply.append((owner,aid,res))
+      elif base.get_var(reps[0],2)!=plan['letter']:
+       errs.append(f"{kind} {owner} action {aid}: {rcmd} letter {base.get_var(reps[0],2)} != {plan['letter']}")
+     echoes=[b for b in base.replies_of(row,10304) if base.get_var(b,2)==int(aid)]
+     if not any(base.get_var(b,1) in (None,0) and (base.get_var(b,3) or 0)>=1 for b in echoes):
+      errs.append(f'{kind} {owner} action {aid}: missing 10304 echo/progress')
     elif kind!='map':
      reps=base.replies_of(row,10304)
      if not reps: errs.append(f'{kind} {owner} action {aid}: missing 10304')
@@ -1200,12 +1379,18 @@ def main():
    if not re_ok: errs.append('persistence changed on reconnect')
    status='passed' if not errs else 'failed'
    cls=_fixture_classification(seed_provenance)
+   letter_waits=[{
+     "action_id":aid,"wait_type":plan['wait_type'],"letter_id":plan['letter'],
+     "option_id":plan['option'],"request_cmd":plan['request'],
+     "delivered_23002":plan['letter'] in delivered_ids,
+     "trigger_int_args":plan['trigger_int_args'],
+   } for aid,plan in sorted(letter_plans.items())]
    results.append({"task_id":tid,"task_type":qtype,"status":status,"actions":len(main_seq),"side_actions":len(reqs)-main_req_count,
      "type20_deps":dep_ids,"verification_category":cls['verification_category'],"seeded_prerequisites":cls['seeded_prerequisites'],
      "fixture_assisted":cls['fixture_assisted'],"pointer_handoff":False,
      "fixture_writes":seed_provenance['fixture_writes'],"fixture_provenance":seed_provenance,
      "completion_fixture_kinds":cls['completion_fixture_kinds'],"setup_fixture_kinds":cls['setup_fixture_kinds'],
-     "fixture_notes":_fixture_notes(seed_provenance),
+     "fixture_notes":_fixture_notes(seed_provenance),"letter_waits":letter_waits,
      "provisional_compatibility":_provisional_entries([str(tid)]),
      "finish":finish,"step_updates":step_adv,"persisted_finish":bool(done_state),
      "reward_frames":sum(1 for r in rows for c,_ in r.get('decoded',[]) if c in (10212,10217,10404)),
@@ -1236,7 +1421,7 @@ def main():
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",
   f"Generated {time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())} against port {a.port} using isolated seeded accounts (protocol-level simulation; not real-client verification).","",
-  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
+  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
   "| Status | Quests |","|---|---:|"]
  for k,v in sorted(by_status.items()): lines.append(f"| {k} | {v} |")
  fails=[r for r in results if r['status'] in ('failed','error')]
