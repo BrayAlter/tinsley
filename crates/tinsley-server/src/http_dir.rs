@@ -269,6 +269,19 @@ async fn query_version_res(
     if !account_scoped || !st.manifest_path.exists() {
         return Json(empty).into_response();
     }
+    // A manifest served without TINSLEY_SAVED_DIR cannot remove the client's
+    // FastCheckCache before the next launch. The client then switches from
+    // full MD5 to sampled xxHash3 local checks, deletes packages that fail the
+    // sample, and tries to re-download /private/*.zip (Error 103 when no CDN
+    // archive is available). Refuse instead of serving an unguarded manifest.
+    if st.cfg.saved_dir.is_none() {
+        error!(
+            "refusing to serve manifest {}: TINSLEY_SAVED_DIR is not configured; \
+             local package integrity guard and FastCheckCache removal are unavailable",
+            st.manifest_path.display()
+        );
+        return Json(empty).into_response();
+    }
     let raw = match fs::read(&st.manifest_path) {
         Ok(r) => r,
         Err(e) => {
