@@ -193,6 +193,15 @@ CATEGORY_DEFINITIONS = {
 DRIVER_TYPES = {0, 1, 2, 3, 6, 7, 8, 15, 17, 18, 20, 26, 28, 31, 34, 35, 36, 41, 50, 52, 54}
 MAP_TYPES = {4, 44, 46}
 LETTER_WAIT_TYPES = {41, 50}
+# Activating an authored Event=3 trigger task manufactures the letter-delivery
+# prerequisite; it is always completion-affecting (never setup-only/natural).
+EVENT3_TRIGGER_FIXTURE_KIND = "pre_activated_event3_trigger_task"
+# Explicit proved mapping (owner task id, letter id) -> trigger task id.
+# Mirrors the driver: only the exact proved 21001/31150092/11010 relation may
+# activate a trigger automatically; multiple playable candidates defer.
+PROVED_EVENT3_TRIGGER_FIXTURES = {
+    ("21001", 31150092): "11010",
+}
 AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 50, 52, 54}
 NATURAL_CATEGORIES = {"natural_driver", "natural", "natural_sequential", "sequential_natural"}
 FIXTURE_CATEGORIES = {"seeded_prerequisite", "seeded_fixture", "fixture_assisted"}
@@ -228,6 +237,7 @@ COMPLETION_FIXTURE_KINDS = {
     "pre_seeded_team_level_type6",
     "pre_seeded_shop_purchase_type52",
     "pre_seeded_world_time_type26",
+    "pre_activated_event3_trigger_task",
 }
 SETUP_FIXTURE_KINDS = {
     "map_position_override_type31",
@@ -265,7 +275,7 @@ FRAMEWORK_FIXTURE_AUDIT = {
             "completed_tasks = sorted(done) from type54 p3=1 actions (duplicate dict key in prog literal; same value wins)",
             "task_finish_claimed = []; team_exp = 0",
             "team_level = max(15, type6 p1 values)",
-            "letters_replied = [] always (type41/50 letter waits use real 23005/23003 requests, never a seed write); shop_purchases = {}; world_time = 0 unless action-derived writes apply",
+            "letters_replied = [] always (type41/50 letter waits use real 23005/23003 requests, never a seed write); letters_read = [] and trigger_tasks_activated = [] unless the post-9b2cdc1 Event=3 trigger bridge seeds a trigger activation; shop_purchases = {}; world_time = 0 unless action-derived writes apply",
         ],
         "task_start": "Every driven task starts at authored step index 0; side prerequisite tasks are injected active at step 0.",
     },
@@ -341,6 +351,13 @@ FRAMEWORK_FIXTURE_AUDIT = {
             "source": "seed lines 273-275, 315",
         },
         {
+            "kind": "pre_activated_event3_trigger_task",
+            "trigger": "type41/50 letter wait in the explicit proved mapping (21001 letter 31150092 -> trigger task 11010) where the mapped task is in authored Event=3 TriggerIntArgs, playable (task_type 1/2 with steps), and the unique playable candidate outside the target + type20 active set",
+            "write": "activates only the proved authored trigger task in prog.side_tasks at step_idx 0; trigger actions are not driven, letter delivery/read/reply state is not seeded and the real 23002/23003 remains required; always completion-affecting (never setup-only/natural); fixture key event3_trigger_task:<task_id>",
+            "completion_affecting": True,
+            "source": "post-9b2cdc1 driver seed trigger_tasks branch; 21001/31150092/11010 proved mapping",
+        },
+        {
             "kind": "map_position_override_type31",
             "trigger": "type31 in seeded actions when no map transition type (4/44/46) is present",
             "write": "map_id becomes p1 when numeric/nonzero, otherwise npcs.json lookup of p2; first resolved target wins",
@@ -366,6 +383,7 @@ FRAMEWORK_FIXTURE_AUDIT = {
         "types 0, 1, 7, 8, 15, 35 and map types 4, 44, 46 are applied as protocol requests or server-side case effects, not seed writes",
         "type20 prerequisites are NOT pre-completed in current baseline (completed_tasks fallback removed); they are active side tasks driven through actions",
         "type41 reply waits (23005) and type50 read waits (23003) are NOT seeded into letters_replied; plan_letter_waits resolves the authored Event=3 letter delivery and exact reply option from data/gameplay.json p_letters/p_letter_replycontent and the driver sends real 23005/23003 requests. Undelivered or ambiguous waits are deferred not_drivable with the exact reason before seed.",
+        "the 21001 bridge does not seed letter delivery/read/reply state or completed_tasks; it activates only authored Event=3 trigger task 11010 at step 0 as a completion-affecting fixture and still requires the server's real 23002 delivery plus the 23003 read.",
         "no seed write for type37/23/etc. unsupported waits; those quests fail eligibility/drivability checks before seed",
     ],
     "optional_fallbacks": [
@@ -431,6 +449,7 @@ FRAMEWORK_FIXTURE_AUDIT = {
         "case catalog optional fallback still degrades behavior without a per-row warning; npcs.json load and non-conflict seed conversion errors are recorded in fixture_provenance.warnings.",
         "11002 passes using a provisional step-entry scripted character unlock in server code; the row carries provisional_compatibility metadata that the audit surfaces as informational only, never conformance.",
         "41012 chain uses its special fixture-assisted driver (start cursor 11002, active side tasks 91001/91003, pre-finished case stage 1002103, real 23005 letter reply for 41005) rather than the generic seed path; its runtime provenance is emitted explicitly.",
+        "Post-9b2cdc1 runtime rows may emit the completion-affecting pre_activated_event3_trigger_task fixture (21001: 11010 for letter 31150092), its fixture key event3_trigger_task:11010, and baseline trigger_tasks_activated/letters_read_default. Legacy 9b2cdc1 rows do not require trigger activation; new rows are validated against the authored Event=3 TriggerIntArgs/action relation.",
     ],
 }
 
@@ -638,12 +657,60 @@ def _resolve_letter_wait_action(aid, ad, letters, replies, active_tasks):
     return None, f"action {aid} unsupported letter wait type {st}"
 
 
-def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=None):
+def _proved_event3_trigger_task(owner, letter, triggers, tasks, fixture_map=None):
+    """Return the explicitly proved Event=3 trigger task for one letter wait.
+
+    Mirrors driver planning: fails closed (None) unless the (owner, letter)
+    pair is in the explicit proved mapping, the mapped task is authored in
+    TriggerIntArgs, is playable (task_type 1/2 with steps), and is the only
+    playable trigger candidate.  Never guesses first-of-many.
+    """
+    if not isinstance(tasks, dict) or not triggers:
+        return None
+    mapping = PROVED_EVENT3_TRIGGER_FIXTURES if fixture_map is None else fixture_map
+    try:
+        mapped = mapping.get((str(owner), int(letter)))
+    except (TypeError, ValueError):
+        return None
+    if mapped is None:
+        return None
+    try:
+        mapped = int(mapped)
+        trigger_ints = [int(x) for x in triggers]
+    except (TypeError, ValueError):
+        return None
+    if mapped not in trigger_ints:
+        return None
+    candidates = []
+    for x in trigger_ints:
+        row = tasks.get(str(x))
+        if not isinstance(row, dict):
+            continue
+        try:
+            task_type = int(row.get("task_type", 1))
+        except (TypeError, ValueError):
+            continue
+        if task_type not in (1, 2):
+            continue
+        if not row.get("steps"):
+            continue
+        candidates.append(int(x))
+    if candidates != [mapped]:
+        return None
+    return mapped
+
+
+def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=None,
+                     activate_event3_triggers=True, event3_fixture_map=None):
     """Replicate chosen_actions + seed() setup writes for one task.
 
     Returns a dict with fixture writes; does not perform network/protocol work.
     Type41/50 letter waits are validated against gameplay_doc letter tables
     exactly as the driver's plan_letter_waits does; they produce no seed write.
+    When activate_event3_triggers is true, the post-9b2cdc1 Event=3 trigger
+    bridge is mirrored: only the explicit proved (owner, letter) mapping is
+    activated at step 0 as a completion-affecting fixture.  Pass false for the
+    historic 9b2cdc1 static model where such waits deferred.
     """
     tid = str(tid)
     out = {
@@ -756,11 +823,14 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
     # Letter waits (type41 reply / type50 read) are resolved from authored
     # gameplay.json tables by the driver before seed; they never write seed
     # state.  Mirror plan_letter_waits so a passed row cannot slip through with
-    # an undelivered or ambiguous wait.
+    # an undelivered or ambiguous wait.  New-driver rows may attach an authored
+    # Event=3 trigger task as an explicit completion-affecting fixture when no
+    # target/type20 active task delivers the letter.
     letters, replies = letter_tables_from_gameplay(gameplay_doc)
-    active_tasks = {str(tid)} | {str(p) for p, _, _ in side_specs}
+    base_active = {str(tid)} | {str(p) for p, _, _ in side_specs}
+    active_tasks = set(base_active)
     letter_plans = {}
-    for _, owner_actions in [(str(tid), seq)] + [
+    for owner, owner_actions in [(str(tid), seq)] + [
         (str(p), pseq) for p, _, pseq in side_specs
     ]:
         for aid, ad in owner_actions:
@@ -768,13 +838,63 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
             if st not in LETTER_WAIT_TYPES:
                 continue
             plan, letter_problem = _resolve_letter_wait_action(
-                str(aid), ad, letters, replies, active_tasks
+                str(aid), ad, letters, replies, base_active
             )
+            if (
+                letter_problem
+                and activate_event3_triggers
+                and isinstance(tasks, dict)
+                and "matches no active task" in letter_problem
+            ):
+                p1 = str(ad.get("server_param1") or "").strip()
+                letter = int(p1) if p1.isdigit() else 0
+                triggers = None
+                if letter:
+                    triggers, _ = _letter_event3_triggers(letters, letter)
+                trigger_task = _proved_event3_trigger_task(
+                    owner, letter, triggers, tasks, fixture_map=event3_fixture_map
+                )
+                if trigger_task is not None:
+                    active_tasks.add(str(trigger_task))
+                    plan, letter_problem = _resolve_letter_wait_action(
+                        str(aid), ad, letters, replies, active_tasks
+                    )
+                    if plan is not None and not letter_problem:
+                        plan["delivery_trigger_task"] = trigger_task
+                        plan["delivery_trigger_fixture"] = EVENT3_TRIGGER_FIXTURE_KIND
             if letter_problem:
                 out["problem"] = letter_problem
                 return out
             letter_plans[str(aid)] = plan
     out["letter_waits"] = letter_plans
+
+    # Exact fixture specs for trigger tasks attached by letter-wait planning
+    # (mirrors driver delivery_trigger_specs).
+    trigger_specs = []
+    seen_trigger_specs = set()
+    for aid, plan in sorted(letter_plans.items()):
+        trigger = plan.get("delivery_trigger_task")
+        if trigger is None:
+            continue
+        key = (str(trigger), int(plan.get("letter") or 0), str(aid))
+        if key in seen_trigger_specs:
+            continue
+        seen_trigger_specs.add(key)
+        trow = (tasks or {}).get(str(trigger)) or {}
+        try:
+            trigger_task_type = int(trow.get("task_type", 1))
+        except (TypeError, ValueError):
+            trigger_task_type = 1
+        trigger_specs.append({
+            "task_id": str(trigger),
+            "task_type": trigger_task_type,
+            "step_idx": 0,
+            "letter_id": int(plan.get("letter") or 0),
+            "action_id": str(aid),
+        })
+    trigger_ids = {spec["task_id"] for spec in trigger_specs}
+    out["trigger_specs"] = trigger_specs
+    out["trigger_tasks_activated"] = sorted(trigger_ids)
 
     # seed_actions: all authored main-task actions + side driven actions.
     alltask = [
@@ -794,7 +914,21 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
         fixtures.append({"kind": kind, "action_id": action_id, "detail": detail})
 
     for p, pt, _ in side_specs:
+        if p in trigger_ids:
+            continue
         add_fixture("active_side_task_activation", None, {"task_id": p, "task_type": pt, "step_idx": 0})
+    for spec in trigger_specs:
+        add_fixture(
+            EVENT3_TRIGGER_FIXTURE_KIND,
+            spec["action_id"],
+            {
+                "task_id": spec["task_id"],
+                "task_type": spec["task_type"],
+                "step_idx": 0,
+                "letter_id": spec["letter_id"],
+                "action_id": spec["action_id"],
+            },
+        )
     if main_as_side:
         add_fixture("main_task_as_side", None, {"task_id": tid})
 
@@ -1215,6 +1349,8 @@ def fixture_key(write):
         return f"side_task:{detail.get('task_id')}"
     if kind == "main_task_as_side":
         return f"main_as_side:{detail.get('task_id')}"
+    if kind == "pre_activated_event3_trigger_task":
+        return f"event3_trigger_task:{detail.get('task_id')}"
     return str(kind)
 
 
@@ -1317,6 +1453,7 @@ def inspect_runtime_provenance(row):
                 ("task_finish_claimed_default", []),
                 ("team_exp_default", 0),
                 ("letters_replied_default", []),
+                ("letters_read_default", []),
                 ("shop_purchases_default", {}),
                 ("world_time_default", 0),
             ):
@@ -1361,6 +1498,32 @@ def inspect_runtime_provenance(row):
         file_name = write.get("file")
         if file_name is not None and not isinstance(file_name, str):
             problems.append(f"fixture_writes[{idx}] file invalid")
+        if kind == EVENT3_TRIGGER_FIXTURE_KIND:
+            detail = write.get("detail")
+            if write.get("completion_affecting") is not True:
+                problems.append(
+                    f"fixture_writes[{idx}] {EVENT3_TRIGGER_FIXTURE_KIND} must be completion_affecting=true"
+                )
+            trigger_id = detail.get("task_id")
+            if trigger_id is None or isinstance(trigger_id, bool) or not str(trigger_id).strip():
+                problems.append(f"fixture_writes[{idx}] trigger detail task_id missing")
+            if "task_type" in detail:
+                trigger_type = detail.get("task_type")
+                if isinstance(trigger_type, bool) or not isinstance(trigger_type, int):
+                    problems.append(f"fixture_writes[{idx}] trigger detail task_type invalid")
+            step_idx = detail.get("step_idx")
+            if isinstance(step_idx, bool) or step_idx != 0:
+                problems.append(f"fixture_writes[{idx}] trigger detail step_idx is not 0")
+            letter_id = detail.get("letter_id")
+            if isinstance(letter_id, bool) or _int_or_none(letter_id) in (None, 0):
+                problems.append(f"fixture_writes[{idx}] trigger detail letter_id missing/invalid")
+            detail_action_id = detail.get("action_id")
+            if detail_action_id is None or isinstance(detail_action_id, bool) or not str(detail_action_id).strip():
+                problems.append(f"fixture_writes[{idx}] trigger detail action_id missing/invalid")
+            elif action_id is not None and str(action_id) != str(detail_action_id):
+                problems.append(
+                    f"fixture_writes[{idx}] action_id does not match trigger detail action_id"
+                )
         good_writes.append(write)
     out["writes"] = list(good_writes)
 
@@ -1428,11 +1591,22 @@ def inspect_runtime_provenance(row):
         problems.append("row seeded_prerequisites does not match completion fixture writes")
 
     baseline = out["baseline_defaults"]
+    trigger_write_ids = set()
+    for write in writes:
+        if not isinstance(write, dict) or write.get("kind") != EVENT3_TRIGGER_FIXTURE_KIND:
+            continue
+        detail = write.get("detail") or {}
+        if isinstance(detail, dict) and detail.get("task_id") is not None:
+            trigger_write_ids.add(str(detail.get("task_id")))
     if isinstance(baseline, dict) and isinstance(baseline.get("side_tasks_activated"), list):
         activation_ids = set()
         for write in good_writes:
             kind = write.get("kind")
-            if kind not in ("active_side_task_activation", "main_task_as_side"):
+            if kind not in (
+                "active_side_task_activation",
+                "main_task_as_side",
+                EVENT3_TRIGGER_FIXTURE_KIND,
+            ):
                 continue
             detail = write.get("detail") or {}
             if detail.get("task_id") is not None:
@@ -1440,9 +1614,317 @@ def inspect_runtime_provenance(row):
         baseline_ids = {str(x) for x in baseline.get("side_tasks_activated", [])}
         if activation_ids != baseline_ids:
             problems.append("baseline side_tasks_activated does not match activation writes")
+        if trigger_write_ids and not trigger_write_ids.issubset(baseline_ids):
+            problems.append(
+                "baseline side_tasks_activated missing Event=3 trigger task(s): "
+                + ",".join(sorted(trigger_write_ids - baseline_ids))
+            )
+
+    if isinstance(baseline, dict):
+        trigger_ids = sorted(trigger_write_ids)
+        if "trigger_tasks_activated" in baseline:
+            declared_triggers = baseline.get("trigger_tasks_activated")
+            if not isinstance(declared_triggers, list) or not all(
+                isinstance(x, (str, int)) and not isinstance(x, bool) and str(x).strip()
+                for x in declared_triggers
+            ):
+                problems.append("baseline trigger_tasks_activated is not a list of task ids")
+            else:
+                normalized = sorted({str(x) for x in declared_triggers})
+                if normalized != trigger_ids:
+                    problems.append(
+                        "baseline trigger_tasks_activated does not match trigger fixture writes"
+                    )
+        elif trigger_ids:
+            problems.append("baseline trigger_tasks_activated missing for trigger fixture writes")
 
     out["complete"] = not problems
     return out
+
+
+def _row_has_runtime_fixture_objects(row):
+    return isinstance(row, dict) and (
+        "fixture_writes" in row or "fixture_provenance" in row
+    )
+
+
+def row_mentions_event3_trigger_fixture(row, runtime=None):
+    """True when a row claims/records the Event=3 trigger completion fixture."""
+    kind = EVENT3_TRIGGER_FIXTURE_KIND
+    if isinstance(row, dict):
+        if kind in explicit_completion_fixtures(row):
+            return True
+        prov = row.get("fixture_provenance")
+        prov_writes = prov.get("fixture_writes") if isinstance(prov, dict) else None
+        for source_writes in (row.get("fixture_writes"), prov_writes):
+            if isinstance(source_writes, list):
+                for write in source_writes:
+                    if isinstance(write, dict) and write.get("kind") == kind:
+                        return True
+        seeded = row.get("seeded_prerequisites")
+        if isinstance(seeded, list) and any(
+            str(x).startswith("event3_trigger_task:") for x in seeded
+        ):
+            return True
+        delivery_tasks = row.get("delivery_trigger_tasks")
+        if isinstance(delivery_tasks, list) and delivery_tasks:
+            return True
+        if row.get("delivery_trigger_fixture_kind") == kind:
+            return True
+        letter_waits = row.get("letter_waits")
+        if isinstance(letter_waits, list):
+            for wait in letter_waits:
+                if not isinstance(wait, dict):
+                    continue
+                if wait.get("delivery_trigger_fixture") == kind or wait.get("delivery_trigger_task") is not None:
+                    return True
+    if isinstance(runtime, dict):
+        for write in runtime.get("writes") or []:
+            if isinstance(write, dict) and write.get("kind") == kind:
+                return True
+    return False
+
+
+def validate_event3_trigger_fixture(row, runtime, audit_result):
+    """Validate a row's Event=3 trigger fixture against authored inputs.
+
+    The trigger task activation is completion-affecting, not setup-only.  Its
+    record must match the authored wait action/letter relation and the
+    independently derived static trigger specs; row/baseline activation records
+    must agree.  Returns a list of human-readable problems.
+    """
+    kind = EVENT3_TRIGGER_FIXTURE_KIND
+    problems = []
+
+    def add(message):
+        problems.append(message)
+
+    row_writes = row.get("fixture_writes") if isinstance(row, dict) else None
+    prov = row.get("fixture_provenance") if isinstance(row, dict) else None
+    prov_writes = prov.get("fixture_writes") if isinstance(prov, dict) else None
+    if isinstance(row_writes, list):
+        raw_writes = [
+            w for w in row_writes if isinstance(w, dict) and w.get("kind") == kind
+        ]
+    elif isinstance(prov_writes, list):
+        raw_writes = [
+            w for w in prov_writes if isinstance(w, dict) and w.get("kind") == kind
+        ]
+    elif isinstance(runtime, dict):
+        raw_writes = [
+            w for w in (runtime.get("writes") or [])
+            if isinstance(w, dict) and w.get("kind") == kind
+        ]
+    else:
+        raw_writes = []
+
+    for write in raw_writes:
+        if write.get("completion_affecting") is not True:
+            add(f"{kind} fixture write must be completion_affecting=true, not setup-only")
+        detail = write.get("detail")
+        if not isinstance(detail, dict):
+            add(f"{kind} fixture write detail missing")
+            continue
+        if detail.get("task_id") in (None, "") or isinstance(detail.get("task_id"), bool):
+            add(f"{kind} fixture detail task_id missing")
+        letter_id = _int_or_none(detail.get("letter_id"))
+        if letter_id in (None, 0):
+            add(f"{kind} fixture detail letter_id missing/invalid")
+        action_id = detail.get("action_id")
+        if action_id is None or isinstance(action_id, bool) or not str(action_id).strip():
+            add(f"{kind} fixture detail action_id missing/invalid")
+        elif write.get("action_id") is not None and str(write.get("action_id")) != str(action_id):
+            add(f"{kind} fixture write action_id does not match detail action_id")
+        step_idx = detail.get("step_idx")
+        if isinstance(step_idx, bool) or step_idx != 0:
+            add(f"{kind} fixture detail step_idx is not 0")
+
+    if isinstance(row, dict):
+        row_completion = row.get("completion_fixture_kinds")
+        if isinstance(row_completion, list) and kind not in row_completion:
+            add(f"row completion_fixture_kinds missing {kind}")
+        row_setup = row.get("setup_fixture_kinds")
+        if isinstance(row_setup, list) and kind in row_setup:
+            add(f"row setup_fixture_kinds must not contain completion-affecting {kind}")
+        if row.get("fixture_assisted") is not True:
+            add(f"row fixture_assisted must be true for completion-affecting {kind}")
+    if isinstance(prov, dict):
+        prov_completion = prov.get("completion_fixture_kinds")
+        if isinstance(prov_completion, list) and kind not in prov_completion:
+            add(f"fixture_provenance completion_fixture_kinds missing {kind}")
+        prov_setup = prov.get("setup_fixture_kinds")
+        if isinstance(prov_setup, list) and kind in prov_setup:
+            add(f"fixture_provenance setup_fixture_kinds must not contain {kind}")
+        if "completion_affecting" in prov and prov.get("completion_affecting") is not True:
+            add(f"fixture_provenance completion_affecting contradicts completion-affecting {kind}")
+        if "setup_only" in prov and prov.get("setup_only") is not False:
+            add(f"fixture_provenance setup_only contradicts completion-affecting {kind}")
+
+    expected_specs = []
+    audit_problem = None
+    if audit_result is None:
+        audit_problem = "tasks data unavailable to verify authored Event=3 trigger relation"
+    elif not audit_result.get("available"):
+        audit_problem = "task not found in tasks data to verify authored Event=3 trigger relation"
+    elif audit_result.get("problem"):
+        audit_problem = (
+            "independent seed audit cannot derive authored Event=3 trigger relation: "
+            + str(audit_result.get("problem"))
+        )
+    elif audit_result.get("conflict"):
+        audit_problem = (
+            "independent seed audit conflict verifying Event=3 trigger relation: "
+            + str(audit_result.get("conflict"))
+        )
+    else:
+        expected_specs = [
+            spec for spec in (audit_result.get("trigger_specs") or [])
+            if isinstance(spec, dict)
+        ]
+
+    if audit_problem:
+        add(audit_problem)
+
+    def norm_spec(spec):
+        return (
+            str(spec.get("task_id")),
+            str(spec.get("action_id")),
+            _int_or_none(spec.get("letter_id")),
+            0,
+        )
+
+    def norm_write(write):
+        detail = write.get("detail") or {}
+        return (
+            str(detail.get("task_id")),
+            str(detail.get("action_id")),
+            _int_or_none(detail.get("letter_id")),
+            detail.get("step_idx"),
+        )
+
+    if not audit_problem:
+        expected_sigs = sorted(norm_spec(spec) for spec in expected_specs)
+        runtime_sigs = sorted(norm_write(write) for write in raw_writes)
+        if expected_specs:
+            if not raw_writes:
+                add(
+                    "missing completion-affecting pre_activated_event3_trigger_task fixture "
+                    "write for authored Event=3 trigger task(s) "
+                    + ",".join(sorted({str(spec.get("task_id")) for spec in expected_specs}))
+                )
+            elif expected_sigs != runtime_sigs:
+                add(
+                    "runtime Event=3 trigger fixture writes do not match the authored "
+                    "action/letter/trigger relation"
+                )
+            else:
+                expected_type_by_id = {}
+                for spec in expected_specs:
+                    expected_type_by_id[str(spec.get("action_id"))] = spec.get("task_type")
+                for write in raw_writes:
+                    detail = write.get("detail") or {}
+                    if "task_type" not in detail:
+                        continue
+                    expected_type = expected_type_by_id.get(str(detail.get("action_id")))
+                    if isinstance(expected_type, int) and detail.get("task_type") != expected_type:
+                        add(
+                            f"{kind} detail task_type {detail.get('task_type')!r} does not "
+                            f"match authored task {detail.get('task_id')!r} task_type {expected_type}"
+                        )
+        elif raw_writes:
+            add(
+                "row records pre_activated_event3_trigger_task but the authored wait/"
+                "letter relation requires no trigger activation"
+            )
+
+    baseline = runtime.get("baseline_defaults") if isinstance(runtime, dict) else None
+    if not isinstance(baseline, dict) and isinstance(prov, dict):
+        baseline = prov.get("baseline_defaults")
+    if isinstance(baseline, dict):
+        expected_ids = sorted({str(spec.get("task_id")) for spec in expected_specs})
+        if expected_ids:
+            declared_triggers = baseline.get("trigger_tasks_activated")
+            if not isinstance(declared_triggers, list) or sorted(
+                {str(x) for x in declared_triggers}
+            ) != expected_ids:
+                add("baseline trigger_tasks_activated does not match authored Event=3 trigger task")
+            side_activated = baseline.get("side_tasks_activated")
+            if not isinstance(side_activated, list) or not set(expected_ids).issubset(
+                {str(x) for x in side_activated}
+            ):
+                add("baseline side_tasks_activated missing authored Event=3 trigger task")
+            elif isinstance(audit_result, dict):
+                expected_activation_ids = set()
+                for fixture in audit_result.get("fixtures") or []:
+                    if not isinstance(fixture, dict):
+                        continue
+                    if fixture.get("kind") not in (
+                        "active_side_task_activation",
+                        "main_task_as_side",
+                        kind,
+                    ):
+                        continue
+                    detail = fixture.get("detail") or {}
+                    if isinstance(detail, dict) and detail.get("task_id") is not None:
+                        expected_activation_ids.add(str(detail.get("task_id")))
+                if expected_activation_ids and {
+                    str(x) for x in side_activated
+                } != expected_activation_ids:
+                    add(
+                        "baseline side_tasks_activated does not match authored "
+                        "Event=3 trigger/side activation relation"
+                    )
+        for key, expected in (
+            ("letters_replied_default", []),
+            ("letters_read_default", []),
+        ):
+            if key in baseline and baseline.get(key) != expected:
+                add(f"baseline {key} is not {expected!r}")
+    elif isinstance(runtime, dict) and runtime.get("present"):
+        add("baseline_defaults unavailable to verify Event=3 trigger fixture provenance")
+
+    declared_seeded = row.get("seeded_prerequisites") if isinstance(row, dict) else None
+    if expected_specs:
+        expected_keys = sorted(
+            {f"event3_trigger_task:{spec.get('task_id')}" for spec in expected_specs}
+        )
+        if not isinstance(declared_seeded, list) or not set(expected_keys).issubset(
+            {str(x) for x in declared_seeded}
+        ):
+            add(
+                "row seeded_prerequisites missing authored fixture key(s): "
+                + ",".join(expected_keys)
+            )
+        if isinstance(declared_seeded, list) and {
+            str(x) for x in declared_seeded if str(x).startswith("event3_trigger_task:")
+        } != set(expected_keys):
+            add("row seeded_prerequisites event3_trigger_task key does not match authored trigger task")
+        expected_ids = sorted({str(spec.get("task_id")) for spec in expected_specs})
+        delivery_tasks = row.get("delivery_trigger_tasks") if isinstance(row, dict) else None
+        if delivery_tasks is not None and (
+            not isinstance(delivery_tasks, list)
+            or sorted({str(x) for x in delivery_tasks}) != expected_ids
+        ):
+            add("row delivery_trigger_tasks does not match authored Event=3 trigger task")
+        if isinstance(row, dict) and row.get("delivery_trigger_fixture_kind") not in (None, kind):
+            add("row delivery_trigger_fixture_kind does not match Event=3 trigger fixture kind")
+        letter_waits = row.get("letter_waits") if isinstance(row, dict) else None
+        if isinstance(letter_waits, list):
+            specs_by_action = {}
+            for spec in expected_specs:
+                specs_by_action.setdefault(str(spec.get("action_id")), []).append(spec)
+            for wait in letter_waits:
+                if not isinstance(wait, dict):
+                    continue
+                specs = specs_by_action.get(str(wait.get("action_id")))
+                if not specs:
+                    continue
+                expected_task = str(specs[0].get("task_id"))
+                if "delivery_trigger_task" in wait and str(wait.get("delivery_trigger_task")) != expected_task:
+                    add("row letter_waits delivery_trigger_task does not match authored trigger task")
+                if "delivery_trigger_fixture" in wait and wait.get("delivery_trigger_fixture") != kind:
+                    add("row letter_waits delivery_trigger_fixture does not match Event=3 trigger fixture kind")
+    return problems
 
 
 def evaluate_build_input_association(results_doc, tasks_doc, compat_doc):
@@ -1907,20 +2389,34 @@ def verify_report(
     runtime_observed_any = False
     runtime_inferred_any = False
 
-    def audit_for(tid):
+    def audit_for(tid, activate_event3_triggers=False):
         if not isinstance(tasks_doc, dict) or not tasks:
             return None
         return audit_task_setup(
             tid, tasks, steps, acts, catalog_doc or {}, npc_maps,
             gameplay_doc=gameplay_doc,
+            activate_event3_triggers=activate_event3_triggers,
         )
 
     for tid in sorted(universe, key=lambda x: (len(x), x)):
         row = result_by_id.get(tid)
         status = str(row.get("status") if row else "missing_result")
         reason = str(row.get("reason") or "") if row else "no result row"
-        audit = audit_for(tid) if row and status == "passed" else None
         runtime = inspect_runtime_provenance(row) if row and status == "passed" else None
+        audit = (
+            audit_for(
+                tid,
+                activate_event3_triggers=bool(runtime and runtime["present"]),
+            )
+            if row and status == "passed"
+            else None
+        )
+        trigger_fixture_mentioned = False
+        trigger_problems = []
+        if row and status == "passed" and _row_has_runtime_fixture_objects(row):
+            trigger_fixture_mentioned = row_mentions_event3_trigger_fixture(row, runtime)
+            if trigger_fixture_mentioned:
+                trigger_problems = validate_event3_trigger_fixture(row, runtime, audit)
         row_provisional = parse_provisional_compatibility(row, warnings) if row else []
         if row_provisional:
             meta["runtime_provisional_rows"] += 1
@@ -1971,6 +2467,19 @@ def verify_report(
                 subcategory = "incomplete_metadata"
                 disposition = "incomplete_provenance"
                 detail = "passed row lacks valid provenance field(s): " + ", ".join(problems)
+            elif trigger_fixture_mentioned and trigger_problems:
+                category = "protocol_unknown_unverified"
+                if runtime and runtime["present"] and not runtime["complete"]:
+                    subcategory = "runtime_provenance_incomplete"
+                    disposition = "incomplete_provenance"
+                else:
+                    meta["runtime_static_audit_conflict"] += 1
+                    subcategory = "runtime_provenance_static_conflict"
+                    disposition = "incoherent_provenance"
+                detail = (
+                    "Event=3 trigger fixture validation failed: "
+                    + "; ".join(trigger_problems[:8])
+                )
             elif declared_vc in NATURAL_CATEGORIES and declared_seeded:
                 category = "protocol_fixture_assisted"
                 subcategory = "contradictory_metadata"
@@ -2227,6 +2736,7 @@ def verify_report(
                     meta["runtime_provenance_passed_complete"] += 1
                     if runtime["completion_fixture_kinds"] and category == "protocol_fixture_assisted":
                         meta["runtime_observed_fixture_assisted"] += 1
+                        runtime_observed_any = True
                 else:
                     meta["runtime_provenance_passed_incomplete"] += 1
 

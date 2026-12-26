@@ -284,17 +284,23 @@ class FixtureAuditTests(unittest.TestCase):
                 ("108", 52, "201", "", ""),
                 ("109", 26, "1140", "", ""),
                 ("110", 34, "2006", "20061051", ""),
+                ("111", 50, "31150099", "", ""),
             ]),
+            ("999", 1, [("201", 0, "", "", "")]),
         ])
         catalog = {"server_stages": {"1006108": {"case_id": 1006, "clue_ids": []},
                                      "20061051": {"case_id": 2006, "clue_ids": [501, 502]}}}
         gameplay = _letter_gameplay(
-            letters={"31150009": {"ID": 31150009, "Event": 3, "ReplyTemp": 3, "TriggerIntArgs": [1]}},
+            letters={
+                "31150009": {"ID": 31150009, "Event": 3, "ReplyTemp": 3, "TriggerIntArgs": [1]},
+                "31150099": {"ID": 31150099, "Event": 3, "ReplyTemp": 0, "TriggerIntArgs": [999]},
+            },
             replies={"1": {"TempId": 3, "OptionId": 3}},
         )
         out = audit.audit_task_setup(
             "1", data["tasks"], data["steps"], data["actions"], catalog, {},
             gameplay_doc=gameplay,
+            event3_fixture_map={("1", 31150099): "999"},
         )
         self.assertTrue(out["available"])
         self.assertIsNone(out["problem"])
@@ -314,6 +320,20 @@ class FixtureAuditTests(unittest.TestCase):
         self.assertEqual(out["letter_waits"]["107"]["option"], 3)
         self.assertIn(("pre_seeded_shop_purchase_type52", {"shop_id": "201"}), details)
         self.assertIn(("pre_seeded_world_time_type26", {"world_time": 1140}), details)
+        self.assertIn(
+            ("pre_activated_event3_trigger_task", {
+                "task_id": "999", "task_type": 1, "step_idx": 0,
+                "letter_id": 31150099, "action_id": "111",
+            }),
+            details,
+        )
+        self.assertEqual(out["letter_waits"]["111"]["delivery_trigger_task"], 999)
+        self.assertEqual(
+            out["letter_waits"]["111"]["delivery_trigger_fixture"],
+            "pre_activated_event3_trigger_task",
+        )
+        self.assertEqual(out["setup_fixture_kinds"], [])
+        self.assertEqual(out["trigger_tasks_activated"], ["999"])
         self.assertIn(("pre_current_case_stage_type34", {"case_id": 2006, "stage_id": 20061051, "clues": [501, 502]}), details)
         self.assertEqual(
             [d for k, d in details if k == "pre_owned_clue_type17"],
@@ -448,6 +468,119 @@ class FixtureAuditTests(unittest.TestCase):
         out = audit.audit_task_setup("1", data["tasks"], data["steps"], data["actions"], {}, {})
         self.assertTrue(out["seed_warnings"])
         self.assertEqual(out["completion_fixture_kinds"], [])
+
+    def test_21001_event3_trigger_fixture_static_audit(self):
+        data = make_data([
+            ("21001", 1, [("2100100100", 0), ("2100100200", 50, "31150092")]),
+            ("11010", 1, [("1101000100", 0)]),
+        ])
+        gameplay = _letter_gameplay(
+            letters={"31150092": {"ID": 31150092, "Event": 3, "TriggerIntArgs": [1, 11010]}},
+        )
+        out = audit.audit_task_setup(
+            "21001", data["tasks"], data["steps"], data["actions"], {}, {},
+            gameplay_doc=gameplay,
+        )
+        self.assertTrue(out["available"])
+        self.assertIsNone(out["problem"])
+        self.assertIsNone(out["conflict"])
+        self.assertEqual(out["completion_fixture_kinds"], ["pre_activated_event3_trigger_task"])
+        self.assertEqual(out["setup_fixture_kinds"], [])
+        self.assertEqual(out["trigger_tasks_activated"], ["11010"])
+        self.assertEqual(
+            out["trigger_specs"],
+            [{
+                "task_id": "11010", "task_type": 1, "step_idx": 0,
+                "letter_id": 31150092, "action_id": "2100100200",
+            }],
+        )
+        self.assertEqual(out["letter_waits"]["2100100200"]["request"], 23003)
+        self.assertEqual(out["letter_waits"]["2100100200"]["delivery_trigger_task"], 11010)
+        self.assertEqual(
+            out["letter_waits"]["2100100200"]["delivery_trigger_fixture"],
+            "pre_activated_event3_trigger_task",
+        )
+        fixtures = [
+            (f["kind"], f["action_id"], f["detail"]) for f in out["fixtures"]
+            if f["kind"] == "pre_activated_event3_trigger_task"
+        ]
+        self.assertEqual(fixtures, [(
+            "pre_activated_event3_trigger_task",
+            "2100100200",
+            {
+                "task_id": "11010", "task_type": 1, "step_idx": 0,
+                "letter_id": 31150092, "action_id": "2100100200",
+            },
+        )])
+        self.assertEqual(
+            audit.fixture_key({"kind": "pre_activated_event3_trigger_task", "detail": {"task_id": "11010"}}),
+            "event3_trigger_task:11010",
+        )
+        self.assertIn("pre_activated_event3_trigger_task", audit.COMPLETION_FIXTURE_KINDS)
+        self.assertNotIn("pre_activated_event3_trigger_task", audit.SETUP_FIXTURE_KINDS)
+
+        # Historic 9b2cdc1 model defers because trigger activation did not exist.
+        old = audit.audit_task_setup(
+            "21001", data["tasks"], data["steps"], data["actions"], {}, {},
+            gameplay_doc=gameplay, activate_event3_triggers=False,
+        )
+        self.assertIn("not delivered", old["problem"])
+        self.assertEqual(old["completion_fixture_kinds"], [])
+
+        # No playable authored trigger task -> exact deferral, no activation.
+        no_trigger = make_data([
+            ("21001", 1, [("2100100200", 50, "31150092")]),
+            ("11010", 5, [("1101000100", 0)]),
+        ])
+        bad = audit.audit_task_setup(
+            "21001", no_trigger["tasks"], no_trigger["steps"], no_trigger["actions"], {}, {},
+            gameplay_doc=gameplay,
+        )
+        self.assertIn("matches no active task", bad["problem"])
+        self.assertEqual(bad["completion_fixture_kinds"], [])
+        empty_steps = make_data([
+            ("21001", 1, [("2100100200", 50, "31150092")]),
+        ])
+        empty_steps["tasks"]["11010"] = {"task_type": 1, "steps": []}
+        bad2 = audit.audit_task_setup(
+            "21001", empty_steps["tasks"], empty_steps["steps"], empty_steps["actions"], {}, {},
+            gameplay_doc=gameplay,
+        )
+        self.assertIn("matches no active task", bad2["problem"])
+        self.assertEqual(bad2["completion_fixture_kinds"], [])
+
+        # Unproved owner/letter pair never activates a trigger even when the
+        # trigger task is authored and playable.
+        self.assertEqual(
+            audit.PROVED_EVENT3_TRIGGER_FIXTURES,
+            {("21001", 31150092): "11010"},
+        )
+        unproved = make_data([
+            ("99993", 1, [("w", 50, "31150092")]),
+            ("11010", 1, [("t", 0)]),
+        ])
+        bad3 = audit.audit_task_setup(
+            "99993", unproved["tasks"], unproved["steps"], unproved["actions"], {}, {},
+            gameplay_doc=gameplay,
+        )
+        self.assertIn("not delivered", bad3["problem"])
+        self.assertEqual(bad3["completion_fixture_kinds"], [])
+
+        # Multiple playable trigger candidates are ambiguous: never guess.
+        multi = make_data([
+            ("21001", 1, [("2100100200", 50, "31150092")]),
+            ("11010", 1, [("t1", 0)]),
+            ("99993", 2, [("t2", 0)]),
+        ])
+        multi_gameplay = _letter_gameplay(
+            letters={"31150092": {"ID": 31150092, "Event": 3, "TriggerIntArgs": [1, 11010, 99993]}},
+        )
+        bad4 = audit.audit_task_setup(
+            "21001", multi["tasks"], multi["steps"], multi["actions"], {}, {},
+            gameplay_doc=multi_gameplay,
+        )
+        self.assertIn("not delivered", bad4["problem"])
+        self.assertEqual(bad4["completion_fixture_kinds"], [])
 
 
 class VerifyReportTests(unittest.TestCase):
@@ -1051,6 +1184,226 @@ class VerifyReportTests(unittest.TestCase):
             ),
             (True, "type41_p2_0"),
         )
+
+    def _event3_21001_fixture(self):
+        data = make_data([
+            ("21001", 1, [("2100100100", 0), ("2100100200", 50, "31150092")]),
+            ("11010", 1, [("1101000100", 0)]),
+        ])
+        gameplay = _letter_gameplay(
+            letters={"31150092": {"ID": 31150092, "Event": 3, "TriggerIntArgs": [1, 11010]}},
+        )
+        write = _runtime_write(
+            "pre_activated_event3_trigger_task", True,
+            {
+                "task_id": "11010", "task_type": 1, "step_idx": 0,
+                "letter_id": 31150092, "action_id": "2100100200",
+            },
+            action_id="2100100200",
+        )
+        baseline = _runtime_baseline(
+            "21001", 1, side_tasks=["11010"], trigger_tasks_activated=["11010"],
+        )
+        return data, gameplay, write, baseline
+
+    def test_21001_event3_trigger_positive_row_is_fixture_assisted_with_provenance(self):
+        data, gameplay, write, baseline = self._event3_21001_fixture()
+        row = _runtime_result(
+            "21001", writes=[write], baseline=baseline,
+            letter_waits=[dict(
+                _letter_wait("2100100200", 50, 31150092, None, 23003, [1, 11010]),
+                delivery_trigger_task=11010,
+                delivery_trigger_fixture="pre_activated_event3_trigger_task",
+            )],
+            delivery_trigger_tasks=["11010"],
+            delivery_trigger_fixture_kind="pre_activated_event3_trigger_task",
+        )
+        doc, compat = _fresh_report([row, _runtime_result("11010")], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            gameplay_doc=gameplay,
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 1)
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 1)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 0)
+        q = {x["task_id"]: x for x in report["quests"]}["21001"]
+        self.assertEqual(q["category"], "protocol_fixture_assisted")
+        self.assertEqual(q["subcategory"], "explicit_fixture_declaration")
+        self.assertEqual(q["disposition"], "declared_fixture")
+        self.assertTrue(q["runtime_provenance_complete"], q["runtime_provenance_problems"])
+        self.assertEqual(q["audit_completion_fixture_kinds"], ["pre_activated_event3_trigger_task"])
+        self.assertEqual(q["runtime_completion_fixture_kinds"], ["pre_activated_event3_trigger_task"])
+        self.assertEqual(q["runtime_setup_fixture_kinds"], [])
+        self.assertEqual(q["runtime_seeded_prerequisites"], ["event3_trigger_task:11010"])
+        self.assertEqual(q["declared_seeded_prerequisites"], ["event3_trigger_task:11010"])
+        self.assertEqual(
+            report["fixture_kind_quests"], {"pre_activated_event3_trigger_task": 1}
+        )
+        self.assertEqual(report["setup_fixture_kind_quests"], {})
+        self.assertEqual(report["metadata"]["runtime_observed_fixture_assisted"], 1)
+        self.assertEqual(report["metadata"]["runtime_static_audit_conflict"], 0)
+
+    def test_21001_event3_trigger_mismatches_rejected(self):
+        data, gameplay, write, baseline = self._event3_21001_fixture()
+        base_row = _runtime_result("21001", writes=[write], baseline=baseline)
+
+        # A natural claim with no trigger write conflicts with the authored
+        # Event=3 trigger relation (independent static audit).
+        fake = _runtime_result("21001")
+        doc, compat = _fresh_report([fake], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            gameplay_doc=gameplay,
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["21001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_static_conflict")
+        self.assertEqual(q["disposition"], "incoherent_provenance")
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+
+        # Mismatched authored action/letter/trigger detail is rejected.
+        mutations = [
+            ("wrong action id", lambda d: d["detail"].__setitem__("action_id", "wrong") or d.__setitem__("action_id", "wrong")),
+            ("wrong letter id", lambda d: d["detail"].__setitem__("letter_id", 31150009)),
+            ("wrong trigger task", lambda d: d["detail"].__setitem__("task_id", "11011")),
+            ("wrong step idx", lambda d: d["detail"].__setitem__("step_idx", 1)),
+            ("wrong task type", lambda d: d["detail"].__setitem__("task_type", 5)),
+        ]
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                bad_write = json.loads(json.dumps(write))
+                mutate(bad_write)
+                if label == "wrong trigger task":
+                    bad_baseline = _runtime_baseline(
+                        "21001", 1, side_tasks=["11011"], trigger_tasks_activated=["11011"],
+                    )
+                else:
+                    bad_baseline = baseline
+                row = _runtime_result("21001", writes=[bad_write], baseline=bad_baseline)
+                doc, compat = _fresh_report([row], data=data)
+                report = audit.verify_report(
+                    doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+                    gameplay_doc=gameplay,
+                )
+                q = {x["task_id"]: x for x in report["quests"]}["21001"]
+                self.assertEqual(q["category"], "protocol_unknown_unverified", label)
+                self.assertNotEqual(q["category"], "protocol_natural_pass", label)
+                self.assertIn(
+                    q["disposition"],
+                    ("incomplete_provenance", "incoherent_provenance"),
+                    label,
+                )
+
+        # Activation provenance mismatch: baseline trigger/activation fields.
+        for label, overrides in [
+            ("trigger_tasks_activated mismatch", {"trigger_tasks_activated": ["999"]}),
+            ("trigger_tasks_activated missing", {"trigger_tasks_activated": None}),
+            ("side_tasks_activated missing trigger", {"side_tasks_activated": []}),
+        ]:
+            with self.subTest(label=label):
+                bad_baseline = _runtime_baseline(
+                    "21001", 1, side_tasks=["11010"], trigger_tasks_activated=["11010"],
+                )
+                for key, value in overrides.items():
+                    if value is None:
+                        bad_baseline.pop(key, None)
+                    else:
+                        bad_baseline[key] = value
+                row = _runtime_result("21001", writes=[write], baseline=bad_baseline)
+                doc, compat = _fresh_report([row], data=data)
+                report = audit.verify_report(
+                    doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+                    gameplay_doc=gameplay,
+                )
+                q = {x["task_id"]: x for x in report["quests"]}["21001"]
+                self.assertEqual(q["category"], "protocol_unknown_unverified", label)
+                self.assertNotEqual(q["category"], "protocol_natural_pass", label)
+
+        # Completion flag mismatch: the trigger fixture must stay
+        # completion-affecting, never setup-only/natural.
+        bad_write = json.loads(json.dumps(write))
+        bad_write["completion_affecting"] = False
+        row = _runtime_result("21001", writes=[bad_write], baseline=baseline)
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            gameplay_doc=gameplay,
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["21001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertNotEqual(q["category"], "protocol_natural_pass")
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0)
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+
+        # Declared trigger fixture without the runtime write is rejected.
+        row = _runtime_result("21001", writes=[], baseline=baseline)
+        row["verification_category"] = "seeded_prerequisite"
+        row["seeded_prerequisites"] = ["event3_trigger_task:11010"]
+        row["fixture_assisted"] = True
+        row["completion_fixture_kinds"] = ["pre_activated_event3_trigger_task"]
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            gameplay_doc=gameplay,
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["21001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+
+        # Ensure the positive baseline row still validates cleanly.
+        row = _runtime_result("21001", writes=[write], baseline=baseline)
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            gameplay_doc=gameplay,
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["21001"]
+        self.assertEqual(q["category"], "protocol_fixture_assisted")
+        self.assertTrue(q["runtime_provenance_complete"], q["runtime_provenance_problems"])
+
+    def test_21001_legacy_pinned_row_requires_no_trigger_activation(self):
+        data = make_data([
+            ("21001", 1, [("2100100100", 0), ("2100100200", 50, "31150092")]),
+            ("11010", 1, [("1101000100", 0)]),
+        ])
+        gameplay = _letter_gameplay(
+            letters={"31150092": {"ID": 31150092, "Event": 3, "TriggerIntArgs": [1, 11010]}},
+        )
+        # A legacy passed row at 9b2cdc1 predates the trigger bridge: the static
+        # 9b2cdc1 audit still defers and does not require trigger activation.
+        report = audit.verify_report(
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"passed": 1},
+             "results": [_result("21001")]},
+            compat_doc={"quests": [{"task_id": "21001", "unsupported_server_target_types": []}]},
+            tasks_doc=data, catalog_doc={}, npcs_doc={}, gameplay_doc=gameplay,
+        )
+        self.assertEqual(report["inputs"]["commit_basis"], "matched_tested_commit")
+        q = {x["task_id"]: x for x in report["quests"]}["21001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "fixture_audit_problem")
+        self.assertIn("not delivered", q["detail"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0)
+        # Historic deferral reason stays classified as before.
+        self.assertEqual(
+            audit.classify_blocked_reason(
+                "not_drivable",
+                "action 2100100200 type50 letter 31150092 not delivered: Event=3 "
+                "TriggerIntArgs [1, 11010] matches no active task ['21001']",
+                set(),
+            ),
+            (False, "letter_wait_not_delivered"),
+        )
+        # Runtime row from the old driver baseline lacks trigger_tasks_activated
+        # and remains a clean observed natural pass for non-trigger tasks.
+        data2 = make_data([("1001", 1, [("a1", 0)])])
+        row = _runtime_result("1001")
+        self.assertNotIn("trigger_tasks_activated", row["fixture_provenance"]["baseline_defaults"])
+        doc, compat = _fresh_report([row], data=data2)
+        report2 = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data2, catalog_doc={}, npcs_doc={},
+        )
+        self.assertEqual(report2["categories"]["protocol_natural_pass"], 1)
 
     def test_chain_row_provisional_compatibility_surfaced_separately(self):
         data = make_data([("41012", 1, [("a0", 0)])])

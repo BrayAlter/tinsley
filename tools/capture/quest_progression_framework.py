@@ -15,7 +15,14 @@ and legitimate gameplay events. Current reusable drivers:
     the authored p_letters/p_letter_replycontent tables, the driver sends a
     real 23005 reply or 23003 read at the wait step. Undelivered or ambiguous
     rows are deferred as not_drivable with the exact reason; no letter
-    read/reply state is seeded.
+    read/reply state is seeded. Automatic Event=3 trigger activation is limited
+    to the explicit proved fixture mapping 21001/31150092/11010 (target task,
+    letter id, unique authored trigger task 11010): the driver activates 11010
+    at step 0 as an explicit completion-affecting side-task fixture
+    (`pre_activated_event3_trigger_task`) and still requires the server's real
+    23002 delivery; this is clearly labeled fixture-assisted, never natural or
+    setup-only. No other target/letter pair activates a trigger automatically
+    and planning never guesses the first of several playable trigger tasks.
   * fixture-assisted affinity chain for 41012: starts at task 11002 step 0 and
     traverses 11002 -> 11003 -> 41005 -> 41012 through authored actions, a real
     10402 shop purchase, a real 23005 letter reply, type53 quota preparation at
@@ -51,6 +58,16 @@ MAP_TYPES={4,44,46}
 LETTER_WAIT_TYPES={41,50}
 
 # Fixture kinds mirror tools/capture/quest_verification_audit.py.
+EVENT3_TRIGGER_FIXTURE_KIND = 'pre_activated_event3_trigger_task'
+# Explicit, authored mapping of Event=3 letter-wait trigger fixtures. Key is
+# (owner task id, letter id); value is the single trigger task proved from the
+# authored TriggerIntArgs. Planning never guesses the first playable trigger
+# from a multi-trigger list: only this exact proved mapping may be activated.
+PROVED_EVENT3_TRIGGER_FIXTURES = {
+    ('21001', 31150092): '11010',
+}
+# Activating the authored Event=3 trigger task manufactures the letter-delivery
+# prerequisite; it is always completion-affecting, never setup-only/natural.
 COMPLETION_FIXTURE_KINDS = {
     'pre_seeded_completed_task_type54',
     'pre_owned_clue_type17',
@@ -63,6 +80,7 @@ COMPLETION_FIXTURE_KINDS = {
     'pre_seeded_letter_reply_type41',
     'pre_seeded_shop_purchase_type52',
     'pre_seeded_world_time_type26',
+    EVENT3_TRIGGER_FIXTURE_KIND,
 }
 SETUP_FIXTURE_KINDS = {
     'map_position_override_type31',
@@ -139,6 +157,8 @@ def _fixture_key(write):
         return f"side_task:{detail.get('task_id')}"
     if kind == 'main_task_as_side':
         return f"main_as_side:{detail.get('task_id')}"
+    if kind == EVENT3_TRIGGER_FIXTURE_KIND:
+        return f"event3_trigger_task:{detail.get('task_id')}"
     return kind
 
 
@@ -200,7 +220,7 @@ def chosen_actions(tid, tasks, steps, acts):
   if problem: break
  return seq,problem
 
-def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False):
+def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None):
  conflict=None
  rid=base.role_id_for(acct)
  map_id=101001001001
@@ -303,11 +323,32 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
    "map_id":map_id,"task":({"task_id":int(task),"task_type":int(task_type),"step_idx":0,"progress":[],"finished":[]} if not main_as_side else None),"items":items}
  (data_dir/progress_file).write_text(json.dumps(progress))
  side_map=dict(side_tasks)
+ trigger_specs=list(trigger_tasks or [])
+ trigger_ids=[]
+ for spec in trigger_specs:
+  tid=str(spec['task_id'])
+  if tid not in trigger_ids: trigger_ids.append(tid)
+  if tid not in side_map:
+   side_map[tid]={"task_id":int(tid),"task_type":int(spec.get('task_type',1)),"step_idx":0,"progress":[],"finished":[],"subquest":False}
+ trigger_id_set=set(trigger_ids)
  if main_as_side:
   side_map[str(task)]={"task_id":int(task),"task_type":int(task_type),"step_idx":0,"progress":[],"finished":[],"subquest":False}
  for k,v in side_map.items():
   if main_as_side and str(k)==str(task):
    fixture_writes.append(_fixture_write('main_task_as_side',False,{'task_id':str(k)},action_id=None,file=prog_file))
+  elif str(k) in trigger_id_set:
+   # Explicit completion-affecting fixture: activating the authored Event=3
+   # trigger task manufactures the letter-delivery prerequisite. Never record
+   # it as setup-only/natural and never seed letter delivery/read/reply state.
+   for spec in trigger_specs:
+    if str(spec['task_id'])!=str(k): continue
+    spec_aid=spec.get('action_id')
+    fixture_writes.append(_fixture_write(
+     EVENT3_TRIGGER_FIXTURE_KIND,True,
+     {'task_id':str(k),'task_type':int(spec.get('task_type',1)),'step_idx':0,
+      'letter_id':spec.get('letter_id'),
+      'action_id':None if spec_aid is None else str(spec_aid)},
+     action_id=spec_aid,file=prog_file))
   else:
    pt=int(v.get('task_type',1)) if isinstance(v,dict) else 1
    fixture_writes.append(_fixture_write('active_side_task_activation',False,{'task_id':str(k),'task_type':pt,'step_idx':0},action_id=None,file=prog_file))
@@ -327,8 +368,9 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
   'completed_tasks_default':[],
   'task_finish_claimed_default':[],
   'team_level_default':15,'team_exp_default':0,
-  'letters_replied_default':[],'shop_purchases_default':{},'world_time_default':0,
+  'letters_replied_default':[],'letters_read_default':[],'shop_purchases_default':{},'world_time_default':0,
   'side_tasks_activated':sorted(str(k) for k in side_map),
+  'trigger_tasks_activated':sorted(trigger_ids),
  }
  provenance=_build_provenance(acct,[progress_file,prog_file],baseline,fixture_writes,warnings)
  return conflict,provenance
@@ -458,15 +500,59 @@ def _resolve_letter_wait_action(aid, ad, letters, replies, active_tasks):
     return None, f'action {aid} unsupported letter wait type {st}'
 
 
-def plan_letter_waits(tid, seq, side_specs, letters, replies):
+def _proved_event3_trigger_task(owner, letter, triggers, tasks, fixture_map=None):
+    """Return the explicitly proved trigger task for this letter wait.
+
+    Fails closed (None) unless the (owner task, letter) pair is present in the
+    explicit fixture mapping, the mapped task is in the letter's authored
+    TriggerIntArgs, its authored row is a playable task (type 1/2 with steps),
+    and it is the only playable trigger candidate. Never picks first-of-many.
+    """
+    if not tasks or not triggers:
+        return None
+    mapping = PROVED_EVENT3_TRIGGER_FIXTURES if fixture_map is None else fixture_map
+    mapped = mapping.get((str(owner), int(letter)))
+    if mapped is None:
+        return None
+    mapped = int(mapped)
+    if mapped not in [int(x) for x in triggers]:
+        return None
+    candidates = []
+    for x in triggers:
+        row = tasks.get(str(x))
+        if not isinstance(row, dict):
+            continue
+        if int(row.get('task_type', 1)) not in (1, 2):
+            continue
+        if not row.get('steps'):
+            continue
+        candidates.append(int(x))
+    if candidates != [mapped]:
+        return None
+    return mapped
+
+
+def plan_letter_waits(tid, seq, side_specs, letters, replies, tasks=None,
+                      activate_event3_triggers=True, event3_fixture_map=None):
     """Resolve every type41/50 wait up front from authored tables.
 
     Returns (plans, problem). plans maps action_id string to
     {wait_type, letter, option, request, trigger_int_args}. A non-None problem
     means the task must be deferred as not_drivable rather than faking read or
     reply completion.
+
+    When an Event=3 trigger matches no target/type20 active task and
+    activate_event3_triggers is true with authored tasks provided, a trigger
+    fixture is attached only when the (owner task, letter) pair is in the
+    explicit proved mapping (PROVED_EVENT3_TRIGGER_FIXTURES by default), the
+    mapped task is authored in TriggerIntArgs, and it is the unique playable
+    trigger candidate. The caller must activate it as an explicit
+    completion-affecting fixture (`pre_activated_event3_trigger_task`) and
+    still require the real 23002. If not proved, the original deferral reason
+    is kept.
     """
-    active_tasks = {str(tid)} | {str(p) for p, _, _ in side_specs}
+    base_active = {str(tid)} | {str(p) for p, _, _ in side_specs}
+    active_tasks = set(base_active)
     plans = {}
     action_lists = [(str(tid), seq)]
     for p, _, pseq in side_specs:
@@ -475,11 +561,47 @@ def plan_letter_waits(tid, seq, side_specs, letters, replies):
         for aid, ad in actions:
             if int(ad.get('server_target_type') or 0) not in LETTER_WAIT_TYPES:
                 continue
-            plan, problem = _resolve_letter_wait_action(str(aid), ad, letters, replies, active_tasks)
+            plan, problem = _resolve_letter_wait_action(str(aid), ad, letters, replies, base_active)
+            if problem and activate_event3_triggers and tasks is not None and 'matches no active task' in problem:
+                p1 = (ad.get('server_param1') or '').strip()
+                letter = int(p1) if p1.isdigit() else 0
+                triggers, _terr = _letter_event3_triggers(letters, letter) if letter else (None, None)
+                trigger_task = _proved_event3_trigger_task(
+                    owner, letter, triggers, tasks, fixture_map=event3_fixture_map
+                )
+                if trigger_task is not None:
+                    active_tasks.add(str(trigger_task))
+                    plan, problem = _resolve_letter_wait_action(str(aid), ad, letters, replies, active_tasks)
+                    if plan is not None and not problem:
+                        plan['delivery_trigger_task'] = trigger_task
+                        plan['delivery_trigger_fixture'] = EVENT3_TRIGGER_FIXTURE_KIND
             if problem:
                 return {}, problem
             plans[str(aid)] = plan
     return plans, None
+
+
+def delivery_trigger_specs(plans, tasks):
+    """Exact fixture specs for Event=3 trigger tasks attached by planning."""
+    specs = []
+    seen = set()
+    for aid, plan in sorted(plans.items()):
+        trigger = plan.get('delivery_trigger_task')
+        if trigger is None:
+            continue
+        key = (str(trigger), int(plan['letter']), str(aid))
+        if key in seen:
+            continue
+        seen.add(key)
+        row = (tasks or {}).get(str(trigger)) or {}
+        specs.append({
+            'task_id': str(trigger),
+            'task_type': int(row.get('task_type', 1)),
+            'step_idx': 0,
+            'letter_id': int(plan['letter']),
+            'action_id': str(aid),
+        })
+    return specs
 
 
 def map_requests(rid, mid):
@@ -1127,6 +1249,8 @@ def main():
  ap.add_argument('--task',default='')
  ap.add_argument('--shard-index',type=int,default=0)
  ap.add_argument('--shard-count',type=int,default=1)
+ ap.add_argument('--no-letter-trigger-activation',action='store_true',
+  help='defer Event=3 letter waits whose trigger task is not already active instead of activating the authored trigger as a completion-affecting fixture (negative-guard testing)')
  a=ap.parse_args()
  data=Path(a.data_dir); d=json.loads((data/'tasks.json').read_text()); tasks=d['tasks']; steps=d['steps']; acts=d['actions']
  report=json.loads((ROOT/'docs/reports/quest-compatibility-report.json').read_text())
@@ -1228,7 +1352,7 @@ def main():
   if as_side_main and side_specs:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":"type28 dungeon-clear task combined with type20 prerequisites needs combined driver"})
    counts['not_drivable']+=1; continue
-  letter_plans,letter_problem=plan_letter_waits(tid,seq,side_specs,letters,reply_rows)
+  letter_plans,letter_problem=plan_letter_waits(tid,seq,side_specs,letters,reply_rows,tasks=tasks,activate_event3_triggers=not a.no_letter_trigger_activation)
   if letter_problem:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":letter_problem})
    counts['not_drivable']+=1; continue
@@ -1240,7 +1364,10 @@ def main():
    side_seed={p:{"task_id":int(p),"task_type":pt,"step_idx":0,"progress":[],"finished":[],"subquest":False} for p,pt,_ in side_specs}
    seed_actions=list(alltask)
    for p,pt,pseq in side_specs: seed_actions.extend(pseq)
-   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main)
+   trigger_specs=delivery_trigger_specs(letter_plans,tasks)
+   # Trigger task actions are deliberately NOT added to seed_actions/alltask/reqs:
+   # only its step-0 activation is seeded, as a completion-affecting fixture.
+   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs)
    if conflict:
     conflict_cls=_fixture_classification(seed_provenance)
     results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict,
@@ -1325,6 +1452,7 @@ def main():
      if u[2]==2 and int(u[0])==int(tid): finish=True
      if u[2]==2 and str(u[0]) in dep_ids: side_finished.add(str(u[0]))
      if int(u[0])==int(tid) and u[2] in (0,3): step_adv+=1
+   letter_evidence={}
    for j,(kind,owner,aid) in enumerate(meta):
     row=rows[L+j] if L+j<len(rows) else None
     if row is None: errs.append(f'{kind} {owner} action {aid}: no row'); continue
@@ -1339,16 +1467,40 @@ def main():
      plan=letter_plans[str(aid)]
      rcmd=23006 if kind=='letter_reply' else 23004
      reps=base.replies_of(row,rcmd)
+     reply_res=base.get_var(reps[0],1) if reps else None
+     reply_letter=base.get_var(reps[0],2) if reps else None
+     # Proto3 omits zero result; normalize an observed success to result 0.
+     reply_result=0 if (reps and reply_res in (None,0)) else reply_res
      if not reps:
       errs.append(f'{kind} {owner} action {aid}: missing {rcmd}')
      else:
-      res=base.get_var(reps[0],1)
+      res=reply_res
       if res not in (None,0): bad_reply.append((owner,aid,res))
-      elif base.get_var(reps[0],2)!=plan['letter']:
-       errs.append(f"{kind} {owner} action {aid}: {rcmd} letter {base.get_var(reps[0],2)} != {plan['letter']}")
+      elif reply_letter!=plan['letter']:
+       errs.append(f"{kind} {owner} action {aid}: {rcmd} letter {reply_letter} != {plan['letter']}")
      echoes=[b for b in base.replies_of(row,10304) if base.get_var(b,2)==int(aid)]
-     if not any(base.get_var(b,1) in (None,0) and (base.get_var(b,3) or 0)>=1 for b in echoes):
+     echo_ok=any(base.get_var(b,1) in (None,0) and (base.get_var(b,3) or 0)>=1 for b in echoes)
+     if not echo_ok:
       errs.append(f'{kind} {owner} action {aid}: missing 10304 echo/progress')
+     owner_upds=[(str(t),int(s) if s is not None else None,int(u)) for t,s,u in base.task_updates(row) if str(t)==str(owner)]
+     trow=tasks.get(str(owner)) or {}
+     step_ids=[str(s) for s in (trow.get('steps') or [])]
+     action_step_id=str((acts.get(str(aid)) or {}).get('step_id') or '')
+     step_idx=step_ids.index(action_step_id) if action_step_id in step_ids else None
+     if step_idx is None:
+      for i,sid in enumerate(step_ids):
+       if str(aid) in [str(x) for x in ((steps.get(str(sid)) or {}).get('actions') or [])]:
+        step_idx=i; action_step_id=str(sid); break
+     next_step_id=step_ids[step_idx+1] if step_idx is not None and step_idx+1<len(step_ids) else None
+     advanced_ids=[s for t,s,u in owner_upds if u in (0,3)]
+     letter_evidence[str(aid)]={
+      'owner':str(owner),'reply_cmd':rcmd,'reply_present':bool(reps),
+      'reply_result':reply_result,'reply_letter_id':reply_letter,
+      'progress_echo_for_action':echo_ok,'row_task_updates':owner_upds,
+      'action_step_id':action_step_id or None,'next_step_id':next_step_id,
+      'advanced_step_ids':advanced_ids,
+      'stepped_to_next':bool(next_step_id is not None and next_step_id in [str(x) for x in advanced_ids]),
+     }
     elif kind!='map':
      reps=base.replies_of(row,10304)
      if not reps: errs.append(f'{kind} {owner} action {aid}: missing 10304')
@@ -1363,8 +1515,9 @@ def main():
    for p in dep_ids:
     if int(p) not in prg.get('completed_tasks',[]): errs.append(f'type20 prerequisite {p} did not finish')
     if p not in side_finished: errs.append(f'no 10302 FINISH for prerequisite {p}')
-   re_ok=True; dup_finish=False
+   re_ok=True; dup_finish=False; reconnect_checked=False
    if not errs:
+    reconnect_checked=True
     rows2=rp.run(acct,base.login(acct))
     for r in rows2:
      for u in base.task_updates(r):
@@ -1384,6 +1537,9 @@ def main():
      "option_id":plan['option'],"request_cmd":plan['request'],
      "delivered_23002":plan['letter'] in delivered_ids,
      "trigger_int_args":plan['trigger_int_args'],
+     "delivery_trigger_task":plan.get('delivery_trigger_task'),
+     "delivery_trigger_fixture":plan.get('delivery_trigger_fixture'),
+     "evidence":letter_evidence.get(str(aid),{}),
    } for aid,plan in sorted(letter_plans.items())]
    results.append({"task_id":tid,"task_type":qtype,"status":status,"actions":len(main_seq),"side_actions":len(reqs)-main_req_count,
      "type20_deps":dep_ids,"verification_category":cls['verification_category'],"seeded_prerequisites":cls['seeded_prerequisites'],
@@ -1391,8 +1547,13 @@ def main():
      "fixture_writes":seed_provenance['fixture_writes'],"fixture_provenance":seed_provenance,
      "completion_fixture_kinds":cls['completion_fixture_kinds'],"setup_fixture_kinds":cls['setup_fixture_kinds'],
      "fixture_notes":_fixture_notes(seed_provenance),"letter_waits":letter_waits,
+     "delivery_trigger_tasks":sorted({str(s['task_id']) for s in trigger_specs}),
+     "delivery_trigger_fixture_kind":EVENT3_TRIGGER_FIXTURE_KIND if trigger_specs else None,
+     "letter_23002_login_ids":sorted(delivered_ids),
      "provisional_compatibility":_provisional_entries([str(tid)]),
      "finish":finish,"step_updates":step_adv,"persisted_finish":bool(done_state),
+     "reconnect_checked":reconnect_checked,"reconnect_unchanged":bool(re_ok and reconnect_checked),
+     "reconnect_duplicate_finish":bool(dup_finish),
      "reward_frames":sum(1 for r in rows for c,_ in r.get('decoded',[]) if c in (10212,10217,10404)),
      "newcomer_chars":sorted({cid for r in rows for c,b in r.get('decoded',[]) if c==10107 for cid in ([next((v for ff,ww,v in base.parse_fields(next((x for f,wv,x in base.parse_fields(b) if f==1 and wv==2), b'')) if ff==2 and ww==0), None)] if True else []) if cid is not None}),
      "newcomer_events":len([1 for r in rows for c,b in r.get('decoded',[]) if c==10107]),
@@ -1421,7 +1582,7 @@ def main():
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",
   f"Generated {time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())} against port {a.port} using isolated seeded accounts (protocol-level simulation; not real-client verification).","",
-  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
+  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason; the only automatic trigger fixture is the explicit proved mapping 21001/31150092/11010: 21001 activates authored predecessor 11010 at step 0 as an explicit completion-affecting fixture `pre_activated_event3_trigger_task`, labeled seeded_prerequisite/fixture-assisted while still requiring the real 23002/23003; no other pair guesses a trigger, unproved rows keep the exact deferral reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
   "| Status | Quests |","|---|---:|"]
  for k,v in sorted(by_status.items()): lines.append(f"| {k} | {v} |")
  fails=[r for r in results if r['status'] in ('failed','error')]
