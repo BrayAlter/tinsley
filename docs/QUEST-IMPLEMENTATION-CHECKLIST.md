@@ -2,6 +2,19 @@
 
 Checkpoint: `17f1373` on `feature/official-gameplay-systems`.
 
+## Orchestrator resume checkpoint
+
+- Starting tree: clean `9f02384` on `feature/official-gameplay-systems`; historical entries below are not current status overrides.
+- Integrated `a8849c3` and `772ec2a` from batch `deleg_c10d5de1`. Rust workspace: 134 passed. Café claims no longer credit spending without a debit. Local loopback verifies `11002 → 11003 → 41005 → 41012` without a pointer handoff; it still stages a case and uses provisional recruitment. Do not count it as fixture-free.
+- Integrated `2c8c944` and `84217d5`: terminal task completion is idempotent, the driver records actual fixture writes, and the isolated sweep runner passed a smoke run. Verified 135 Rust and 35 Python tests. Historical pass categories remain unverified where fixture provenance is missing.
+- Integrated `451fb1c` and `d364368`: authored reply/read letter predicates passed isolated loopback tests; runtime provenance now has consistency and pinned-input checks. Integrated-tree verification: 145 Rust tests, 42 Python audit/runner tests. That Rust count includes the uncommitted tutorial patch.
+- Integrated `afbb840` and `9b2cdc1`: validate tutorial reward before spending, drive supported letter waits by real requests, and write canonical shard counts. The staged tutorial protocol regression passed; the legacy end-to-end recruitment check still fails before the pull because provisional 11002 auto-grants Lorin. That compatibility path is unchanged. Rust workspace: 145 passed; audit/runner Python: 42 passed.
+- The `d364368` sweep executed all shards but produced no validated merge: the driver counted `not_eligible` while emitting `not_eligible_for_client_driver` rows. Retried shards do not establish a final total. `9b2cdc1` fixes the writer; single-task 41004 verified the canonical count key.
+- In progress: parent-owned pinned full sweep `proc_c4eda8663f2b` at `9b2cdc1a919af37425b076c7bd8c58f2d8dbd8cf`, detached scratch worktree/build, loopback 41341/8341, artifacts `sweep-9b2cdc1a919af37425b076c7bd8c58f2d8dbd8cf-run`. Four DeepSeek workers in `deleg_29ab0d81` independently own audit model drift, Vitality evidence, world predicates, and 21001's letter delivery. Shared listeners remain outside scope.
+- Acceptance: Type53 must verify finish, persistence, and reconnect without seeded completion or rewards; any task-pointer handoff remains fixture-assisted. The report audit must keep unknown fixture provenance distinct from natural progression. Review café daily progress against actual resource debit before accepting it as spending.
+- Continuation point: verify the parent sweep's completion and exact 910-task merge before publishing counts; re-audit saved rows if static provenance drift is confirmed. Integrate independent fixes and repeat affected checks. Keep advance_type 4, type17 mode2, types47/48, and type54 p3=0 evidence-gated per `docs/PREDICATE-LOCAL-TRIAGE.md`. The `16b55b2` report is historical.
+- Keep Case34 and missing battle rows evidence-gated. Do not contact official services, modify the official install, or use tester saves for regressions.
+
 ## Ground rules from user
 - Seeded-prerequisite tests are supplementary only; never count as natural progression completion.
 - Do not add more fallbacks to make tests pass.
