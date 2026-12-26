@@ -6,8 +6,10 @@ This tool verifies the executable quest report produced by
 the driver (which imports server/protocol test helpers).  It has two jobs:
 
 1. ``--fixture-audit`` prints the exact state writes performed by the
-   framework's ``seed()`` path, separated into baseline defaults, action-derived
-   fixtures, and optional fallbacks.
+   framework's ``seed()`` path (reviewed at ``9b2cdc1``), separated into
+   baseline defaults, action-derived fixtures, and optional fallbacks.  Type41
+   reply and type50 read waits are driven with real 23005/23003 requests and
+   are never seeded into ``letters_replied``.
 2. Default mode verifies a results report and accounts for every quest in
    exactly one of five categories:
 
@@ -113,14 +115,31 @@ completion-affecting fixture kind strings; aliases accepted:
 ``account``, ``isolation``, ``baseline_defaults``, ``fixture_writes``,
 ``completion_fixture_kinds``, ``setup_fixture_kinds``, ``completion_affecting``,
 ``setup_only``, ``warnings``), optional ``setup_fixture_kinds`` (recorded
-separately, never completion-affecting), optional ``provisional_compatibility``
-list (informational only), plus ``finish`` / ``persisted_finish`` / ``errors``.
+separately, never completion-affecting), optional ``letter_waits`` list
+(informational observed 23005/23003 wait plans; the audit re-derives plans
+from gameplay.json rather than trusting the row), optional
+``provisional_compatibility`` list (informational only), plus ``finish`` /
+``persisted_finish`` / ``errors``.
 Blocked rows: ``task_id``, ``status`` (``not_eligible_for_client_driver`` or
 ``not_drivable``), ``reason``.
 
 The five counts sum to the number of quests in the accounting universe
 (report results plus compatibility-report quests, deduplicated).  The tool also
 checks duplicate ids, missing results, and declared-vs-actual status counts.
+
+Re-auditing saved reports: run
+
+  python tools/capture/quest_verification_audit.py \\
+      --results <saved-results.json> --compat <compat.json> \\
+      --tasks <staged>/tasks.json --case-catalog <staged>/case_catalog.json \\
+      --npcs <staged>/npcs.json --gameplay <staged>/gameplay.json \\
+      --json-out <audit.json> --md-out <audit.md>
+
+Pass the same staged data files the pinned sweep used, especially
+``gameplay.json`` (p_letters / p_letter_replycontent), so type41/50 letter-wait
+derivability and seed writes are independently re-checked against the authored
+tables.  Passed rows whose letter wait cannot be re-derived from the supplied
+tables stay unknown instead of being upgraded to natural.
 
 Real-client ledger schema (all optional):
   {"schema_version": 1, "source": "...", "quests": [
@@ -149,6 +168,7 @@ DEFAULT_COMPAT = ROOT / "docs/reports/quest-compatibility-report.json"
 DEFAULT_TASKS = ROOT / "data/tasks.json"
 DEFAULT_CATALOG = ROOT / "data/case_catalog.json"
 DEFAULT_NPCS = ROOT / "data/npcs.json"
+DEFAULT_GAMEPLAY = ROOT / "data/gameplay.json"
 
 SCHEMA_VERSION = 2
 RUNTIME_PROVENANCE_SCHEMA_VERSION = 1
@@ -170,9 +190,10 @@ CATEGORY_DEFINITIONS = {
 }
 
 # Mirrors quest_progression_framework.py constants (driver file is not imported).
-DRIVER_TYPES = {0, 1, 2, 3, 6, 7, 8, 15, 17, 18, 20, 26, 28, 31, 34, 35, 36, 41, 52, 54}
+DRIVER_TYPES = {0, 1, 2, 3, 6, 7, 8, 15, 17, 18, 20, 26, 28, 31, 34, 35, 36, 41, 50, 52, 54}
 MAP_TYPES = {4, 44, 46}
-AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 52, 54}
+LETTER_WAIT_TYPES = {41, 50}
+AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 50, 52, 54}
 NATURAL_CATEGORIES = {"natural_driver", "natural", "natural_sequential", "sequential_natural"}
 FIXTURE_CATEGORIES = {"seeded_prerequisite", "seeded_fixture", "fixture_assisted"}
 
@@ -205,7 +226,6 @@ COMPLETION_FIXTURE_KINDS = {
     "auto_granted_stage_clue_type34",
     "pre_seeded_inventory_type2_3",
     "pre_seeded_team_level_type6",
-    "pre_seeded_letter_reply_type41",
     "pre_seeded_shop_purchase_type52",
     "pre_seeded_world_time_type26",
 }
@@ -216,16 +236,17 @@ SETUP_FIXTURE_KINDS = {
 }
 
 # Static inventory of the framework seed path (quest_progression_framework.py
-# reviewed at 772ec2a; seed() semantics unchanged from the 9f02384 baseline
-# review, driver orchestration around it changed).
+# reviewed at 9b2cdc1; relative to 772ec2a the driver removed the type41
+# pre_seeded_letter_reply_type41 seed write and added real 23005/23003 letter
+# reply/read wait driving via plan_letter_waits, plus runtime fixture provenance).
 FRAMEWORK_FIXTURE_AUDIT = {
     "framework": "tools/capture/quest_progression_framework.py",
-    "reviewed_baseline": "772ec2a",
+    "reviewed_baseline": "9b2cdc1",
     "isolation": {
         "account": "fresh per-task account qaud<stamp><pid%100000><idx>; cleanup_account called before seed and in finally",
         "files_overwritten": [
-            "data/progress_{acct}.json (seed lines 105-107)",
-            "data/prog_{acct}.json (seed lines 111-113)",
+            "data/progress_{acct}.json (seed line 304)",
+            "data/prog_{acct}.json (seed line 316)",
         ],
         "merge_behavior": "state files are replaced, not merged with prior account state",
     },
@@ -241,10 +262,10 @@ FRAMEWORK_FIXTURE_AUDIT = {
             "migrated = 2",
             "case = empty investigation state with unlocked_cases [1001, 1002]; all clue/stage/ending/phase/reward fields empty",
             "side_tasks = direct/recursive type20 prerequisite specs active at step_idx 0 (plus main task when main_as_side)",
-            "completed_tasks = sorted(done) from type54 p3=1 actions (duplicate dict key at source lines 111-112; same value wins)",
+            "completed_tasks = sorted(done) from type54 p3=1 actions (duplicate dict key in prog literal; same value wins)",
             "task_finish_claimed = []; team_exp = 0",
             "team_level = max(15, type6 p1 values)",
-            "letters_replied = []; shop_purchases = {}; world_time = 0 unless action-derived writes apply",
+            "letters_replied = [] always (type41/50 letter waits use real 23005/23003 requests, never a seed write); shop_purchases = {}; world_time = 0 unless action-derived writes apply",
         ],
         "task_start": "Every driven task starts at authored step index 0; side prerequisite tasks are injected active at step 0.",
     },
@@ -254,163 +275,162 @@ FRAMEWORK_FIXTURE_AUDIT = {
             "trigger": "server_target_type 54 with p2=1 and p3=1",
             "write": "adds server_param1 to prog.completed_tasks before any request",
             "completion_affecting": True,
-            "source": "seed lines 76, 111-112",
+            "source": "seed lines 252-257, 315",
         },
         {
             "kind": "pre_owned_clue_type17",
             "trigger": "server_target_type 17 with p2 != 2 (mode 0)",
             "write": "clue_owned[cid]=1 and clue_deduced.append(cid) for every digit in p1 split on '#', ',', '|'",
             "completion_affecting": True,
-            "source": "seed lines 87-89; own_clue 70-72",
+            "source": "seed lines 244-249; own_clue 245-249",
         },
         {
             "kind": "pre_finished_case_stage_type18",
             "trigger": "server_target_type 18 with numeric p1",
             "write": "unlocks stage's case_id when catalog has the stage; appends p1 to finished_stages",
             "completion_affecting": True,
-            "source": "seed lines 90-93",
+            "source": "seed lines 279-285; chain branch 722-740",
         },
         {
             "kind": "pre_finished_case_stage_type36",
             "trigger": "server_target_type 36 with numeric p1,p2",
             "write": "unlocks case p1; appends stage p2 to finished_stages",
             "completion_affecting": True,
-            "source": "seed lines 94-96",
+            "source": "seed lines 286-290",
         },
         {
             "kind": "pre_current_case_stage_type34",
             "trigger": "server_target_type 34 with numeric p1,p2",
             "write": "sets current_stage[p1]=p2, unlocks p1, and owns+deduces stage p2 clue_ids from catalog; conflicting repeat is a not_drivable error",
             "completion_affecting": True,
-            "source": "seed lines 97-104; conflict return 114; handled 251-253",
+            "source": "seed lines 291-299; conflict handling 301-303",
         },
         {
             "kind": "auto_granted_stage_clue_type34",
             "trigger": "type34 stage definition clue_ids in catalog",
             "write": "every clue_id of the seeded current stage is marked owned and deduced",
             "completion_affecting": True,
-            "source": "seed lines 101-102",
+            "source": "seed lines 294-298",
         },
         {
             "kind": "pre_seeded_inventory_type2_3",
             "trigger": "server_target_type 2 or 3 with p1",
             "write": "appends [item_id, count] to progress.items for each 'id#count' or bare 'id' token split on '|'",
             "completion_affecting": True,
-            "source": "seed lines 78-83, 106",
+            "source": "seed lines 261-269, 305",
         },
         {
             "kind": "pre_seeded_team_level_type6",
             "trigger": "server_target_type 6 with numeric p1",
             "write": "team_level = max(default 15, p1)",
             "completion_affecting": True,
-            "source": "seed lines 63, 77, 112",
-        },
-        {
-            "kind": "pre_seeded_letter_reply_type41",
-            "trigger": "server_target_type 41 with numeric p1,p2",
-            "write": "appends [p1,p2] to prog.letters_replied",
-            "completion_affecting": True,
-            "source": "seed lines 84, 112",
+            "source": "seed lines 237, 258-261, 315",
         },
         {
             "kind": "pre_seeded_shop_purchase_type52",
             "trigger": "server_target_type 52 with p1",
             "write": "sets prog.shop_purchases[p1]=1",
             "completion_affecting": True,
-            "source": "seed lines 85, 112",
+            "source": "seed lines 270-272, 315",
         },
         {
             "kind": "pre_seeded_world_time_type26",
             "trigger": "server_target_type 26 with numeric p1",
             "write": "sets prog.world_time=p1",
             "completion_affecting": True,
-            "source": "seed lines 86, 112",
+            "source": "seed lines 273-275, 315",
         },
         {
             "kind": "map_position_override_type31",
             "trigger": "type31 in seeded actions when no map transition type (4/44/46) is present",
             "write": "map_id becomes p1 when numeric/nonzero, otherwise npcs.json lookup of p2; first resolved target wins",
             "completion_affecting": False,
-            "source": "seed lines 57-62",
+            "source": "seed lines 231-236",
         },
         {
             "kind": "active_side_task_activation",
             "trigger": "type20 waits resolved to prerequisite tasks",
             "write": "prerequisite tasks injected active at step 0, subquest False; direct deps use chosen actions, recursive nested deps use all authored actions",
             "completion_affecting": False,
-            "source": "seed 108-113; main 195-238, 247-250",
+            "source": "seed lines 307-315; main 1184-1230",
         },
         {
             "kind": "main_task_as_side",
             "trigger": "any type28 dungeon-clear action in chosen main sequence",
             "write": "main task is stored under side_tasks and progress.task is null; combined with type20 side specs is not_drivable",
             "completion_affecting": False,
-            "source": "seed 106, 109-110; main 239-242",
+            "source": "seed lines 304-313; main 1227-1230",
         },
     ],
     "not_seeded_in_seed_path": [
         "types 0, 1, 7, 8, 15, 35 and map types 4, 44, 46 are applied as protocol requests or server-side case effects, not seed writes",
         "type20 prerequisites are NOT pre-completed in current baseline (completed_tasks fallback removed); they are active side tasks driven through actions",
+        "type41 reply waits (23005) and type50 read waits (23003) are NOT seeded into letters_replied; plan_letter_waits resolves the authored Event=3 letter delivery and exact reply option from data/gameplay.json p_letters/p_letter_replycontent and the driver sends real 23005/23003 requests. Undelivered or ambiguous waits are deferred not_drivable with the exact reason before seed.",
         "no seed write for type37/23/etc. unsupported waits; those quests fail eligibility/drivability checks before seed",
     ],
     "optional_fallbacks": [
         {
+            "path": "data/gameplay.json letter tables",
+            "behavior": "load_letter_tables loads p_letters/p_letter_replycontent rows re-wrapped in try/except returning empty maps on missing/malformed file",
+            "effect": "type41/50 waits cannot be resolved; plan_letter_waits defers the task not_drivable with 'letter <id> missing from p_letters' before seed",
+            "source": "load_letter_tables 346-357; plan_letter_waits 461-482; driver 1231-1234",
+        },
+        {
             "path": "data/npcs.json",
-            "behavior": "load wrapped in try/except pass; missing or malformed file yields empty npc map",
+            "behavior": "load wrapped in try/except pass; missing or malformed file yields empty npc map and records a fixture_provenance warning",
             "effect": "type31 with nonnumeric/zero p1 and unresolved p2 leaves map_id at default/previous value; driver map request target also becomes empty so no map transition is sent",
-            "source": "seed 51-56, 61; load_npc_maps 116-124; driver 265-266, 298-299",
+            "source": "seed 214-236; load_npc_maps 336-343; driver 1264-1275, 1304-1314",
         },
         {
             "path": "data/case_catalog.json",
             "behavior": "loaded only if exists else {}",
             "effect": "type18 still records finished_stage but cannot unlock case_id; type34 still sets current_stage/unlocks case but grants no stage clues",
-            "source": "main line 160; seed 90-102",
+            "source": "main 1133; seed 245-299",
         },
         {
             "path": "chosen_actions",
             "behavior": "necessary actions win if any exist in a step; otherwise all actions; missing step/action is not_drivable",
             "effect": "optional actions are skipped whenever a necessary action exists",
-            "source": "30-44, 176-179",
+            "source": "chosen_actions 176-201; driver 1168-1171",
         },
         {
             "path": "seed_actions map transition check",
             "behavior": "has_map_transition is computed over all main authored actions plus side chosen actions",
             "effect": "any type4/44/46 disables the type31 map_id seed override even if the transition appears later",
-            "source": "57, 246-250",
+            "source": "seed 223; driver 1239-1243",
         },
         {
             "path": "type31 instance-local authored NPC",
             "behavior": "when action map_id > 100, driver suppresses map requests and interacts in current instance",
             "effect": "no map transition is sent for that action; seed map_id still uses the type31-derived target",
-            "source": "267-268, 300-301",
+            "source": "driver 1265-1275, 1304-1314",
         },
         {
             "path": "seed exception handling",
-            "behavior": "broad try/except around action processing only propagates strings beginning 'case34 stage conflict'; all other conversion errors are silently ignored",
-            "effect": "malformed action params are skipped without a report warning",
-            "source": "73-104",
+            "behavior": "broad try/except around action processing only propagates strings beginning 'case34 stage conflict'; all other conversion errors are swallowed into fixture_provenance warnings",
+            "effect": "malformed action params are skipped with a provenance warning instead of a result error",
+            "source": "seed 250-303",
         },
         {
             "path": "nested type20 recursion",
             "behavior": "nested prerequisites only collected when referenced id is a digit, exists in tasks, and task_type < 10; direct dep failures mark not_drivable",
             "effect": "unresolvable nested ids are skipped silently; recursive cycle guard compares int to str set",
-            "source": "195-238",
+            "source": "main 1208-1226",
         },
         {
             "path": "map_requests city/scene split",
             "behavior": "map ids starting '100001001' or equal to '101001001001' use city type 0 requests; others use scene type 2 with extra field 6=1",
             "effect": "hardcoded city-detection heuristic",
-            "source": "126-134",
+            "source": "map_requests 485-493",
         },
     ],
     "provenance_gaps": [
-        "seeded_deps is initialized to set() in main (line 781 at 772ec2a) and never populated; verification_category (line 940) is therefore always 'natural_driver' and seeded_prerequisites is always [] even when seed() wrote completed_tasks/clues/stages/items/replies/shop/world_time/team level from action params.",
-        "seed() writes no per-result fixture metadata; all field writes above are invisible in the report except indirectly through actions/type20_deps.",
-        "baseline defaults (task step_idx 0, side tasks activated at step 0, team_level 15, unlocked_cases [1001,1002], map default) are never listed per result.",
-        "case catalog/npc optional fallbacks silently degrade behavior without recording a warning in results.",
-        "only type34 stage conflicts are surfaced; other seed conversion errors are swallowed.",
-        "11002 passes using a provisional step-entry scripted character unlock in server code; framework metadata does not mark it provisional.",
-        "at reviewed baseline 772ec2a the generic main loop emits neither fixture_assisted nor completion_fixture_kinds; only the special 41012 path emits fixture_assisted and free-text fixture_notes describing seeded start cursor/side tasks/11003 case stage (a driver update adding fixture_assisted/completion_fixture_kinds/fixture_writes/fixture_provenance is consumed as explicit fixture provenance when present).",
+        "Runtime rows from 84217d5 onward emit fixture_writes/fixture_provenance, completion/setup fixture kinds and seeded_prerequisites recorded at the seed/write sites; legacy rows without runtime provenance rely on this static seed audit.",
+        "Type41/50 letter waits emit a row-level letter_waits list (action_id, wait_type, letter_id, option_id, request_cmd, delivered_23002, trigger_int_args); it is informational, and the audit re-derives the wait plan independently from gameplay.json p_letters/p_letter_replycontent.",
+        "baseline defaults are emitted in fixture_provenance.baseline_defaults for runtime rows, but remain unverified on legacy rows except for the fields modeled by this static audit.",
+        "case catalog optional fallback still degrades behavior without a per-row warning; npcs.json load and non-conflict seed conversion errors are recorded in fixture_provenance.warnings.",
+        "11002 passes using a provisional step-entry scripted character unlock in server code; the row carries provisional_compatibility metadata that the audit surfaces as informational only, never conformance.",
+        "41012 chain uses its special fixture-assisted driver (start cursor 11002, active side tasks 91001/91003, pre-finished case stage 1002103, real 23005 letter reply for 41005) rather than the generic seed path; its runtime provenance is emitted explicitly.",
     ],
 }
 
@@ -485,10 +505,145 @@ def chosen_actions(tid, tasks, steps, acts):
     return seq, problem
 
 
-def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps):
+def letter_tables_from_gameplay(gameplay_doc):
+    """Extract p_letters / p_letter_replycontent rows (driver-compatible)."""
+    if not isinstance(gameplay_doc, dict):
+        return {}, {}
+    letters = ((gameplay_doc.get("p_letters") or {}).get("rows") or {})
+    replies = ((gameplay_doc.get("p_letter_replycontent") or {}).get("rows") or {})
+    if not isinstance(letters, dict):
+        letters = {}
+    if not isinstance(replies, dict):
+        replies = {}
+    return letters, replies
+
+
+def _letter_row(letters, letter_id):
+    row = letters.get(str(letter_id))
+    if isinstance(row, dict):
+        return row
+    try:
+        target = int(letter_id)
+    except (TypeError, ValueError):
+        return None
+    for value in letters.values():
+        if isinstance(value, dict):
+            try:
+                if int(value.get("ID") or 0) == target:
+                    return value
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _letter_reply_options(letters, replies, letter_id):
+    row = _letter_row(letters, letter_id)
+    if row is None:
+        return [], f"letter {letter_id} missing from p_letters"
+    try:
+        temp = int(row.get("ReplyTemp") or 0)
+    except (TypeError, ValueError):
+        return [], f"letter {letter_id} has invalid ReplyTemp"
+    if temp == 0:
+        return [], f"letter {letter_id} has no authored ReplyTemp"
+    opts = []
+    for value in replies.values():
+        if not isinstance(value, dict):
+            continue
+        try:
+            if int(value.get("TempId") or 0) != temp:
+                continue
+            oid = int(value.get("OptionId") or 0)
+        except (TypeError, ValueError):
+            continue
+        if oid == 0:
+            return [], f"letter {letter_id} ReplyTemp {temp} has OptionId 0"
+        if oid not in opts:
+            opts.append(oid)
+    if not opts:
+        return [], f"letter {letter_id} ReplyTemp {temp} has no p_letter_replycontent rows"
+    return sorted(opts), None
+
+
+def _letter_event3_triggers(letters, letter_id):
+    row = _letter_row(letters, letter_id)
+    if row is None:
+        return None, f"letter {letter_id} missing from p_letters"
+    try:
+        event = int(row.get("Event") if row.get("Event") is not None else -1)
+    except (TypeError, ValueError):
+        event = -1
+    if event != 3:
+        return None, f"letter {letter_id} has Event={event} (not Event=3 task-receive delivery)"
+    args = row.get("TriggerIntArgs") or []
+    triggers = []
+    if isinstance(args, list):
+        for x in args:
+            if isinstance(x, int) and not isinstance(x, bool) and x > 0:
+                triggers.append(x)
+    if not triggers:
+        return None, f"letter {letter_id} Event=3 has no TriggerIntArgs task id"
+    return triggers, None
+
+
+def _resolve_letter_wait_action(aid, ad, letters, replies, active_tasks):
+    """Mirror driver plan_letter_waits action resolution for one wait action."""
+    st = _int_or_none(ad.get("server_target_type")) or 0
+    p1 = (ad.get("server_param1") or "").strip()
+    p2 = (ad.get("server_param2") or "").strip()
+    if st == 41:
+        if not p1.isdigit() or int(p1) == 0:
+            return None, f"action {aid} type41 has invalid/missing letter server_param1 {p1!r}"
+        letter = int(p1)
+        if p2 and not p2.isdigit():
+            return None, f"action {aid} type41 has non-numeric server_param2 {p2!r}"
+        p2v = int(p2) if p2.isdigit() else 0
+        opts, oerr = _letter_reply_options(letters, replies, letter)
+        if p2v != 0:
+            if oerr:
+                return None, f"action {aid} type41 letter {letter} option p2={p2v} cannot be validated: {oerr}"
+            if p2v not in opts:
+                return None, f"action {aid} type41 option p2={p2v} not in authored ReplyTemp options {opts} for letter {letter}"
+            option = p2v
+        else:
+            if oerr:
+                return None, f"action {aid} type41 letter {letter} p2=0 exact option not derivable: {oerr}"
+            if len(opts) != 1:
+                return None, f"action {aid} type41 letter {letter} p2=0 exact option not derivable: ReplyTemp authors {len(opts)} options {opts}"
+            option = opts[0]
+        triggers, terr = _letter_event3_triggers(letters, letter)
+        if terr:
+            return None, f"action {aid} type41 letter {letter} delivery not derivable: {terr}"
+        if not ({str(x) for x in triggers} & {str(x) for x in active_tasks}):
+            return None, (
+                f"action {aid} type41 letter {letter} not delivered: Event=3 TriggerIntArgs "
+                f"{triggers} matches no active task {sorted(active_tasks)}"
+            )
+        return {"wait_type": 41, "letter": letter, "option": option, "request": 23005,
+                "trigger_int_args": triggers}, None
+    if st == 50:
+        if not p1.isdigit() or int(p1) == 0:
+            return None, f"action {aid} type50 has invalid/missing letter server_param1 {p1!r}"
+        letter = int(p1)
+        triggers, terr = _letter_event3_triggers(letters, letter)
+        if terr:
+            return None, f"action {aid} type50 letter {letter} delivery not derivable: {terr}"
+        if not ({str(x) for x in triggers} & {str(x) for x in active_tasks}):
+            return None, (
+                f"action {aid} type50 letter {letter} not delivered: Event=3 TriggerIntArgs "
+                f"{triggers} matches no active task {sorted(active_tasks)}"
+            )
+        return {"wait_type": 50, "letter": letter, "option": None, "request": 23003,
+                "trigger_int_args": triggers}, None
+    return None, f"action {aid} unsupported letter wait type {st}"
+
+
+def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=None):
     """Replicate chosen_actions + seed() setup writes for one task.
 
     Returns a dict with fixture writes; does not perform network/protocol work.
+    Type41/50 letter waits are validated against gameplay_doc letter tables
+    exactly as the driver's plan_letter_waits does; they produce no seed write.
     """
     tid = str(tid)
     out = {
@@ -507,6 +662,7 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps):
         "setup_fixture_kinds": [],
         "seed_warnings": [],
         "conflict": None,
+        "letter_waits": {},
     }
     if not isinstance(tasks, dict) or tid not in tasks:
         return out
@@ -526,9 +682,6 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps):
             return out
         if st == 54 and str(ad.get("server_param3") or "").strip() != "1":
             out["problem"] = f"action {aid} server target 54_p3_0 needs dedicated driver"
-            return out
-        if st == 41 and str(ad.get("server_param2") or "").strip() in ("", "0"):
-            out["problem"] = f"action {aid} server target 41_p2_0 needs dedicated driver"
             return out
 
     # Direct type20 prerequisites exactly as framework resolves them.
@@ -553,9 +706,6 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps):
                 return out
             if any((_int_or_none(x.get("server_target_type")) or 0) == 17 and str(x.get("server_param2") or "").strip() == "2" for _, x in pseq):
                 out["problem"] = f"type20 prerequisite task {p} uses type17 mode2 (evidence barrier)"
-                return out
-            if any((_int_or_none(x.get("server_target_type")) or 0) == 41 and str(x.get("server_param2") or "").strip() in ("", "0") for _, x in pseq):
-                out["problem"] = f"type20 prerequisite task {p} uses type41 p2=0 (evidence barrier)"
                 return out
             if any((_int_or_none(x.get("server_target_type")) or 0) == 54 and str(x.get("server_param3") or "").strip() != "1" for _, x in pseq):
                 out["problem"] = f"type20 prerequisite task {p} uses type54 p3=0 (evidence barrier)"
@@ -602,6 +752,29 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps):
     if main_as_side and side_specs:
         out["problem"] = "type28 dungeon-clear task combined with type20 prerequisites needs combined driver"
         return out
+
+    # Letter waits (type41 reply / type50 read) are resolved from authored
+    # gameplay.json tables by the driver before seed; they never write seed
+    # state.  Mirror plan_letter_waits so a passed row cannot slip through with
+    # an undelivered or ambiguous wait.
+    letters, replies = letter_tables_from_gameplay(gameplay_doc)
+    active_tasks = {str(tid)} | {str(p) for p, _, _ in side_specs}
+    letter_plans = {}
+    for _, owner_actions in [(str(tid), seq)] + [
+        (str(p), pseq) for p, _, pseq in side_specs
+    ]:
+        for aid, ad in owner_actions:
+            st = _int_or_none(ad.get("server_target_type")) or 0
+            if st not in LETTER_WAIT_TYPES:
+                continue
+            plan, letter_problem = _resolve_letter_wait_action(
+                str(aid), ad, letters, replies, active_tasks
+            )
+            if letter_problem:
+                out["problem"] = letter_problem
+                return out
+            letter_plans[str(aid)] = plan
+    out["letter_waits"] = letter_plans
 
     # seed_actions: all authored main-task actions + side driven actions.
     alltask = [
@@ -682,8 +855,6 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps):
                         add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(iid), "count": int(cnt)})
                     elif part.strip().isdigit():
                         add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(part.strip()), "count": 1})
-            elif st == 41 and int(p1) and int(p2):
-                add_fixture("pre_seeded_letter_reply_type41", aid, {"letter_id": int(p1), "option_id": int(p2)})
             elif st == 52 and p1:
                 add_fixture("pre_seeded_shop_purchase_type52", aid, {"shop_id": p1})
             elif st == 26 and int(p1):
@@ -865,6 +1036,22 @@ def classify_blocked_reason_detail(status, reason, evidence_types):
                     False,
                     non=non,
                 )
+        if "letter" in low and "not delivered" in low:
+            return _blocker_detail("letter_wait_not_delivered", "missing_implementation", False)
+        if "letter" in low and (
+            "not derivable" in low
+            or "cannot be validated" in low
+            or "not in authored replytemp options" in low
+            or "missing from p_letters" in low
+            or "has event=" in low
+            or "has no triggerintargs" in low
+            or "has no authored replytemp" in low
+            or "has optionid 0" in low
+            or "has no p_letter_replycontent" in low
+            or "invalid/missing letter" in low
+            or "non-numeric server_param2" in low
+        ):
+            return _blocker_detail("letter_wait_not_derivable", "missing_implementation", False)
         if "needs dedicated driver" in low or "needs combined driver" in low:
             return _blocker_detail("driver_gap", "missing_implementation", False)
         if "case34" in low:
@@ -1015,6 +1202,8 @@ def fixture_key(write):
     if kind == "pre_seeded_team_level_type6":
         return f"team_level:{detail.get('team_level')}"
     if kind == "pre_seeded_letter_reply_type41":
+        # Legacy write kind from saved pre-9b2cdc1 reports; current driver sends
+        # a real 23005 reply and never seeds letters_replied.
         return f"letter_reply:{detail.get('letter_id')}:{detail.get('option_id')}"
     if kind == "pre_seeded_shop_purchase_type52":
         return f"shop_purchase:{detail.get('shop_id')}"
@@ -1544,6 +1733,7 @@ def verify_report(
     real_client_doc=None,
     results_label="quest-executable-results.json",
     audit_basis_commit=None,
+    gameplay_doc=None,
 ):
     """Verify a quest results report and return accounting + integrity details."""
     errors = []
@@ -1720,7 +1910,10 @@ def verify_report(
     def audit_for(tid):
         if not isinstance(tasks_doc, dict) or not tasks:
             return None
-        return audit_task_setup(tid, tasks, steps, acts, catalog_doc or {}, npc_maps)
+        return audit_task_setup(
+            tid, tasks, steps, acts, catalog_doc or {}, npc_maps,
+            gameplay_doc=gameplay_doc,
+        )
 
     for tid in sorted(universe, key=lambda x: (len(x), x)):
         row = result_by_id.get(tid)
@@ -2203,6 +2396,9 @@ def verify_report(
             "tasks_available": bool(tasks),
             "catalog_available": isinstance(catalog_doc, dict),
             "npcs_maps_loaded": len(npc_maps),
+            "gameplay_letter_tables_available": bool(
+                isinstance(gameplay_doc, dict) and any(letter_tables_from_gameplay(gameplay_doc))
+            ),
             "real_client_ledger_entries": len(verified_rc) + len(failed_rc),
             "build_input_association": {
                 "ok": build_assoc["ok"],
@@ -2316,7 +2512,8 @@ def format_report_text(report):
         f"Audit basis: {inp.get('audit_basis')}",
         f"Universe: {report['total']} quests (compat rows: {inp['compat_quests']}, "
         f"tasks data: {inp['tasks_available']}, catalog: {inp['catalog_available']}, "
-        f"npc maps: {inp['npcs_maps_loaded']})",
+        f"npc maps: {inp['npcs_maps_loaded']}, letter tables: "
+        f"{inp.get('gameplay_letter_tables_available', False)})",
         f"Build/input association: {'OK' if inp.get('build_input_association', {}).get('ok') else 'incomplete'} "
         f"(runtime-provenanced passed rows: {inp.get('runtime_provenance_passed_rows', 0)}, "
         f"observed natural: {inp.get('runtime_observed_natural', 0)})",
@@ -2418,6 +2615,7 @@ def build_arg_parser():
     ap.add_argument("--tasks", default=str(DEFAULT_TASKS), help="data/tasks.json path")
     ap.add_argument("--case-catalog", default=str(DEFAULT_CATALOG), help="data/case_catalog.json path")
     ap.add_argument("--npcs", default=str(DEFAULT_NPCS), help="data/npcs.json path")
+    ap.add_argument("--gameplay", default=str(DEFAULT_GAMEPLAY), help="data/gameplay.json path (p_letters/p_letter_replycontent for letter waits)")
     ap.add_argument("--real-client", default="", help="optional real-client verification ledger JSON")
     ap.add_argument("--json-out", default="", help="write full audit JSON to this path")
     ap.add_argument("--md-out", default="", help="write summary text/markdown to this path")
@@ -2447,6 +2645,7 @@ def main(argv=None):
     tasks_doc = load_json_file(args.tasks, errors, "tasks data", required=False)
     catalog_doc = load_json_file(args.case_catalog, errors, "case catalog", required=False)
     npcs_doc = load_json_file(args.npcs, errors, "npcs data", required=False)
+    gameplay_doc = load_json_file(args.gameplay, errors, "gameplay data", required=False)
     real_client_doc = None
     if args.real_client:
         real_client_doc = load_json_file(args.real_client, errors, "real-client ledger", required=True)
@@ -2460,6 +2659,7 @@ def main(argv=None):
         real_client_doc=real_client_doc,
         results_label=str(args.results),
         audit_basis_commit=args.audit_basis_commit or None,
+        gameplay_doc=gameplay_doc,
     )
     if errors:
         report["integrity"]["errors"] = errors + report["integrity"]["errors"]

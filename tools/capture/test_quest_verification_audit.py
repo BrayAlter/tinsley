@@ -211,6 +211,25 @@ def _action(st, p1="", p2="", p3="", necessary=True, map_id=0):
     }
 
 
+def _letter_gameplay(letters=None, replies=None):
+    return {
+        "p_letters": {"rows": dict(letters or {})},
+        "p_letter_replycontent": {"rows": dict(replies or {})},
+    }
+
+
+def _letter_wait(action_id, wait_type, letter, option, cmd, triggers=()):
+    return {
+        "action_id": str(action_id),
+        "wait_type": wait_type,
+        "letter_id": letter,
+        "option_id": option,
+        "request_cmd": cmd,
+        "delivered_23002": True,
+        "trigger_int_args": list(triggers),
+    }
+
+
 def make_data(specs):
     """specs: list of (task_id, task_type, [(action_id, st, p1, p2, p3), ...])."""
     tasks = {}
@@ -269,12 +288,20 @@ class FixtureAuditTests(unittest.TestCase):
         ])
         catalog = {"server_stages": {"1006108": {"case_id": 1006, "clue_ids": []},
                                      "20061051": {"case_id": 2006, "clue_ids": [501, 502]}}}
-        out = audit.audit_task_setup("1", data["tasks"], data["steps"], data["actions"], catalog, {})
+        gameplay = _letter_gameplay(
+            letters={"31150009": {"ID": 31150009, "Event": 3, "ReplyTemp": 3, "TriggerIntArgs": [1]}},
+            replies={"1": {"TempId": 3, "OptionId": 3}},
+        )
+        out = audit.audit_task_setup(
+            "1", data["tasks"], data["steps"], data["actions"], catalog, {},
+            gameplay_doc=gameplay,
+        )
         self.assertTrue(out["available"])
         self.assertIsNone(out["problem"])
         self.assertIsNone(out["conflict"])
         kinds = set(out["completion_fixture_kinds"])
         self.assertEqual(kinds, audit.COMPLETION_FIXTURE_KINDS)
+        self.assertNotIn("pre_seeded_letter_reply_type41", kinds)
         details = [(f["kind"], f["detail"]) for f in out["fixtures"]]
         self.assertIn(("pre_seeded_completed_task_type54", {"task_id": 900}), details)
         self.assertIn(("pre_finished_case_stage_type18", {"stage_id": 1006108, "unlocked_case": 1006}), details)
@@ -282,7 +309,9 @@ class FixtureAuditTests(unittest.TestCase):
         self.assertIn(("pre_seeded_inventory_type2_3", {"item_id": 1001, "count": 2}), details)
         self.assertIn(("pre_seeded_inventory_type2_3", {"item_id": 1002, "count": 1}), details)
         self.assertIn(("pre_seeded_team_level_type6", {"team_level": 42}), details)
-        self.assertIn(("pre_seeded_letter_reply_type41", {"letter_id": 31150009, "option_id": 3}), details)
+        self.assertNotIn(("pre_seeded_letter_reply_type41", {"letter_id": 31150009, "option_id": 3}), details)
+        self.assertEqual(out["letter_waits"]["107"]["request"], 23005)
+        self.assertEqual(out["letter_waits"]["107"]["option"], 3)
         self.assertIn(("pre_seeded_shop_purchase_type52", {"shop_id": "201"}), details)
         self.assertIn(("pre_seeded_world_time_type26", {"world_time": 1140}), details)
         self.assertIn(("pre_current_case_stage_type34", {"case_id": 2006, "stage_id": 20061051, "clues": [501, 502]}), details)
@@ -290,6 +319,71 @@ class FixtureAuditTests(unittest.TestCase):
             [d for k, d in details if k == "pre_owned_clue_type17"],
             [{"clue_id": 77, "deduced": True}, {"clue_id": 88, "deduced": True}, {"clue_id": 99, "deduced": True}],
         )
+
+    def test_letter_waits_are_protocol_plans_not_seed_fixtures(self):
+        data = make_data([("1", 1, [("101", 41, "100", "0", ""), ("102", 50, "200", "", "")])])
+        gameplay = _letter_gameplay(
+            letters={
+                "100": {"ID": 100, "Event": 3, "ReplyTemp": 14, "TriggerIntArgs": [1]},
+                "200": {"ID": 200, "Event": 3, "ReplyTemp": 0, "TriggerIntArgs": [1]},
+            },
+            replies={"1": {"TempId": 14, "OptionId": 14001}},
+        )
+        out = audit.audit_task_setup(
+            "1", data["tasks"], data["steps"], data["actions"], {}, {},
+            gameplay_doc=gameplay,
+        )
+        self.assertTrue(out["available"])
+        self.assertIsNone(out["problem"])
+        self.assertEqual(out["fixtures"], [])
+        self.assertEqual(out["completion_fixture_kinds"], [])
+        self.assertEqual(out["letter_waits"]["101"]["request"], 23005)
+        self.assertEqual(out["letter_waits"]["101"]["option"], 14001)
+        self.assertEqual(out["letter_waits"]["102"]["request"], 23003)
+        self.assertIsNone(out["letter_waits"]["102"]["option"])
+
+        # Explicit authored p2 is validated against ReplyTemp options.
+        data2 = make_data([("1", 1, [("101", 41, "100", "14002", "")])])
+        gameplay2 = _letter_gameplay(
+            letters={"100": {"ID": 100, "Event": 3, "ReplyTemp": 14, "TriggerIntArgs": [1]}},
+            replies={
+                "1": {"TempId": 14, "OptionId": 14001},
+                "2": {"TempId": 14, "OptionId": 14002},
+            },
+        )
+        out2 = audit.audit_task_setup(
+            "1", data2["tasks"], data2["steps"], data2["actions"], {}, {},
+            gameplay_doc=gameplay2,
+        )
+        self.assertIsNone(out2["problem"])
+        self.assertEqual(out2["letter_waits"]["101"]["option"], 14002)
+        self.assertEqual(out2["completion_fixture_kinds"], [])
+
+        # p2=0 with multiple authored options is a concrete deferral, not a seeded fixture.
+        data3 = make_data([("1", 1, [("101", 41, "100", "0", "")])])
+        out3 = audit.audit_task_setup(
+            "1", data3["tasks"], data3["steps"], data3["actions"], {}, {},
+            gameplay_doc=gameplay2,
+        )
+        self.assertIn("p2=0 exact option not derivable", out3["problem"])
+        self.assertIn("14001", out3["problem"])
+        self.assertEqual(out3["completion_fixture_kinds"], [])
+
+        # Undelivered letter and missing gameplay tables keep the row unauditable.
+        data4 = make_data([("1", 1, [("101", 50, "100", "", "")])])
+        undelivered = _letter_gameplay(
+            letters={"100": {"ID": 100, "Event": 3, "ReplyTemp": 14, "TriggerIntArgs": [999]}},
+        )
+        out4 = audit.audit_task_setup(
+            "1", data4["tasks"], data4["steps"], data4["actions"], {}, {},
+            gameplay_doc=undelivered,
+        )
+        self.assertIn("not delivered", out4["problem"])
+        self.assertIn("TriggerIntArgs [999]", out4["problem"])
+        out5 = audit.audit_task_setup(
+            "1", data4["tasks"], data4["steps"], data4["actions"], {}, {},
+        )
+        self.assertIn("missing from p_letters", out5["problem"])
 
     def test_catalog_optional_fallback(self):
         data = make_data([("1", 1, [("101", 18, "1006108", "", ""), ("102", 34, "2006", "20061051", "")])])
@@ -807,6 +901,157 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(fq["disposition"], "incoherent_provenance")
         self.assertEqual(fake_report["metadata"]["runtime_static_audit_conflict"], 1)
 
+    def test_fresh_letter_driver_rows_classified_by_observed_fixture_provenance(self):
+        data = make_data([
+            ("111001", 1, [("a1", 41, "31150009", "0", "")]),
+            ("111005", 1, [("a2", 41, "31150058", "20001", "")]),
+            ("111004", 1, [("a3", 50, "31150056", "", ""), ("a4", 26, "1140", "", "")]),
+            ("111017", 1, [("a5", 50, "31150078", "", "")]),
+        ])
+        gameplay = _letter_gameplay(
+            letters={
+                "31150009": {"ID": 31150009, "Event": 3, "ReplyTemp": 14, "TriggerIntArgs": [1, 111001]},
+                "31150058": {"ID": 31150058, "Event": 3, "ReplyTemp": 20, "TriggerIntArgs": [1, 111005]},
+                "31150056": {"ID": 31150056, "Event": 3, "ReplyTemp": 0, "TriggerIntArgs": [1, 111004]},
+                "31150078": {"ID": 31150078, "Event": 3, "ReplyTemp": 0, "TriggerIntArgs": [1, 111017]},
+            },
+            replies={
+                "1": {"TempId": 14, "OptionId": 46001},
+                "2": {"TempId": 20, "OptionId": 20001},
+            },
+        )
+        results = [
+            _runtime_result("111001", letter_waits=[_letter_wait("a1", 41, 31150009, 46001, 23005, [1, 111001])]),
+            _runtime_result("111005", letter_waits=[_letter_wait("a2", 41, 31150058, 20001, 23005, [1, 111005])]),
+            _runtime_result(
+                "111004",
+                writes=[_runtime_write("pre_seeded_world_time_type26", True, {"world_time": 1140}, action_id="a4")],
+                letter_waits=[_letter_wait("a3", 50, 31150056, None, 23003, [1, 111004])],
+            ),
+            _runtime_result("111017", letter_waits=[_letter_wait("a5", 50, 31150078, None, 23003, [1, 111017])]),
+        ]
+        doc, compat = _fresh_report(results, data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            gameplay_doc=gameplay,
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["total"], 4)
+        self.assertEqual(report["inputs"]["commit_basis"], "commit_mismatch")
+        self.assertEqual(report["inputs"]["audit_basis"], "runtime_provenance_observed")
+        self.assertTrue(report["inputs"]["gameplay_letter_tables_available"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 3)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 1)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 0)
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        for tid in ("111001", "111005", "111017"):
+            q = by_id[tid]
+            self.assertEqual(q["category"], "protocol_natural_pass", tid)
+            self.assertEqual(q["subcategory"], "observed_clean_natural", tid)
+            self.assertEqual(q["disposition"], "observed_natural", tid)
+            self.assertEqual(q["static_audit_completion_fixture_kinds"], [], tid)
+            self.assertEqual(q["runtime_completion_fixture_kinds"], [], tid)
+            self.assertEqual(q["declared_seeded_prerequisites"], [], tid)
+        q4 = by_id["111004"]
+        self.assertEqual(q4["category"], "protocol_fixture_assisted")
+        self.assertEqual(q4["subcategory"], "explicit_fixture_declaration")
+        self.assertEqual(q4["disposition"], "declared_fixture")
+        self.assertEqual(q4["audit_completion_fixture_kinds"], ["pre_seeded_world_time_type26"])
+        self.assertEqual(q4["runtime_completion_fixture_kinds"], ["pre_seeded_world_time_type26"])
+        self.assertEqual(q4["declared_seeded_prerequisites"], ["world_time:1140"])
+        self.assertNotIn("pre_seeded_letter_reply_type41", q4["audit_completion_fixture_kinds"])
+        self.assertEqual(report["fixture_kind_quests"], {"pre_seeded_world_time_type26": 1})
+        self.assertEqual(report["metadata"]["runtime_observed_natural"], 3)
+        self.assertEqual(report["metadata"]["runtime_observed_fixture_assisted"], 1)
+        self.assertEqual(report["metadata"]["runtime_static_audit_conflict"], 0)
+
+    def test_fresh_letter_row_requires_authored_letter_tables_for_natural(self):
+        data = make_data([("111001", 1, [("a1", 41, "31150009", "0", "")])])
+        row = _runtime_result(
+            "111001",
+            letter_waits=[_letter_wait("a1", 41, 31150009, 46001, 23005, [1, 111001])],
+        )
+        doc, compat = _fresh_report([row], data=data)
+        # Missing gameplay.json letter tables cannot independently verify the wait.
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["111001"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "fixture_audit_unavailable")
+        self.assertIn("missing from p_letters", q["detail"])
+        # Authored letter exists but its Event=3 trigger task is not active.
+        gameplay = _letter_gameplay(
+            letters={"31150009": {"ID": 31150009, "Event": 3, "ReplyTemp": 14, "TriggerIntArgs": [999]}},
+            replies={"1": {"TempId": 14, "OptionId": 46001}},
+        )
+        report2 = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            gameplay_doc=gameplay,
+        )
+        q2 = {x["task_id"]: x for x in report2["quests"]}["111001"]
+        self.assertEqual(q2["category"], "protocol_unknown_unverified")
+        self.assertEqual(q2["subcategory"], "fixture_audit_unavailable")
+        self.assertIn("not delivered", q2["detail"])
+        self.assertEqual(report2["categories"]["protocol_natural_pass"], 0)
+
+    def test_legacy_type41_row_static_audit_models_protocol_letter_wait(self):
+        data = make_data([("111001", 1, [("a1", 41, "31150009", "0", "")])])
+        gameplay = _letter_gameplay(
+            letters={"31150009": {"ID": 31150009, "Event": 3, "ReplyTemp": 14, "TriggerIntArgs": [1, 111001]}},
+            replies={"1": {"TempId": 14, "OptionId": 46001}},
+        )
+        report = audit.verify_report(
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"passed": 1},
+             "results": [_result("111001")]},
+            compat_doc={"quests": [{"task_id": "111001", "unsupported_server_target_types": []}]},
+            tasks_doc=data, catalog_doc={}, npcs_doc={}, gameplay_doc=gameplay,
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["111001"]
+        self.assertEqual(report["inputs"]["commit_basis"], "matched_tested_commit")
+        self.assertEqual(q["category"], "protocol_natural_pass")
+        self.assertEqual(q["subcategory"], "clean_natural")
+        self.assertEqual(q["disposition"], "audited_natural")
+        self.assertEqual(q["audit_completion_fixture_kinds"], [])
+        self.assertEqual(q["static_audit_completion_fixture_kinds"], [])
+
+    def test_fresh_letter_wait_deferrals_are_missing_implementation(self):
+        fresh = [
+            ("1", "action 2100100200 type50 letter 31150092 not delivered: Event=3 TriggerIntArgs [1, 11010] matches no active task ['21001']", "letter_wait_not_delivered"),
+            ("2", "action 11100100101 type41 letter 31150009 p2=0 exact option not derivable: ReplyTemp authors 2 options [46001, 46002]", "letter_wait_not_derivable"),
+        ]
+        data = make_data([(tid, 1, [("a1", 0)]) for tid, _, _ in fresh])
+        results = [
+            {"task_id": tid, "task_type": 1, "status": "not_drivable", "reason": reason}
+            for tid, reason, _ in fresh
+        ]
+        compat = {
+            "quests": [
+                {"task_id": tid, "unsupported_server_target_types": []}
+                for tid, _, _ in fresh
+            ]
+        }
+        report = audit.verify_report(
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"not_drivable": 2},
+             "results": results},
+            compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        for tid, _, sub in fresh:
+            q = by_id[tid]
+            self.assertEqual(q["category"], "protocol_unknown_unverified")
+            self.assertEqual(q["subcategory"], sub)
+            self.assertEqual(q["disposition"], "missing_implementation")
+        # Historical 41_p2_0 blockers remain recognized as legacy evidence blockers.
+        self.assertEqual(
+            audit.classify_blocked_reason(
+                "not_drivable",
+                "action 11100100101 server target 41_p2_0 needs dedicated driver",
+                set(),
+            ),
+            (True, "type41_p2_0"),
+        )
+
     def test_chain_row_provisional_compatibility_surfaced_separately(self):
         data = make_data([("41012", 1, [("a0", 0)])])
         writes = [
@@ -1013,6 +1258,7 @@ class VerifyReportTests(unittest.TestCase):
             (td / "tasks.json").write_text(json.dumps(data), encoding="utf-8")
             (td / "catalog.json").write_text("{}", encoding="utf-8")
             (td / "npcs.json").write_text("{}", encoding="utf-8")
+            (td / "gameplay.json").write_text("{}", encoding="utf-8")
             (td / "real.json").write_text(json.dumps(ledger), encoding="utf-8")
             out_json = td / "out.json"
             buf = io.StringIO()
@@ -1023,6 +1269,7 @@ class VerifyReportTests(unittest.TestCase):
                     "--tasks", str(td / "tasks.json"),
                     "--case-catalog", str(td / "catalog.json"),
                     "--npcs", str(td / "npcs.json"),
+                    "--gameplay", str(td / "gameplay.json"),
                     "--real-client", str(td / "real.json"),
                     "--json-out", str(out_json),
                 ])
@@ -1039,6 +1286,7 @@ class VerifyReportTests(unittest.TestCase):
                     "--tasks", str(td / "tasks.json"),
                     "--case-catalog", str(td / "catalog.json"),
                     "--npcs", str(td / "npcs.json"),
+                    "--gameplay", str(td / "gameplay.json"),
                     "--real-client", str(td / "real.json"),
                     "--strict",
                 ])
@@ -1053,8 +1301,10 @@ class VerifyReportTests(unittest.TestCase):
         tasks_doc = json.loads(audit.DEFAULT_TASKS.read_text(encoding="utf-8")) if audit.DEFAULT_TASKS.exists() else None
         catalog_doc = json.loads(audit.DEFAULT_CATALOG.read_text(encoding="utf-8")) if audit.DEFAULT_CATALOG.exists() else None
         npcs_doc = json.loads(audit.DEFAULT_NPCS.read_text(encoding="utf-8")) if audit.DEFAULT_NPCS.exists() else None
+        gameplay_doc = json.loads(audit.DEFAULT_GAMEPLAY.read_text(encoding="utf-8")) if audit.DEFAULT_GAMEPLAY.exists() else None
         report = audit.verify_report(
             results_doc, compat_doc=compat_doc, tasks_doc=tasks_doc, catalog_doc=catalog_doc, npcs_doc=npcs_doc,
+            gameplay_doc=gameplay_doc,
         )
         self.assertEqual(sum(report["categories"].values()), report["total"])
         self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
