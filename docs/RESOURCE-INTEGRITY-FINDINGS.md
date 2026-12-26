@@ -136,6 +136,10 @@ write). A mutation (business reward claim) converts it to `Some(balance)`.
   attr 4 (int64 field 4) when config is available.
 - Preserves base+extra reward behavior; claim-once remains via `rewards_claimed`
   and cloned-state validation inside `commit`.
+- Records Daily Mission 2 (`GES_StaminaCost`, subtype 22) only after the
+  Vitality debit succeeds (`event_add_stamina_cost`), inside the cloned-state
+  transaction. Insufficient-balance and commit-failure paths leave both
+  `stamina` and subtype 22 untouched (regression-tested).
 
 ### 10016 snapshot
 
@@ -168,6 +172,22 @@ encodes wire field 4 (`value_int64`) like official 10205.
   renames, and best-effort syncs the parent directory on Unix.
 - Preserves previous file as `json.bak`.
 
+### Coffee / daily event producers
+
+- `coffee_finish` records `GES_CoffeeFinishLevel` (106) only on first clear,
+  once per distinct stage, on the cloned state before `pn::commit`; it is
+  therefore persisted only when the commit succeeds. Failed commits leave no
+  best score, active-stage clear, rewards, or 106 progress (tested).
+- `coffee_claim` grants `ReplayReward * times` and increments `coffee.claims`
+  but does not consume any Free Time resource (identity/balance/debit still
+  unverified). It no longer records daily subtype 114
+  (`GES_RiskValueCost`): `p_dailymissiontable` row 8 requires 10 spending
+  progress, and crediting `ReplayRiskCost * times` without an actual debit was
+  phantom progress. Subtype 114 should be wired only alongside an
+  evidence-backed Free Time debit.
+- `coffee_claim` and `coffee_finish` daily/reward state rolls back on failed
+  commit; no phantom 114 progress persists across reconnect.
+
 ## Regression tests added (all Rust, run with CARGO_TARGET_DIR=target/alpha-release)
 
 `progression.rs` tests:
@@ -199,9 +219,17 @@ encodes wire field 4 (`value_int64`) like official 10205.
 - `existing_account_save_without_stamina_keys_loads_unmodified`
 - `business_reward_persists_across_reconnect_and_allows_next_clear_claim`
 - `commit_failure_rolls_back_bag_and_state_without_emitting_frames`
+- `commit_failure_on_state_save_restores_bag_and_skips_daily_progress`
+
+`systems_world.rs` tests:
+
+- `coffee_lifecycle_records_daily_events_and_persists_reconnect` — event 106
+  persists once per first clear; subtype 114 stays absent without a debit.
+- `coffee_finish_daily_progress_persists_only_on_commit_success`
+- `coffee_claim_commit_failure_rolls_back_rewards_claims_and_daily_progress`
 
 Result: `CARGO_TARGET_DIR=target/alpha-release cargo test --workspace` →
-131 passed, 0 failed.
+134 passed, 0 failed (exit status 0, 2026-12-27 recheck).
 
 ## Remaining evidence gaps / not implemented
 
@@ -219,8 +247,10 @@ Result: `CARGO_TARGET_DIR=target/alpha-release cargo test --workspace` →
    capture contains no insufficient-Vitality 22600 rejection; server continues to
    return code 5 and no official error payload/UI is claimed.
 4. **Free Time identity/cost/regeneration is not implemented.** No verified
-   numeric attribute id or authored cost/regen constants; `coffee_claim` remains
-   untouched and does not modify stamina.
+   numeric attribute id, balance, or authored debit schema; `coffee_claim`
+   does not modify stamina/wallet and does not credit subtype 114 without a
+   real spend. It still grants replay rewards without a validated Free Time
+   debit, which remains an evidence gap; no value was invented.
 5. **`global_conf` is not emitted in server 10016.** Official 10016 includes
    `role_info.global_conf#3` (satiety_limit 200, stamina_regen_max 240,
    max_stamina 9999, stamina_regen_interval 360, etc.); server 10016 still sends

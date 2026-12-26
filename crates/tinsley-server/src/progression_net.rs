@@ -3499,6 +3499,11 @@ mod tests {
         assert!(ft >= before + 30 * cfg.regen_interval_ms);
         assert!(ft <= after + 30 * cfg.regen_interval_ms);
         assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), Some(&1));
+        assert_eq!(
+            env.state.activity.daily.progress.get("22"),
+            Some(&30),
+            "daily StaminaCost advances by the actual 30 Vitality debit"
+        );
         assert_eq!(pg::bag_count(&env.items, 11406001), 17);
         assert_eq!(env.state.wallet(1), 1600);
 
@@ -3517,6 +3522,11 @@ mod tests {
         assert_eq!(loaded.stamina, Some(210));
         assert_eq!(loaded.stamina_fulltime_ms, ft);
         assert_eq!(loaded.dungeon.rewards_claimed.get("203061"), Some(&1));
+        assert_eq!(
+            loaded.activity.daily.progress.get("22"),
+            Some(&30),
+            "daily StaminaCost persists with the claim"
+        );
         let prog = crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
         assert_eq!(pg::bag_count(&prog.items, 11406001), 17);
     }
@@ -3541,6 +3551,11 @@ mod tests {
         assert!(ft <= after + 60 * cfg.regen_interval_ms);
         assert_eq!(pg::bag_count(&env.items, 11406001), 34);
         assert_eq!(env.state.wallet(1), 3200);
+        assert_eq!(
+            env.state.activity.daily.progress.get("22"),
+            Some(&60),
+            "multi StaminaCost credits the actual 60 Vitality debit"
+        );
         assert_eq!(attr_updates(&env), vec![(3, 180, false), (4, ft, true)]);
     }
 
@@ -3566,10 +3581,16 @@ mod tests {
             assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
             assert_eq!(env.items, vec![(11406001, 5)]);
             assert_eq!(env.state.wallet(1), 0);
+            assert_eq!(
+                env.state.activity.daily.progress.get("22"),
+                None,
+                "{tag} must not credit StaminaCost without a debit"
+            );
             assert_eq!(env.snapshot(), snap, "{tag} rejection must not write files");
             let loaded = State::load(&env.dir, &env.account).unwrap();
             assert_eq!(loaded.stamina, stamina);
             assert_eq!(loaded.stamina_fulltime_ms, 0);
+            assert_eq!(loaded.activity.daily.progress.get("22"), None);
         }
     }
 
@@ -3592,6 +3613,11 @@ mod tests {
         assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), Some(&1));
         assert_eq!(pg::bag_count(&env.items, 11406001), 17);
         assert_eq!(env.state.wallet(1), 1600);
+        assert_eq!(
+            env.state.activity.daily.progress.get("22"),
+            Some(&30),
+            "duplicate claim must not credit StaminaCost again"
+        );
         assert_eq!(env.snapshot(), snap);
     }
 
@@ -3706,8 +3732,45 @@ mod tests {
         assert_eq!(env.state.stamina_fulltime_ms, 0);
         assert_eq!(pg::bag_count(&env.items, 11406001), 0);
         assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
+        assert!(
+            env.state.activity.daily.progress.get("22").is_none(),
+            "failed commit must not leave daily StaminaCost progress"
+        );
+        assert!(env.state.activity.daily.progress.get("113").is_none());
         assert_eq!(std::fs::read(&state_path).unwrap(), state_snap);
         assert_eq!(std::fs::read(&progress_path).ok(), progress_snap);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn commit_failure_on_state_save_restores_bag_and_skips_daily_progress() {
+        ensure_tables();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("reward_state_fail", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let roster_path = pg::roster_file(&env.dir, &env.account);
+        let progress_before = std::fs::read(&progress_path).ok();
+        let roster_before = std::fs::read(&roster_path).ok();
+        // Make the final state write fail after bag and roster succeed.
+        std::fs::remove_file(&state_path).unwrap();
+        std::fs::create_dir(&state_path).unwrap();
+
+        let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(rcmd, 22601);
+        assert_eq!(reward_reply(&resp).0, 1, "state save failure returns generic failure");
+        assert!(env.extra.is_empty(), "failed commit must not emit frames");
+        assert_eq!(env.state.stamina, Some(240));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(pg::bag_count(&env.items, 11406001), 0);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
+        assert!(env.state.activity.daily.progress.get("22").is_none());
+        assert!(env.state.activity.daily.progress.get("113").is_none());
+        assert_eq!(std::fs::read(&progress_path).ok(), progress_before);
+        assert_eq!(std::fs::read(&roster_path).ok(), roster_before);
         let _ = std::fs::remove_dir_all(&env.dir);
     }
 }

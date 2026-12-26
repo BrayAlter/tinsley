@@ -1780,10 +1780,11 @@ fn coffee_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut rewards = coffee_item_pairs(&listv_str(&row, "ReplayReward"));
     for (_, c) in rewards.iter_mut() { *c = c.saturating_mul(times); }
     if rewards.is_empty() { return err(3); }
-    // Authored risk-value cost per repeated claim. Only the daily event
-    // (subtype 114 GES_RiskValueCost) is recorded here; the Free Time numeric
-    // resource id/balance/debit remains unverified, so no balance is consumed.
-    let risk_cost = u32v(&row, "ReplayRiskCost").saturating_mul(times);
+    // p_coffeestage.ReplayRiskCost is the authored Free Time risk cost, but
+    // the Free Time resource id/balance/debit is still unverified, so this
+    // claim consumes no resource. Do not advance daily subtype 114
+    // (GES_RiskValueCost) until an actual evidence-backed debit occurs;
+    // crediting a "cost" mission for an undebited claim is phantom progress.
     let mut st = ctx.state.clone();
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
@@ -1792,7 +1793,6 @@ fn coffee_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 98, 1, &mut frames);
     }
     st.coffee.claims = st.coffee.claims.saturating_add(times);
-    crate::systems_extras::event_add_risk_value_cost(&mut st, risk_cost);
     if !pn::commit(ctx, st, items, roster, frames, true) { return err(1); }
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
@@ -3332,8 +3332,9 @@ mod tests {
         assert_eq!(state.coffee.best.get(&33671001), Some(&900));
         assert_eq!(state.activity.daily.progress.get("106"), Some(&1));
 
-        // Replay claim records authored ReplayRiskCost (4 * times) as event 114
-        // and never invents a Free Time balance deduction.
+        // Replay claim grants rewards and increments claims without any
+        // evidence-backed Free Time debit. It must not credit daily subtype
+        // 114 (GES_RiskValueCost): spending progress with no spend is phantom.
         let (cmd, resp) = world_cmd(
             &dir, acct, 23506, &coffee_claim_body(33671001, 2), &mut state, &mut items, &mut roster,
         );
@@ -3341,25 +3342,31 @@ mod tests {
         assert_eq!(result_code(&resp), 0);
         assert_eq!(claim_item_pairs(&resp), vec![(21100008, 8000)]);
         assert_eq!(state.coffee.claims, 2);
-        assert_eq!(state.activity.daily.progress.get("114"), Some(&8));
+        assert!(
+            state.activity.daily.progress.get("114").is_none(),
+            "no Free Time debit must not advance subtype 114"
+        );
         assert_eq!(state.wallet(1), 0, "Free Time is not represented as money wallet");
         assert_eq!(state.stamina, None, "coffee claim must not touch Vitality");
         let loaded = State::load(&dir, acct).expect("state persisted");
         assert_eq!(loaded.coffee.claims, 2);
-        assert_eq!(loaded.activity.daily.progress.get("114"), Some(&8));
+        assert!(
+            loaded.activity.daily.progress.get("114").is_none(),
+            "phantom subtype 114 must not persist"
+        );
         assert_eq!(loaded.coffee.best.get(&33671001), Some(&900));
 
-        // Accumulated daily event and claims persist across another claim.
+        // Claims still accumulate and persist, but still no 114 without debit.
         let (_, resp) = world_cmd(
             &dir, acct, 23506, &coffee_claim_body(33671001, 3), &mut state, &mut items, &mut roster,
         );
         assert_eq!(result_code(&resp), 0);
         assert_eq!(claim_item_pairs(&resp), vec![(21100008, 12000)]);
         assert_eq!(state.coffee.claims, 5);
-        assert_eq!(state.activity.daily.progress.get("114"), Some(&20));
+        assert!(state.activity.daily.progress.get("114").is_none());
         let loaded = State::load(&dir, acct).expect("state persisted");
         assert_eq!(loaded.coffee.claims, 5);
-        assert_eq!(loaded.activity.daily.progress.get("114"), Some(&20));
+        assert!(loaded.activity.daily.progress.get("114").is_none());
 
         // Claim before any clear is rejected and leaves events unchanged.
         let mut fresh = State::default();
@@ -3369,6 +3376,93 @@ mod tests {
         );
         assert_eq!(result_code(&resp), 2);
         assert!(fresh.activity.daily.progress.get("114").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coffee_finish_daily_progress_persists_only_on_commit_success() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("coffee_finish_rollback");
+        let acct = "u_coffee_finish_rollback";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 23502, &field_u32(33671001), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 23503);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.coffee.active_stage, 33671001);
+
+        // Force roster save failure after the bag write: finish's commit must
+        // roll back and keep both the clear and daily event 106 unpersisted.
+        let roster_path = pg::roster_file(&dir, acct);
+        std::fs::remove_file(&roster_path).unwrap();
+        std::fs::create_dir(&roster_path).unwrap();
+        let state_path = pg::state_file(&dir, acct);
+        let state_before = std::fs::read(&state_path).unwrap();
+        let fin = coffee_finish_body(33671001, 864, &[1, 2, 3]);
+        let (cmd, resp) = world_cmd(&dir, acct, 23504, &fin, &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 23505);
+        assert_eq!(result_code(&resp), 1, "failed commit returns generic failure");
+        assert!(state.coffee.best.get(&33671001).is_none());
+        assert_eq!(state.coffee.active_stage, 33671001, "active stage remains");
+        assert!(
+            state.activity.daily.progress.get("106").is_none(),
+            "failed first clear must not leave daily event 106"
+        );
+        assert!(items.is_empty(), "failed commit must not keep rank rewards");
+        assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+        let loaded = State::load(&dir, acct).expect("state still loads");
+        assert!(loaded.coffee.best.get(&33671001).is_none());
+        assert!(loaded.activity.daily.progress.get("106").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coffee_claim_commit_failure_rolls_back_rewards_claims_and_daily_progress() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("coffee_claim_rollback");
+        let acct = "u_coffee_claim_rollback";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        let (_, resp) = world_cmd(
+            &dir, acct, 23502, &field_u32(33671001), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        let fin = coffee_finish_body(33671001, 864, &[1, 2, 3]);
+        let (_, resp) = world_cmd(&dir, acct, 23504, &fin, &mut state, &mut items, &mut roster);
+        assert_eq!(result_code(&resp), 0);
+        let items_before = items.clone();
+        let gold_before = state.wallet(1);
+        let state_path = pg::state_file(&dir, acct);
+        let state_before = std::fs::read(&state_path).unwrap();
+
+        let roster_path = pg::roster_file(&dir, acct);
+        std::fs::remove_file(&roster_path).unwrap();
+        std::fs::create_dir(&roster_path).unwrap();
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 23506, &coffee_claim_body(33671001, 2), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 23507);
+        assert_eq!(result_code(&resp), 1, "failed commit returns generic failure");
+        assert_eq!(state.coffee.claims, 0, "claim count must roll back");
+        assert!(state.activity.daily.progress.get("114").is_none());
+        assert_eq!(items, items_before, "rewards must roll back");
+        assert_eq!(state.wallet(1), gold_before);
+        assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+        let loaded = State::load(&dir, acct).expect("state still loads");
+        assert_eq!(loaded.coffee.claims, 0);
+        assert!(loaded.activity.daily.progress.get("114").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
