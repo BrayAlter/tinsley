@@ -8724,6 +8724,39 @@ fn action_authorized(
 /// Evaluate main-task server waits and run the shared finalizer for every
 /// newly finished task, so rewards, successors and achievements are never
 /// omitted when a server wait (not a client action) completes a task.
+/// Scripted character acquisition from authored quest data: when a task step
+/// contains a server type3 wait for an auto-use character-unlock item
+/// (use_type 6), entering that step grants the authored unlock through the
+/// normal inventory/roster pipeline (10107 newcomer etc.), then the type3 wait
+/// is evaluated normally in the same sweep. Idempotent via roster ownership.
+fn grant_step_scripted_characters(
+    engine: &tasks::TaskEngine,
+    st: &TaskState,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    data_dir: &Path,
+    account: &str,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) -> bool {
+    let Some(tb) = crate::progression::tables() else { return false };
+    let mut granted = false;
+    for aid in st.actions(&engine.tables) {
+        let Some(def) = engine.tables.action(aid) else { continue };
+        if def.server_target_type != 3 { continue; }
+        let Ok(iid) = def.server_param1.trim().parse::<u32>() else { continue };
+        if tb.item_use_type(iid) != 6 { continue; }
+        let cid = tb.item_param(iid).first().copied().unwrap_or(0);
+        if cid == 0 || tb.character(cid).is_none() || roster.contains(&cid) { continue; }
+        if *st.progress.get(&aid).unwrap_or(&0) >= 1 { continue; }
+        crate::progression::grant_items(tb, pstate, items, roster, &[(iid, 1)], 10, 1, frames);
+        let _ = crate::progression::save_roster_file(data_dir, account, roster);
+        let _ = crate::progression::save_bag(data_dir, account, items);
+        granted = true;
+    }
+    granted
+}
+
 fn progress_main_with_finalize(
     engine: &tasks::TaskEngine,
     st: &mut tasks::TaskState,
@@ -8739,6 +8772,7 @@ fn progress_main_with_finalize(
     n: u64,
 ) -> bool {
     let prev_fin = st.finished.len();
+    let _ = grant_step_scripted_characters(engine, st, pstate, items, roster, data_dir, account, frames);
     let mut changed = progress_server_waits(
         engine,
         st,
