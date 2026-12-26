@@ -374,6 +374,9 @@ pub fn sc_enter_map(role_id: u64, map_id: u64, world_time: u32, weather: u32) ->
 }
 
 /// SC_Fin_Enter_Map (10016): result 0, role_id, map_id, role_info, world_map_id.
+/// `stamina` and `stamina_fulltime_ms` are player_attr attr 3 / attr 4 (official
+/// 10016 evidence: 240 / 0 at full, live balance / completion epoch-ms after spend).
+#[allow(clippy::too_many_arguments)]
 pub fn sc_fin_enter_map(
     role_id: u64,
     map_id: u64,
@@ -387,6 +390,8 @@ pub fn sc_fin_enter_map(
     task_data: &[u8],
     level: (u32, u32, u32, u32),
     money: &[(u32, u64)],
+    stamina: u32,
+    stamina_fulltime_ms: u64,
     world_map_id: u64,
     last_location: Option<[i32; 3]>,
     born_pos_type: u32,
@@ -410,7 +415,11 @@ pub fn sc_fin_enter_map(
     }
     put_varint_field(&mut base, 13, name_code as u64);
     // 5 player_attr: account stamina/other summary shown in the map enter UI.
-    for (ty, val, is64) in [(2u32, 0u64, false), (3u32, 240u64, false), (4u32, 0u64, true)] {
+    for (ty, val, is64) in [
+        (2u32, 0u64, false),
+        (3u32, u64::from(stamina), false),
+        (4u32, stamina_fulltime_ms, true),
+    ] {
         let mut a = Vec::new();
         put_varint_field(&mut a, 1, ty as u64);
         if is64 {
@@ -2710,7 +2719,7 @@ mod attr_zero_tests {
 
     #[test]
     fn fin_enter_map_keeps_zero_player_attr_values_on_wire() {
-        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 900001001001, None, 0, 1001);
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 240, 0, 900001001001, None, 0, 1001);
         let outer = parse_fields(&b);
         let role_info = field_bytes(&outer, 4).expect("role_info");
         let ri = parse_fields(role_info);
@@ -2735,6 +2744,48 @@ mod attr_zero_tests {
             }
         }
         assert!(saw_type2 && saw_type4);
+    }
+
+    #[test]
+    fn fin_enter_map_and_attr_update_carry_live_stamina_and_fulltime() {
+        let fulltime = 1_798_236_802_044u64;
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 150, fulltime, 900001001001, None, 0, 1001);
+        let outer = parse_fields(&b);
+        let role_info = field_bytes(&outer, 4).expect("role_info");
+        let ri = parse_fields(role_info);
+        let base = field_bytes(&ri, 1).expect("base_info");
+        let mut attr3 = None;
+        let mut attr4 = None;
+        for fl in parse_fields(base) {
+            if let Field::Bytes(5, a) = fl {
+                let af = parse_fields(a);
+                match field_varint(&af, 1) {
+                    Some(3) => attr3 = field_varint(&af, 3),
+                    Some(4) => attr4 = field_varint(&af, 4),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(attr3, Some(150));
+        assert_eq!(attr4, Some(fulltime));
+
+        let u = sc_player_attr_update_ntf(&[(3, 150, false), (4, fulltime, true)]);
+        let rows: Vec<&[u8]> = parse_fields(&u)
+            .iter()
+            .filter_map(|f| match f {
+                Field::Bytes(1, b) => Some(*b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let a3 = parse_fields(rows[0]);
+        assert_eq!(field_varint(&a3, 1), Some(3));
+        assert_eq!(field_varint(&a3, 3), Some(150));
+        assert!(a3.iter().all(|f| !matches!(f, Field::Varint(4, _))));
+        let a4 = parse_fields(rows[1]);
+        assert_eq!(field_varint(&a4, 1), Some(4));
+        assert_eq!(field_varint(&a4, 4), Some(fulltime));
+        assert!(a4.iter().all(|f| !matches!(f, Field::Varint(3, _))));
     }
 }
 
@@ -3038,12 +3089,18 @@ pub const CMD_CS_22600: u32 = 22600;
 pub const CMD_SC_22601: u32 = 22601;
 
 /// SC_Player_Attr_Update_Ntf (10205): repeated PlayerAttr updates.
-pub fn sc_player_attr_update_ntf(attrs: &[(u32, u32)]) -> Vec<u8> {
+/// Each tuple is `(attr_type, value, is_int64)`: uint32 attrs encode field 3,
+/// int64 attrs (e.g. fulltime attr 4) encode field 4, matching official wire.
+pub fn sc_player_attr_update_ntf(attrs: &[(u32, u64, bool)]) -> Vec<u8> {
     let mut b = Vec::new();
-    for &(ty, val) in attrs {
+    for &(ty, val, is64) in attrs {
         let mut a = Vec::new();
         put_varint_field(&mut a, 1, ty as u64);
-        put_varint_field_always(&mut a, 3, val as u64);
+        if is64 {
+            put_varint_field_always(&mut a, 4, val);
+        } else {
+            put_varint_field_always(&mut a, 3, val);
+        }
         put_bytes_field_always(&mut b, 1, &a);
     }
     b

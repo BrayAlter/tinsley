@@ -4262,6 +4262,22 @@ async fn session(
                                                     (Some(engine), Some(st)) => encode_player_task_data_with_side(st, &pstate, &engine.tables),
                                                     _ => Vec::new(),
                                                 };
+                                                // Reconcile persisted Vitality regeneration before the
+                                                // 10016 snapshot; legacy saves with stamina=None stay
+                                                // untouched and display the observed 240 default.
+                                                let stamina_now_ms = unix_ms();
+                                                let stamina_cfg = crate::progression::stamina_config();
+                                                let stamina_changed = match stamina_cfg.as_ref() {
+                                                    Some(cfg) => pstate.reconcile_stamina(stamina_now_ms, cfg),
+                                                    None => false,
+                                                };
+                                                if stamina_changed {
+                                                    if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                        warn!("#{n} stamina reconcile save failed: {e}");
+                                                    }
+                                                }
+                                                let (stamina_now, stamina_fulltime) =
+                                                    pstate.stamina_at(stamina_now_ms, stamina_cfg.as_ref());
                                                 let level_snap = (pstate.world_level_max, pstate.world_level, pstate.team_level, pstate.team_exp);
                                                 let money_snap: Vec<(u32, u64)> = pstate
                                                     .wallet
@@ -4290,6 +4306,8 @@ async fn session(
                                                         &td_now,
                                                         level_snap,
                                                         &money_snap,
+                                                        stamina_now,
+                                                        stamina_fulltime,
                                                         world_map_id,
                                                         last_loc,
                                                         born_pos_type,

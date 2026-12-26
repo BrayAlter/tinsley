@@ -372,6 +372,118 @@ impl Tables {
     }
 }
 
+/// Observed official initial Vitality for accounts without a persisted balance
+/// (10016 player_attr attr 3 = 240 in the official 2026-12-25 captures). Kept
+/// separate from regeneration constants so legacy saves display 240 without a
+/// retroactive write.
+pub const STAMINA_LEGACY_DEFAULT: u32 = 240;
+
+/// Evidence-backed natural Vitality regeneration constants parsed from
+/// `P_ServerGlobalConfig` in `data/gameplay.json` (also emitted by official
+/// 10016 `role_info.global_conf`: stamina_regen_max=240, max_stamina=9999,
+/// stamina_regen_interval=360 seconds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaminaConfig {
+    pub regen_cap: u32,
+    pub max_stamina: u32,
+    pub regen_interval_ms: u64,
+}
+
+impl StaminaConfig {
+    /// Parse the three authored constants. Returns None when any value is
+    /// missing or invalid so regeneration stays fail-closed instead of
+    /// inventing a cap or interval.
+    pub fn from_gameplay(g: &crate::systems::Gameplay) -> Option<Self> {
+        let mut regen_cap = None;
+        let mut max_stamina = None;
+        let mut interval_secs = None;
+        for (_, row) in g.rows("p_serverglobalconfig") {
+            let Some(val) = energy_config_number(row.get("Value")) else {
+                continue;
+            };
+            match json_str(row.get("Key"), "") {
+                "StaminaRegenMax" => regen_cap = Some(val),
+                "MaxStamina" => max_stamina = Some(val),
+                "StaminaRegenInterval" => interval_secs = Some(val),
+                _ => {}
+            }
+        }
+        let regen_cap = u32::try_from(regen_cap?).ok()?;
+        let max_stamina = u32::try_from(max_stamina?).ok()?;
+        let regen_interval_ms = interval_secs?.checked_mul(1000)?;
+        if regen_cap == 0 || regen_interval_ms == 0 || max_stamina < regen_cap {
+            return None;
+        }
+        Some(StaminaConfig {
+            regen_cap,
+            max_stamina,
+            regen_interval_ms,
+        })
+    }
+}
+
+fn energy_config_number(v: Option<&Value>) -> Option<u64> {
+    match v? {
+        Value::Number(n) => n.as_u64().or_else(|| {
+            let f = n.as_f64()?;
+            (f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= u64::MAX as f64)
+                .then_some(f as u64)
+        }),
+        Value::String(s) => {
+            let f: f64 = s.trim().parse().ok()?;
+            (f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= u64::MAX as f64)
+                .then_some(f as u64)
+        }
+        _ => None,
+    }
+}
+
+/// Natural Vitality regeneration constants from `data/gameplay.json`
+/// (`P_ServerGlobalConfig`). None keeps regeneration fail-closed.
+pub fn stamina_config() -> Option<StaminaConfig> {
+    crate::systems::tables().and_then(StaminaConfig::from_gameplay)
+}
+
+/// Reconcile persisted Vitality against the natural regeneration schedule.
+/// `fulltime_ms` is attr 4: the epoch-ms time when stamina reaches `regen_cap`
+/// (0 at/above cap, matching official 10016 at 240). Returns true if persisted
+/// values changed. Legacy saves with `stamina == None` stay `None` so display
+/// uses 240 without a retroactive write.
+pub fn reconcile_stamina_state(
+    stamina: &mut Option<u32>,
+    fulltime_ms: &mut u64,
+    now_ms: u64,
+    cfg: &StaminaConfig,
+) -> bool {
+    let cap = cfg.regen_cap;
+    let interval = cfg.regen_interval_ms.max(1);
+    let Some(before) = *stamina else { return false };
+    let old_ft = *fulltime_ms;
+    if before >= cap {
+        *fulltime_ms = 0;
+        return old_ft != 0;
+    }
+    let mut s = before;
+    let mut ft = old_ft;
+    if ft == 0 {
+        // Spent before fulltime tracking: start a fresh recovery schedule at
+        // `now` rather than retroactively crediting an unknown offline span.
+        ft = now_ms.saturating_add((cap - s) as u64 * interval);
+    }
+    let missing = (cap - s) as u64;
+    let anchor = ft.saturating_sub(missing * interval);
+    let recovered = (now_ms.saturating_sub(anchor) / interval).min(missing) as u32;
+    if recovered > 0 {
+        s = s.saturating_add(recovered).min(cap);
+        if s >= cap {
+            ft = 0;
+        }
+    }
+    *stamina = Some(s);
+    *fulltime_ms = ft;
+    before != s || old_ft != ft
+}
+
 #[derive(Clone, Debug)]
 pub struct AcceptDef {
     pub id: u32,
@@ -806,6 +918,10 @@ pub struct State {
     /// default (240) for older saves without retroactive writes.
     #[serde(default)]
     pub stamina: Option<u32>,
+    /// Epoch-ms time when natural regeneration reaches StaminaRegenMax
+    /// (official 10205/10016 player_attr attr 4). 0 means at/above cap.
+    #[serde(default)]
+    pub stamina_fulltime_ms: u64,
     #[serde(default)]
     pub wallet: BTreeMap<String, u64>,
     #[serde(default = "one")]
@@ -955,6 +1071,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             stamina: None,
+            stamina_fulltime_ms: 0,
             wallet: BTreeMap::new(),
             team_level: 1,
             team_exp: 0,
@@ -1026,21 +1143,43 @@ pub fn state_file(data_dir: &Path, account: &str) -> PathBuf {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension("json.tmp");
+    // Process-unique temp file so concurrent/remnant temp files cannot collide.
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
     {
         use std::io::Write;
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+        if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
     if path.exists() {
         let bak = path.with_extension("json.bak");
-        let _ = std::fs::copy(path, bak);
+        if std::fs::copy(path, &bak).is_ok() {
+            if let Ok(f) = std::fs::File::open(&bak) {
+                let _ = f.sync_all();
+            }
+        }
     }
-    std::fs::rename(&tmp, path)
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // Best-effort parent directory sync so the rename is durable on Unix.
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
 }
 
 impl State {
@@ -1102,6 +1241,71 @@ impl State {
         }
         self.set_wallet(money_type, cur - amount);
         true
+    }
+
+    pub fn stamina_persisted_or_default(&self) -> u32 {
+        self.stamina.unwrap_or(STAMINA_LEGACY_DEFAULT)
+    }
+
+    /// Reconcile natural regeneration into the persisted fields. Legacy saves
+    /// with `stamina: None` are intentionally left untouched.
+    pub fn reconcile_stamina(&mut self, now_ms: u64, cfg: &StaminaConfig) -> bool {
+        reconcile_stamina_state(&mut self.stamina, &mut self.stamina_fulltime_ms, now_ms, cfg)
+    }
+
+    /// Effective Vitality `(attr3 balance, attr4 fulltime_ms)` for display or
+    /// reconnect at `now_ms` without mutating persisted state.
+    pub fn stamina_at(&self, now_ms: u64, cfg: Option<&StaminaConfig>) -> (u32, u64) {
+        if self.stamina.is_none() {
+            return (STAMINA_LEGACY_DEFAULT, 0);
+        }
+        let mut opt = self.stamina;
+        let mut ft = self.stamina_fulltime_ms;
+        if let Some(cfg) = cfg {
+            reconcile_stamina_state(&mut opt, &mut ft, now_ms, cfg);
+        }
+        (opt.unwrap_or(STAMINA_LEGACY_DEFAULT), ft)
+    }
+
+    /// Reconcile then spend `cost` Vitality. Returns updated `(balance,
+    /// fulltime_ms)` or None without mutation when the balance is insufficient.
+    /// Fulltime follows official 10205: extends by `cost * interval` from an
+    /// existing completion time, or anchors at `now` when previously full.
+    pub fn spend_stamina(
+        &mut self,
+        now_ms: u64,
+        cost: u32,
+        cfg: &StaminaConfig,
+    ) -> Option<(u32, u64)> {
+        self.reconcile_stamina(now_ms, cfg);
+        let cap = cfg.regen_cap;
+        let interval = cfg.regen_interval_ms.max(1);
+        let before = self.stamina_persisted_or_default();
+        if before < cost {
+            return None;
+        }
+        let after = before - cost;
+        let prior_ft = if self.stamina.is_some() {
+            self.stamina_fulltime_ms
+        } else {
+            0
+        };
+        let was_full = prior_ft == 0 || before >= cap;
+        let mut fulltime = if was_full {
+            if after >= cap {
+                0
+            } else {
+                now_ms.saturating_add((cap - after) as u64 * interval)
+            }
+        } else {
+            prior_ft.saturating_add(cost as u64 * interval)
+        };
+        if after >= cap {
+            fulltime = 0;
+        }
+        self.stamina = Some(after);
+        self.stamina_fulltime_ms = fulltime;
+        Some((after, fulltime))
     }
     pub fn load(data_dir: &Path, account: &str) -> Option<State> {
         let raw = std::fs::read(state_file(data_dir, account)).ok()?;
@@ -1449,13 +1653,17 @@ pub fn bag_set_count(items: &mut Vec<(u32, u32)>, iid: u32, cnt: u32) {
 }
 
 /// Persist the owned-character roster (`progress_<account>_chars.json`).
-pub fn save_roster_file(data_dir: &Path, account: &str, roster: &[u32]) -> std::io::Result<()> {
+pub fn roster_file(data_dir: &Path, account: &str) -> PathBuf {
     let safe: String = account
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
     let name = if safe.is_empty() { "progress".to_string() } else { format!("progress_{safe}") };
-    let path = data_dir.join(format!("{name}_chars.json"));
+    data_dir.join(format!("{name}_chars.json"))
+}
+
+pub fn save_roster_file(data_dir: &Path, account: &str, roster: &[u32]) -> std::io::Result<()> {
+    let path = roster_file(data_dir, account);
     let bytes = serde_json::to_vec(roster).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     write_atomic(&path, &bytes)
 }
@@ -2673,5 +2881,130 @@ mod tests {
         }
         assert_eq!(10_000u64 - need, 1000);
         assert_eq!(gold, 2160);
+    }
+
+    fn load_test_stamina_config() -> Option<StaminaConfig> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if crate::systems::tables().is_none() {
+            crate::systems::init(&dir);
+        }
+        stamina_config()
+    }
+
+    #[test]
+    fn vitality_cost_resolution_matches_authored_tables() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        assert_eq!(tb.dungeon_vitality_cost(203061, false), Some(30));
+        assert_eq!(tb.dungeon_vitality_cost(203061, true), Some(60));
+        assert_eq!(tb.dungeon_vitality_cost(204051, false), Some(30));
+        assert_eq!(tb.dungeon_vitality_cost(204051, true), Some(60));
+        assert_eq!(tb.dungeon_vitality_cost(0, false), None);
+        assert_eq!(tb.dungeon_vitality_cost(u64::MAX, true), None);
+    }
+
+    #[test]
+    fn stamina_config_reads_p_server_global_config() {
+        let Some(cfg) = load_test_stamina_config() else {
+            eprintln!("skip: no gameplay.json p_serverglobalconfig");
+            return;
+        };
+        assert_eq!(cfg.regen_cap, 240);
+        assert_eq!(cfg.max_stamina, 9999);
+        assert_eq!(cfg.regen_interval_ms, 360_000);
+        // P_ServerGlobalConfig values are decimal strings ("240.0", "360.0").
+        let num = |s: &str| energy_config_number(Some(&Value::String(s.to_string())));
+        assert_eq!(num("240.0"), Some(240));
+        assert_eq!(num("360.0"), Some(360));
+        assert_eq!(num("240.5"), None);
+        assert_eq!(num("not-a-number"), None);
+    }
+
+    #[test]
+    fn stamina_regen_and_fulltime_match_official_capture_model() {
+        let cfg = StaminaConfig {
+            regen_cap: 240,
+            max_stamina: 9999,
+            regen_interval_ms: 360_000,
+        };
+        // Official capture 20261225-203913: base claim at t=1994405 spent 30
+        // (240 -> 210) with attr4 = spend time + 30*360000ms; multi claim at
+        // t=2033500 spent 60 (210 -> 150) with attr4 += 60*360000ms.
+        let now0 = 1_798_204_402_044u64;
+        let mut st = State::default();
+        assert_eq!(st.stamina_at(now0, Some(&cfg)), (240, 0));
+        assert_eq!(
+            st.spend_stamina(now0, 30, &cfg),
+            Some((210, 1_798_215_202_044))
+        );
+        assert_eq!(
+            st.spend_stamina(now0 + 38_564, 60, &cfg),
+            Some((150, 1_798_236_802_044))
+        );
+        // Official regen ticks 150 -> 151..162 every 360000ms; attr4 is fixed.
+        for tick in 1..=12u64 {
+            let at = now0 + tick * 360_000;
+            let (balance, fulltime) = st.stamina_at(at, Some(&cfg));
+            assert_eq!(balance, 150 + tick as u32, "regen tick {tick}");
+            assert_eq!(fulltime, 1_798_236_802_044, "fulltime fixed during regen");
+        }
+        // Offline recovery caps at regen_cap and resets attr4 to 0 at full.
+        let mut offline = st.clone();
+        assert!(offline.reconcile_stamina(now0 + 1_000 * 360_000, &cfg));
+        assert_eq!(offline.stamina, Some(240));
+        assert_eq!(offline.stamina_fulltime_ms, 0);
+        // Legacy None save displays 240 and is never promoted by reads/regen.
+        let mut legacy = State::default();
+        assert_eq!(legacy.stamina_at(now0, Some(&cfg)), (240, 0));
+        assert!(!legacy.reconcile_stamina(now0, &cfg));
+        assert!(legacy.stamina.is_none());
+        assert_eq!(legacy.stamina_fulltime_ms, 0);
+    }
+
+    #[test]
+    fn legacy_save_without_stamina_fields_loads_without_retroactive_install() {
+        let mut raw = serde_json::to_value(State::default()).unwrap();
+        {
+            let obj = raw.as_object_mut().expect("state object");
+            obj.remove("stamina");
+            obj.remove("stamina_fulltime_ms");
+        }
+        let st: State = serde_json::from_value(raw).expect("legacy state deserializes");
+        assert!(st.stamina.is_none());
+        assert_eq!(st.stamina_fulltime_ms, 0);
+        let cfg = StaminaConfig {
+            regen_cap: 240,
+            max_stamina: 9999,
+            regen_interval_ms: 360_000,
+        };
+        assert_eq!(st.stamina_at(123_456_789, Some(&cfg)), (240, 0));
+    }
+
+    #[test]
+    fn write_atomic_keeps_previous_backup_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_pg_atomic_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prog_test.json");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bak")).unwrap(),
+            b"one"
+        );
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

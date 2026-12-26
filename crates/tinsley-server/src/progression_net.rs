@@ -366,6 +366,13 @@ pub(crate) fn bag_change_frame(reason: u32, changes: &[(u32, u32)]) -> (u32, Vec
     (proto::CMD_SC_ITEM_BAG_CHANGE_NTF, proto::sc_item_bag_change_ntf(reason, changes))
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub(crate) fn commit(
     ctx: &mut Ctx,
     new_state: State,
@@ -378,33 +385,47 @@ pub(crate) fn commit(
     let progress_path = ctx
         .data_dir
         .join(crate::progress::Progress::file_for(ctx.account));
-    let old_state_bytes = std::fs::read(&state_path).ok();
-    let old_progress_bytes = if bag_changed { std::fs::read(&progress_path).ok() } else { None };
-    let state_existed = state_path.exists();
-    let progress_existed = progress_path.exists();
-    if let Err(e) = new_state.save(ctx.data_dir, ctx.account) {
-        tracing::warn!("progression save failed: {e}");
-        return false;
-    }
+    let roster_path = pg::roster_file(ctx.data_dir, ctx.account);
+    let snapshot = |p: &std::path::Path| -> (bool, Option<Vec<u8>>) {
+        (p.exists(), std::fs::read(p).ok())
+    };
+    let restore = |p: &std::path::Path, existed: bool, old: &Option<Vec<u8>>| match old {
+        Some(bytes) => {
+            let _ = pg::write_atomic(p, bytes);
+        }
+        None if !existed => {
+            let _ = std::fs::remove_file(p);
+        }
+        _ => {}
+    };
+    let (state_existed, old_state) = snapshot(&state_path);
+    let (progress_existed, old_progress) = snapshot(&progress_path);
+    let (roster_existed, old_roster) = snapshot(&roster_path);
+    // Write bag/roster first and account state last: state carries the claim
+    // ledger (rewards_claimed/stamina), so it is the commit record. If bag or
+    // roster fails, restore any files already written and leave state untouched.
     if bag_changed {
         if let Err(e) = pg::save_bag(ctx.data_dir, ctx.account, &new_items) {
             tracing::warn!("bag save failed: {e}");
-            // roll back the state file so both files stay consistent
-            match old_state_bytes.as_ref() {
-                Some(bytes) => { let _ = pg::write_atomic(&state_path, bytes); }
-                None if !state_existed => { let _ = std::fs::remove_file(&state_path); }
-                _ => {}
-            }
-            if progress_existed {
-                if let Some(bytes) = old_progress_bytes.as_ref() {
-                    let _ = pg::write_atomic(&progress_path, bytes);
-                }
-            }
+            restore(&progress_path, progress_existed, &old_progress);
             return false;
         }
     }
     if let Err(e) = pg::save_roster_file(ctx.data_dir, ctx.account, &new_roster) {
         tracing::warn!("roster save failed: {e}");
+        if bag_changed {
+            restore(&progress_path, progress_existed, &old_progress);
+        }
+        restore(&roster_path, roster_existed, &old_roster);
+        return false;
+    }
+    if let Err(e) = new_state.save(ctx.data_dir, ctx.account) {
+        tracing::warn!("progression save failed: {e}");
+        if bag_changed {
+            restore(&progress_path, progress_existed, &old_progress);
+        }
+        restore(&roster_path, roster_existed, &old_roster);
+        restore(&state_path, state_existed, &old_state);
         return false;
     }
     *ctx.state = new_state;
@@ -1298,14 +1319,34 @@ fn business_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     if rewards.is_empty() { return err(4); }
     let Some(cost) = tb.dungeon_vitality_cost(param as u64, method == 1) else { return err(4) };
     let mut st = ctx.state.clone();
-    let stamina_before = st.stamina.unwrap_or(240);
-    if stamina_before < cost { return err(5); }
-    let stamina_after = stamina_before - cost;
-    st.stamina = Some(stamina_after);
+    let now = now_ms();
+    let stamina_cfg = pg::stamina_config();
+    let (stamina_after, stamina_fulltime) = match stamina_cfg.as_ref() {
+        Some(cfg) => match st.spend_stamina(now, cost, cfg) {
+            Some(v) => v,
+            None => return err(5),
+        },
+        None => {
+            // Fail closed: without P_ServerGlobalConfig constants do not invent
+            // a regen cap/interval; validate and deduct the persisted balance.
+            let before = st.stamina_persisted_or_default();
+            if before < cost { return err(5); }
+            let after = before - cost;
+            st.stamina = Some(after);
+            st.stamina_fulltime_ms = 0;
+            (after, 0)
+        }
+    };
+    crate::systems_extras::event_add_stamina_cost(&mut st, cost);
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
-    frames.push((crate::proto::CMD_SC_PLAYER_ATTR_UPDATE_NTF, crate::proto::sc_player_attr_update_ntf(&[(3, stamina_after)])));
+    let attr_updates: Vec<(u32, u64, bool)> = if stamina_cfg.is_some() {
+        vec![(3, u64::from(stamina_after), false), (4, stamina_fulltime, true)]
+    } else {
+        vec![(3, u64::from(stamina_after), false)]
+    };
+    frames.push((crate::proto::CMD_SC_PLAYER_ATTR_UPDATE_NTF, crate::proto::sc_player_attr_update_ntf(&attr_updates)));
     pg::grant_items(tb, &mut st, &mut items, &mut roster, &rewards, 13, 1, &mut frames);
     let extra = if method == 1 { rewards.clone() } else { Vec::new() };
     if !extra.is_empty() {
@@ -2677,6 +2718,11 @@ mod tests {
             assert!(dir.join("progression.json").exists(), "data/progression.json missing");
             assert!(pg::init(&dir), "progression tables failed to load");
         }
+        if crate::systems::tables().is_none() {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            assert!(dir.join("gameplay.json").exists(), "data/gameplay.json missing");
+            assert!(crate::systems::init(&dir), "gameplay tables failed to load");
+        }
         pg::tables().expect("progression tables")
     }
 
@@ -3345,5 +3391,323 @@ mod tests {
         let loaded = State::load(&env.dir, &env.account).expect("persisted");
         assert_eq!(loaded.equip_by_uid(main_uid).unwrap().owner_uid, 0);
         assert_eq!(loaded.equip_by_uid(sub_uid).unwrap().owner_uid, 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Vitality / resource transaction regression tests
+    // -----------------------------------------------------------------------
+
+    const REWARD_PARAM: u32 = 203061;
+
+    fn stamina_cfg() -> pg::StaminaConfig {
+        pg::stamina_config().expect("p_serverglobalconfig stamina constants")
+    }
+
+    fn business_reward_body(param: u32, method: Option<u32>) -> Vec<u8> {
+        let mut b = Vec::new();
+        if let Some(m) = method {
+            put_varint_field(&mut b, 1, m as u64);
+        }
+        let mut id = Vec::new();
+        put_varint_field(&mut id, 1, 1); // business_type 1
+        put_varint_field(&mut id, 2, param as u64);
+        put_bytes_field_always(&mut b, 2, &id);
+        b
+    }
+
+    fn reward_state(stamina: Option<u32>, cleared: u32) -> State {
+        let mut st = State::default();
+        st.stamina = stamina;
+        st.dungeon.finish_counts.insert(REWARD_PARAM.to_string(), cleared);
+        st
+    }
+
+    fn reward_reply(resp: &[u8]) -> (u32, Vec<(u32, u32)>, Vec<(u32, u32)>) {
+        let f = parse_fields(resp);
+        let result = field_varint(&f, 1).unwrap_or(0) as u32;
+        let items = |field: u32| -> Vec<(u32, u32)> {
+            f.iter()
+                .filter_map(|fl| match fl {
+                    Field::Bytes(n, b) if *n == field => {
+                        let e = parse_fields(b);
+                        Some((
+                            field_varint(&e, 1).unwrap_or(0) as u32,
+                            field_varint(&e, 2).unwrap_or(0) as u32,
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        (result, items(4), items(5))
+    }
+
+    fn attr_updates(env: &TestEnv) -> Vec<(u32, u64, bool)> {
+        let mut out = Vec::new();
+        for (cmd, body) in &env.extra {
+            if *cmd != proto::CMD_SC_PLAYER_ATTR_UPDATE_NTF {
+                continue;
+            }
+            for fl in parse_fields(body) {
+                if let Field::Bytes(1, b) = fl {
+                    let af = parse_fields(b);
+                    let ty = field_varint(&af, 1).unwrap_or(0) as u32;
+                    if let Some(v) = field_varint(&af, 3) {
+                        out.push((ty, v, false));
+                    } else if let Some(v) = field_varint(&af, 4) {
+                        out.push((ty, v, true));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn copy_reward_data(env: &TestEnv) {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        for name in ["drops.json", "business_rewards.json"] {
+            std::fs::copy(src.join(name), env.dir.join(name)).unwrap();
+        }
+    }
+
+    fn sorted(mut items: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+        items.sort();
+        items
+    }
+
+    fn expected_rewards() -> Vec<(u32, u32)> {
+        sorted(vec![(770004, 150), (1, 1600), (11406001, 17)])
+    }
+
+    #[test]
+    fn business_reward_base_deducts_cost_grants_rewards_and_persists() {
+        ensure_tables();
+        let cfg = stamina_cfg();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("reward_base", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let before = now_ms();
+        let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        let after = now_ms();
+        assert_eq!(rcmd, 22601);
+        let (result, items, extra) = reward_reply(&resp);
+        assert_eq!(result, 0, "base claim must succeed");
+        assert_eq!(sorted(items), expected_rewards());
+        assert!(extra.is_empty(), "base claim has no extra list");
+        assert_eq!(env.state.stamina, Some(210), "base cost 30 deducted once");
+        let ft = env.state.stamina_fulltime_ms;
+        assert!(ft >= before + 30 * cfg.regen_interval_ms);
+        assert!(ft <= after + 30 * cfg.regen_interval_ms);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), Some(&1));
+        assert_eq!(pg::bag_count(&env.items, 11406001), 17);
+        assert_eq!(env.state.wallet(1), 1600);
+
+        let updates = attr_updates(&env);
+        assert_eq!(updates, vec![(3, 210, false), (4, ft, true)]);
+        assert_eq!(
+            env.extra
+                .iter()
+                .filter(|(c, _)| *c == proto::CMD_SC_PLAYER_ATTR_UPDATE_NTF)
+                .count(),
+            1,
+            "one 10205 notification carries attr3 and attr4"
+        );
+
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.stamina, Some(210));
+        assert_eq!(loaded.stamina_fulltime_ms, ft);
+        assert_eq!(loaded.dungeon.rewards_claimed.get("203061"), Some(&1));
+        let prog = crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&prog.items, 11406001), 17);
+    }
+
+    #[test]
+    fn business_reward_multi_method_deducts_60_and_pays_base_plus_extra() {
+        ensure_tables();
+        let cfg = stamina_cfg();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("reward_multi", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let before = now_ms();
+        let (_, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, Some(1)));
+        let after = now_ms();
+        let (result, items, extra) = reward_reply(&resp);
+        assert_eq!(result, 0);
+        assert_eq!(sorted(items.clone()), expected_rewards());
+        assert_eq!(extra, items, "method 1 replies carry identical items+extra_items");
+        assert_eq!(env.state.stamina, Some(180), "multi cost 60 deducted once");
+        let ft = env.state.stamina_fulltime_ms;
+        assert!(ft >= before + 60 * cfg.regen_interval_ms);
+        assert!(ft <= after + 60 * cfg.regen_interval_ms);
+        assert_eq!(pg::bag_count(&env.items, 11406001), 34);
+        assert_eq!(env.state.wallet(1), 3200);
+        assert_eq!(attr_updates(&env), vec![(3, 180, false), (4, ft, true)]);
+    }
+
+    #[test]
+    fn business_reward_insufficient_stamina_rejects_without_mutation() {
+        ensure_tables();
+        let cases: &[(&str, Option<u32>, Option<u32>)] = &[
+            ("insuf_base_29", Some(29), None),
+            ("insuf_multi_59", Some(59), Some(1)),
+            ("insuf_zero", Some(0), None),
+        ];
+        for &(tag, stamina, method) in cases {
+            let st = reward_state(stamina, 1);
+            let mut env = TestEnv::new(tag, st, vec![(11406001, 5)], vec![1002]);
+            copy_reward_data(&env);
+            let snap = env.snapshot();
+            let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, method));
+            assert_eq!(rcmd, 22601);
+            assert_eq!(reward_reply(&resp).0, 5, "{tag} must report insufficient Vitality");
+            assert!(env.extra.is_empty(), "{tag} rejection emits no frames");
+            assert_eq!(env.state.stamina, stamina);
+            assert_eq!(env.state.stamina_fulltime_ms, 0);
+            assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
+            assert_eq!(env.items, vec![(11406001, 5)]);
+            assert_eq!(env.state.wallet(1), 0);
+            assert_eq!(env.snapshot(), snap, "{tag} rejection must not write files");
+            let loaded = State::load(&env.dir, &env.account).unwrap();
+            assert_eq!(loaded.stamina, stamina);
+            assert_eq!(loaded.stamina_fulltime_ms, 0);
+        }
+    }
+
+    #[test]
+    fn business_reward_claim_once_rejects_duplicate_without_second_deduction() {
+        ensure_tables();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("reward_once", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let (_, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(reward_reply(&resp).0, 0);
+        let stamina = env.state.stamina;
+        let ft = env.state.stamina_fulltime_ms;
+        let snap = env.snapshot();
+        let (_, resp2) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(reward_reply(&resp2).0, 3, "already claimed clear is rejected");
+        assert!(env.extra.is_empty());
+        assert_eq!(env.state.stamina, stamina);
+        assert_eq!(env.state.stamina_fulltime_ms, ft);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), Some(&1));
+        assert_eq!(pg::bag_count(&env.items, 11406001), 17);
+        assert_eq!(env.state.wallet(1), 1600);
+        assert_eq!(env.snapshot(), snap);
+    }
+
+    #[test]
+    fn existing_account_without_stamina_uses_240_display_and_deducts_on_claim() {
+        ensure_tables();
+        let cfg = stamina_cfg();
+        let st = reward_state(None, 1);
+        let mut env = TestEnv::new("reward_legacy", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let now = now_ms();
+        assert_eq!(env.state.stamina_at(now, Some(&cfg)), (240, 0));
+        assert!(env.state.stamina.is_none(), "legacy account stays None until a mutation");
+        let before = now_ms();
+        let (_, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        let after = now_ms();
+        assert_eq!(reward_reply(&resp).0, 0);
+        assert_eq!(env.state.stamina, Some(210));
+        let ft = env.state.stamina_fulltime_ms;
+        assert!(ft >= before + 30 * cfg.regen_interval_ms);
+        assert!(ft <= after + 30 * cfg.regen_interval_ms);
+        assert_eq!(attr_updates(&env), vec![(3, 210, false), (4, ft, true)]);
+        assert_eq!(pg::bag_count(&env.items, 11406001), 17);
+        assert_eq!(env.state.wallet(1), 1600);
+    }
+
+    #[test]
+    fn existing_account_save_without_stamina_keys_loads_unmodified() {
+        ensure_tables();
+        let cfg = stamina_cfg();
+        let st = reward_state(None, 1);
+        let env = TestEnv::new("legacy_load", st, Vec::new(), vec![1002]);
+        let path = pg::state_file(&env.dir, &env.account);
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        {
+            let obj = v.as_object_mut().unwrap();
+            obj.remove("stamina");
+            obj.remove("stamina_fulltime_ms");
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        let before_bytes = std::fs::read(&path).unwrap();
+        let loaded = State::load(&env.dir, &env.account).expect("legacy save loads");
+        assert!(loaded.stamina.is_none());
+        assert_eq!(loaded.stamina_fulltime_ms, 0);
+        assert_eq!(loaded.stamina_at(99_999, Some(&cfg)), (240, 0));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before_bytes,
+            "load/display must not rewrite legacy save"
+        );
+    }
+
+    #[test]
+    fn business_reward_persists_across_reconnect_and_allows_next_clear_claim() {
+        ensure_tables();
+        let cfg = stamina_cfg();
+        let st = reward_state(Some(240), 2);
+        let mut env = TestEnv::new("reconnect1", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let (_, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(reward_reply(&resp).0, 0);
+        assert_eq!(env.state.stamina, Some(210));
+        let ft1 = env.state.stamina_fulltime_ms;
+
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.stamina, Some(210));
+        assert_eq!(loaded.stamina_fulltime_ms, ft1);
+        let prog = crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&prog.items, 11406001), 17);
+
+        // Reconnect with reloaded state/bag; the second clear claim continues
+        // from the persisted 210 and extends fulltime by 30*interval.
+        let mut env2 = TestEnv::new("reconnect2", loaded, prog.items, env.roster.clone());
+        copy_reward_data(&env2);
+        let (_, resp2) = env2.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(reward_reply(&resp2).0, 0);
+        assert_eq!(env2.state.stamina, Some(180));
+        assert_eq!(env2.state.stamina_fulltime_ms, ft1 + 30 * cfg.regen_interval_ms);
+        assert_eq!(env2.state.dungeon.rewards_claimed.get("203061"), Some(&2));
+        assert_eq!(pg::bag_count(&env2.items, 11406001), 34);
+        assert_eq!(env2.state.wallet(1), 3200);
+
+        let snap = env2.snapshot();
+        let (_, resp3) = env2.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(reward_reply(&resp3).0, 3);
+        assert_eq!(env2.state.stamina, Some(180));
+        assert_eq!(env2.snapshot(), snap);
+    }
+
+    #[test]
+    fn commit_failure_rolls_back_bag_and_state_without_emitting_frames() {
+        ensure_tables();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("reward_rollback", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let roster_path = pg::roster_file(&env.dir, &env.account);
+        std::fs::remove_file(&roster_path).unwrap();
+        std::fs::create_dir(&roster_path).unwrap();
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let state_snap = std::fs::read(&state_path).unwrap();
+        let progress_snap = std::fs::read(&progress_path).ok();
+
+        let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(rcmd, 22601);
+        assert_eq!(reward_reply(&resp).0, 1, "commit failure returns generic failure");
+        assert!(env.extra.is_empty(), "failed commit must not emit 10205/reward frames");
+        assert_eq!(env.state.stamina, Some(240));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(pg::bag_count(&env.items, 11406001), 0);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
+        assert_eq!(std::fs::read(&state_path).unwrap(), state_snap);
+        assert_eq!(std::fs::read(&progress_path).ok(), progress_snap);
+        let _ = std::fs::remove_dir_all(&env.dir);
     }
 }
