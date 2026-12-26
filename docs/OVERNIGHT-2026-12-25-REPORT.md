@@ -196,3 +196,11 @@ Worker 1's full evidence review found that the official initial 10301 snapshot (
 - Fix: `proto::put_pos_rot_placeholder` writes present-empty pos and rot sub-messages; patrol response uses it; Rust and Python patrol tests updated to assert official placeholder shape. Commit/deployed `8780e00`.
 - Deployment verified: 112/112 Rust tests, patrol test PASS, 16 datasets validation PASS, `PRESTART PASS`; two-process recorder architecture preserved; tester4 state 18 files unchanged.
 - Real-client retry pending; do not claim world entry resolved until user success. See `docs/INCIDENT-20261226-LOGIN-90.md`.
+
+
+## P0 incident follow-up: Resource Download Error 103 before login (2026-12-26)
+
+- Preserved evidence in `recordings/backups/incidents/20261226-err103/` (client logs, server/recorder logs, pre/post PS resource state, fast-check cache backup).
+- Root cause: manual deployment omitted `TINSLEY_SAVED_DIR`, so the server served `data/manifest.json` without removing `Saved/FastCheckCache/fast_check_cache.json`. First launch passed full MD5 and wrote the cache; second launch used sampled xxHash3 and deleted 1,102 local packages; next launch requested `/private/*.zip`, received honest 404, and showed Error 103.
+- Fix: restored 1,102 packages from Tinsley local hardlink backup (1,881/1,881 manifest files with matching sizes; official install untouched); deployed with `TINSLEY_SAVED_DIR` and `TINSLEY_MANIFEST`; `http_dir.rs` refuses unguarded manifest without saved dir; added `tools/capture/check_resource_service.py` regression check. Deployed `6e93c1d`.
+- Verification: `RESOURCE CHECK PASS: manifest ver=1.0.1.16 files=1881 local=1881 cache_removed=true missing_probe=404`; `PRESTART PASS`; patrol test PASS; Rust 112/112. Real-client startup and world entry pending user verification.
