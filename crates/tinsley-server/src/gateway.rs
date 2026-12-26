@@ -3420,6 +3420,7 @@ async fn session(
                                                             }
                                                             let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pst, &task_state, &[]);
                                                             sframes.extend(sync);
+                                                            let side_done_before = pst.completed_tasks.len();
                                                             progress_side_waits(
                                                                 engine,
                                                                 &mut pst,
@@ -3434,6 +3435,18 @@ async fn session(
                                                                 &mut pending_awards,
                                                                 n,
                                                             );
+                                                            if pst.completed_tasks.len() > side_done_before {
+                                                                if let Some(st) = task_state.as_mut() {
+                                                                    let mut mwf = Vec::new();
+                                                                    progress_main_with_finalize(
+                                                                        engine, st, &mut pst, &mut items,
+                                                                        &mut roster, &mut ach, &cfg.data_dir,
+                                                                        &account, current_map as u64,
+                                                                        &mut mwf, &mut pending_awards, n,
+                                                                    );
+                                                                    sframes.extend(mwf);
+                                                                }
+                                                            }
                                                             let finished_via_waits = !pst.side_tasks.contains_key(&tid.to_string())
                                                                 && pst.completed_tasks.contains(&tid);
                                                             if finished || finished_via_waits {
@@ -4082,12 +4095,25 @@ async fn session(
                                                         // A side task advanced by map entry may land on a
                                                         // server-wait step; run the shared fixed-point sweep
                                                         // immediately so dependent side tasks cascade.
+                                                        let before_me = pstate.completed_tasks.len();
                                                         progress_side_waits(
                                                             engine, &mut pstate, &mut items, &mut roster,
                                                             &mut ach, task_state.as_ref(), &cfg.data_dir,
                                                             &account, current_map as u64,
                                                             &mut early_frames, &mut pending_awards, n,
                                                         );
+                                                        if pstate.completed_tasks.len() > before_me {
+                                                            if let Some(st) = task_state.as_mut() {
+                                                                let mut mwf = Vec::new();
+                                                                progress_main_with_finalize(
+                                                                    engine, st, &mut pstate, &mut items,
+                                                                    &mut roster, &mut ach, &cfg.data_dir,
+                                                                    &account, current_map as u64,
+                                                                    &mut mwf, &mut pending_awards, n,
+                                                                );
+                                                                early_frames.extend(mwf);
+                                                            }
+                                                        }
                                                         if let Err(e) = pstate.save(&cfg.data_dir, &account) {
                                                             warn!("#{n} side map-enter save failed: {e}");
                                                         }
@@ -4164,6 +4190,25 @@ async fn session(
                                                             }
                                                         }
                                                         if changed {
+                                                            let before_exit = pstate.completed_tasks.len();
+                                                            progress_side_waits(
+                                                                engine, &mut pstate, &mut items, &mut roster,
+                                                                &mut ach, task_state.as_ref(), &cfg.data_dir,
+                                                                &account, current_map as u64,
+                                                                &mut early_frames, &mut pending_awards, n,
+                                                            );
+                                                            if pstate.completed_tasks.len() > before_exit {
+                                                                if let Some(st) = task_state.as_mut() {
+                                                                    let mut mwf = Vec::new();
+                                                                    progress_main_with_finalize(
+                                                                        engine, st, &mut pstate, &mut items,
+                                                                        &mut roster, &mut ach, &cfg.data_dir,
+                                                                        &account, current_map as u64,
+                                                                        &mut mwf, &mut pending_awards, n,
+                                                                    );
+                                                                    early_frames.extend(mwf);
+                                                                }
+                                                            }
                                                             let _ = pstate.save(&cfg.data_dir, &account);
                                                         }
                                                         // Main rollback is scoped to tasks actually linked to the
