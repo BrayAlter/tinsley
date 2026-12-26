@@ -1,23 +1,14 @@
 # Executable quest progression results
 
-Generated 2026-12-26T16:10:02Z against port 41000 using isolated seeded accounts (protocol-level simulation; not real-client verification).
+Generated 2026-12-26 17:06:20 UTC against port 41000 using isolated seeded accounts (protocol-level simulation; not real-client verification). Tested commit: `16b55b2`. Dataset battle rows: 41 (12 promoted).
 
-Natural driver coverage: type54 p3=1 and type17 mode0 granular eligibility, recursive nested type20 side prerequisites, fixed-point side dependency sweep with side-to-main finalization, map-entry server-wait sweep, scripted character unlock (provisional for 11002). Seeded-prerequisite fallback is not used.
+Natural driver coverage: type54 p3=1/type17 mode0 granular eligibility, recursive nested type20 prerequisites, fixed-point side lifecycle sweep with side->main finalization, map-entry/exit waits, scripted character unlock (provisional for 11002). Seeded-prerequisite fallback not used.
 
 | Status | Quests |
 |---|---:|
-| failed | 3 |
 | not_drivable | 48 |
 | not_eligible_for_client_driver | 62 |
-| passed | 797 |
-
-## Failures
-
-| Task | Errors |
-|---|---|
-| 11035 | 1202/error replies: [('11035', '1103500100', 1202)] |
-| 11037 | 1202/error replies: [('11037', '1103700100', 1202)] |
-| 11038 | 1202/error replies: [('11038', '1103800100', 1202)] |
+| passed | 800 |
 
 ## Not eligible
 

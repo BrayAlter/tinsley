@@ -1,9 +1,9 @@
 {
- "generated": "2026-12-26T16:10:02Z",
+ "generated": "2026-12-26T17:06:20Z",
+ "tested_commit": "16b55b2",
  "counts": {
-  "passed": 797,
+  "passed": 800,
   "not_eligible_for_client_driver": 62,
-  "failed": 3,
   "not_drivable": 48
  },
  "results": [
@@ -1070,7 +1070,7 @@
    "task_id": "11026",
    "task_type": 1,
    "status": "passed",
-   "actions": 5,
+   "actions": 4,
    "side_actions": 125,
    "type20_deps": [
     "11024",
@@ -1159,7 +1159,7 @@
    "task_id": "11031",
    "task_type": 1,
    "status": "passed",
-   "actions": 66,
+   "actions": 65,
    "side_actions": 26,
    "type20_deps": [
     "11030",
@@ -1213,7 +1213,7 @@
    "task_id": "11034",
    "task_type": 1,
    "status": "passed",
-   "actions": 8,
+   "actions": 7,
    "side_actions": 11,
    "type20_deps": [
     "11033"
@@ -1231,8 +1231,8 @@
   {
    "task_id": "11035",
    "task_type": 1,
-   "status": "failed",
-   "actions": 1,
+   "status": "passed",
+   "actions": 0,
    "side_actions": 41,
    "type20_deps": [
     "11028"
@@ -1245,9 +1245,7 @@
    "reward_frames": 4,
    "newcomer_chars": [],
    "newcomer_events": 0,
-   "errors": [
-    "1202/error replies: [('11035', '1103500100', 1202)]"
-   ]
+   "errors": []
   },
   {
    "task_id": "11036",
@@ -1271,8 +1269,8 @@
   {
    "task_id": "11037",
    "task_type": 1,
-   "status": "failed",
-   "actions": 1,
+   "status": "passed",
+   "actions": 0,
    "side_actions": 58,
    "type20_deps": [
     "11029"
@@ -1285,15 +1283,13 @@
    "reward_frames": 0,
    "newcomer_chars": [],
    "newcomer_events": 0,
-   "errors": [
-    "1202/error replies: [('11037', '1103700100', 1202)]"
-   ]
+   "errors": []
   },
   {
    "task_id": "11038",
    "task_type": 1,
-   "status": "failed",
-   "actions": 1,
+   "status": "passed",
+   "actions": 0,
    "side_actions": 15,
    "type20_deps": [
     "11030"
@@ -1306,9 +1302,7 @@
    "reward_frames": 0,
    "newcomer_chars": [],
    "newcomer_events": 0,
-   "errors": [
-    "1202/error replies: [('11038', '1103800100', 1202)]"
-   ]
+   "errors": []
   },
   {
    "task_id": "11039",
@@ -1977,7 +1971,7 @@
    "task_id": "31093",
    "task_type": 1,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 109,
    "type20_deps": [
     "11006",
@@ -2364,7 +2358,7 @@
    "task_id": "41011",
    "task_type": 1,
    "status": "passed",
-   "actions": 3,
+   "actions": 2,
    "side_actions": 3,
    "type20_deps": [
     "1030402"
@@ -2746,7 +2740,7 @@
    "task_id": "70119",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 64,
    "type20_deps": [
     "70127",
@@ -3688,7 +3682,7 @@
    "task_id": "80408",
    "task_type": 1,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 20,
    "type20_deps": [
     "80401"
@@ -4403,7 +4397,7 @@
    "task_id": "80729",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 56,
    "type20_deps": [
     "80901",
@@ -5005,7 +4999,7 @@
    "task_id": "80913",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 30,
    "type20_deps": [
     "80901"
@@ -5456,7 +5450,7 @@
    "task_id": "81310",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 29,
    "type20_deps": [
     "81301"
@@ -5962,7 +5956,7 @@
    "task_id": "81516",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 17,
    "type20_deps": [
     "81513"
@@ -5981,7 +5975,7 @@
    "task_id": "81517",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 17,
    "type20_deps": [
     "81513"
@@ -6000,7 +5994,7 @@
    "task_id": "81518",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 7,
    "type20_deps": [
     "81514"
@@ -6019,7 +6013,7 @@
    "task_id": "81519",
    "task_type": 1,
    "status": "passed",
-   "actions": 1,
+   "actions": 0,
    "side_actions": 7,
    "type20_deps": [
     "81514"
@@ -9249,7 +9243,7 @@
    "task_id": "11136002",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 9,
    "type20_deps": [
     "11136001"
@@ -9268,7 +9262,7 @@
    "task_id": "11136003",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 9,
    "type20_deps": [
     "11136001"
@@ -10805,7 +10799,7 @@
    "task_id": "11233802",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 9,
    "type20_deps": [
     "11233801",
@@ -10825,7 +10819,7 @@
    "task_id": "11233803",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 4,
    "type20_deps": [
     "11234508"
@@ -11823,7 +11817,7 @@
    "task_id": "11256002",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 17,
    "type20_deps": [
     "11256001"
@@ -11842,7 +11836,7 @@
    "task_id": "11256003",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 17,
    "type20_deps": [
     "11256001"
@@ -13593,7 +13587,7 @@
    "task_id": "25200102",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 10,
    "type20_deps": [
     "25200101"
@@ -13665,7 +13659,7 @@
    "task_id": "25200202",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 10,
    "type20_deps": [
     "25200201"
@@ -13737,7 +13731,7 @@
    "task_id": "25200302",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 10,
    "type20_deps": [
     "25200301"
@@ -13809,7 +13803,7 @@
    "task_id": "25200402",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 10,
    "type20_deps": [
     "25200401"
@@ -13881,7 +13875,7 @@
    "task_id": "25200502",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 10,
    "type20_deps": [
     "25200501"
@@ -13953,7 +13947,7 @@
    "task_id": "25200602",
    "task_type": 2,
    "status": "passed",
-   "actions": 2,
+   "actions": 1,
    "side_actions": 10,
    "type20_deps": [
     "25200601"

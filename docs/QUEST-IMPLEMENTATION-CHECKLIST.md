@@ -137,3 +137,8 @@ Hit context limit again. Committed verified changes in follow-up commit. Continu
 - business_reward (22600) now validates Vitality cost before mutation, rejects insufficient balance with error code 5 (provisional; official insufficient code/display not captured), deducts balance atomically inside cloned state transaction, emits SC_PLAYER_ATTR_UPDATE_NTF 10205 attr 3 updated balance, preserves base+extra rewards for method 1, claim-once/idempotence via existing rewards_claimed/commit rollback architecture.
 - Still evidence-gated/not implemented: capacity, regeneration (official +1/360000ms observed), fulltime attr4 timestamp formula, overflow, Free Time identity/cost, daily subtype producers, 10016 initial display uses persisted stamina (currently hardcoded 240 still; synced on claim).
 - Rust 114 tests pass; deployed preflight PASS. Worker 1 type53 findings saved but driver not yet implemented; worker 2 no code other than these primary-agent changes.
+
+## Consolidated natural sweep after 16b55b2 (completed)
+- 4-shard sweep tested on deployed build from commit 16b55b2 + 41-row battle dataset: **800 passed / 48 not_drivable / 62 not_eligible / 0 failed** of 910. No seeded-prerequisite fallback.
+- Report regenerated in docs/reports/quest-executable-results.json/.md with tested_commit 16b55b2.
+- Remaining: 48 not_drivable (case_back evidence blocker 3; type54 p3=0/type17 mode2/type41 p2=0/type51/23/37 prerequisites; nested map/other barriers), 62 not eligible; type53 41012 driver implementation; battle missing 5 rows; resource regen/capacity/free time evidence; gacha tutorial.
