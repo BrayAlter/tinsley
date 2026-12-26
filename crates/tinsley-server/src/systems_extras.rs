@@ -76,6 +76,24 @@ pub fn event_add(st: &mut State, subtype: u32, amount: u32) {
     *st.activity.daily.progress.entry(subtype.to_string()).or_insert(0) += amount;
 }
 
+/// Daily Mission 2 (GES_StaminaCost, subtype 22) helper. Call inside the same
+/// cloned-state transaction after the authored Vitality cost has been validated
+/// and deducted, so a failed commit cannot leave mission progress behind.
+pub fn event_add_stamina_cost(st: &mut State, amount: u32) {
+    if amount != 0 {
+        event_add(st, 22, amount);
+    }
+}
+
+/// Daily Mission 8 (GES_RiskValueCost, subtype 114) helper. Coffee replay
+/// claims record the authored p_coffeestage.ReplayRiskCost per claim; the
+/// Free Time resource id/balance/debit remains unverified and is NOT deducted.
+pub fn event_add_risk_value_cost(st: &mut State, amount: u32) {
+    if amount != 0 {
+        event_add(st, 114, amount);
+    }
+}
+
 pub fn event_value(st: &State, ctx: &Ctx, subtype: u32, args: &[String]) -> u32 {
     match subtype {
         3 => st.team_level.max(1),
@@ -94,6 +112,13 @@ pub fn event_value(st: &State, ctx: &Ctx, subtype: u32, args: &[String]) -> u32 
             .and_then(|a| a.trim().parse::<u64>().ok())
             .and_then(|did| st.dungeon.finish_counts.get(&did.to_string()).copied())
             .unwrap_or(0),
+        // 106 GES_CoffeeFinishLevel: authored p_coffeestage/p_coffeeaddins
+        // conditions carry the stage id in Args; with no Args count all
+        // completed stages. State-derived so day rollover cannot lose it.
+        106 => match args.first().and_then(|a| a.trim().parse::<u32>().ok()) {
+            Some(sid) => u32::from(st.coffee.best.contains_key(&sid)),
+            None => st.coffee.best.len() as u32,
+        },
         _ => st
             .activity
             .daily
@@ -1159,5 +1184,24 @@ mod redpoint_tests {
             field_varint(&f, 1) == Some(10601) && field_varint(&f, 2) == Some(1)
         });
         assert!(has_progress, "finished dungeon 310001 advances task 10601");
+    }
+
+    #[test]
+    fn daily_event_helpers_record_authored_subtypes_in_shared_progress() {
+        let mut st = State::default();
+        event_add_stamina_cost(&mut st, 30);
+        event_add_stamina_cost(&mut st, 120);
+        event_add_stamina_cost(&mut st, 0);
+        assert_eq!(st.activity.daily.progress.get("22"), Some(&150));
+        event_add_risk_value_cost(&mut st, 4);
+        event_add_risk_value_cost(&mut st, 0);
+        assert_eq!(st.activity.daily.progress.get("114"), Some(&4));
+        // Day key is set to today by the shared event mechanism and survives
+        // state serialization for reconnect.
+        assert!(!st.activity.daily.day_key.is_empty());
+        let json = serde_json::to_string(&st).unwrap();
+        let back: State = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.activity.daily.progress.get("22"), Some(&150));
+        assert_eq!(back.activity.daily.progress.get("114"), Some(&4));
     }
 }

@@ -1,0 +1,158 @@
+# Server architecture index (lightweight)
+
+Branch: `feature/official-gameplay-systems`. This is a navigation aid, not a
+spec. Line ranges were captured with `grep -n "^fn "`/`"fn "` and will drift;
+re-grep the symbol name before editing.
+
+## Startup and command dispatch
+
+`crates/tinsley-server/src/main.rs`
+- Declares every server module, validates critical `data/*.json`, initializes
+  `progression`, `cases`, `systems`, then runs `http_dir::serve` and
+  `gateway::serve` concurrently.
+- `validate_critical_data` checks required datasets before binding ports.
+
+Command path (gateway is the only socket owner):
+```
+gateway::session (gateway.rs:2806-7562)
+  -> progression_net::handle   (progression_net.rs:75-123)
+       -> systems_net::handle  (systems_net.rs:32-51, defers to extras)
+       -> progression/economy commands (character, item use, shop, dungeon,
+          dungeon finish, business reward 22600)
+  -> systems_extras::handle    (systems_extras.rs:25-50)
+       -> systems_gacha::handle (systems_gacha.rs:116-125)
+       -> matching activity/daily/redpoint/settings/guide commands
+       -> systems_store::handle (systems_store.rs:13-28)
+       -> systems_world::handle (systems_world.rs:12-83)
+  -> gateway inline match for map/task/collection/guide/newbie/unlock packets
+```
+Handlers return the response body; the gateway wraps and seals frames.
+`progression_net::Ctx` carries `state`, `items`, `roster`, account/data dir and
+`extra` frames. Mutating handlers clone `State`, commit through
+`progression_net::commit` (`progression_net.rs:369-416`, atomic state + bag +
+roster save with rollback), then emit notifications. Never mutate shared state
+outside a commit.
+
+## Shared tables, state and events
+
+- `systems.rs`: `gameplay.json` loader (`init` 18-35, `tables` 36-39) and row
+  helpers (`row_items` 173-202, `listv_str` 104-124, `day_key` 214-221,
+  `drops` 222-252). All p_* table rows are read through `gp::tables()`.
+- `progression.rs`: `State` schema (starts 804), persisted stamina
+  (`stamina` 808, `Option<u32>`; `None` preserves observed login default 240),
+  `DailyState` 564-575, `CoffeeState` 673-684, `State::load` 1106-1129,
+  `State::save` 1130-1134, atomic file write 1028-1044, `load_or_migrate`
+  1218-1373, bag helpers 1413-1451, `grant_items` 1474-1602,
+  `dungeon_vitality_cost` 367-390.
+- `progress.rs`: bag/roster/task file format (`progress_<account>.json`).
+- `systems_extras.rs`: shared daily/activity event mechanism.
+  - `event_add` 71-81 resets `State.activity.daily` on day rollover and adds
+    progress under the subtype key.
+  - `event_add_stamina_cost` 82-86 (subtype 22, GES_StaminaCost) helper for
+    `business_reward` callers; call after atomic stamina validation/deduction.
+  - `event_add_risk_value_cost` 91-96 (subtype 114, GES_RiskValueCost), used by
+    coffee replay claims for authored `ReplayRiskCost`; does not debit Free Time.
+  - `event_value` 97-131 resolves subtype progress from state (10 dungeon
+    counts, 106 coffee stage completion, etc.) before falling back to daily
+    progress; `row_progress` 132-153 feeds daily and activity rows.
+- `unlock.rs`: pure unlock-condition/feature evaluation from `p_unlock*` +
+  `p_globaleventfinish_*` tables (`event_met` 268-274, `evaluate` 275-311).
+  Gateway builds facts and sends 10912/10913 diffs (`unlock_diff_frames`
+  gateway.rs:9153-9195).
+
+## gateway.rs responsibility map
+
+| Area | Function/range |
+|---|---|
+| Table/static caches | loaders 49-909 (`load_collect_runtime` 315-387, `load_collection_cfg_drops` 262-314, `load_guide_store` 849-881, `load_world_state` 910-946) |
+| Collection/gatherable lifecycle | `collection_operate` 2121-2484; daily gather event 25 at ~2190-2193 |
+| Newbie/activity-task UI sync | `load_newbie_tables` 1050-1091, `event_progress` 1191-1258, `newbie_reconcile` 1319-1344, `newbie_sync_frame` 1368-1403, `acttask_reconcile` 1450-1470 |
+| Task server rewards / recovery | `task_reward_present` 1514-1541, `reward_task_server_action` 1542-1605, `recover_missed_parallel_rewards` 1647-1708, `recover_missed_task_rewards` 1709-1767 |
+| Session loop (auth, packets, inline protocol) | `session` 2806-7562; task action 10303 handling starts ~3242; live progression settlement allowlist ~4543; expose count update ~5393 |
+| Task finalization / side tasks | `ensure_root_side_tasks` 7840-7983, `finalize_finished_tasks` 8170-8338, `progress_main_with_finalize` 8811-8867, `progress_server_waits` 8674-8727 |
+| Authorization | `server_authoritative_action` 8728-8734, `action_authorized` 8735-8782, `grant_step_scripted_characters` 8783-8810 |
+| Vehicle/equipment inline handlers | ~6935-6975 |
+| Generic fallback replies | ~7480-7505 (cmd+1 empty body) |
+
+## Feature/system modules
+
+- `systems_world.rs` (3792 lines; unit tests inside from 2947):
+  - Router `handle` 12-83.
+  - House/manor 92-690 (`house_buy` 260-317 persists 20502 purchase and emits
+    daily event 9 for GES_AddHouse).
+  - Affinity 691-1441: level tables 691-758, entry/state encoding 783-851,
+    `affinity_gift` 914-1048 (daily event 124 at ~990), `affinity_reward`
+    1049-1123 (trust source 65), `affinity_event` 1124-1161, invite/couple/
+    read memos 1176-1440.
+  - Expose/wind roads 1501-1605.
+  - **Coffee 1606-1832**: helpers `coffee_item_pairs` 1606-1618,
+    `coffee_stage_unlocked` 1619-1633, `coffee_stage_info` 1634-1666,
+    `coffee_start` 1667-1694, `coffee_finish` 1695-1769, `coffee_claim`
+    1770-1807, `coffee_active` 1808-1832. Commands 23500/23502/23504/23506/
+    23508 -> 23501/23503/23505/23507/23509. `CoffeeState` persists best score,
+    star lists, active stage and claim count. `coffee_finish` records event 106
+    (GES_CoffeeFinishLevel) once per distinct stage clear; `coffee_claim` records
+    event 114 (GES_RiskValueCost) from authored `ReplayRiskCost * times` and
+    grants `ReplayReward * times`. Free Time numeric identity/balance/debit is
+    unverified and intentionally NOT implemented; no guessed resource is debited.
+  - Talents 1840-1976; Urban Memory observe 1977-2079; constellation/world
+    skill tree 2080-2289; intel 2290-2387; letters 2388-2562; exchanges
+    2563-2692; blind box 2693-2805; case request wrappers 2806-2930.
+- `systems_extras.rs` (unit tests inside from 1048):
+  - Activity configs/list/claim 154-461; daily query/claim 462-615; red points
+    616-959; limits/settings/friend/guide reads 960-1031.
+- `systems_store.rs`: in-game store/charge/month-card handlers 13-618.
+- `systems_gacha.rs`: pool info/draw/rebate/self-select 116-650.
+- `systems_net.rs`: profile, level rewards, sign-in, sign gift handlers 32-754.
+- `systems.rs`: gameplay table loader/helpers 1-309.
+
+## Case/task/resource support
+
+- `tasks.rs` (1164 lines): task table structs 39-83, `TaskState` 105-192,
+  `TaskEngine::load` 226, `on_action_update` 599-625, `on_enter_map` 626-658,
+  `on_enter_map_side` 659-693, `on_exit_instance_map` 777-812,
+  `on_server_task_finished` 813+.
+- `cases.rs` (1490 lines): catalog load 77-145, stage selection
+  `select_next_stage` 349-380, `complete_task_stage_with_changed` 458-505,
+  clue put/unput/deduce 675-919, publish 931-1001, `current_stage_for_task`
+  1012-1490. Case back 10710/10711 remains honest-failure because checkpoint
+  rollback semantics are not evidenced.
+- `progression_net.rs` (3349 lines; tests from 2667): command router 75-123,
+  `commit` 369-416, `item_use` 703-797 (daily event 26 on success ~785),
+  `task_accept_req` 1017, `dungeon_enter` 1093, `business_reward` 1257-1339
+  (Vitality deduction + daily event 113 at ~1317; subtype 22 helper is available
+  for the authorized owner to call), `dungeon_finish` 1405-1528, `shop_buy`
+  1658+. Do not edit this file from workers that do not own it.
+- `item_spend.rs`: reusable item/currency cost validation and `spend` 155-322.
+- `affinity_quest.rs`: type42/type53 quota store and gift consumption 81-385.
+- `attributes.rs` / `battle_codec.rs` / `patrol.rs` / `temp_team_state.rs` /
+  `tmp_teams.rs` / `achievements.rs` / `story_letters.rs`: attribute profiles,
+  encrypted battle rows, patrol monster data, temporary story/map teams,
+  achievements, story letters.
+
+## Data and tests
+
+- Local/generated data lives in `data/` (gitignored; keep out of commits):
+  `gameplay.json` (p_* tables incl. `p_coffeestage`, `p_dailymissiontable`,
+  `p_activitytasktable`), `global_event_sub.json` (GlobalEventSub enum names),
+  `progression.json`, `tasks.json`, `case_catalog.json`, `drops.json`,
+  `battle_attributes.json`, `newbie.json`, `activity_tasks.json`.
+- Rust tests: `CARGO_TARGET_DIR=target/alpha-release cargo test` (module-local
+  `#[cfg(test)] mod tests`; 117 passed at last run). Python integration suites
+  live in `tools/capture/` (e.g. `test_batchde_gameplay.py` covers coffee,
+  talents, urban memory, expose, business rewards).
+
+## Daily event subtype status (from `data/global_event_sub.json`)
+
+| Daily mission subtype | Name | Producer status |
+|---|---|---|
+| 21 | GES_PlayerLogin | satisfied by login/state |
+| 22 | GES_StaminaCost | helper `event_add_stamina_cost` ready; caller in `business_reward` owned by Worker B |
+| 25 | GES_CollectItemType | wired at gateway collection child pickup (~2190) |
+| 26 | GES_UseItemType | wired in `progression_net::item_use` (~785) |
+| 113 | GES_ClaimHouseIncome | wired in `progression_net::business_reward` (~1317) |
+| 114 | GES_RiskValueCost (Free Time spending) | wired in `coffee_claim` from authored `ReplayRiskCost`; Free Time balance/debit unverified |
+| 124 | GES_AffinityGiftDailyCount | wired in `affinity_gift` (~990) and tested |
+| 28 | GES_WantedPosterFinish (Hilbert) | unsupported: Args/semantics not evidenced |
+| 167 | GES_BattleCastSkillDaily (Ultimate, Args 0,8) | unsupported: missing Args filtering |
+| 33 / 10 | GES_ExposeSucc / GES_DungeonCount (Expose) | Expose success mapping uncertain; do not wire guessed producer |

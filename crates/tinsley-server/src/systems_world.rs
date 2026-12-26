@@ -1712,6 +1712,7 @@ fn coffee_finish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         let mut items = ctx.items.clone();
         let mut roster = ctx.roster.clone();
         let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        let first_clear = st.coffee.best.get(&stage_id).is_none();
         let prev = st.coffee.best.get(&stage_id).copied().unwrap_or(0);
         let is_new_best = total_score > prev;
         if is_new_best {
@@ -1738,6 +1739,12 @@ fn coffee_finish(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             }
         }
         st.coffee.active_stage = 0;
+        // Daily/global event 106 (GES_CoffeeFinishLevel): authored
+        // p_coffeestage/p_coffeeaddins unlock conditions need 1 per stage id.
+        // Count each distinct stage only once so replays cannot farm it.
+        if first_clear {
+            event_add(&mut st, 106, 1);
+        }
         if !pn::commit(ctx, st, items, roster, frames, true) {
             let mut b = Vec::new(); put_varint_field(&mut b, 1, 1); return b;
         }
@@ -1773,6 +1780,10 @@ fn coffee_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut rewards = coffee_item_pairs(&listv_str(&row, "ReplayReward"));
     for (_, c) in rewards.iter_mut() { *c = c.saturating_mul(times); }
     if rewards.is_empty() { return err(3); }
+    // Authored risk-value cost per repeated claim. Only the daily event
+    // (subtype 114 GES_RiskValueCost) is recorded here; the Free Time numeric
+    // resource id/balance/debit remains unverified, so no balance is consumed.
+    let risk_cost = u32v(&row, "ReplayRiskCost").saturating_mul(times);
     let mut st = ctx.state.clone();
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
@@ -1781,6 +1792,7 @@ fn coffee_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 98, 1, &mut frames);
     }
     st.coffee.claims = st.coffee.claims.saturating_add(times);
+    crate::systems_extras::event_add_risk_value_cost(&mut st, risk_cost);
     if !pn::commit(ctx, st, items, roster, frames, true) { return err(1); }
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
@@ -3168,6 +3180,219 @@ mod tests {
             extra: &mut extra,
         };
         handle(cmd, body, &mut ctx).expect("handled cmd")
+    }
+
+    fn world_cmd(
+        dir: &std::path::Path,
+        account: &str,
+        cmd: u32,
+        body: &[u8],
+        state: &mut State,
+        items: &mut Vec<(u32, u32)>,
+        roster: &mut Vec<u32>,
+    ) -> (u32, Vec<u8>) {
+        let task = None;
+        let mut extra = Vec::new();
+        let mut ctx = Ctx {
+            data_dir: dir,
+            account,
+            state,
+            items,
+            roster,
+            role_gender: 0,
+            role_id: 0,
+            role_name: Vec::new(),
+            role_named: false,
+            task_state: &task,
+            engine: None,
+            extra: &mut extra,
+        };
+        handle(cmd, body, &mut ctx).expect("handled cmd")
+    }
+
+    fn field_u32(n: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_varint_field(&mut b, 1, u64::from(n));
+        b
+    }
+
+    fn coffee_finish_body(stage: u32, score: u32, stars: &[u8]) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_varint_field(&mut b, 1, u64::from(stage));
+        proto::put_varint_field(&mut b, 2, u64::from(score));
+        proto::put_bytes_field_always(&mut b, 3, stars);
+        b
+    }
+
+    fn coffee_claim_body(stage: u32, times: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_varint_field(&mut b, 1, u64::from(stage));
+        proto::put_varint_field(&mut b, 2, u64::from(times));
+        b
+    }
+
+    fn claim_item_pairs(resp: &[u8]) -> Vec<(u32, u32)> {
+        let f = parse_fields(resp);
+        let mut out = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let ef = parse_fields(b);
+                out.push((
+                    field_varint(&ef, 1).unwrap_or(0) as u32,
+                    field_varint(&ef, 2).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn coffee_lifecycle_records_daily_events_and_persists_reconnect() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("coffee_lifecycle");
+        let acct = "u_coffee";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Start stage 1: active stage persists for reconnect 23508.
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 23502, &field_u32(33671001), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 23503);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.coffee.active_stage, 33671001);
+        let loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.coffee.active_stage, 33671001);
+
+        let (cmd, act) = world_cmd(&dir, acct, 23508, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 23509);
+        let af = parse_fields(&act);
+        assert_eq!(field_varint(&af, 1).unwrap_or(0), 0);
+        assert_eq!(field_varint(&af, 2), Some(33671001));
+
+        // Locked stage 2 is rejected before stage 1 is cleared.
+        let (_, resp) = world_cmd(
+            &dir, acct, 23502, &field_u32(33671002), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 3);
+        assert_eq!(state.coffee.active_stage, 33671001);
+
+        // First clear: best/stars/active persist and event 106 advances once.
+        let fin = coffee_finish_body(33671001, 864, &[1, 2, 3]);
+        let (cmd, resp) = world_cmd(&dir, acct, 23504, &fin, &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 23505);
+        assert_eq!(result_code(&resp), 0);
+        let rf = parse_fields(&resp);
+        assert_eq!(field_varint(&rf, 3), Some(864));
+        assert_eq!(field_varint(&rf, 6), Some(1));
+        assert_eq!(state.coffee.best.get(&33671001), Some(&864));
+        assert_eq!(state.coffee.stars.get(&33671001), Some(&vec![1, 2, 3]));
+        assert_eq!(state.coffee.active_stage, 0);
+        assert_eq!(state.activity.daily.progress.get("106"), Some(&1));
+        {
+            let task = None;
+            let mut extra = Vec::new();
+            let ctx = Ctx {
+                data_dir: &dir,
+                account: acct,
+                state: &mut state,
+                items: &mut items,
+                roster: &mut roster,
+                role_gender: 0,
+                role_id: 0,
+                role_name: Vec::new(),
+                role_named: false,
+                task_state: &task,
+                engine: None,
+                extra: &mut extra,
+            };
+            assert_eq!(
+                crate::systems_extras::event_value(ctx.state, &ctx, 106, &["33671001".to_string()]),
+                1
+            );
+            assert_eq!(
+                crate::systems_extras::event_value(ctx.state, &ctx, 106, &["33671002".to_string()]),
+                0
+            );
+            assert_eq!(crate::systems_extras::event_value(ctx.state, &ctx, 106, &[]), 1);
+        }
+        let loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.coffee.best.get(&33671001), Some(&864));
+        assert_eq!(loaded.coffee.stars.get(&33671001), Some(&vec![1, 2, 3]));
+        assert_eq!(loaded.activity.daily.progress.get("106"), Some(&1));
+
+        // Replaying a cleared stage updates best but does not farm event 106.
+        let fin2 = coffee_finish_body(33671001, 900, &[1, 2, 3]);
+        let (_, resp) = world_cmd(&dir, acct, 23504, &fin2, &mut state, &mut items, &mut roster);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.coffee.best.get(&33671001), Some(&900));
+        assert_eq!(state.activity.daily.progress.get("106"), Some(&1));
+
+        // Replay claim records authored ReplayRiskCost (4 * times) as event 114
+        // and never invents a Free Time balance deduction.
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 23506, &coffee_claim_body(33671001, 2), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 23507);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(claim_item_pairs(&resp), vec![(21100008, 8000)]);
+        assert_eq!(state.coffee.claims, 2);
+        assert_eq!(state.activity.daily.progress.get("114"), Some(&8));
+        assert_eq!(state.wallet(1), 0, "Free Time is not represented as money wallet");
+        assert_eq!(state.stamina, None, "coffee claim must not touch Vitality");
+        let loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.coffee.claims, 2);
+        assert_eq!(loaded.activity.daily.progress.get("114"), Some(&8));
+        assert_eq!(loaded.coffee.best.get(&33671001), Some(&900));
+
+        // Accumulated daily event and claims persist across another claim.
+        let (_, resp) = world_cmd(
+            &dir, acct, 23506, &coffee_claim_body(33671001, 3), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(claim_item_pairs(&resp), vec![(21100008, 12000)]);
+        assert_eq!(state.coffee.claims, 5);
+        assert_eq!(state.activity.daily.progress.get("114"), Some(&20));
+        let loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.coffee.claims, 5);
+        assert_eq!(loaded.activity.daily.progress.get("114"), Some(&20));
+
+        // Claim before any clear is rejected and leaves events unchanged.
+        let mut fresh = State::default();
+        let (_, resp) = world_cmd(
+            &dir, "u_coffee_empty", 23506, &coffee_claim_body(33671001, 1),
+            &mut fresh, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 2);
+        assert!(fresh.activity.daily.progress.get("114").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn affinity_gift_daily_event_persists_reconnect() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("gift_daily");
+        let acct = "u_gift_daily";
+        let mut state = State::default();
+        let mut items = vec![(21900003u32, 1u32)];
+        let mut roster = vec![1004u32];
+        let body = gift_body(1004, &[(21900003, 1)]);
+        let (resp, _extra) = run_gift(
+            &dir, acct, 1004, &mut items, &mut roster, &mut state, &None, &body,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert!(items.is_empty());
+        assert_eq!(state.activity.daily.progress.get("124"), Some(&1));
+        let loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.activity.daily.progress.get("124"), Some(&1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
