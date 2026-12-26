@@ -4740,7 +4740,8 @@ async fn session(
                                                             .as_ref()
                                                             .map(|ts| ts.finished.iter().map(|(t, _)| *t).collect())
                                                             .unwrap_or_default();
-                                                        let _ = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &fins);
+                                                        let sync_frames = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &fins);
+                                                        extra.extend(sync_frames);
                                                         wallet = pstate.wallet(1);
                                                     }
                                                     if let (Some(engine), Some(st)) = (
@@ -6426,6 +6427,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         _ => &[],
                                                     };
                                                     let mut b = Vec::new();
+                                                    // Official 10401 echoes shop_id in field 2 before goods;
+                                                    // the client needs it to bind the catalog to the tab.
+                                                    proto::put_varint_field(&mut b, 2, shop);
                                                     for &(id, money, num) in goods {
                                                         let mut e = Vec::new();
                                                         proto::put_varint_field(&mut e, 1, id);
@@ -8543,16 +8547,24 @@ fn encode_player_task_data_with_side(
     tables: &tasks::Tables,
 ) -> Vec<u8> {
     let mut pd = Vec::new();
-    proto::put_bytes_field(&mut pd, 2, &main.encode_task_data(tables));
-    for side in pstate.side_tasks.values() {
-        let ts = side.to_state();
-        proto::put_bytes_field(&mut pd, 2, &ts.encode_task_data(tables));
-    }
+    // A finished task must appear only in finished_tasks, never also in
+    // processing_tasks (Session 3 tester5 had stale 41012 in both lists).
     let mut finished = main.finished.clone();
     for tid in &pstate.completed_tasks {
         if !finished.iter().any(|(t, _)| t == tid) {
             finished.push((*tid, 1));
         }
+    }
+    let is_finished = |tid: u32| finished.iter().any(|(t, _)| *t == tid);
+    if !is_finished(main.task_id) {
+        proto::put_bytes_field(&mut pd, 2, &main.encode_task_data(tables));
+    }
+    for side in pstate.side_tasks.values() {
+        let ts = side.to_state();
+        if is_finished(ts.task_id) {
+            continue;
+        }
+        proto::put_bytes_field(&mut pd, 2, &ts.encode_task_data(tables));
     }
     for (tid, ttype) in finished {
         let mut f = Vec::new();
