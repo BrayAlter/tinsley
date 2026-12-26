@@ -428,9 +428,27 @@ impl TaskEngine {
     }
 
     /// Step index of the step an action belongs to inside the current task.
+    /// Prefer the authored step action list over Action.step_id metadata:
+    /// some rows (e.g. 111321010200, 112237010200) have stale step_id while
+    /// being listed in the next step, which made the final report look late
+    /// and left the task unfinished.
     fn action_step_index(&self, st: &TaskState, action_id: u64) -> Option<usize> {
         let def = self.tables.action(action_id)?;
         let task = self.tables.task(st.task_id)?;
+        if let Some(idx) = task.steps.iter().position(|s| {
+            s.trim()
+                .parse::<u64>()
+                .ok()
+                .and_then(|sid| self.tables.step(sid))
+                .map(|sd| {
+                    sd.actions
+                        .iter()
+                        .any(|a| a.trim().parse::<u64>().ok() == Some(action_id))
+                })
+                .unwrap_or(false)
+        }) {
+            return Some(idx);
+        }
         task.steps.iter().position(|s| *s == def.step_id)
     }
 
@@ -841,6 +859,25 @@ mod tests {
         assert!(ok, "should rewind");
         assert_eq!(st.step_idx, 63);
     }
+    #[test]
+    fn action_step_index_prefers_step_action_list_over_stale_metadata() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 11132101).expect("task 11132101");
+        let idx = engine.action_step_index_pub(&st, 111321010200).expect("action index");
+        let task = engine.tables.task(11132101).expect("task");
+        assert_eq!(task.steps[idx], "1113210102");
+        st.step_idx = idx;
+        st.progress.clear();
+        let frames = engine.on_action_update(&mut st, 111321010200, 2, 1);
+        assert!(st.finished.iter().any(|(t, _)| *t == 11132101), "task must finish");
+        assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_PROGRESS_NTF), "finish ntf missing");
+    }
+
     #[test]
     fn jump_action_update_keeps_progress_and_advances() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");

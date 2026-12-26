@@ -8312,7 +8312,7 @@ fn server_action_type_supported(t: u32) -> bool {
     }
     matches!(t, 0 | 1 | 4 | 15 | 20 | 26 | 28 | 44 | 46)
         || (t == 18 && crate::cases::catalog().is_some())
-        || matches!(t, 2 | 3 | 6 | 31 | 41 | 42 | 52 | 53)
+        || matches!(t, 2 | 3 | 6 | 31 | 41 | 42 | 52 | 53 | 54)
 }
 
 fn parse_hash_u32s(s: &str) -> Vec<u32> {
@@ -8412,6 +8412,17 @@ fn server_wait_satisfied(
         52 => {
             let shop = def.server_param1.trim().to_string();
             pstate.shop_purchases.get(&shop).copied().unwrap_or(0) > 0
+        }
+        54 => {
+            // Official publish capture 1798202407 (7010700200): p1 task id,
+            // p2=1, p3=1 waits for that ReferencedTask to finish; newly
+            // published 70107 arrives with this action pre-progressed once
+            // 70100 FINISH is in completed_tasks. p3=0 rows remain a pending
+            // evidence barrier until an official capture clears them.
+            let want = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            let state = def.server_param2.trim().parse::<u32>().unwrap_or(0);
+            let flag = def.server_param3.trim().parse::<u32>().unwrap_or(0);
+            want != 0 && state == 1 && flag == 1 && pstate.completed_tasks.contains(&want)
         }
         36 => {
             let case_id = def.server_param1.trim().parse::<u32>().unwrap_or(0);
@@ -8549,7 +8560,7 @@ fn progress_server_waits(
         let mut did = false;
         for aid in acts {
             let Some(def) = engine.tables.action(aid) else { continue };
-            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 42 | 52 | 53)
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 42 | 52 | 53 | 54)
                 && !(include_type36 && def.server_target_type == 36)
             {
                 continue;
@@ -8586,7 +8597,7 @@ fn progress_server_waits(
 }
 
 fn server_authoritative_action(t: u32) -> bool {
-    matches!(t, 3 | 6 | 18 | 20 | 26 | 31 | 41 | 42 | 52 | 53)
+    matches!(t, 3 | 6 | 18 | 20 | 26 | 31 | 41 | 42 | 52 | 53 | 54)
 }
 
 /// Authorize a client 10303 report for a server-authoritative action before

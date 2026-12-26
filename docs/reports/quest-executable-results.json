@@ -1,0 +1,8279 @@
+{
+ "generated": "2026-12-26T13:14:29Z",
+ "counts": {
+  "passed": 581,
+  "not_eligible_for_client_driver": 96,
+  "not_drivable": 233
+ },
+ "results": [
+  {
+   "task_id": "1001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "8888",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9000",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9004",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9005",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9006",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9007",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9009",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9011",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9012",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9013",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9014",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9015",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9017",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9018",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9020",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9021",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9022",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9023",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9024",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9025",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9026",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9027",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9028",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9030",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9031",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9032",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9033",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9034",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9035",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9036",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 27"
+  },
+  {
+   "task_id": "9037",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 27"
+  },
+  {
+   "task_id": "9038",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9039",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 27"
+  },
+  {
+   "task_id": "9040",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "9041",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "10001",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 100010700 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "10002",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1000200100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "11000",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11001",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 110012101 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11002",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1100200801 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11003",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1100304000 server target 52 needs dedicated driver"
+  },
+  {
+   "task_id": "11004",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1100400100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "11005",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1100500301 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "11006",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 50,
+   "finish": true,
+   "step_updates": 49,
+   "persisted_finish": true,
+   "reward_frames": 8,
+   "errors": []
+  },
+  {
+   "task_id": "11007",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1100700800 server target 18 needs dedicated driver"
+  },
+  {
+   "task_id": "11008",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 110077500 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "11009",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1100900100 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "11010",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1101000600 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "11011",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1101102300 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11012",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1101200000 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "11014",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1101400100 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "11015",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1101503600 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "11017",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1101700100 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "11018",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1101800100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "11020",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102005000 server target 18 needs dedicated driver"
+  },
+  {
+   "task_id": "11023",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102300100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "11024",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102400200 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11025",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102505503 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11026",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102600100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11027",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102701000 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "11028",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102801200 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "11029",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1102903700 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11030",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103000802 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11031",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103100100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11032",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11033",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103300700 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "11034",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103400100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11035",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103500100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11036",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103600500 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "11037",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103700100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11038",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 1103800100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11039",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "21001",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 50"
+  },
+  {
+   "task_id": "21120",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 23,37"
+  },
+  {
+   "task_id": "21122",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 2112202300 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "21125",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 106,
+   "finish": true,
+   "step_updates": 79,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "21135",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 2113500400 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "21136",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 2113602400 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "21137",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 63,
+   "finish": true,
+   "step_updates": 46,
+   "persisted_finish": true,
+   "reward_frames": 2,
+   "errors": []
+  },
+  {
+   "task_id": "22125",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 32,
+   "finish": true,
+   "step_updates": 31,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "30301",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3030101100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "30302",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3030200600 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "30303",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3030300400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "30304",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3030400600 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "30305",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "30306",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3030600600 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "30307",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3030700500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "30308",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3030800600 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "30310",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3031001400 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "30312",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3031200200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "31001",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3100101000 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "31002",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 20,
+   "finish": true,
+   "step_updates": 19,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31004",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 28,
+   "finish": true,
+   "step_updates": 27,
+   "persisted_finish": true,
+   "reward_frames": 6,
+   "errors": []
+  },
+  {
+   "task_id": "31009",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 22,
+   "finish": true,
+   "step_updates": 21,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31011",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3101104100 server target 18 needs dedicated driver"
+  },
+  {
+   "task_id": "31015",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 310152000 server target 2 needs dedicated driver"
+  },
+  {
+   "task_id": "31017",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3101704000 server target 2 needs dedicated driver"
+  },
+  {
+   "task_id": "31025",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 9,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31026",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 9,
+   "finish": true,
+   "step_updates": 8,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31027",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 9,
+   "finish": true,
+   "step_updates": 8,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31028",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 7,
+   "finish": true,
+   "step_updates": 6,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31031",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 38,
+   "finish": true,
+   "step_updates": 34,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31032",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 25,
+   "finish": true,
+   "step_updates": 21,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31033",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 50,
+   "finish": true,
+   "step_updates": 31,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31037",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3103701500 server target 3 needs dedicated driver"
+  },
+  {
+   "task_id": "31046",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3104601300 server target 2 needs dedicated driver"
+  },
+  {
+   "task_id": "31063",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 29,
+   "finish": true,
+   "step_updates": 28,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31081",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3108102000 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "31083",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 19,
+   "finish": true,
+   "step_updates": 17,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31084",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 48,
+   "finish": true,
+   "step_updates": 47,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31086",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 37,
+   "finish": true,
+   "step_updates": 29,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31093",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 310930100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "31100",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3110000700 server target 28 needs dedicated driver"
+  },
+  {
+   "task_id": "31101",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3110100500 server target 28 needs dedicated driver"
+  },
+  {
+   "task_id": "31102",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3110200500 server target 28 needs dedicated driver"
+  },
+  {
+   "task_id": "31103",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3110300500 server target 28 needs dedicated driver"
+  },
+  {
+   "task_id": "31104",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3110400500 server target 28 needs dedicated driver"
+  },
+  {
+   "task_id": "31106",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 19,
+   "finish": true,
+   "step_updates": 18,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31109",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 22,
+   "finish": true,
+   "step_updates": 18,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31110",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 27,
+   "finish": true,
+   "step_updates": 24,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31111",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 9,
+   "finish": true,
+   "step_updates": 6,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31112",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 12,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31113",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31114",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31115",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31116",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3111600500 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "31117",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3111700400 server target 26 needs dedicated driver"
+  },
+  {
+   "task_id": "31122",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 27"
+  },
+  {
+   "task_id": "31136",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 13,
+   "finish": true,
+   "step_updates": 9,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "31137",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 3113700500 server target 28 needs dedicated driver"
+  },
+  {
+   "task_id": "41002",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 4100200900 server target 41 needs dedicated driver"
+  },
+  {
+   "task_id": "41003",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "41004",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 27"
+  },
+  {
+   "task_id": "41005",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 4100500900 server target 41 needs dedicated driver"
+  },
+  {
+   "task_id": "41006",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 33"
+  },
+  {
+   "task_id": "41007",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "41008",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 43"
+  },
+  {
+   "task_id": "41011",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 4101100100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "41012",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 4101200300 server target 53 needs dedicated driver"
+  },
+  {
+   "task_id": "41014",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 12,
+   "finish": true,
+   "step_updates": 11,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "60001",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 600010301 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "70100",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17,23"
+  },
+  {
+   "task_id": "70101",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70102",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70103",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70104",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 7,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70105",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "70106",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "70107",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "70108",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "70109",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "70110",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70111",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "70112",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011200400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "70113",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011300500 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "70114",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011400600 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "70115",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011501200 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "70116",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011601000 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "70117",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011700400 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "70118",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011800400 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "70119",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7011900100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "70121",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7012100700 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "70122",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70123",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70124",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70125",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7012501500 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "70126",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 2,
+   "errors": []
+  },
+  {
+   "task_id": "70127",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7012701100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "70128",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 7012800600 server target 44 needs dedicated driver"
+  },
+  {
+   "task_id": "70129",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "70130",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "70131",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80101",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80102",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80103",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80104",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80105",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80107",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8010700100 server target 3 needs dedicated driver"
+  },
+  {
+   "task_id": "80108",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8010801000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80109",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80114",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80201",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80202",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80204",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 49"
+  },
+  {
+   "task_id": "80205",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 27,49"
+  },
+  {
+   "task_id": "80209",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8020900800 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80210",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8021001000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80215",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80301",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80302",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80304",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80305",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 51"
+  },
+  {
+   "task_id": "80306",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80307",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8030700400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80308",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8030800400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80309",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8030900400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80310",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8031000400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80351",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80352",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8035200500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80353",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8035300400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80354",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8035400500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80355",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8035500400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80356",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8035600400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80357",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8035700400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80358",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80359",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80360",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8036000100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80361",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8036100300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80362",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8036200300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80363",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8036300300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80397",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80398",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80399",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80401",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80402",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80403",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8040300500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80404",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80405",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80406",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8040600900 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "80407",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8040700200 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "80408",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8040800100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80431",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80432",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8043200400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80433",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8043300400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80434",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8043400400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80435",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8043500600 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80436",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80437",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80438",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8043800200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80439",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80461",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80462",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80463",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80464",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80465",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8046500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80466",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8046600300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80467",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8046700500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80468",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8046800500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80469",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8046900500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80470",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80471",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80472",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8047200300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80473",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8047300300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80474",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8047400300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80475",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8047500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80501",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80502",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80503",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80504",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80505",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8050500300 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "80506",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80507",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80508",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8050800300 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "80509",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8050900100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80601",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80602",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80603",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8060300500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80604",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8060400600 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80605",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8060500400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80606",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8060600400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80607",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8060700400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80608",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80609",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80610",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80611",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8061100300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80612",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8061200300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80613",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80614",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8061400300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80615",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8061500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80616",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8061600300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80617",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8061700300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17,51"
+  },
+  {
+   "task_id": "80702",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80703",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80704",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8070400100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80705",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8070500700 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80706",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8070600400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80707",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 51"
+  },
+  {
+   "task_id": "80708",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8070800400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80709",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80710",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80711",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071100100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80712",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071200300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80713",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071300300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80714",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071400500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80715",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80716",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071600300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80717",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071700300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80718",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8071800300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80726",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80727",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80728",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80729",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8072900100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80801",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 50"
+  },
+  {
+   "task_id": "80802",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80803",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80804",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80805",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80806",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80807",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80808",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80809",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80810",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80811",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80812",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80813",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80814",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80815",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80816",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80817",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8081700400 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "80818",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8081800300 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "80819",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80821",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8082100300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80822",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8082200300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80823",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8082300200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80824",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8082400500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80827",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8082700300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80828",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8082800300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80829",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8082900300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80830",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8083000300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80901",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "80902",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8090200400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80903",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8090300300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80904",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8090400400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80905",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8090500400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80906",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8090600400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80907",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8090700700 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80908",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "80909",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80910",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "80911",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8091100300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80912",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8091200200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80913",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8091300100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80914",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8091400300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80915",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8091500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80916",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8091600300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "80917",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8091700300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81201",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "81202",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81203",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8120300500 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81204",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81205",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81206",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "81207",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "81208",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8120800300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81209",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8120900300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81210",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8121000200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81211",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8121100400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81212",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8121200400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81213",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8121300200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81214",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8121400300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81215",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8121500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81216",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8121600300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81301",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "81302",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8130200200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81303",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8130300300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81304",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8130400300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81305",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8130500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81306",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8130600400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81307",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8130700300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81308",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "81309",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "81310",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8131000100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81311",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8131100300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81312",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8131200300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81313",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8131300300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81314",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8131400300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81315",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8131500300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81316",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8131600300 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81401",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "81402",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81403",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81404",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81405",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81406",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81407",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81408",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81409",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81410",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8141000300 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "81411",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8141100300 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "81501",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "81502",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8150200200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81504",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81505",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81506",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81507",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81508",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81509",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81510",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 7,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81511",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81512",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81513",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8151301100 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "81514",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8151400700 server target 34 needs dedicated driver"
+  },
+  {
+   "task_id": "81516",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8151600100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81517",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8151700100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81518",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8151800100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81519",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 8151900100 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "81602",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 7,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81603",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81604",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81605",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81606",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 8,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "81607",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 17"
+  },
+  {
+   "task_id": "81608",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "81609",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "81610",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "90002",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "90061",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "90062",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "90063",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "91001",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 9100100100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "91003",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 9100300100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "91004",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 9100400100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "91005",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99961",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99962",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99970",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99971",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99972",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99980",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99981",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99982",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99983",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99984",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99985",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99986",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99987",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 999870100 server target 6 needs dedicated driver"
+  },
+  {
+   "task_id": "99988",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 999880100 server target 6 needs dedicated driver"
+  },
+  {
+   "task_id": "99989",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 999890100 server target 6 needs dedicated driver"
+  },
+  {
+   "task_id": "99990",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "99991",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 999910100 server target 6 needs dedicated driver"
+  },
+  {
+   "task_id": "99992",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 999920100 server target 6 needs dedicated driver"
+  },
+  {
+   "task_id": "99993",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 999930100 server target 6 needs dedicated driver"
+  },
+  {
+   "task_id": "99994",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 9999400100 server target 6 needs dedicated driver"
+  },
+  {
+   "task_id": "101001",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "101004",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "111001",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 11100100101 server target 41 needs dedicated driver"
+  },
+  {
+   "task_id": "111002",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 11100200200 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "111003",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 11,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "111004",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 50"
+  },
+  {
+   "task_id": "111005",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 11100500101 server target 41 needs dedicated driver"
+  },
+  {
+   "task_id": "111008",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 11100800200 server target 41 needs dedicated driver"
+  },
+  {
+   "task_id": "111014",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 11101400101 server target 41 needs dedicated driver"
+  },
+  {
+   "task_id": "111017",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 50"
+  },
+  {
+   "task_id": "111019",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 11101900100 server target 4 needs dedicated driver"
+  },
+  {
+   "task_id": "111020",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "111021",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "111022",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910001",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 91000100400 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "910003",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 54"
+  },
+  {
+   "task_id": "910004",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910005",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910006",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910007",
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "action 91000700100 server target 46 needs dedicated driver"
+  },
+  {
+   "task_id": "910008",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910009",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910010",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 11,
+   "finish": true,
+   "step_updates": 10,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910011",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910012",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910013",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910014",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910015",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "910016",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010301",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010302",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010303",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010304",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010401",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010402",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010403",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010404",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010405",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010501",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010502",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010503",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010504",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1010505",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020101",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020102",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020103",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020104",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020201",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020202",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020203",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020401",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020402",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020403",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020501",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020502",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020503",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020504",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020601",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020602",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020603",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020604",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020701",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020702",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1020703",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030101",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030102",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030201",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030202",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030301",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030302",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030401",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030402",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030501",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030502",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030601",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1030602",
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1110401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1110402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1110403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1110404",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1120101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1120102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "1120103",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "6103001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "6104001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "6105001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "6106001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "10001505",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11110304",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11110402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11110403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11110406",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11110613",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111004",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111109",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111801",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111802",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111803",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11111901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11113701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11114501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11120402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 7,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11120403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11120404",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11120701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11120702",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11120703",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11120801",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121204",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121205",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121802",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121803",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11121804",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11123701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11124501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11125001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130302",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130404",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130405",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130408",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130409",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130703",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11130901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131108",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131113",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131801",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131802",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131803",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131804",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11131805",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11132101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11133701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11134501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11134502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11135001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11135002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11136001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 9,
+   "finish": true,
+   "step_updates": 8,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11136002",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 111360020000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11136003",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 111360030000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11140401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11140402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11140450",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11140501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11140701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11140801",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11140803",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11140901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141103",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141107",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141114",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141801",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11141802",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11142901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11143701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11144502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11144503",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11144504",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11144505",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11145000",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11145001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11145002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11145003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11145004",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11210400",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11210401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11210701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11210703",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11210901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11211001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11211002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11211201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11211202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11211501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11211502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11213701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11214501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11214502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11214601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11214602",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11220201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11220701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11220702",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11220901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221122",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11221501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11222602",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11223701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11223702",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11224501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11224502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11224601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11225001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11225002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11225003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230301",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230303",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230404",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230702",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230703",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230704",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230705",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230706",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230801",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11230901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231004",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231103",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231123",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11231501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11233701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11233801",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 112338010400 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11233802",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 112338020000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11233803",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 112338030000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11234001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11234501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11234508",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11234601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11234602",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11235001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240404",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240702",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240703",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240704",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11240901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241124",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11241501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11243701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11244501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11244502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11244601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11244602",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11244603",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11245000",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11245001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11245002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11250401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11250402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11250403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11250702",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11250901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251125",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11251502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11252301",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11252302",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11253701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11254501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11255000",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11255001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11255002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11255003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11255004",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11255005",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11256001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 17,
+   "finish": true,
+   "step_updates": 16,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11256002",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 112560020000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11256003",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 112560030000 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "11260201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11260401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11260402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11260701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11260703",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11260704",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11260901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261004",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261005",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261126",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261204",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261205",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261206",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11261901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11262901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11262902",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11263701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11264501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11264502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11264503",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11264504",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11264601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11264602",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11264603",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265004",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265005",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265006",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265007",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265008",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265009",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11265010",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410311",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410404",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410405",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410702",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11410901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411141",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 1,
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411301",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411302",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411303",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411304",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11411501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 6,
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11412901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11413701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11414501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11414502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11414503",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11414504",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11415000",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11415001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11415002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11415101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11415103",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11415104",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420450",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 7,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420451",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420452",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11420901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11421201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11421202",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11421203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11421302",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11421303",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11421901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11422901",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11423701",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 47,48"
+  },
+  {
+   "task_id": "11424501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11424502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11424503",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11424504",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11425000",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11425001",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11425002",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11425003",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 2,
+   "finish": true,
+   "step_updates": 1,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11425101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "11425102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200102",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252001020101 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200103",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200104",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252001040201 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200202",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252002020101 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200203",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200204",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252002040201 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200301",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200302",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252003020101 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200303",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200304",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252003040201 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200402",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252004020101 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200403",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200404",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252004040201 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200502",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252005020101 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200503",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200504",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252005040201 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 10,
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200602",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252006020101 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "25200603",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "25200604",
+   "task_type": 2,
+   "status": "not_drivable",
+   "reason": "action 252006040201 server target 20 needs dedicated driver"
+  },
+  {
+   "task_id": "61039900",
+   "status": "not_eligible_for_client_driver",
+   "reason": "unsupported server target types: 27"
+  },
+  {
+   "task_id": "61130401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61131101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61131102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61131103",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61131104",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61131105",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61131106",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61131201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61134501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61134502",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61134503",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61134601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61134602",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61135201",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61230401",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61230402",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61230701",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61231101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61231102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61234501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 4,
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61234601",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 5,
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61235101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61235102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61235501",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61241101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61241102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61261101",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  },
+  {
+   "task_id": "61261102",
+   "task_type": 2,
+   "status": "passed",
+   "actions": 3,
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
+  }
+ ]
+}

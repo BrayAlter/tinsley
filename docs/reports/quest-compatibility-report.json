@@ -941,7 +941,7 @@
         },
         {
           "file": "tasks.rs",
-          "line": 616,
+          "line": 634,
           "op": "==",
           "text": "if def.server_target_type == 0 {"
         }
@@ -1175,23 +1175,23 @@
         },
         {
           "file": "tasks.rs",
-          "line": 507,
+          "line": 525,
           "op": "==",
           "text": ".map(|a| a.server_target_type == 20)"
         },
         {
           "file": "tasks.rs",
-          "line": 803,
+          "line": 821,
           "op": "!=",
           "text": "if def.server_target_type != 20 {"
         }
       ]
     },
     "23": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; 2 normal actions (2112001800 map234, 7010006200 map100) pending barrier; 217 fail_action rows dormant because fail_action execution is not implemented.",
+      "evidence": "Inspected tasks/steps/actions and map ids; normal rows server_param1 equals action map id; could overlap map arrival type 4 but no official capture or client definition indicates semantics.",
+      "verification": "No test; evidence gap.",
       "action_count": 219,
       "quest_count": 2,
       "quest_ids": [
@@ -1560,10 +1560,10 @@
       "source_refs": []
     },
     "54": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "partially_implemented",
+      "implementation": "gateway.rs server_wait_satisfied/progress_server_waits: p2=1,p3=1 rows complete when referenced task id p1 is in completed_tasks; p3=0 rows remain a 1202 pending barrier. Official capture proves p3=1 (7010700200 after 70100 FINISH, auto-advance 70107002->70107003 in publish burst); p3=0 condition unresolved.",
+      "evidence": "Official recovered capture 20261225-203913-official decoded mitm-1798202407-1.timeline.json events 22134-22145 (10712 publish -> 70100 FINISH, 70107 NEW step 70107002 already progressed, immediate step 70107003); data/tasks.json 86 actions. p3=0 examples 8060800800-804 reference sibling/child tasks; exact meaning not observed in any capture.",
+      "verification": "tools/capture/test_type54_task_wait.py: gate not satisfied without 70100, 10303 rejected 1202; with completed_tasks 70100 accepted and 70107 step_idx 0->1 with 10302 update. p3=0/live publish burst pending.",
       "action_count": 86,
       "quest_count": 32,
       "quest_ids": [
@@ -1815,13 +1815,13 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 523,
+          "line": 541,
           "op": "==",
           "text": ".map(|a| a.server_target_type == 46)"
         },
         {
           "file": "tasks.rs",
-          "line": 768,
+          "line": 786,
           "op": "!=",
           "text": "if def.server_target_type != 44 && def.server_target_type != 46 {"
         }
@@ -1885,7 +1885,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 8553,
+          "line": 8564,
           "op": "==",
           "text": "&& !(include_type36 && def.server_target_type == 36)"
         },
@@ -2121,7 +2121,7 @@
         },
         {
           "file": "tasks.rs",
-          "line": 768,
+          "line": 786,
           "op": "!=",
           "text": "if def.server_target_type != 44 && def.server_target_type != 46 {"
         }
@@ -2247,13 +2247,13 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 689,
+          "line": 707,
           "op": "!=",
           "text": "if def.server_target_type != 26 {"
         },
         {
           "file": "tasks.rs",
-          "line": 727,
+          "line": 745,
           "op": "!=",
           "text": "if def.server_target_type != 26 {"
         }
@@ -2312,17 +2312,17 @@
       "source_refs": [
         {
           "file": "tasks.rs",
-          "line": 649,
+          "line": 667,
           "op": "!=",
           "text": "if def.server_target_type != 4 || def.server_param1 != mid {"
         }
       ]
     },
     "27": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; 13 actions pending barrier.",
+      "evidence": "Inspected data/tasks.json and collection-related gameplay tables; p1=0/p2=111661-111666 and p1=217000xx/p2=400xx/3002/40076; no mapping from these parameters to persisted collection state confirmed and no official capture.",
+      "verification": "No test; evidence gap.",
       "action_count": 13,
       "quest_count": 7,
       "quest_ids": [
@@ -2436,10 +2436,10 @@
       "source_refs": []
     },
     "49": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; pending barrier.",
+      "evidence": "10 actions (tasks 80101-80105 wait p1=80107; 80201-80205 wait p1=80210; 41007 wait p1=1030401), server_param2=1. Inspected data/tasks.json, captures timelines, case catalog; no official capture for these actions observed. Likely related to task start/acceptance rather than completion (type20 already covers referenced completion), so implementing would be a guess.",
+      "verification": "No test; evidence gap.",
       "action_count": 10,
       "quest_count": 10,
       "quest_ids": [
@@ -2646,10 +2646,10 @@
       "source_refs": []
     },
     "50": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; pending barrier.",
+      "evidence": "4 actions (2100100200 letter 31150092; 6100100100 letter 31150056; 91000100100 letter 31150078; 11101700101 letter 31150091). Inspected P_Letters/P_LetterReplyContent in data/gameplay.json: Event=3 delivers 23002 when trigger task starts; story_letters.rs persists delivered letters and letters_read. Type 50 could be delivered/received vs read; no official capture containing these actions to disambiguate.",
+      "verification": "No test; evidence gap; delivered-state wait left unimplemented to avoid premature completion.",
       "action_count": 4,
       "quest_count": 4,
       "quest_ids": [
@@ -2704,10 +2704,10 @@
       ]
     },
     "51": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; 3 actions pending barrier.",
+      "evidence": "3 actions all on task 61004 steps 61004002/61004004 with server_param1=61004 (own task id) and server_param2=61005001/6100600x; inspected tasks/captures, no official capture observed.",
+      "verification": "No test; evidence gap.",
       "action_count": 3,
       "quest_count": 3,
       "quest_ids": [
@@ -2727,10 +2727,10 @@
       "source_refs": []
     },
     "33": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; 1 action (4100600100) pending barrier.",
+      "evidence": "Single row p1/p2=0 in task 41006 step 41006001; neighboring steps target exit-instance type44 map 100001001001; inspected timelines and scripts_src, no official capture or enum definition.",
+      "verification": "No test; evidence gap.",
       "action_count": 1,
       "quest_count": 1,
       "quest_ids": [
@@ -2763,10 +2763,10 @@
       "source_refs": []
     },
     "37": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; 1 action (2112003000) pending barrier.",
+      "evidence": "Single row p1=2 map=262 in task 21120 step 21120030; inspected tasks/timelines, no official capture; semantics not derivable from local tables.",
+      "verification": "No test; evidence gap.",
       "action_count": 1,
       "quest_count": 1,
       "quest_ids": [
@@ -2799,10 +2799,10 @@
       "source_refs": []
     },
     "43": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; 1 action (4100800200) pending barrier.",
+      "evidence": "Single row p1=0 in task 41008 step 41008002; neighboring task family uses map/scenario steps; inspected timelines and scripts_src, no official capture.",
+      "verification": "No test; evidence gap.",
       "action_count": 1,
       "quest_count": 1,
       "quest_ids": [
@@ -2853,7 +2853,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 8471,
+          "line": 8482,
           "op": "!=",
           "text": "if def.server_target_type != 53 {"
         }
