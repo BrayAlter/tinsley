@@ -1,0 +1,47 @@
+# Quest implementation continuation checklist (hard-limit handoff)
+
+Checkpoint: `17f1373` on `feature/official-gameplay-systems`.
+
+## Ground rules from user
+- Seeded-prerequisite tests are supplementary only; never count as natural progression completion.
+- Do not add more fallbacks to make tests pass.
+- Fix framework limitation, server implementation, authored data, or document evidence barrier.
+
+## Items and acceptance criteria
+
+1. **Natural side-task map sequencing — IN PROGRESS / NOT COMPLETE**
+   - Current framework still excludes MAP_TYPES from side prerequisites and uses seeded fallback. Must replace with real map sequence driving for side prerequisites (type 4/44/46/31), no completed_tasks seeding.
+   - Exact known failure: 11004/11009. Side task 11004 reaches step 71 (type31 npc 12020016, target map 100001001001) while still in instance 213001001001; framework move to city triggers rollback to step 11004067 because step 11004072 has fail_action/rollback_step; type31 report later lands at final step 11004072/ type46, and moving to same city map does not emit a transition to close type46. Root-cause choice needed:
+     a) determine whether side-task rollback_on_abandon should not fire for a type31 city-NPC step when the same step is targeted by authored rollback, or
+     b) drive instance exit/return using a different map transition sequence that legitimately reaches type46, or
+     c) confirm server map entry handler ignores same-map 10013/10015 and make type46 complete on map-open/relogin for current target map if that matches authored semantics.
+   - Gateway change already present: side map-entry checks type46 target and calls on_exit_instance_map; ineffective because same-map move emits no entry event.
+   - Acceptance: 18-quest group passes without seeded completed_tasks and without new evidence.
+
+2. **Sequential case34 multi-ending natural progression — NOT COMPLETE**
+   - Framework fallback seeds completed_tasks for 80509/80824/81502 and marks seeded_prerequisite; user rejected as completion. Must implement sequential per-ending sessions while preserving real case stage/clue progression, no pre-completed prerequisite seeding for these unless supplementary test.
+   - Acceptance: 80509, 80824, 81502 pass as natural/sequential progression category distinct from seeded_prerequisite.
+
+3. **Type53 affinity driver for 41012 — NOT COMPLETE**
+   - Use legitimate quest steps + affinity quota prepare (step 41012003), gift item 21900001/21900006 to character 1004 (22306 owned base+1004), verify quota consumption, advance to 41012004+, finish task; see passing isolated test `test_gate4_mechanics.py` lines 58-100 for exact seed/protocol pattern. Framework auto-seeds type5/17 etc; do not seed task past normal client steps except necessary prerequisite roster/items.
+   - Acceptance: 41012 passes in framework with natural action/gift interaction and no fixture completion bypass.
+
+4. **Phase 2 local predicate research — NOT STARTED**
+   - Type17 mode2 vs mode0 clue predicate; advance_type=4 client Lua/table; type41 p2=0 reply options; type50 letter delivered/read/reply; type27/51 collection predicates; type47/48 outside buffs; type23/33/37/43 scene waits; type54 p3=0 / type49 task-state semantics.
+   - Search `recon/scripts_src`, extracted case/collection/letter/buff tables, and client handlers; implement only evidence-supported behavior.
+
+5. **Phase 3 battle candidate promotion — NOT STARTED**
+   - Locate 13 recovered official battle attribute candidates (not found in `scratch/official_battle_rows.out`, which only holds previously promoted rows). Existing extractor: `C:/Users/brian/AppData/Local/hermes/cache/scratch/extract_official_battle_rows.py`; candidate rows likely recoverable by decrypting official capture `recordings/official_qa_.../mitm-1798303827-34257-official.log` or `recordings/private_qa_...` as described in `docs/ASTRA-DUNGEON-DATA-EXTRACTION-AUDIT.md`.
+   - Validate source version/context, IDs/field presence, serialization/scaling, authored compatibility; promote only conformant rows; add regression tests; recalc coverage. Do not fabricate 102/1106/34001-34003.
+
+6. **Phase 4 Vitality/Free Time/resource integrity — NOT STARTED**
+   - Known costs 30/60; item 770003; no capacity/regen/overflow/insufficient rejection/atomic transaction/multi-claim idempotence implementation yet. Separate implementable integrity (atomic deduct+reward, claim-once persistence/reconnect) from evidence-gated constants.
+
+7. **Phase 5 verification audit / five categories — PARTIAL**
+   - Framework now emits `verification_category` (`natural_driver` vs `seeded_prerequisite`) and `seeded_prerequisites`; full inventory audit not done. Must remove or clearly separate seeded fallback results from natural progression counts in reports; audit pre-seeded clues/features/battle/temporary states and replace feasible seeding with real events.
+
+8. **Final report — NOT DONE**
+   - Regenerate consolidated blocker report + minimized recording plan after above; preserve accounts/checkpoints.
+
+## Exact limit
+This turn hit context/execution limit after an oversized npc map dump. No gameplay changes were made after `17f1373`; repository is clean at `17f1373`. Continue from item 1 using the diagnosis above.
