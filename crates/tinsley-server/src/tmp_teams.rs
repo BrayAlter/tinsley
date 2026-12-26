@@ -47,6 +47,18 @@ pub struct TmpTeam {
     pub map_id: u64,
     #[serde(default)]
     pub map_team_id: u32,
+    /// P_MapTeamTable field 4 context overrides: context id (step/action id)
+    /// -> authored temporary team. Empty for story teams.
+    #[serde(default)]
+    pub overrides: HashMap<String, TmpTeamOverride>,
+    pub members: Vec<TmpMember>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct TmpTeamOverride {
+    pub team_id: u32,
+    #[serde(default)]
+    pub select_main: u32,
     pub members: Vec<TmpMember>,
 }
 
@@ -108,11 +120,16 @@ impl MapTmpTeams {
     }
 
     /// Resolve a map's entry temporary team to (team_id, members, using slot).
-    /// Members are (tmp_char_id, resolved character_id).
-    pub fn resolve(&self, map_id: u64, gender: u64) -> Option<(u32, Vec<(u32, u32)>, u32)> {
+    /// `context` is the CS_Set_Tmp_Team src_ext (authored step/action id); when
+    /// the map team row defines a matching P_MapTeamTable field-4 override, the
+    /// override team replaces the default map-entry team.
+    pub fn resolve(&self, map_id: u64, context: u64, gender: u64) -> Option<(u32, Vec<(u32, u32)>, u32)> {
         let team = self.maps.get(&map_id)?;
-        let members: Vec<(u32, u32)> = team
-            .members
+        let (team_id, select_main, src_members) = match team.overrides.get(&context.to_string()) {
+            Some(ov) if !ov.members.is_empty() => (ov.team_id, ov.select_main, &ov.members),
+            _ => (team.team_id, team.select_main, &team.members),
+        };
+        let members: Vec<(u32, u32)> = src_members
             .iter()
             .map(|m| {
                 let cid = match m.gender_adaptive {
@@ -126,8 +143,8 @@ impl MapTmpTeams {
         if members.is_empty() {
             return None;
         }
-        let slot = if team.select_main == 0 { 1 } else { team.select_main };
-        Some((team.team_id, members, slot))
+        let slot = if select_main == 0 { 1 } else { select_main };
+        Some((team_id, members, slot))
     }
 }
 
@@ -260,12 +277,30 @@ mod tests {
             return;
         };
         assert!(t.len() >= 39, "map team table rows: {}", t.len());
-        let (team_id, members, slot) = t.resolve(212_001_001_001, 1).expect("Mind Palace team 6");
+        let (team_id, members, slot) = t.resolve(212_001_001_001, 0, 1).expect("Mind Palace team 6");
         assert_eq!(team_id, 6);
         assert_eq!(slot, 1);
         assert_eq!(members, vec![(1006001, 1002)]);
-        let (_, members2, _) = t.resolve(212_001_001_001, 2).expect("Mind Palace team 6 female");
+        let (_, members2, _) = t.resolve(212_001_001_001, 0, 2).expect("Mind Palace team 6 female");
         assert_eq!(members2, vec![(1006001, 1001)]);
+    }
+
+    #[test]
+    fn map_team_context_override_returns_authored_members() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let Some(t) = MapTmpTeams::load(&dir) else { return };
+        // Map 213 row 7 default team 10 (one temp character); step 11004029
+        // overrides to team 8 with three members (1008001/1008002/1008003).
+        let (default_id, default_members, _) = t.resolve(213_001_001_001, 0, 1).expect("default map 213");
+        assert_eq!(default_id, 10);
+        assert_eq!(default_members, vec![(1004001, 1002)]);
+        let (team_id, members, slot) = t.resolve(213_001_001_001, 11004029, 1).expect("step override");
+        assert_eq!(team_id, 8);
+        assert_eq!(slot, 1);
+        assert_eq!(members, vec![(1008001, 1002), (1008002, 1004), (1008003, 1006)]);
+        let (team48, members48, _) = t.resolve(213_001_001_001, 11004048, 1).expect("step 11004048");
+        assert_eq!(team48, 10);
+        assert_eq!(members48, vec![(1004001, 1002)]);
     }
 
     #[test]

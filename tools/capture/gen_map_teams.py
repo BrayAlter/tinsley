@@ -49,9 +49,51 @@ def load_rows(name):
 
 def main():
     maps = {eu.one(r, 1): eu.one(r, 19, 0) for r in load_rows("p_mapdatatable")}
-    map_teams = {eu.one(r, 1): eu.one(r, 2, 0) for r in load_rows("p_mapteamtable")}
+    map_rows = {eu.one(r, 1): r for r in load_rows("p_mapteamtable")}
+    map_teams = {mid: eu.one(r, 2, 0) for mid, r in map_rows.items()}
     tmp_teams = {eu.one(r, 1): r for r in load_rows("p_tmpteamtable")}
     tmp_chars = {eu.one(r, 1): r for r in load_rows("p_tmpcharactertable")}
+
+    def members_for(team_id):
+        team = tmp_teams.get(team_id)
+        if not team:
+            return None
+        out = []
+        for tc_id in team.get(2, []):
+            tc = tmp_chars.get(tc_id)
+            if not tc:
+                continue
+            out.append({
+                "tmp_char_id": tc_id,
+                "character_id": eu.one(tc, 2, 0),
+                "gender_adaptive": eu.one(tc, 3, 0),
+            })
+        if not out:
+            return None
+        return {
+            "team_id": team_id,
+            "select_main": eu.one(team, 6, 0) or 1,
+            "members": out,
+        }
+
+    def parse_overrides(row):
+        # P_MapTeamTable field 4 carries context overrides "step_or_action_id=tmp_team_id".
+        out = {}
+        for raw in row.get(4, []):
+            text = raw.decode("utf-8", "ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            for part in text.split(";") if ";" in text else [text]:
+                if "=" not in part:
+                    continue
+                key, val = part.split("=", 1)
+                key = key.strip()
+                try:
+                    tid = int(val.strip())
+                except ValueError:
+                    continue
+                info = members_for(tid)
+                if key and info:
+                    out[key] = info
+        return out
 
     out = {}
     for map_id, map_team_id in maps.items():
@@ -63,24 +105,19 @@ def main():
         team = tmp_teams.get(tmp_team_id)
         if not team:
             continue
-        members = []
-        for tc_id in team.get(2, []):
-            tc = tmp_chars.get(tc_id)
-            if not tc:
-                continue
-            members.append({
-                "tmp_char_id": tc_id,
-                "character_id": eu.one(tc, 2, 0),
-                "gender_adaptive": eu.one(tc, 3, 0),
-            })
-        if not members:
+        base = members_for(tmp_team_id)
+        if not base:
             continue
-        out[str(map_id)] = {
+        entry = {
             "map_team_id": map_team_id,
-            "team_id": tmp_team_id,
-            "select_main": eu.one(team, 6, 0) or 1,
-            "members": members,
+            "team_id": base["team_id"],
+            "select_main": base["select_main"],
+            "members": base["members"],
         }
+        overrides = parse_overrides(map_rows.get(map_team_id, {}))
+        if overrides:
+            entry["overrides"] = overrides
+        out[str(map_id)] = entry
 
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump({"maps": out}, f, indent=1, sort_keys=True)

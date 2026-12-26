@@ -1553,7 +1553,7 @@ mod tests {
         ensure();
         let story = tmp.resolve(1100216, 1).expect("story team 16");
         assert_eq!(story.0, 16);
-        let map_res = map.resolve(212_001_001_001, 1).expect("map team 6");
+        let map_res = map.resolve(212_001_001_001, 0, 1).expect("map team 6");
         assert_eq!(map_res.0, 6);
         let (saved, slot) = saved3();
         let mut st = State::default();

@@ -3130,7 +3130,7 @@ async fn session(
                                                 let map_team_res = MAP_TEAMS
                                                     .get()
                                                     .and_then(|o| o.as_ref())
-                                                    .and_then(|t| t.resolve(map_id, role_gender));
+                                                    .and_then(|t| t.resolve(map_id, 0, role_gender));
                                                 let role_id_eff = if role_id != 0 { role_id } else { role_id_for(&account) };
                                                 let (tmp_frames, temp_changed) = tts::sync_map_entry(
                                                     &mut pstate,
@@ -5187,7 +5187,7 @@ async fn session(
                                                             MAP_TEAMS
                                                                 .get()
                                                                 .and_then(|o| o.as_ref())
-                                                                .and_then(|t| t.resolve(src, role_gender))
+                                                                .and_then(|t| t.resolve(src, src_ext, role_gender))
                                                         } else {
                                                             TMP_TEAMS
                                                                 .get()

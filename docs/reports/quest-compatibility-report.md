@@ -6,7 +6,7 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 
 ## Inventory
 
-- Tasks: 472, steps: 4399, actions: 6584
+- Tasks: 910, steps: 5963, actions: 8705
 - Accept conditions: 73; unlock conditions: 420; unlock features: 91
 - Mind Palace referencing tasks: 9
 - Temporary characters referenced: 28 / defined: 221 (missing profiles: 0)
@@ -16,10 +16,10 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 
 | type | status | actions | quests | matrix implementation | verification |
 |---|---|---:|---:|---|---|
-| 0 | not_applicable_client_driven | 5216 | 452 | Client reports action progress through CS_Task_Action_Update (10303); server accepts progress and advances the step. | Automated tests and synthetic integrated progression. Not every quest using type 0 has been played. |
-| 20 | implemented_auto_tested | 219 | 157 | tasks.rs completes server_target_type 20 action when the referenced side task finishes; gateway side-task finish hook. | Automated tests and integrated section 4; full Mind Palace end-to-end real-client verification pending. |
-| 15 | implemented_auto_tested | 191 | 50 | gateway.rs main task handler: server_target_type 15 starts the authored child task as a persisted subquest side task, emits 10302 NEW child before parent 10304 and parent next step; child completion emits 10302 FINISH without 10315. | Integrated section 4j (parent NEW/ACK ordering, child persistence and FINISH, no 10315). Real-client pending. |
-| 23 | not_implemented | 187 | 2 |  |  |
+| 0 | not_applicable_client_driven | 7240 | 889 | Client reports action progress through CS_Task_Action_Update (10303); server accepts progress and advances the step. | Automated tests and synthetic integrated progression. Not every quest using type 0 has been played. |
+| 20 | implemented_auto_tested | 238 | 176 | tasks.rs completes server_target_type 20 action when the referenced side task finishes; gateway side-task finish hook. | Automated tests and integrated section 4; full Mind Palace end-to-end real-client verification pending. |
+| 23 | not_implemented | 219 | 2 |  |  |
+| 15 | implemented_auto_tested | 203 | 56 | gateway.rs main task handler: server_target_type 15 starts the authored child task as a persisted subquest side task, emits 10302 NEW child before parent 10304 and parent next step; child completion emits 10302 FINISH without 10315. | Integrated section 4j (parent NEW/ACK ordering, child persistence and FINISH, no 10315). Real-client pending. |
 | 8 | implemented_auto_tested | 179 | 137 | cases.rs grant_clues_atomic: validates authored clue ids, persists private/owned clues, auto-unlocks only when AutoUnlockCase is authored, emits 10705/10709/10704 frames for unlocked cases; gateway evaluate_case_action. | Integrated section 4n type 8 persisted clue and emitted clue update frames for an unlocked case. Real-client pending. |
 | 17 | partially_implemented | 140 | 27 | cases.rs clues_owned_for_wait enforces default clue ownership; mode 2 remains pending/1202 barrier. | Integrated 4n: pending barrier before ownership, accepts after ownership. Mode 2 not verified. |
 | 54 | not_implemented | 86 | 32 |  |  |
@@ -32,6 +32,9 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 7 | implemented_auto_tested | 25 | 23 | cases.rs unlock_case: adds authored case from case_catalog, sets start_stage, emits 10704 receive NTF and 10709 update; gateway evaluate_case_action. | Integrated section 4o: case 3001 unlock persisted and 10704 emitted. Real-client pending. |
 | 26 | implemented_auto_tested | 19 | 19 | tasks.rs on_world_time_set completes time-gated actions when the persisted clock matches server_param1; gateway CMD_CS_20012 updates world_time/weather/lock, replies 20013 (post_reply task frames after 20013), persists state; SC_Enter_Map returns persisted clock/weather; login repairs from persisted clock. | Rust test jump_action_update_keeps_progress_and_advances; integrated section 4g (lock/unlock/persist/relog). Real-client pending tester5. |
 | 4 | implemented_auto_tested | 13 | 13 | tasks.rs on_enter_map_side emits the two-frame official 10302 sequence for arrive-map actions; gateway 10015 hook. | Rust test map_task_91001_side_enter_emits_official_step_sequence; integrated section 4. Real-client re-entry verified on tester4; full completion pending tester5. |
+| 27 | not_implemented | 13 | 7 |  |  |
+| 47 | not_implemented | 12 | 12 |  |  |
+| 48 | not_implemented | 12 | 12 |  |  |
 | 49 | not_implemented | 10 | 10 |  |  |
 | 3 | implemented_auto_tested | 7 | 7 | gateway server_wait_satisfied/progress_server_waits: ownership wait using task_reward_present (bag, wallet, motive, equipment, auto-use character unlock such as 11041004 -> character 1004); evaluated on login, actions and relevant events before reactive 10303. | tools/capture/test_server_waits.py type3-bag and type3-char: unsatisfied login does not advance; satisfied bag item / roster character advances/finishes; reconnect persists; duplicate 10303 does not double-advance. Wallet/equipment fixture absent in tasks.json. |
 | 6 | implemented_auto_tested | 7 | 7 | gateway server_wait_satisfied: team_level >= server_param1 threshold; progress_server_waits completes gate tasks from state on login/action. | tools/capture/test_server_waits.py type6-teamlevel: team_level 15 does not advance; 16 finishes task 99988; reconnect persists; duplicate report ignored. |
@@ -40,7 +43,6 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 31 | implemented_auto_tested | 5 | 4 | gateway server_wait_satisfied: resolves NPC map from data/npcs.json; requires requested map (p1 if set) and NPC map to equal current map, then progress_server_waits auto-completes. | tools/capture/test_server_waits.py type31-npc and type31-map: wrong map pending; NPC map / real 10013+10015 arrival advances; reconnect persists; duplicate report ignored. Predicate semantics inferred. |
 | 50 | not_implemented | 4 | 4 |  |  |
 | 2 | implemented_auto_tested | 3 | 3 | item_spend.rs parses authored itemId#count pairs aggregated by id; gateway 10303 handler atomically deducts all components on the interactive action report, emits bag change, or returns 1202 barrier without mutation when any component is missing. Never auto-spends on login. | Rust item_spend tests; tools/capture/test_gate4_mechanics.py type2: missing-items 1202 barrier/no advance/no mutation; owned item report completes and spends exactly; duplicate report no change. |
-| 27 | not_implemented | 3 | 3 |  |  |
 | 51 | not_implemented | 3 | 3 |  |  |
 | 33 | not_implemented | 1 | 1 |  |  |
 | 35 | implemented_auto_tested | 1 | 1 | cases.rs hide_case adds hidden flag and emits 10716 hide notification; gateway evaluate_case_action. | Integrated section 4o: case hidden persisted and 10716 emitted. Real-client pending. |
@@ -50,7 +52,7 @@ This report is an inventory and gap detector, not proof of playability. A quest 
 | 52 | implemented_auto_tested | 1 | 1 | State.shop_purchases records successful 10402 shop purchase per shop; gateway progress_server_waits completes type 52 when shop id count > 0. | tools/capture/test_server_waits.py type52-shop: before purchase pending; purchase 10402 shop 202 advances and persists shop_purchases['202']=1; reconnect persists; duplicate report ignored. Purchase-specific-good/threshold semantics still circumstantial. |
 | 53 | implemented_auto_tested | 1 | 1 | gateway prepare_affinity_step detects active type-53 action on the authored map region, prepares persisted quota once per action, and marks action progress 1 without completing the guide before a real gift. | Rust affinity_quest tests; tools/capture/test_gate4_mechanics.py affinity: quota prepared remaining 1 original_count 1, type53 progress 1, task remains at 41012003 before gift, replay/relog does not recreate. runtime_verified false. |
 
-Unsupported/unverified server target types: 23, 17, 54, 49, 50, 27, 51, 33, 37, 43
+Unsupported/unverified server target types: 23, 17, 54, 27, 47, 48, 49, 50, 51, 33, 37, 43
 
 ## Accept condition types
 
