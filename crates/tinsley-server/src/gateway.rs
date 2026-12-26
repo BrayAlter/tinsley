@@ -1600,6 +1600,68 @@ fn reward_task_server_action(
 /// the reward handler existed (tester4 reached 11002033 without the first
 /// Motive from step 11002018). Table-driven over every step earlier than the
 /// current step of the active main task; grants each unclaimed reward once.
+fn recover_missed_parallel_rewards(
+    engine: &tasks::TaskEngine,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    data_dir: &std::path::Path,
+    account: &str,
+) -> usize {
+    let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
+    let mut action_ids: Vec<u64> = Vec::new();
+    for key in keys {
+        let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
+        let ts = saved.to_state();
+        let Some(task) = engine.tables.task(ts.task_id) else { continue };
+        for (idx, sid) in task.steps.iter().enumerate() {
+            if idx >= ts.step_idx {
+                break;
+            }
+            if let Ok(step_id) = sid.parse::<u64>() {
+                if let Some(step) = engine.tables.step(step_id) {
+                    for aid in &step.actions {
+                        if let Ok(a) = aid.parse::<u64>() {
+                            if engine
+                                .tables
+                                .action(a)
+                                .map(|d| d.server_target_type == 1)
+                                .unwrap_or(false)
+                            {
+                                action_ids.push(a);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    action_ids.sort_unstable();
+    action_ids.dedup();
+    let mut recovered = 0usize;
+    for aid in action_ids {
+        let key = aid.to_string();
+        if pstate.task_rewards_claimed.iter().any(|x| x == &key) {
+            continue;
+        }
+        let frames = reward_task_server_action(
+            engine,
+            aid,
+            pstate,
+            items,
+            roster,
+            data_dir,
+            account,
+            true,
+        );
+        if !frames.is_empty() || pstate.task_rewards_claimed.iter().any(|x| x == &key) {
+            recovered += 1;
+            info!("recovered missed parallel task reward action {aid} for {account}");
+        }
+    }
+    recovered
+}
+
 fn recover_missed_task_rewards(
     engine: &tasks::TaskEngine,
     st: &tasks::TaskState,
@@ -2079,6 +2141,11 @@ fn collection_operate(
                     }
                 }
             }
+        }
+        if pay_now {
+            // Daily Mission 7 (collect gatherables, subtype 25): successful
+            // spawned gatherable collection advances once per object.
+            crate::systems_extras::event_add(pstate, 25, 1);
         }
         let any = collection_grant_list(&list, items, pstate, roster, data_dir, account, extra);
         *wallet = pstate.wallet(1);
@@ -3166,10 +3233,16 @@ async fn session(
                                                         if let Some(saved) = pstate.side_tasks.get(&tid.to_string()).cloned() {
                                                             let mut ts = saved.to_state();
                                                             let prev_fin = ts.finished.len();
+                                                            let prev_step = ts.step_idx;
                                                             let prev_prog = ts.progress.get(&action_id).copied().unwrap_or(0);
                                                             let eff_type = if task_type == 0 { ts.task_type } else { task_type };
                                                             let mut sframes = engine.on_action_update(&mut ts, action_id, eff_type, progress);
-                                                            let progressed = progress > 0 && ts.progress.get(&action_id).copied().unwrap_or(0) > prev_prog;
+                                                            // on_action_update clears progress when a step advances;
+                                                            // record the validated positive transition before clearing.
+                                                            let progressed = progress > 0
+                                                                && (ts.progress.get(&action_id).copied().unwrap_or(0) > prev_prog
+                                                                    || ts.step_idx > prev_step
+                                                                    || ts.finished.len() > prev_fin);
                                                             let passed: Vec<String> = ts.steps_passed.drain(..).collect();
                                                             ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
                                                             let finished = ts.finished.len() > prev_fin
@@ -3259,6 +3332,20 @@ async fn session(
                                                             }
                                                             let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pst, &task_state, &[]);
                                                             sframes.extend(sync);
+                                                            progress_side_waits(
+                                                                engine,
+                                                                &mut pst,
+                                                                &mut items,
+                                                                &mut roster,
+                                                                &mut ach,
+                                                                task_state.as_ref(),
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                current_map as u64,
+                                                                &mut sframes,
+                                                                &mut pending_awards,
+                                                                n,
+                                                            );
                                                             if finished {
                                                                 if !saved.subquest {
                                                                     sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
@@ -3286,6 +3373,13 @@ async fn session(
                                                             } else {
                                                                 pstate = pst;
                                                             }
+                                                            let ul = unlock_diff_frames(
+                                                                &mut known_conditions,
+                                                                &mut known_features,
+                                                                &task_state,
+                                                                &pstate,
+                                                            );
+                                                            sframes.extend(ul);
                                                             if let Some(ad) = engine.tables.action(action_id) {
                                                                 let sid = ad.step_id.trim().parse::<u64>().unwrap_or(0);
                                                                 unlock_task_collection_step(&cfg.data_dir, &account, sid, &mut sframes);
@@ -4248,7 +4342,7 @@ async fn session(
                                                 // Story letter replies (23005) and affinity gifts (22306)
                                                 // are server-state events too: evaluate pending server waits
                                                 // immediately so the reply and 10302/10304 share a burst.
-                                                if matches!(env.cmd, 23005 | 22306 | 10702 | 10712 | 10772) {
+                                                if matches!(env.cmd, 23005 | 22306 | 10702 | 10712 | 10772 | 21152 | 21154 | 20204 | 22600) {
                                                     let reply_ok = prog_reply
                                                         .as_ref()
                                                         .and_then(|(_, b)| {
@@ -4353,6 +4447,15 @@ async fn session(
                                                     }
                                                     ach.save(&cfg.data_dir, &account);
                                                 }
+                                            }
+                                            if prog_reply.is_some() {
+                                                let ul = unlock_diff_frames(
+                                                    &mut known_conditions,
+                                                    &mut known_features,
+                                                    &task_state,
+                                                    &pstate,
+                                                );
+                                                extra.extend(ul);
                                             }
                                             let reply = if prog_reply.is_some() { prog_reply } else { match env.cmd {
                                                 proto::CMD_CS_ACCOUNT_LOGIN => {
@@ -4624,6 +4727,19 @@ async fn session(
                                                         );
                                                         if nrec > 0 {
                                                             info!("#{n} login recovered {nrec} missed task server reward(s) for '{account}'");
+                                                        }
+                                                    }
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        let prec = recover_missed_parallel_rewards(
+                                                            engine,
+                                                            &mut pstate,
+                                                            &mut items,
+                                                            &mut roster,
+                                                            &cfg.data_dir,
+                                                            &account,
+                                                        );
+                                                        if prec > 0 {
+                                                            info!("#{n} login recovered {prec} missed parallel task server reward(s) for '{account}'");
                                                         }
                                                     }
                                                     if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
@@ -6637,10 +6753,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_24162, b))
                                                 }
                                                 proto::CMD_CS_24320 => {
+                                                    // Default authored vehicle 1001 with skin 201001001; stable
+                                                    // per-role UID so owned/equipped stay consistent across reconnects.
+                                                    let vuid = 1_000_001_001u64;
                                                     let mut eq = Vec::new();
-                                                    let _ = &mut eq;
+                                                    proto::put_varint_field(&mut eq, 1, vuid);
+                                                    proto::put_varint_field(&mut eq, 2, 1001);
+                                                    proto::put_varint_field(&mut eq, 3, 201001001);
+                                                    let mut veh = Vec::new();
+                                                    proto::put_varint_field(&mut veh, 1, vuid);
+                                                    proto::put_varint_field(&mut veh, 2, 1001);
+                                                    proto::put_varint_field(&mut veh, 3, 201001001);
                                                     let mut owned = Vec::new();
-                                                    let _ = &mut owned;
+                                                    proto::put_bytes_field_always(&mut owned, 1, &veh);
                                                     let mut unowned = Vec::new();
                                                     let _ = &mut unowned;
                                                     let mut vd = Vec::new();
@@ -7126,12 +7251,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         UNLOCK_TABLES.get().and_then(|o| o.as_ref()),
                                                         TASK_ENGINE.get().and_then(|o| o.as_ref()),
                                                     ) {
-                                                        let facts = UnlockFacts::from_task_state(
-                                                            &engine.tables,
-                                                            task_state.as_ref(),
-                                                            pstate.team_level.max(1),
-                                                            pstate.world_level_max.max(1),
-                                                        );
+                                                        let facts = build_unlock_facts(engine, &task_state, &pstate);
                                                         let (c, f) = crate::unlock::evaluate(tables, &facts);
                                                         let read = load_unlock_read(&cfg.data_dir, &account);
                                                         feats = f.into_iter().map(|id| (id, read.contains(&id))).collect();
@@ -8704,6 +8824,37 @@ fn account_level(task_state: &Option<TaskState>) -> u32 {
     }
 }
 
+fn build_unlock_facts(
+    engine: &tasks::TaskEngine,
+    task_state: &Option<TaskState>,
+    pstate: &crate::progression::State,
+) -> UnlockFacts {
+    let mut facts = UnlockFacts::from_task_state(
+        &engine.tables,
+        task_state.as_ref(),
+        pstate.team_level.max(1),
+        pstate.world_level_max.max(1),
+    );
+    facts.extend_parallel(&engine.tables, pstate);
+    if let Some(gp) = crate::systems::tables() {
+        for (_, row) in gp.rows("p_worldskilltreenodeleveltable") {
+            let nid = row.get("NodeID").and_then(|x| x.as_u64()).unwrap_or(0);
+            let lv = row.get("Level").and_then(|x| x.as_u64()).unwrap_or(0);
+            let id = row.get("ID").and_then(|x| x.as_u64()).unwrap_or(0);
+            let cur = pstate
+                .world_skill
+                .node_levels
+                .get(&nid.to_string())
+                .copied()
+                .unwrap_or(0) as u64;
+            if nid != 0 && id != 0 && cur >= lv && lv > 0 {
+                facts.attained_rows.insert(id as u32);
+            }
+        }
+    }
+    facts
+}
+
 /// Current unlock state (conditions, features) for the account.
 fn unlock_snapshot(
     task_state: &Option<TaskState>,
@@ -8713,12 +8864,7 @@ fn unlock_snapshot(
         UNLOCK_TABLES.get().and_then(|o| o.as_ref()),
         TASK_ENGINE.get().and_then(|o| o.as_ref()),
     ) {
-        let facts = UnlockFacts::from_task_state(
-            &engine.tables,
-            task_state.as_ref(),
-            pstate.team_level.max(1),
-            pstate.world_level_max.max(1),
-        );
+        let facts = build_unlock_facts(engine, task_state, pstate);
         crate::unlock::evaluate(tables, &facts)
     } else {
         (Vec::new(), Vec::new())

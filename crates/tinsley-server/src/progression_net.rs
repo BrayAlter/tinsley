@@ -779,6 +779,11 @@ fn item_use(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             return reply_err(iid, num);
         }
     }
+    if success > 0 {
+        // Daily Mission 9 (use consumables, subtype 26): only successful
+        // consumable uses advance the mission.
+        crate::systems_extras::event_add(&mut st, 26, success);
+    }
     let mut reply = Vec::new();
     put_varint_field(&mut reply, 1, 0);
     put_varint_field(&mut reply, 2, iid as u64);
@@ -1301,6 +1306,9 @@ fn business_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         pg::grant_items(tb, &mut st, &mut items, &mut roster, &extra, 13, 1, &mut frames);
     }
     st.dungeon.rewards_claimed.insert(key, claimed + 1);
+    // Daily Mission 6 (claim stocks, subtype 113): successful authored business
+    // reward claim advances the mission once per claim.
+    crate::systems_extras::event_add(&mut st, 113, 1);
     if !commit(ctx, st, items, roster, frames, true) {
         return err(1);
     }

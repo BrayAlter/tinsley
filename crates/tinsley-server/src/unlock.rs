@@ -131,6 +131,8 @@ pub struct UnlockFacts {
     pub finished_tasks: HashSet<u32>,
     pub accepted_steps: HashSet<u64>,
     pub finished_steps: HashSet<u64>,
+    /// Attained world-skill level row ids (GES_WorldSkillNodeLevel subtype 129).
+    pub attained_rows: HashSet<u32>,
 }
 
 impl UnlockFacts {
@@ -174,6 +176,56 @@ impl UnlockFacts {
         }
         f
     }
+
+    /// Add accepted/finished steps of active parallel tasks and completed
+    /// task ids, so feature conditions such as 58 (finish step 11009005) are
+    /// evaluated from parallel cursor progress as well as the main cursor.
+    pub fn extend_parallel(
+        &mut self,
+        tables: &crate::tasks::Tables,
+        pstate: &crate::progression::State,
+    ) {
+        for tid in &pstate.completed_tasks {
+            self.accepted_tasks.insert(*tid);
+            self.finished_tasks.insert(*tid);
+            if let Some(def) = tables.task(*tid) {
+                for sid in &def.steps {
+                    if let Ok(id) = sid.parse::<u64>() {
+                        self.accepted_steps.insert(id);
+                        self.finished_steps.insert(id);
+                    }
+                }
+            }
+        }
+        for side in pstate.side_tasks.values() {
+            let ts = side.to_state();
+            self.accepted_tasks.insert(ts.task_id);
+            for (tid, _) in &ts.finished {
+                self.accepted_tasks.insert(*tid);
+                self.finished_tasks.insert(*tid);
+                if let Some(def) = tables.task(*tid) {
+                    for sid in &def.steps {
+                        if let Ok(id) = sid.parse::<u64>() {
+                            self.accepted_steps.insert(id);
+                            self.finished_steps.insert(id);
+                        }
+                    }
+                }
+            }
+            if let Some(def) = tables.task(ts.task_id) {
+                for (i, sid) in def.steps.iter().enumerate() {
+                    if let Ok(id) = sid.parse::<u64>() {
+                        if i <= ts.step_idx {
+                            self.accepted_steps.insert(id);
+                        }
+                        if i < ts.step_idx {
+                            self.finished_steps.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn arg_u64(args: &[String]) -> Option<u64> {
@@ -204,6 +256,10 @@ fn event_count(facts: &UnlockFacts, unlocked: &HashSet<u32>, sub: i32, args: &[S
         GES_UNLOCK_FEATURE => match arg_u64(args) {
             Some(fid) => unlocked.contains(&(fid as u32)) as u64,
             None => unlocked.len() as u64,
+        },
+        129 => match arg_u64(args) {
+            Some(rid) => facts.attained_rows.contains(&(rid as u32)) as u64,
+            None => facts.attained_rows.len() as u64,
         },
         _ => 0,
     }
