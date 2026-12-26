@@ -112,6 +112,16 @@ def main():
     after = {int(i): int(c) for i, c in w.read_progress(data_dir, acct).get("items", [])}
     check(after.get(21100001, 0) == before.get(21100001, 0) - 1,
           f"revelation: single pull cost mismatch before={before.get(21100001)} after={after.get(21100001)}")
+    roster_single = json.loads((data_dir / f"progress_{acct}_chars.json").read_text())
+    check(1004 in roster_single,
+          f"revelation: first single pull on pool 1001 did not grant tutorial character 1004: {roster_single}")
+    t = w.read_task_progress(data_dir, acct)
+    check(any(tid == 11002 and ut == 2 for tid, _s, ut in base.task_updates(pull_row))
+          or 11002 in ((w.read_progress(data_dir, acct).get("task") or {}).get("finished") or []),
+          f"revelation: first single pull 1004 did not finish tutorial 11002: {t}")
+    prog = json.loads((data_dir / f"prog_{acct}.json").read_text())
+    check(11002 in (prog.get("task_finish_claimed") or []),
+          "revelation: tutorial finish not recorded in ledger after first single pull")
 
     # Use discounted ten-pulls (10 chances each) until character 1004 arrives;
     # this is also the tutorial's required ownership wait (1100206101).

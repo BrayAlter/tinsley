@@ -339,6 +339,10 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut ps = pool_state(ctx, p);
+    // Official capture 1797997335: the first single pull on the beginner pool
+    // 1001 guarantees the tutorial character item 11041004 (character 1004),
+    // which is the ownership wait for task 11002 step 11002061.
+    let tutorial_first_single = pool_id == 1001 && !is_mult && !ps.first_single_done && ps.total_draws == 0;
     if p.daily_limit != 0 && ps.daily_draws.saturating_add(draws) > p.daily_limit {
         return error(5);
     }
@@ -359,7 +363,7 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     );
     let mut chosen: Vec<u32> = Vec::new();
     let mut sr_or_better = false;
-    for _ in 0..draws {
+    for draw_idx in 0..draws {
         ps.total_draws = ps.total_draws.saturating_add(1);
         ps.daily_draws = ps.daily_draws.saturating_add(1);
         ps.ssr_left = ps.ssr_left.saturating_sub(1);
@@ -370,7 +374,9 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         let force_featured = p.featured_pity != 0 && ps.ssrup_left == 0 && p.featured_item != 0;
         let force_ssr = p.ssr_pity != 0 && ps.ssr_left == 0;
         let force_sr = p.sr_pity != 0 && ps.sr_left == 0;
-        let reward = if force_featured {
+        let reward = if draw_idx == 0 && tutorial_first_single {
+            p.rewards.iter().find(|x| x.item == 11041004)
+        } else if force_featured {
             pick_weighted(p, &mut rng, |x| x.item == p.featured_item)
                 .or_else(|| pick_weighted(p, &mut rng, |x| x.tier == "ssr"))
         } else if force_ssr {

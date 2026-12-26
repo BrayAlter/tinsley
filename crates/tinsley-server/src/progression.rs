@@ -880,6 +880,10 @@ pub struct State {
     pub guide_reads: Vec<u32>,
     #[serde(default)]
     pub recovered_creation_reward: bool,
+    /// One-time reconciliation flag for the official first single pull on pool
+    /// 1001 (tutorial guarantee: character 1004 via item 11041004).
+    #[serde(default)]
+    pub tutorial_gacha_reconciled: bool,
     #[serde(default)]
     pub letters_read: Vec<u32>,
     #[serde(default)]
@@ -980,6 +984,7 @@ impl Default for State {
             tracked_tasks: Vec::new(),
             guide_reads: Vec::new(),
             recovered_creation_reward: false,
+            tutorial_gacha_reconciled: false,
             letters_read: Vec::new(),
             letters_replied: Vec::new(),
             letters_rewarded: Vec::new(),
@@ -1296,12 +1301,55 @@ pub fn load_or_migrate(
         }
     }
     }
-    if !existed || migrated || st.migrated < 2 {
+    // Reconcile legacy accounts whose first single pull on the beginner pool
+    // 1001 ran before the tutorial guarantee was implemented. Official first
+    // single pull 1001 (capture 1797997335 t=817393) granted item 11041004
+    // (auto-use character 1004) plus character extra item 21100003 x3; without
+    // it task 11002 step 11002061 can never satisfy server wait type 3.
+    let mut tutorial_reconciled = false;
+    if !st.tutorial_gacha_reconciled {
+        if let Some(g1001) = st.gacha.get("1001") {
+            if g1001.first_single_done && g1001.total_draws >= 1 {
+                let inst = proto::owned_inst_id(1004);
+                let owns = roster.contains(&1004) || st.chars.contains_key(&inst.to_string());
+                if !owns {
+                    if let Some(tb) = tables() {
+                        if tb.item(11041004).is_some() {
+                            roster.push(1004);
+                            st.ensure_char(inst);
+                            for &(iid, cnt) in &[(21_100_003u32, 3u32)] {
+                                if let Some(slot) = items.iter_mut().find(|(i, _)| *i == iid) {
+                                    slot.1 = slot.1.saturating_add(cnt);
+                                } else {
+                                    items.push((iid, cnt));
+                                }
+                            }
+                            let safe: String = account
+                                .chars()
+                                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                                .collect();
+                            let name = if safe.is_empty() { "progress".to_string() } else { format!("progress_{safe}") };
+                            let _ = std::fs::write(
+                                data_dir.join(format!("{name}_chars.json")),
+                                serde_json::to_vec(&*roster).unwrap_or_default(),
+                            );
+                            tracing::info!(
+                                "progression: reconciled tutorial first-single character 1004 for legacy account {account}"
+                            );
+                        }
+                    }
+                }
+                st.tutorial_gacha_reconciled = true;
+                tutorial_reconciled = true;
+            }
+        }
+    }
+    if !existed || migrated || tutorial_reconciled || st.migrated < 2 {
         st.migrated = 2;
         if let Err(e) = st.save(data_dir, account) {
             tracing::warn!("progression: initial save failed: {e}");
         }
-        if migrated {
+        if migrated || tutorial_reconciled {
             if let Err(e) = save_bag(data_dir, account, items) {
                 tracing::warn!("progression: migrated bag save failed: {e}");
             }
