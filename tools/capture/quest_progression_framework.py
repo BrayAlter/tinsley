@@ -282,7 +282,9 @@ def main():
    main_seq=[]
    for mi,(aid,ad) in enumerate(seq):
     st=int(ad.get('server_target_type') or 0)
-    if st in AUTO_WAIT_TYPES: continue
+    if st in AUTO_WAIT_TYPES:
+     if not (st==20 and mi==0):
+      continue
     if st==44 and mi>0: continue  # auto_complete_step_entry closes exit action when step becomes current
     main_seq.append((aid,ad))
    rid=base.role_id_for(acct); main_req_count=0

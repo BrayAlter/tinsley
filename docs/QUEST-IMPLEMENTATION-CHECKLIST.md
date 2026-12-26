@@ -59,3 +59,12 @@ Hit context limit again. Committed verified changes in follow-up commit. Continu
 - Verified naturally (no seeded fallback): **11007, 11009, 11011, 11014, 11017, 11024, 11036, 21135, 70107, 70108, 111014, 11233802** pass. 11004 and 11009 previously verified.
 - Framework now recursively includes type20 prerequisites of side prerequisite tasks in dependency order and allows type20 in side prerequisite types.
 - Remaining side-chain failures: 11026 (P=11024 has its own type20 wait 1202 after nested prerequisite; side-finish event does not sweep other side tasks' server waits), 11002 (no FINISH), 80712/80715/80717 (prereq uses type54 p3=0 evidence barrier), 70119/21122 (prereq types 20/23/37). Next: sweep all active side tasks for server waits when any side task finishes, then retest 11026 and rerun full sweep.
+
+## Progress after 8644936
+- Lifecycle fixes in gateway:
+  * `progress_side_waits` is now a bounded fixed-point sweep: when one side task completes, remaining active side tasks are re-evaluated until stable (terminates safely on cycles).
+  * Side map-entry advancement now runs `progress_side_waits`, and side finish paths (map-entry and action-update) now run `progress_main_with_finalize` so side-to-main waits clear immediately.
+- Framework: main sequences starting directly on a type20 wait now report that first type20 action instead of skipping it; recursive nested side dependencies included.
+- Verified naturally: **11026 now passes**, **70119 now passes**; prior natural passes retained (11004,11007,11009,11011,11014,11017,11024,11036,21135,70107,70108,111014,11233802).
+- Remaining map/chain blocker: **11002** reaches the final step (72/72 step updates, both deps 91001/91003 completed) but stalls on final action 1100206101 (server type3 wait for item/reward 11041004); no error replies, task not finished, no FINISH. Need determine where item 11041004 should be granted/authored (likely reward from a prerequisite/side task or reward pending-award timing) without fabricating.
+- Also remaining: 80712/80715/80717 blocked by prereq type54 p3=0; 21122 by 23/37; 11002 above; items 2-8 unchanged.

@@ -3437,6 +3437,16 @@ async fn session(
                                                             let finished_via_waits = !pst.side_tasks.contains_key(&tid.to_string())
                                                                 && pst.completed_tasks.contains(&tid);
                                                             if finished || finished_via_waits {
+                                                                if let Some(st) = task_state.as_mut() {
+                                                                    let mut mwf = Vec::new();
+                                                                    progress_main_with_finalize(
+                                                                        engine, st, &mut pst, &mut items,
+                                                                        &mut roster, &mut ach, &cfg.data_dir,
+                                                                        &account, current_map as u64,
+                                                                        &mut mwf, &mut pending_awards, n,
+                                                                    );
+                                                                    sframes.extend(mwf);
+                                                                }
                                                                 if !saved.subquest {
                                                                     sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
                                                                 }
@@ -4047,6 +4057,14 @@ async fn session(
                                                             if let Some(st) = task_state.as_mut() {
                                                                 let mf = engine.on_server_task_finished(st, tid);
                                                                 sframes.extend(mf);
+                                                                let mut mwf = Vec::new();
+                                                                progress_main_with_finalize(
+                                                                    engine, st, &mut pstate, &mut items,
+                                                                    &mut roster, &mut ach, &cfg.data_dir,
+                                                                    &account, current_map as u64,
+                                                                    &mut mwf, &mut pending_awards, n,
+                                                                );
+                                                                sframes.extend(mwf);
                                                             }
                                                             info!("#{n} side task {tid} finished on map enter {map_id}");
                                                         } else {
@@ -4061,6 +4079,15 @@ async fn session(
                                                         early_frames.extend(sframes);
                                                     }
                                                     if side_changed {
+                                                        // A side task advanced by map entry may land on a
+                                                        // server-wait step; run the shared fixed-point sweep
+                                                        // immediately so dependent side tasks cascade.
+                                                        progress_side_waits(
+                                                            engine, &mut pstate, &mut items, &mut roster,
+                                                            &mut ach, task_state.as_ref(), &cfg.data_dir,
+                                                            &account, current_map as u64,
+                                                            &mut early_frames, &mut pending_awards, n,
+                                                        );
                                                         if let Err(e) = pstate.save(&cfg.data_dir, &account) {
                                                             warn!("#{n} side map-enter save failed: {e}");
                                                         }
@@ -8767,56 +8794,65 @@ fn progress_side_waits(
     pending_awards: &mut Vec<(u32, Vec<u8>)>,
     n: u64,
 ) -> bool {
+    // Fixed-point task lifecycle sweep: completing one side task may satisfy a
+    // wait in another side task (nested/chained dependencies). Repeat until no
+    // active side task changes, bounded to terminate safely on cycles.
     let mut any = false;
-    let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
-    for key in keys {
-        let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
-        let mut ts = saved.to_state();
-        let prev_fin = ts.finished.len();
-        let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-        if !progress_server_waits(
-            engine,
-            &mut ts,
-            pstate,
-            items,
-            roster,
-            map_id,
-            data_dir,
-            account,
-            &mut wf,
-            true,
-        ) {
-            continue;
-        }
-        any = true;
-        frames.extend(wf);
-        let Ok(tid) = key.parse::<u32>() else { continue };
-        if ts.finished.len() > prev_fin && ts.finished.iter().any(|(t, _)| *t == tid) {
-            pstate.side_tasks.remove(&key);
-            pstate.accepted_tasks.retain(|x| *x != tid);
-            if !pstate.completed_tasks.contains(&tid) {
-                pstate.completed_tasks.push(tid);
-            }
-            finalize_finished_tasks(
+    let max_passes = pstate.side_tasks.len().saturating_add(2).max(2);
+    for _pass in 0..max_passes {
+        let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
+        let mut pass_changed = false;
+        for key in keys {
+            let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
+            let mut ts = saved.to_state();
+            let prev_fin = ts.finished.len();
+            let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+            if !progress_server_waits(
                 engine,
+                &mut ts,
                 pstate,
                 items,
                 roster,
-                ach,
-                main_task,
-                &[tid],
+                map_id,
                 data_dir,
                 account,
-                frames,
-                pending_awards,
-                n,
-            );
-        } else {
-            let mut next_saved = crate::progression::SideTask::from_state(&ts);
-            next_saved.subquest = saved.subquest;
-            pstate.side_tasks.insert(key, next_saved);
-            let _ = pstate.save(data_dir, account);
+                &mut wf,
+                true,
+            ) {
+                continue;
+            }
+            any = true;
+            pass_changed = true;
+            frames.extend(wf);
+            let Ok(tid) = key.parse::<u32>() else { continue };
+            if ts.finished.len() > prev_fin && ts.finished.iter().any(|(t, _)| *t == tid) {
+                pstate.side_tasks.remove(&key);
+                pstate.accepted_tasks.retain(|x| *x != tid);
+                if !pstate.completed_tasks.contains(&tid) {
+                    pstate.completed_tasks.push(tid);
+                }
+                finalize_finished_tasks(
+                    engine,
+                    pstate,
+                    items,
+                    roster,
+                    ach,
+                    main_task,
+                    &[tid],
+                    data_dir,
+                    account,
+                    frames,
+                    pending_awards,
+                    n,
+                );
+            } else {
+                let mut next_saved = crate::progression::SideTask::from_state(&ts);
+                next_saved.subquest = saved.subquest;
+                pstate.side_tasks.insert(key, next_saved);
+                let _ = pstate.save(data_dir, account);
+            }
         }
+        if !pass_changed { break; }
     }
     any
 }
