@@ -76,6 +76,7 @@ pub const CMD_CS_LEAVE_BATTLE: u32 = 20902;
 pub const CMD_SC_LEAVE_BATTLE: u32 = 20903;
 pub const CMD_CS_START_BATTLE: u32 = 20906;
 pub const CMD_SC_START_BATTLE: u32 = 20907;
+pub const CMD_SC_PLAYER_ATTR_UPDATE_NTF: u32 = 10205;
 pub const CMD_CS_GET_BATTLE_DATA_REQ: u32 = 20908;
 pub const CMD_SC_GET_BATTLE_DATA_RSP: u32 = 20909;
 
@@ -3035,3 +3036,15 @@ pub const CMD_CS_21209: u32 = 21209;
 pub const CMD_SC_21210: u32 = 21210;
 pub const CMD_CS_22600: u32 = 22600;
 pub const CMD_SC_22601: u32 = 22601;
+
+/// SC_Player_Attr_Update_Ntf (10205): repeated PlayerAttr updates.
+pub fn sc_player_attr_update_ntf(attrs: &[(u32, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for &(ty, val) in attrs {
+        let mut a = Vec::new();
+        put_varint_field(&mut a, 1, ty as u64);
+        put_varint_field_always(&mut a, 3, val as u64);
+        put_bytes_field_always(&mut b, 1, &a);
+    }
+    b
+}

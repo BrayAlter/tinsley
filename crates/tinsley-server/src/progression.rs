@@ -362,6 +362,14 @@ impl Tables {
     pub fn dungeon(&self, id: u64) -> Option<&Value> {
         self.get("repeatable_dungeons", id)
     }
+    /// Authored Vitality cost for a repeatable dungeon; Multi option doubles it
+    /// (official 22600 evidence: 30 base / 60 multi).
+    pub fn dungeon_vitality_cost(&self, id: u64, multi: bool) -> Option<u32> {
+        let did = self.dungeon(id)?.get("dungeon_type_id")?.as_u64()?;
+        let row = self.get("dungeon_types", did)?;
+        let cost = row.get("vitality_cost")?.as_u64()? as u32;
+        Some(if multi { cost.saturating_mul(2) } else { cost })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -794,6 +802,10 @@ pub struct RedPointState {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct State {
+    /// Persisted Vitality (stamina) balance. None preserves the observed login
+    /// default (240) for older saves without retroactive writes.
+    #[serde(default)]
+    pub stamina: Option<u32>,
     #[serde(default)]
     pub wallet: BTreeMap<String, u64>,
     #[serde(default = "one")]
@@ -942,6 +954,7 @@ fn world_weather_default() -> u32 { 1 }
 impl Default for State {
     fn default() -> Self {
         State {
+            stamina: None,
             wallet: BTreeMap::new(),
             team_level: 1,
             team_exp: 0,

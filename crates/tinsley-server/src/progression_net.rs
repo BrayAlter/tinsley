@@ -1296,10 +1296,16 @@ fn business_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         rewards.push(pair);
     }
     if rewards.is_empty() { return err(4); }
+    let Some(cost) = tb.dungeon_vitality_cost(param as u64, method == 1) else { return err(4) };
     let mut st = ctx.state.clone();
+    let stamina_before = st.stamina.unwrap_or(240);
+    if stamina_before < cost { return err(5); }
+    let stamina_after = stamina_before - cost;
+    st.stamina = Some(stamina_after);
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    frames.push((crate::proto::CMD_SC_PLAYER_ATTR_UPDATE_NTF, crate::proto::sc_player_attr_update_ntf(&[(3, stamina_after)])));
     pg::grant_items(tb, &mut st, &mut items, &mut roster, &rewards, 13, 1, &mut frames);
     let extra = if method == 1 { rewards.clone() } else { Vec::new() };
     if !extra.is_empty() {
