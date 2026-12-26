@@ -8724,11 +8724,17 @@ fn action_authorized(
 /// Evaluate main-task server waits and run the shared finalizer for every
 /// newly finished task, so rewards, successors and achievements are never
 /// omitted when a server wait (not a client action) completes a task.
-/// Scripted character acquisition from authored quest data: when a task step
-/// contains a server type3 wait for an auto-use character-unlock item
-/// (use_type 6), entering that step grants the authored unlock through the
-/// normal inventory/roster pipeline (10107 newcomer etc.), then the type3 wait
-/// is evaluated normally in the same sweep. Idempotent via roster ownership.
+/// Step-entry scripted character unlock (provisional conformance):
+/// when a task step contains a server type3 ownership wait for an auto-use
+/// character-unlock item (use_type 6), entering that step runs the authored
+/// unlock through the normal inventory/roster pipeline (10107 newcomer etc.).
+/// Type3 itself remains a pure ownership check; it never creates its required
+/// state. Official capture mitm-1797997335 shows the final type3 wait and
+/// guide 11201 step, with Lorin's 10107 arriving after the tutorial gacha;
+/// the no-gacha direct-grant path is confirmed by product behavior but lacks a
+/// local official timeline, so this trigger is documented as provisional and
+/// isolated here for later relocation to the exact event if evidence appears.
+/// Idempotent via roster ownership.
 fn grant_step_scripted_characters(
     engine: &tasks::TaskEngine,
     st: &TaskState,

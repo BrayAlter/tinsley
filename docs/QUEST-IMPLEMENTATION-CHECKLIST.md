@@ -81,3 +81,9 @@ Hit context limit again. Committed verified changes in follow-up commit. Continu
 - Verified naturally: **11002 now passes** (0 errors, reward_frames=8) including final step and finish. Rust tests 114 pass; deployed preflight PASS.
 - Audit across all authored actions: only task 11002 has a type3 character-unlock wait. Direct type1 item rewards granting character-unlock items occur in task 11006 (item 11041003 -> character 1003) and task 11001 (11041006 -> 1006); those already flow through `grant_items` use_type6 and story-newcomer handling.
 - Remaining: rerun full map/chain group; full event-entry point lifecycle audit; regression tests for fixed-point sweep/scripted grant; checklist items 2-8.
+
+## Focused 11002 conformance review (post-8765951)
+- Official timeline mitm-1797997335 lines 5735-5815: step 11002061 entered 811838; guide 11201 callbacks 22402/22403 complete repeatedly; gacha pool info 10722 at 814797; CS_Do_Gacha_Req 10720 at 817393; 10107 newcomer 1004 at 817598 with gacha result. Thus the captured official session acquired Lorin via the tutorial gacha result, not at step entry or guide callback.
+- Product-confirmed no-gacha direct grant path has no local official timeline. Per instruction, behavior retained without claiming full official conformance: helper documented as provisional step-entry scripted unlock, isolated from the type3 ownership check (type3 still verifies roster only and never creates required state). If future official evidence identifies exact event, move the call to that event hook.
+- Framework now records `newcomer_chars`; natural 11002 run confirms 10107 character 1004 emitted, task passes, persisted_finish true, no errors. Rust 114 tests pass; deployed preflight PASS.
+- Dedicated regression tests for negative/duplicate/guide-tutorial and bounded fixed-point sweep still to add; full map/chain rerun, consolidated coverage, lifecycle audit, verification categories, and final report remain open.

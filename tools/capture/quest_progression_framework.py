@@ -356,6 +356,7 @@ def main():
    results.append({"task_id":tid,"task_type":qtype,"status":status,"actions":len(main_seq),"side_actions":len(reqs)-main_req_count,
      "type20_deps":dep_ids,"verification_category":("seeded_prerequisite" if seeded_deps else "natural_driver"),"seeded_prerequisites":sorted(seeded_deps),"finish":finish,"step_updates":step_adv,"persisted_finish":bool(done_state),
      "reward_frames":sum(1 for r in rows for c,_ in r.get('decoded',[]) if c in (10212,10217,10404)),
+     "newcomer_chars":sorted({cid for r in rows for c,b in r.get('decoded',[]) if c==10107 for cid in ([next((v for ff,ww,v in base.parse_fields(next((x for f,wv,x in base.parse_fields(b) if f==1 and wv==2), b'')) if ff==2 and ww==0), None)] if True else []) if cid is not None}),
      "errors":errs})
    counts[status]+=1
   except Exception as e:
