@@ -100,3 +100,10 @@ Hit context limit again. Committed verified changes in follow-up commit. Continu
 - Verification categories reported via per-result `verification_category=natural_driver` and `seeded_prerequisites=[]`; `newcomer_chars/newcomer_events` recorded.
 - First checklist item closed except documented evidence blockers: 80712/80715/80717 (type54 p3=0 prereq), 21122 (type23/37 prereq), 111001/111002 (type41 p2=0), type17 mode2 and 11002 official tutorial-gacha conformance (provisional compat only).
 - Remaining open: investigate 11035/11037/11038 1202; case34 sequential; type53 41012; local predicate research; battle candidates; resources; lifecycle audit; verification split; final evidence plan.
+
+## 11035/11037/11038 shared failure + lifecycle cascade fix (6837a09)
+- Root cause: side-to-main cascade gap during map-entry/exit side sweeps; main type20 wait remained pending, causing 1202 on next main action. Framework first-action type20 report could also become stale after server auto-cleared it.
+- Server: map-entry side sweep and instance-exit side sweep now detect any side completion via completed_tasks count and call progress_main_with_finalize. Action-update path already does same.
+- Framework: main sequence skips all AUTO_WAIT_TYPES including type20 again.
+- Verified natural sequential: 11035, 11037, 11038, 11026 pass; lifecycle regression script passes on rerun (first run after deploy saw a transient 11002 missing-10304, standalone and rerun both passed with newcomer 1004/reward_frames 8/persisted_finish true; note as potential batch-order flake to watch).
+- Next: natural case34 sequential; type53 41012; remaining checklist items.
