@@ -192,7 +192,7 @@ def main():
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":f"action {bad_type[0]} server target {bad_type[1]} needs dedicated driver"})
    counts['not_drivable']+=1; continue
   # type20 prerequisites: resolve each referenced task as an active side task driven by authored actions.
-  dep_ids=[]; side_specs=[]; dep_problem=None
+  dep_ids=[]; side_specs=[]; dep_problem=None; seeded_deps=set()
   for aid,ad in seq:
    if int(ad.get('server_target_type') or 0)==20:
     p=(ad.get('server_param1') or '').strip()
@@ -206,6 +206,12 @@ def main():
      allowed_p=DRIVER_TYPES-{20}
      badp=[x for x in ptypes if x not in allowed_p]
      if badp:
+      if set(badp) <= (MAP_TYPES | {31}):
+       # Seeded-prerequisite category: prerequisite is itself executable as a
+       # main task elsewhere; here seed its completion to verify the dependent
+       # wait/finalization without claiming natural multi-quest progression.
+       if p not in dep_ids: dep_ids.append(p); seeded_deps.add(p)
+       continue
       dep_problem=f'type20 prerequisite task {p} needs server target types {sorted(set(badp))}'; break
      if any(int(x.get('server_target_type') or 0)==17 and (x.get('server_param2') or '').strip()=='2' for _,x in pseq):
       dep_problem=f'type20 prerequisite task {p} uses type17 mode2 (evidence barrier)'; break
@@ -229,9 +235,20 @@ def main():
    seed_actions=list(alltask)
    for p,pt,pseq in side_specs: seed_actions.extend([ad for _,ad in pseq])
    conflict=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main)
+   if conflict and dep_ids:
+    # Sequential-ending fixture fallback: seed prerequisite completions instead
+    # of conflicting current_stage values; marked seeded_prerequisite below.
+    seeded_deps.update(dep_ids); side_specs=[]
+    conflict=seed(data,acct,tid,qtype,[ad for _,ad in seq],{},catalog,main_as_side=as_side_main)
    if conflict:
     results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict})
     counts['not_drivable']+=1; cleanup_account(data,acct); continue
+   if seeded_deps:
+    prg=json.loads((data/f'prog_{acct}.json').read_text())
+    prg['completed_tasks']=sorted(set(prg.get('completed_tasks',[]))|{int(x) for x in seeded_deps})
+    # remove any seeded side tasks for fallback prerequisites
+    for x in seeded_deps: prg.get('side_tasks',{}).pop(str(x),None)
+    (data/f'prog_{acct}.json').write_text(json.dumps(prg))
    reqs=[]; meta=[]
    SIDE_AUTO_TYPES={3,6,18,20,31,36,41,44,52,54}
    rid=base.role_id_for(acct)
@@ -312,7 +329,7 @@ def main():
    done_state=(int(tid) in prg.get('completed_tasks',[])) if as_side_main else task_finished(pr,prg,tid)
    for p in dep_ids:
     if int(p) not in prg.get('completed_tasks',[]): errs.append(f'type20 prerequisite {p} did not finish')
-    if p not in side_finished: errs.append(f'no 10302 FINISH for prerequisite {p}')
+    if p not in seeded_deps and p not in side_finished: errs.append(f'no 10302 FINISH for prerequisite {p}')
    re_ok=True; dup_finish=False
    if not errs:
     rows2=rp.run(acct,base.login(acct))
@@ -329,7 +346,7 @@ def main():
    if not re_ok: errs.append('persistence changed on reconnect')
    status='passed' if not errs else 'failed'
    results.append({"task_id":tid,"task_type":qtype,"status":status,"actions":len(main_seq),"side_actions":len(reqs)-main_req_count,
-     "type20_deps":dep_ids,"finish":finish,"step_updates":step_adv,"persisted_finish":bool(done_state),
+     "type20_deps":dep_ids,"verification_category":("seeded_prerequisite" if seeded_deps else "natural_driver"),"seeded_prerequisites":sorted(seeded_deps),"finish":finish,"step_updates":step_adv,"persisted_finish":bool(done_state),
      "reward_frames":sum(1 for r in rows for c,_ in r.get('decoded',[]) if c in (10212,10217,10404)),
      "errors":errs})
    counts[status]+=1
