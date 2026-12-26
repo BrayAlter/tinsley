@@ -1534,6 +1534,101 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(q["subcategory"], "fixture_audit_unavailable")
         self.assertEqual(q["disposition"], "unknown")
 
+    def _main_as_side_runtime_row(self, tid="31100", **baseline_over):
+        write = _runtime_write(
+            "main_task_as_side", False, {"task_id": str(tid)}, action_id=None,
+        )
+        baseline = _runtime_baseline(
+            tid, 1, side_tasks=[str(tid)], start_task=None, task_as_side=True,
+        )
+        baseline.update(baseline_over)
+        return _runtime_result(tid, writes=[write], baseline=baseline)
+
+    def test_documented_main_task_as_side_null_start_task_is_natural(self):
+        # Task 31100 has an authored type28 action: the driver stores the main
+        # task under side_tasks, progress.task is null, and baseline start_task
+        # is intentionally null with task_as_side=true plus the setup write.
+        data = make_data([("31100", 1, [("a1", 28, "1", "", "")])])
+        row = self._main_as_side_runtime_row()
+        doc, compat = _fresh_report([row], data=data, commit=MODEL_COMMIT)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertFalse(report["integrity"]["warnings"])
+        q = {x["task_id"]: x for x in report["quests"]}["31100"]
+        self.assertEqual(q["category"], "protocol_natural_pass")
+        self.assertEqual(q["subcategory"], "observed_setup_fixtures_reported")
+        self.assertEqual(q["disposition"], "observed_natural")
+        self.assertEqual(q["audit_basis"], "runtime_provenance_observed")
+        self.assertTrue(q["runtime_provenance_complete"])
+        self.assertEqual(q["runtime_provenance_problems"], [])
+        self.assertEqual(q["runtime_setup_fixture_kinds"], ["main_task_as_side"])
+        self.assertEqual(q["audit_setup_fixture_kinds"], ["main_task_as_side"])
+        self.assertEqual(q["static_audit_setup_fixture_kinds"], ["main_task_as_side"])
+        self.assertEqual(q["audit_completion_fixture_kinds"], [])
+        self.assertEqual(report["metadata"]["runtime_provenance_passed_incomplete"], 0)
+        self.assertEqual(report["metadata"]["runtime_provenance_passed_complete"], 1)
+        self.assertEqual(report["metadata"]["runtime_setup_only_passes"], 1)
+        self.assertEqual(report["setup_fixture_kind_quests"], {"main_task_as_side": 1})
+        self.assertEqual(report["fixture_kind_quests"], {})
+
+    def test_null_start_task_requires_documented_main_as_side_state(self):
+        data = make_data([("31100", 1, [("a1", 28, "1", "", "")])])
+
+        # Bare null start_task without the main_task_as_side setup stays unknown.
+        row = _runtime_result(
+            "31100", baseline=_runtime_baseline("31100", 1, start_task=None),
+        )
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["31100"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_incomplete")
+        self.assertEqual(q["disposition"], "incomplete_provenance")
+        self.assertIn("baseline start_task invalid", q["runtime_provenance_problems"])
+        self.assertEqual(report["metadata"]["runtime_provenance_passed_incomplete"], 1)
+
+        # task_as_side must be literally true, not inferred.
+        row = self._main_as_side_runtime_row(task_as_side=False)
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["31100"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_incomplete")
+        self.assertIn("baseline start_task invalid", q["runtime_provenance_problems"])
+
+        # The main_task_as_side write must name this exact task.
+        row = self._main_as_side_runtime_row()
+        row["fixture_writes"][0]["detail"]["task_id"] = "999999"
+        row["fixture_provenance"]["fixture_writes"][0]["detail"]["task_id"] = "999999"
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["31100"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_incomplete")
+        self.assertIn("baseline start_task invalid", q["runtime_provenance_problems"])
+
+        # A runtime main_task_as_side claim without the authored type28 basis
+        # cannot be upgraded: the static audit must also derive main_as_side.
+        no_type28 = make_data([("31100", 1, [("a1", 0, "", "", "")])])
+        row = self._main_as_side_runtime_row()
+        doc, compat = _fresh_report([row], data=no_type28)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=no_type28, catalog_doc={}, npcs_doc={},
+        )
+        q = {x["task_id"]: x for x in report["quests"]}["31100"]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_identity_mismatch")
+        self.assertEqual(q["disposition"], "incoherent_provenance")
+        self.assertEqual(report["metadata"]["runtime_identity_mismatch"], 1)
+
     def test_build_input_association_tamper_keeps_observed_rows_unknown(self):
         data = make_data([("1001", 1, [("a1", 0)])])
         base_doc, base_compat = _fresh_report([_runtime_result("1001")], data=data)

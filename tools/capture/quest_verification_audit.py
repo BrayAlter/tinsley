@@ -67,7 +67,12 @@ Two evidence paths are kept distinct:
   with valid digests whose ``dataset_set_sha256`` recomputes, and
   ``task_count``/``task_ids_digest`` matching ``tasks.json``.  Such rows are
   recorded with observed dispositions (``observed_natural``), never as
-  ``inferred``.
+  ``inferred``.  A null baseline ``start_task`` is accepted only for the
+  documented ``main_task_as_side`` setup state: ``task_as_side`` true, a
+  matching setup-only ``main_task_as_side`` write for the row task, the task
+  id in ``side_tasks_activated``, and a static audit that derives
+  ``main_as_side``.  Any other null/invalid start_task stays incomplete
+  provenance.
 * Static seed audit (legacy rows without runtime provenance).  It replicates
   the framework seed path at ``FIXTURE_MODEL_COMMIT``.  Static audit of current
   code cannot prove actual writes performed by a different historical
@@ -1354,14 +1359,48 @@ def fixture_key(write):
     return str(kind)
 
 
+def _baseline_declares_main_task_as_side(baseline, writes, task_id):
+    """True only for the documented main_task_as_side baseline state.
+
+    The framework seed path stores the main task under ``prog.side_tasks`` and
+    writes ``progress.task`` as null when any chosen action is type28.  That
+    path intentionally emits ``baseline_defaults.start_task = None`` together
+    with ``task_as_side = true``, the task id in ``side_tasks_activated``, and
+    a setup-only ``main_task_as_side`` write for the same task.  A null
+    start_task is acceptable only when every one of those documented markers
+    is present; anything else remains incomplete provenance.
+    """
+    if not isinstance(baseline, dict) or not isinstance(writes, list):
+        return False
+    if baseline.get("task_as_side") is not True:
+        return False
+    if task_id is None or isinstance(task_id, bool) or not str(task_id).strip():
+        return False
+    tid = str(task_id)
+    side_ids = baseline.get("side_tasks_activated")
+    if not isinstance(side_ids, list) or tid not in {str(x) for x in side_ids}:
+        return False
+    for write in writes:
+        if not isinstance(write, dict) or write.get("kind") != "main_task_as_side":
+            continue
+        if write.get("completion_affecting") is not False:
+            continue
+        detail = write.get("detail")
+        if isinstance(detail, dict) and str(detail.get("task_id")) == tid:
+            return True
+    return False
+
+
 def inspect_runtime_provenance(row):
     """Inspect per-row runtime fixture metadata emitted by the new driver.
 
     Returns a dict describing presence, structural coherence, derived fixture
     kinds and derived seeded-prerequisite keys.  A row is only runtime-complete
     when all row/provenance/write/baseline metadata is present and mutually
-    coherent; anything less stays unverified instead of natural.
-    """
+    coherent; anything less stays unverified instead of natural.  The only
+    accepted null ``start_task`` baseline is the documented main_task_as_side
+    setup state (task_as_side true, matching main_task_as_side write, task id
+    in side_tasks_activated)."""
     out = {
         "present": False,
         "complete": False,
@@ -1384,6 +1423,7 @@ def inspect_runtime_provenance(row):
         return out
     out["present"] = True
     problems = out["problems"]
+    baseline_fields_complete = False
 
     prov = row.get("fixture_provenance")
     if "fixture_provenance" not in row:
@@ -1429,9 +1469,7 @@ def inspect_runtime_provenance(row):
                     "baseline_defaults missing field(s): " + ",".join(missing_baseline)
                 )
             else:
-                st = baseline.get("start_task")
-                if isinstance(st, bool) or not isinstance(st, (int, str)):
-                    problems.append("baseline start_task invalid")
+                baseline_fields_complete = True
                 stt = baseline.get("start_task_type")
                 if isinstance(stt, bool) or not isinstance(stt, int):
                     problems.append("baseline start_task_type missing/invalid")
@@ -1526,6 +1564,22 @@ def inspect_runtime_provenance(row):
                 )
         good_writes.append(write)
     out["writes"] = list(good_writes)
+
+    # start_task must be an integer/string task id.  The single documented
+    # exception is a main_task_as_side setup: the producer stores progress.task
+    # as null (and side_tasks_activated includes the main task), so baseline
+    # start_task is null only with task_as_side=true and the matching setup
+    # write.  Anything else is still incomplete provenance.
+    if baseline_fields_complete:
+        st = out["baseline_defaults"].get("start_task")
+        if isinstance(st, bool) or not isinstance(st, (int, str)):
+            if not (
+                st is None
+                and _baseline_declares_main_task_as_side(
+                    out["baseline_defaults"], good_writes, row.get("task_id")
+                )
+            ):
+                problems.append("baseline start_task invalid")
 
     derived_completion = sorted({
         w["kind"] for w in good_writes if w.get("completion_affecting") is True
@@ -2516,7 +2570,17 @@ def verify_report(
                     baseline = runtime["baseline_defaults"] if isinstance(runtime.get("baseline_defaults"), dict) else {}
                     if runtime_complete:
                         start_task = baseline.get("start_task")
-                        if str(start_task) != str(tid):
+                        identity_is_documented_main_as_side = (
+                            start_task is None
+                            and baseline.get("task_as_side") is True
+                            and "main_task_as_side" in (runtime.get("setup_fixture_kinds") or [])
+                            and isinstance(audit, dict)
+                            and bool(audit.get("available"))
+                            and not audit.get("problem")
+                            and not audit.get("conflict")
+                            and bool(audit.get("main_as_side"))
+                        )
+                        if not identity_is_documented_main_as_side and str(start_task) != str(tid):
                             identity_problems.append(
                                 f"baseline start_task {start_task!r} != result task_id {tid!r}"
                             )
