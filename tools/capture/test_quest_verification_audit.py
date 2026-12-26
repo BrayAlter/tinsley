@@ -230,6 +230,86 @@ def _letter_wait(action_id, wait_type, letter, option, cmd, triggers=()):
     }
 
 
+def _ordered_world_time_data():
+    """Synthetic authored shape for verified task 31081 (one type26 wait)."""
+    return make_data([
+        ("31081", 1, [("a0", 0), ("3108102000", 26, "1140"), ("a2", 0)]),
+    ])
+
+
+def _ordered_world_time_baseline(tid="31081", **overrides):
+    baseline = _runtime_baseline(tid, 1)
+    baseline.pop("world_time_default", None)
+    baseline["world_time_seed"] = audit.WORLD_TIME_SEED_ABSENT_MARKER
+    baseline.update(overrides)
+    return baseline
+
+
+def _ordered_world_time_expected(data):
+    out = audit.audit_task_setup(
+        "31081", data["tasks"], data["steps"], data["actions"], {}, {},
+        drive_world_time=True,
+    )
+    return out["world_time"]["waits"][0]
+
+
+def _ordered_world_time_wait(expected, **overrides):
+    wait = {
+        "action_id": expected["action_id"],
+        "owner": expected["owner"],
+        "role": expected["role"],
+        "target_minute": expected["target_minute"],
+        "request_cmd": 20012,
+        "wait_step_id": expected["wait_step_id"],
+        "wait_step_idx": expected["wait_step_idx"],
+        "next_step_id": expected["next_step_id"],
+        "reply_20013": True,
+        "slip_echo": expected["target_minute"],
+        "reply_20013_before_10302": True,
+        "row_task_updates": [[31081, expected["wait_step_id"], 0]],
+        "row_task_update_actions": [
+            [31081, expected["wait_step_id"], [[expected["action_id"], 1]]]
+        ],
+        "wait_action_progress_1": True,
+        "step_advanced_in_row": True,
+        "persisted_finished": True,
+        "persisted_step_idx": expected["wait_step_idx"] + 1,
+        "persisted_task_id": "31081",
+        "persisted_past_wait": True,
+        "persisted_clock": expected["target_minute"],
+        "persisted_clock_exact": True,
+        "persisted_clock_forward_delta": 0,
+        "persisted_clock_anchor": True,
+        "reconnect_checked": True,
+        "reconnect_state_unchanged": True,
+        "reconnect_clock": expected["target_minute"] + 1,
+        "reconnect_clock_forward_delta": 1,
+        "reconnect_clock_safe": True,
+    }
+    wait.update(overrides)
+    return wait
+
+
+def _ordered_world_time_row(data=None, wait_overrides=None, baseline=None):
+    data = data or _ordered_world_time_data()
+    expected = _ordered_world_time_expected(data)
+    baseline = baseline if baseline is not None else _ordered_world_time_baseline()
+    wait = _ordered_world_time_wait(expected, **(wait_overrides or {}))
+    row = _runtime_result(
+        "31081",
+        baseline=baseline,
+        world_time_driver="ordered_20012",
+        world_time_fallback_reason=None,
+        world_time_waits=[wait],
+        finish=True,
+        persisted_finish=True,
+        reconnect_checked=True,
+        reconnect_unchanged=True,
+        reconnect_duplicate_finish=False,
+    )
+    return data, row, wait, expected
+
+
 def make_data(specs):
     """specs: list of (task_id, task_type, [(action_id, st, p1, p2, p3), ...])."""
     tasks = {}
@@ -581,6 +661,88 @@ class FixtureAuditTests(unittest.TestCase):
         )
         self.assertIn("not delivered", bad4["problem"])
         self.assertEqual(bad4["completion_fixture_kinds"], [])
+
+    def test_ordered_world_time_static_mirror_and_allowlist(self):
+        if not audit.DEFAULT_TASKS.exists():
+            self.skipTest("no authored tasks data in tree")
+        data = json.loads(audit.DEFAULT_TASKS.read_text(encoding="utf-8"))
+        catalog = (
+            json.loads(audit.DEFAULT_CATALOG.read_text(encoding="utf-8"))
+            if audit.DEFAULT_CATALOG.exists() else {}
+        )
+        gameplay = (
+            json.loads(audit.DEFAULT_GAMEPLAY.read_text(encoding="utf-8"))
+            if audit.DEFAULT_GAMEPLAY.exists() else None
+        )
+        legacy = audit.audit_task_setup(
+            "31081", data["tasks"], data["steps"], data["actions"], catalog, {},
+            gameplay_doc=gameplay, drive_world_time=False,
+        )
+        self.assertIsNone(legacy["problem"])
+        self.assertEqual(legacy["completion_fixture_kinds"], ["pre_seeded_world_time_type26"])
+        self.assertEqual(legacy["world_time"]["mode"], audit.WORLD_TIME_DRIVER_LEGACY)
+        self.assertEqual(legacy["world_time"]["waits"], [])
+
+        ordered = audit.audit_task_setup(
+            "31081", data["tasks"], data["steps"], data["actions"], catalog, {},
+            gameplay_doc=gameplay, drive_world_time=True,
+        )
+        self.assertIsNone(ordered["problem"])
+        self.assertEqual(ordered["completion_fixture_kinds"], [])
+        self.assertEqual(ordered["setup_fixture_kinds"], [])
+        self.assertEqual(ordered["fixtures"], [])
+        wt = ordered["world_time"]
+        self.assertEqual(wt["mode"], audit.WORLD_TIME_DRIVER_ORDERED)
+        self.assertIsNone(wt["fallback_reason"])
+        self.assertEqual(wt["baseline_world_time_seed"], audit.WORLD_TIME_SEED_ABSENT_MARKER)
+        self.assertEqual(wt["waits"], [{
+            "action_id": "3108102000",
+            "owner": "31081",
+            "role": "main",
+            "target_minute": 1140,
+            "request_cmd": 20012,
+            "wait_step_id": "31081020",
+            "wait_step_idx": 23,
+            "next_step_id": "31081021",
+        }])
+        self.assertEqual(set(audit.ORDERED_WORLD_TIME_TASKS), {"31081"})
+        self.assertEqual(audit.WORLD_TIME_REQUEST_CMD, 20012)
+        self.assertEqual(audit.WORLD_TIME_REPLY_CMD, 20013)
+        self.assertEqual(audit.WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES, 30)
+
+        # Every non-allowlisted type26 task keeps the legacy seeded fixture
+        # even when the runtime ordered planner is requested.
+        self.assertIn("11014", data["tasks"])
+        other = audit.audit_task_setup(
+            "11014", data["tasks"], data["steps"], data["actions"], catalog, {},
+            gameplay_doc=gameplay, drive_world_time=True,
+        )
+        self.assertIn("pre_seeded_world_time_type26", other["completion_fixture_kinds"])
+        self.assertEqual(other["world_time"]["mode"], audit.WORLD_TIME_DRIVER_LEGACY)
+        self.assertIn(
+            "not an explicitly verified ordered 20012 case",
+            other["world_time"]["fallback_reason"],
+        )
+        self.assertEqual(other["world_time"]["waits"], [])
+
+        # Invalid multi-wait and zero-minute shapes for 31081 fall back to seed.
+        multi = make_data([
+            ("31081", 1, [("w1", 26, "1140"), ("w2", 26, "1020")]),
+        ])
+        out_multi = audit.audit_task_setup(
+            "31081", multi["tasks"], multi["steps"], multi["actions"], {}, {},
+            drive_world_time=True,
+        )
+        self.assertIn("pre_seeded_world_time_type26", out_multi["completion_fixture_kinds"])
+        self.assertEqual(out_multi["world_time"]["mode"], audit.WORLD_TIME_DRIVER_LEGACY)
+        self.assertIn("expected exactly one type26 wait", out_multi["world_time"]["fallback_reason"])
+        zero = make_data([("31081", 1, [("w", 26, "1440")])])
+        out_zero = audit.audit_task_setup(
+            "31081", zero["tasks"], zero["steps"], zero["actions"], {}, {},
+            drive_world_time=True,
+        )
+        self.assertIn("pre_seeded_world_time_type26", out_zero["completion_fixture_kinds"])
+        self.assertIn("invalid target minute", out_zero["world_time"]["fallback_reason"])
 
 
 class VerifyReportTests(unittest.TestCase):
@@ -1684,6 +1846,285 @@ class VerifyReportTests(unittest.TestCase):
         self.assertTrue(any("not conformance evidence" in w for w in report["integrity"]["warnings"]))
         self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
 
+    def test_ordered_world_time_positive_natural_and_historical_category_preserved(self):
+        data, row, wait, expected = _ordered_world_time_row()
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 1)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 0)
+        q = report["quests"][0]
+        self.assertEqual(q["category"], "protocol_natural_pass")
+        self.assertEqual(q["subcategory"], "observed_clean_natural")
+        self.assertEqual(q["disposition"], "observed_natural")
+        self.assertEqual(q["audit_basis"], "runtime_provenance_observed")
+        self.assertEqual(q["static_audit_completion_fixture_kinds"], [])
+        self.assertTrue(q["runtime_provenance_complete"], q["runtime_provenance_problems"])
+        wt = q["world_time_provenance"]
+        self.assertTrue(wt["verified_ordered_task"])
+        self.assertEqual(wt["expected_mode"], "ordered_20012")
+        self.assertEqual(wt["expected_waits"], [expected])
+        self.assertEqual(wt["reported_driver"], "ordered_20012")
+        self.assertEqual(wt["reported_waits"], [wait])
+        self.assertTrue(wt["evidence_verified"])
+        self.assertEqual(wt["problems"], [])
+        self.assertFalse(wt["missing"])
+        self.assertFalse(wt["invalid"])
+        self.assertEqual(report["metadata"]["ordered_world_time_rows"], 1)
+        self.assertEqual(report["metadata"]["ordered_world_time_observed_natural"], 1)
+        self.assertEqual(report["metadata"]["ordered_world_time_evidence_invalid"], 0)
+        self.assertEqual(report["metadata"]["ordered_world_time_legacy_fixture"], 0)
+        self.assertEqual(report["world_time_provenance"], {
+            "verified_ordered_tasks": ["31081"],
+            "ordered_rows": 1,
+            "observed_ordered_natural": 1,
+            "evidence_invalid": 0,
+            "legacy_seed_fixture_rows": 0,
+        })
+        self.assertEqual(report["fixture_kind_quests"], {})
+        self.assertEqual(report["setup_fixture_kind_quests"], {})
+
+        # Historical fixture model commit (audit de48504 against 9b2cdc1 sweep)
+        # must keep the legacy pre_seeded_world_time_type26 category.
+        legacy = audit.verify_report(
+            {
+                "generated": "t",
+                "tested_commit": MODEL_COMMIT,
+                "counts": {"passed": 1},
+                "results": [_result("31081")],
+            },
+            compat_doc={"quests": [{"task_id": "31081", "unsupported_server_target_types": []}]},
+            tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertEqual(legacy["inputs"]["commit_basis"], "matched_tested_commit")
+        lq = legacy["quests"][0]
+        self.assertEqual(lq["category"], "protocol_fixture_assisted")
+        self.assertEqual(lq["subcategory"], "undeclared_fixture_audit")
+        self.assertEqual(lq["disposition"], "audit_detected_fixture")
+        self.assertEqual(lq["audit_completion_fixture_kinds"], ["pre_seeded_world_time_type26"])
+        self.assertEqual(legacy["fixture_kind_quests"], {"pre_seeded_world_time_type26": 1})
+        self.assertEqual(legacy["metadata"]["ordered_world_time_legacy_fixture"], 1)
+        self.assertEqual(legacy["metadata"]["ordered_world_time_observed_natural"], 0)
+        self.assertFalse(lq["world_time_provenance"]["evidence_verified"])
+        self.assertEqual(lq["world_time_provenance"]["expected_mode"], "legacy_seed_fallback")
+
+        # Older historical sweep rows (e.g. 16b55b2) remain inferred unknown.
+        old = audit.verify_report(
+            {
+                "generated": "t",
+                "tested_commit": "16b55b2",
+                "counts": {"passed": 1},
+                "results": [_result("31081")],
+            },
+            compat_doc={"quests": [{"task_id": "31081", "unsupported_server_target_types": []}]},
+            tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        oq = old["quests"][0]
+        self.assertEqual(oq["category"], "protocol_unknown_unverified")
+        self.assertEqual(oq["subcategory"], "audit_basis_commit_mismatch_inferred_fixtures")
+        self.assertEqual(oq["disposition"], "inferred")
+        self.assertIn("pre_seeded_world_time_type26", oq["inferred_completion_fixture_kinds"])
+
+    def test_ordered_world_time_missing_or_tampered_evidence_stays_unknown(self):
+        data, base_row, base_wait, expected = _ordered_world_time_row()
+
+        def check(label, mutate):
+            row = json.loads(json.dumps(base_row))
+            mutate(row)
+            doc, compat = _fresh_report([row], data=data)
+            report = audit.verify_report(
+                doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            )
+            q = report["quests"][0]
+            self.assertEqual(q["category"], "protocol_unknown_unverified", label)
+            self.assertEqual(report["categories"]["protocol_natural_pass"], 0, label)
+            self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0, label)
+            self.assertFalse(q["world_time_provenance"]["evidence_verified"], label)
+            self.assertTrue(q["world_time_provenance"]["problems"], label)
+
+        mutations = [
+            ("missing driver", lambda r: r.pop("world_time_driver", None)),
+            ("legacy driver on natural row", lambda r: r.__setitem__("world_time_driver", "legacy_seed_fallback")),
+            ("fallback reason", lambda r: r.__setitem__("world_time_fallback_reason", "fallback")),
+            ("missing waits", lambda r: r.pop("world_time_waits", None)),
+            ("empty waits", lambda r: r.__setitem__("world_time_waits", [])),
+            ("waits not list", lambda r: r.__setitem__("world_time_waits", {"x": 1})),
+            ("extra duplicate wait", lambda r: r["world_time_waits"].append(dict(r["world_time_waits"][0]))),
+            ("wrong target", lambda r: r["world_time_waits"][0].__setitem__("target_minute", 1020)),
+            ("wrong action", lambda r: r["world_time_waits"][0].__setitem__("action_id", "3108109999")),
+            ("wrong wait step", lambda r: r["world_time_waits"][0].__setitem__("wait_step_id", "31081999")),
+            ("wrong wait step idx", lambda r: r["world_time_waits"][0].__setitem__("wait_step_idx", 0)),
+            ("wrong owner", lambda r: r["world_time_waits"][0].__setitem__("owner", "31082")),
+            ("wrong role", lambda r: r["world_time_waits"][0].__setitem__("role", "side")),
+            ("wrong request cmd", lambda r: r["world_time_waits"][0].__setitem__("request_cmd", 20013)),
+            ("wrong next step", lambda r: r["world_time_waits"][0].__setitem__("next_step_id", "30999999")),
+            ("wrong slip echo", lambda r: r["world_time_waits"][0].__setitem__("slip_echo", 1020)),
+            ("reply 20013 false", lambda r: r["world_time_waits"][0].__setitem__("reply_20013", False)),
+            ("20013 after 10302", lambda r: r["world_time_waits"][0].__setitem__("reply_20013_before_10302", False)),
+            ("no wait action progress", lambda r: r["world_time_waits"][0].__setitem__("wait_action_progress_1", False)),
+            ("no step advance", lambda r: r["world_time_waits"][0].__setitem__("step_advanced_in_row", False)),
+            ("not past wait", lambda r: r["world_time_waits"][0].__setitem__("persisted_past_wait", False)),
+            ("wait not finished", lambda r: r["world_time_waits"][0].__setitem__("persisted_finished", False)),
+            ("wrong persisted clock", lambda r: r["world_time_waits"][0].__setitem__("persisted_clock", 1020)),
+            ("persisted clock exact false", lambda r: r["world_time_waits"][0].__setitem__("persisted_clock_exact", False)),
+            ("wrong persisted delta", lambda r: r["world_time_waits"][0].__setitem__("persisted_clock_forward_delta", 5)),
+            ("no clock anchor", lambda r: r["world_time_waits"][0].__setitem__("persisted_clock_anchor", False)),
+            ("missing persisted clock", lambda r: r["world_time_waits"][0].pop("persisted_clock", None)),
+            ("reconnect unchecked", lambda r: r["world_time_waits"][0].__setitem__("reconnect_checked", False)),
+            ("reconnect state changed", lambda r: r["world_time_waits"][0].__setitem__("reconnect_state_unchanged", False)),
+            ("reconnect clock unsafe", lambda r: r["world_time_waits"][0].__setitem__("reconnect_clock_safe", False)),
+            ("reconnect delta tamper", lambda r: r["world_time_waits"][0].__setitem__("reconnect_clock_forward_delta", 2)),
+            (
+                "reconnect clock beyond drift limit",
+                lambda r: r["world_time_waits"][0].update({
+                    "reconnect_clock": 1171,
+                    "reconnect_clock_forward_delta": 31,
+                }),
+            ),
+            ("missing reconnect clock", lambda r: r["world_time_waits"][0].pop("reconnect_clock", None)),
+            ("missing row task updates", lambda r: r["world_time_waits"][0].pop("row_task_updates", None)),
+            ("wrong persisted task id", lambda r: r["world_time_waits"][0].__setitem__("persisted_task_id", "999")),
+            ("row finish false", lambda r: r.__setitem__("finish", False)),
+            ("missing row persisted finish", lambda r: r.pop("persisted_finish", None)),
+            ("row reconnect unchecked", lambda r: r.__setitem__("reconnect_checked", False)),
+            ("row reconnect unchanged false", lambda r: r.__setitem__("reconnect_unchanged", False)),
+            ("row duplicate finish true", lambda r: r.__setitem__("reconnect_duplicate_finish", True)),
+            (
+                "missing baseline seed marker",
+                lambda r: r["fixture_provenance"]["baseline_defaults"].pop("world_time_seed", None),
+            ),
+            (
+                "wrong baseline seed marker",
+                lambda r: r["fixture_provenance"]["baseline_defaults"].__setitem__(
+                    "world_time_seed", "seeded legacy world_time"
+                ),
+            ),
+            (
+                "baseline world_time_default added",
+                lambda r: r["fixture_provenance"]["baseline_defaults"].__setitem__("world_time_default", 0),
+            ),
+        ]
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                check(label, mutate)
+
+    def test_ordered_world_time_requires_pinned_build_metadata(self):
+        data, row, wait, expected = _ordered_world_time_row()
+        base_doc, base_compat = _fresh_report([row], data=data)
+        good = audit.verify_report(
+            base_doc, compat_doc=base_compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        self.assertEqual(good["categories"]["protocol_natural_pass"], 1)
+        self.assertTrue(good["inputs"]["build_input_association"]["ok"])
+        mutations = [
+            ("missing provenance", lambda d: d.pop("provenance")),
+            ("build commit mismatch", lambda d: d["provenance"]["build"].__setitem__("commit", "d" * 40)),
+            ("dirty source tree", lambda d: d["provenance"]["build"].__setitem__("source_clean", False)),
+            ("dirty source path", lambda d: d["provenance"]["build"].__setitem__("dirty_source_paths", ["tools/x.py"])),
+            ("stale build", lambda d: d["provenance"]["build"]["freshness"].__setitem__("stale", True)),
+            ("missing freshness", lambda d: d["provenance"]["build"].pop("freshness")),
+            ("missing framework hash", lambda d: d["provenance"]["build"].pop("framework_sha256")),
+            ("bad server hash", lambda d: d["provenance"]["build"].__setitem__("server_sha256", "bad")),
+            ("missing provenance schema", lambda d: d["provenance"].pop("schema_version")),
+            ("tampered dataset set digest", lambda d: d["provenance"].__setitem__("dataset_set_sha256", "0" * 64)),
+            ("missing tasks dataset", lambda d: d["provenance"]["datasets"].pop("tasks.json")),
+            ("tampered task ids digest", lambda d: d["provenance"].__setitem__("task_ids_digest", "0" * 64)),
+            ("wrong task count", lambda d: d["provenance"].__setitem__("task_count", 2)),
+        ]
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                doc = json.loads(json.dumps(base_doc))
+                mutate(doc)
+                report = audit.verify_report(
+                    doc, compat_doc=json.loads(json.dumps(base_compat)), tasks_doc=data,
+                    catalog_doc={}, npcs_doc={},
+                )
+                self.assertFalse(report["inputs"]["build_input_association"]["ok"], label)
+                q = report["quests"][0]
+                self.assertEqual(q["category"], "protocol_unknown_unverified", label)
+                self.assertEqual(q["subcategory"], "unverified_build_input_association", label)
+                self.assertEqual(q["disposition"], "unknown", label)
+                self.assertEqual(report["categories"]["protocol_natural_pass"], 0, label)
+                self.assertEqual(report["metadata"]["runtime_build_association_unverified"], 1, label)
+                self.assertEqual(report["metadata"]["ordered_world_time_observed_natural"], 0, label)
+                self.assertFalse(q["world_time_provenance"]["evidence_verified"], label)
+
+    def test_ordered_world_time_scope_is_31081_only_and_legacy_fixture_not_upgraded(self):
+        # Another type26 task with fresh observed empty fixtures still conflicts
+        # with the legacy static fixture model: ordered mode is 31081-only.
+        other_data = make_data([("11014", 1, [("a1", 26, "1020")])])
+        other_row = _runtime_result("11014")
+        doc, compat = _fresh_report([other_row], data=other_data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=other_data, catalog_doc={}, npcs_doc={},
+        )
+        q = report["quests"][0]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_static_conflict")
+        self.assertEqual(q["disposition"], "incoherent_provenance")
+        self.assertIn("pre_seeded_world_time_type26", q["static_audit_completion_fixture_kinds"])
+        self.assertEqual(q["world_time_provenance"]["expected_mode"], "legacy_seed_fallback")
+        self.assertIn(
+            "not an explicitly verified ordered 20012 case",
+            q["world_time_provenance"]["expected_fallback_reason"],
+        )
+        self.assertEqual(report["metadata"]["ordered_world_time_observed_natural"], 0)
+
+        # A fresh observed 31081 legacy seed write stays fixture-assisted and is
+        # never upgraded to natural.
+        data = _ordered_world_time_data()
+        legacy_write = _runtime_write(
+            "pre_seeded_world_time_type26", True, {"world_time": 1140},
+            action_id="3108102000",
+        )
+        row = _runtime_result(
+            "31081",
+            writes=[legacy_write],
+            baseline=_runtime_baseline("31081", 1),
+            world_time_driver="legacy_seed_fallback",
+            world_time_fallback_reason="legacy seeded fallback",
+            world_time_waits=[],
+        )
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        q = report["quests"][0]
+        self.assertEqual(q["category"], "protocol_fixture_assisted")
+        self.assertEqual(q["subcategory"], "explicit_fixture_declaration")
+        self.assertEqual(q["disposition"], "declared_fixture")
+        self.assertEqual(q["runtime_completion_fixture_kinds"], ["pre_seeded_world_time_type26"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["metadata"]["ordered_world_time_legacy_fixture"], 1)
+        self.assertEqual(report["metadata"]["ordered_world_time_observed_natural"], 0)
+
+        # Ordered driver plus a legacy seed write / fixture declaration is a
+        # contradictory tampered row and stays unknown.
+        data2, row2, wait2, expected2 = _ordered_world_time_row()
+        row2["fixture_writes"] = [legacy_write]
+        row2["fixture_provenance"]["fixture_writes"] = [legacy_write]
+        row2["fixture_provenance"]["completion_fixture_kinds"] = ["pre_seeded_world_time_type26"]
+        row2["fixture_provenance"]["completion_affecting"] = True
+        row2["fixture_provenance"]["setup_only"] = False
+        row2["completion_fixture_kinds"] = ["pre_seeded_world_time_type26"]
+        row2["fixture_assisted"] = True
+        row2["verification_category"] = "seeded_prerequisite"
+        row2["seeded_prerequisites"] = ["world_time:1140"]
+        doc2, compat2 = _fresh_report([row2], data=data2)
+        report2 = audit.verify_report(
+            doc2, compat_doc=compat2, tasks_doc=data2, catalog_doc={}, npcs_doc={},
+        )
+        q2 = report2["quests"][0]
+        self.assertEqual(q2["category"], "protocol_unknown_unverified")
+        self.assertEqual(q2["subcategory"], "ordered_world_time_provenance_conflict")
+        self.assertEqual(q2["disposition"], "incoherent_provenance")
+        self.assertEqual(report2["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report2["categories"]["protocol_fixture_assisted"], 0)
+        self.assertTrue(q2["world_time_provenance"]["invalid"])
+
     def test_cli_fixture_audit_and_verify(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -1759,6 +2200,9 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(len(report["quests"]), report["total"])
         self.assertEqual(sum(report["dispositions"].values()), report["total"])
         self.assertEqual(report["inputs"]["fixture_model_commit"], audit.FIXTURE_MODEL_COMMIT)
+        self.assertEqual(
+            report["world_time_provenance"]["verified_ordered_tasks"], ["31081"]
+        )
         tested = results_doc.get("tested_commit")
         if audit.commits_match(tested, audit.FIXTURE_MODEL_COMMIT):
             self.assertTrue(report["inputs"]["tested_commit_matches_fixture_model"])

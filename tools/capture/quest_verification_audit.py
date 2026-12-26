@@ -28,25 +28,36 @@ the driver (which imports server/protocol test helpers).  It has two jobs:
        (``fixture_writes`` + ``fixture_provenance``) that is immutably tied to
        the report's pinned build/inputs (matching commit, clean/fresh build,
        binary/framework/compat hashes, dataset digests, task count/digest).
-       Legacy rows lacking runtime provenance still use the static seed audit
-       and require the report's ``tested_commit`` to match the reviewed
-       fixture-model commit.  Baseline harness setup and setup-only fixtures
-       (side task activation, map position) are still reported separately.
+       For the explicitly verified ordered world-time task (``31081``), a
+       natural claim additionally requires observed ``world_time_driver =
+       ordered_20012`` provenance whose target/step/action/clock/reconnect
+       evidence matches the authored type26 wait and whose baseline records
+       the absent-world-time seed marker; missing or tampered ordered evidence
+       stays unknown.  Legacy rows lacking runtime provenance still use the
+       static seed audit and require the report's ``tested_commit`` to match
+       the reviewed fixture-model commit.  The legacy static model keeps the
+       historical ``pre_seeded_world_time_type26`` write; ordered mode is
+       never applied retroactively to ``9b2cdc1``/``de48504`` rows.  Baseline
+       harness setup and setup-only fixtures (side task activation, map
+       position) are still reported separately.
    ``protocol_fixture_assisted``
        Passed with explicit fixture provenance (declared seeded prerequisites,
        ``fixture_assisted: true``, or a non-empty ``completion_fixtures`` list),
        OR the report claims natural but the independent fixture audit finds
        completion-affecting fixture writes on a matching commit basis.  The
        result is a protocol-level pass with fixture state, not a natural
-       progression pass.
+       progression pass.  A row that claims ordered ``20012`` mode while also
+       declaring completion fixtures is contradictory and stays unknown.
    ``protocol_unknown_unverified``
        Anything that cannot be counted as a verified protocol pass: incomplete
        provenance metadata (kept unknown, never upgraded to natural), incomplete
        or incoherent runtime fixture metadata, observed runtime provenance not
-       tied to a complete immutable build/input pin, a natural claim whose
-       static audit basis is unproven (report ``tested_commit`` missing or
-       different from the fixture-model commit without runtime provenance;
-       findings recorded as ``disposition: inferred``), unknown
+       tied to a complete immutable build/input pin, missing/tampered ordered
+       world-time evidence (target, step, action, clock, reconnect, baseline
+       seed marker or fixture contradiction), a natural claim whose static
+       audit basis is unproven (report ``tested_commit`` missing or different
+       from the fixture-model commit without runtime provenance; findings
+       recorded as ``disposition: inferred``), unknown
        verification_category, failed/error results, driver-gap /
        missing-implementation not_drivable, missing results, or real-client
        failures.
@@ -79,7 +90,13 @@ Two evidence paths are kept distinct:
   ``tested_commit``.  When the report commit differs or is missing, audit
   findings are recorded as inferred only (per-quest ``disposition ==
   "inferred"`` and, when present, ``inferred_completion_fixture_kinds``) and
-  the quest stays in ``protocol_unknown_unverified``.
+  the quest stays in ``protocol_unknown_unverified``.  The historical static
+  model keeps the legacy ``pre_seeded_world_time_type26`` seed write; the
+  ordered ``20012`` world-time mode is only mirrored for runtime rows whose
+  task is in the explicit verified allowlist (``ORDERED_WORLD_TIME_TASKS``,
+  currently only task ``31081``) and whose authored shape passes the same
+  planning rules as the driver.  Historical ``9b2cdc1``/``de48504`` sweep
+  categories therefore do not change.
 
 Explicit fixture declarations from the report are honored regardless of commit
 basis because they are report-provided provenance, not an audit inference.
@@ -125,6 +142,41 @@ separately, never completion-affecting), optional ``letter_waits`` list
 from gameplay.json rather than trusting the row), optional
 ``provisional_compatibility`` list (informational only), plus ``finish`` /
 ``persisted_finish`` / ``errors``.
+
+Ordered world-time rows (verified task ``31081`` only): the driver emits
+``world_time_driver = "ordered_20012"`` (or ``"legacy_seed_fallback"`` when
+the shape is not eligible, with ``world_time_fallback_reason``), and
+``world_time_waits`` containing one evidence object per driven wait:
+``action_id``, ``owner``, ``role``, ``target_minute``, ``request_cmd`` (20012),
+``wait_step_id``, ``wait_step_idx``, ``next_step_id``, ``reply_20013``,
+``slip_echo``, ``reply_20013_before_10302``, ``wait_action_progress_1``,
+``row_task_updates``, ``row_task_update_actions``, ``step_advanced_in_row``,
+``persisted_finished``, ``persisted_step_idx`` (and ``persisted_task_id`` for
+main tasks), ``persisted_past_wait``, ``persisted_clock``,
+``persisted_clock_exact``, ``persisted_clock_forward_delta``,
+``persisted_clock_anchor``, ``reconnect_checked``,
+``reconnect_state_unchanged``, ``reconnect_clock``,
+``reconnect_clock_forward_delta``, ``reconnect_clock_safe``.  The audit
+re-derives the expected action/owner/role/target/step from ``tasks.json`` and
+requires: exact wait identity and step position, request 20012, integer target
+matching ``server_param1 % 1440`` (1..1439), slip echo == target with 20013
+before 10302, wait action progress 1 on the authored wait step, step advance,
+persisted past wait, persisted clock % 1440 == target with anchor and no
+lock, reconnect checked with unchanged state and clock forward delta <= 30
+minutes, plus row-level ``finish``/``persisted_finish``/``reconnect_checked``/
+``reconnect_unchanged`` true and ``reconnect_duplicate_finish`` false.  Its
+``fixture_provenance.baseline_defaults`` must carry the exact
+``world_time_seed = "absent (server default 401); ordered real 20012 events"``
+marker and must not carry ``world_time_default`` or any
+``pre_seeded_world_time_type26`` write.  The report-level pinned build/input
+provenance is required before any observed natural certification.  Missing,
+mismatched, or tampered ordered evidence keeps the row in
+``protocol_unknown_unverified`` (``ordered_world_time_evidence_missing`` /
+``ordered_world_time_evidence_invalid`` / contradictory fixture declarations
+as ``ordered_world_time_provenance_conflict``); every non-31081 type26 task or
+fallback shape keeps the legacy seeded fixture model.  Report entries for
+these tasks carry a ``world_time_provenance`` object with expected mode/waits,
+reported driver/waits, problems and verification status.
 Blocked rows: ``task_id``, ``status`` (``not_eligible_for_client_driver`` or
 ``not_drivable``), ``reason``.
 
@@ -207,6 +259,19 @@ EVENT3_TRIGGER_FIXTURE_KIND = "pre_activated_event3_trigger_task"
 PROVED_EVENT3_TRIGGER_FIXTURES = {
     ("21001", 31150092): "11010",
 }
+# Ordered world-time driver (mirrors quest_progression_framework.py).  Only the
+# explicitly end-to-end verified quest 31081 retires the seeded world_time
+# fixture; every other type26 shape keeps the legacy pre_seeded_world_time_type26
+# path.  The historical static model (9b2cdc1/de48504) never enables this mode.
+ORDERED_WORLD_TIME_TASKS = frozenset({"31081"})
+WORLD_TIME_DRIVER_ORDERED = "ordered_20012"
+WORLD_TIME_DRIVER_LEGACY = "legacy_seed_fallback"
+WORLD_TIME_REQUEST_CMD = 20012
+WORLD_TIME_REPLY_CMD = 20013
+WORLD_TIME_SEED_ABSENT_MARKER = (
+    "absent (server default 401); ordered real 20012 events"
+)
+WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES = 30
 AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 50, 52, 54}
 NATURAL_CATEGORIES = {"natural_driver", "natural", "natural_sequential", "sequential_natural"}
 FIXTURE_CATEGORIES = {"seeded_prerequisite", "seeded_fixture", "fixture_assisted"}
@@ -350,10 +415,10 @@ FRAMEWORK_FIXTURE_AUDIT = {
         },
         {
             "kind": "pre_seeded_world_time_type26",
-            "trigger": "server_target_type 26 with numeric p1",
-            "write": "sets prog.world_time=p1",
+            "trigger": "server_target_type 26 with numeric p1 in legacy seed mode: the historical 9b2cdc1/de48504 static model, every non-31081 task, or a 31081 fallback shape (letter wait present, multiple/non-driven type26 action, invalid target)",
+            "write": "sets prog.world_time=p1; never written for verified task 31081 when ordered_20012 planning succeeds",
             "completion_affecting": True,
-            "source": "seed lines 273-275, 315",
+            "source": "seed lines 273-275, 315 (guard at 353-356)",
         },
         {
             "kind": "pre_activated_event3_trigger_task",
@@ -390,6 +455,7 @@ FRAMEWORK_FIXTURE_AUDIT = {
         "type41 reply waits (23005) and type50 read waits (23003) are NOT seeded into letters_replied; plan_letter_waits resolves the authored Event=3 letter delivery and exact reply option from data/gameplay.json p_letters/p_letter_replycontent and the driver sends real 23005/23003 requests. Undelivered or ambiguous waits are deferred not_drivable with the exact reason before seed.",
         "the 21001 bridge does not seed letter delivery/read/reply state or completed_tasks; it activates only authored Event=3 trigger task 11010 at step 0 as a completion-affecting fixture and still requires the server's real 23002 delivery plus the 23003 read.",
         "no seed write for type37/23/etc. unsupported waits; those quests fail eligibility/drivability checks before seed",
+        "verified task 31081 (single valid type26 wait, target 1140, no letter wait) is driven by an ordered real 20012 request after seed with no prog.world_time write; its baseline records world_time_seed='absent (server default 401); ordered real 20012 events' (no world_time_default) and the row records world_time_driver='ordered_20012' plus verified world_time_waits evidence. Every other type26 task/shape keeps the legacy seed write.",
     ],
     "optional_fallbacks": [
         {
@@ -421,6 +487,12 @@ FRAMEWORK_FIXTURE_AUDIT = {
             "behavior": "has_map_transition is computed over all main authored actions plus side chosen actions",
             "effect": "any type4/44/46 disables the type31 map_id seed override even if the transition appears later",
             "source": "seed 223; driver 1239-1243",
+        },
+        {
+            "path": "ordered world-time planning fallback",
+            "behavior": "plan_world_time_events applies ordered_20012 only when the owning task is in ORDERED_WORLD_TIME_TASKS (31081), the driven sequences have exactly one type26 wait with target p1 mod 1440 in 1..1439, no letter wait is present, and every type26 action in seed_actions is that driven wait",
+            "effect": "otherwise drive_world_time is false, seed writes pre_seeded_world_time_type26, baseline records world_time_default=0, and the row reports world_time_driver='legacy_seed_fallback' with world_time_fallback_reason",
+            "source": "plan_world_time_events 250-289; driver 1572-1577",
         },
         {
             "path": "type31 instance-local authored NPC",
@@ -455,6 +527,7 @@ FRAMEWORK_FIXTURE_AUDIT = {
         "11002 passes using a provisional step-entry scripted character unlock in server code; the row carries provisional_compatibility metadata that the audit surfaces as informational only, never conformance.",
         "41012 chain uses its special fixture-assisted driver (start cursor 11002, active side tasks 91001/91003, pre-finished case stage 1002103, real 23005 letter reply for 41005) rather than the generic seed path; its runtime provenance is emitted explicitly.",
         "Post-9b2cdc1 runtime rows may emit the completion-affecting pre_activated_event3_trigger_task fixture (21001: 11010 for letter 31150092), its fixture key event3_trigger_task:11010, and baseline trigger_tasks_activated/letters_read_default. Legacy 9b2cdc1 rows do not require trigger activation; new rows are validated against the authored Event=3 TriggerIntArgs/action relation.",
+        "Post-de48504 runtime rows for verified task 31081 emit world_time_driver='ordered_20012', world_time_fallback_reason=null, world_time_waits evidence, baseline world_time_seed marker (no world_time_default), and no pre_seeded_world_time_type26 write. The audit validates target/step/action/clock/reconnect evidence against tasks.json and requires an intact report-level build/input pin; missing or tampered evidence stays unknown. Legacy 9b2cdc1/de48504 rows retain the seeded fixture and historical categories.",
     ],
 }
 
@@ -705,8 +778,85 @@ def _proved_event3_trigger_task(owner, letter, triggers, tasks, fixture_map=None
     return mapped
 
 
+def _world_time_target(ad):
+    """Parse one type26 action's authored target minute (mod 1440 in 1..1439)."""
+    p1 = str(ad.get("server_param1") or "").strip()
+    if not p1.isdigit():
+        return None, f"non-numeric server_param1 {p1!r}"
+    target = int(p1) % 1440
+    if target == 0:
+        return None, f"invalid target minute {p1!r}"
+    return target, None
+
+
+def plan_world_time_events(tid, seq, side_specs, seed_actions, letter_plans=None):
+    """Mirror the driver's ordered 20012 planning for the verified task only.
+
+    Returns (plan, has_type26, fallback_reason).  A plan is produced only when
+    the owning task is in ORDERED_WORLD_TIME_TASKS (31081), the driven
+    main/side sequences contain exactly one type26 wait with a valid target
+    minute, no letter wait is present, and every type26 action in seed_actions
+    is that driven wait.  Any other shape keeps the legacy seeded world_time
+    path, exactly like the driver.
+    """
+    seed_t26 = [
+        str(aid) for aid, ad in seed_actions
+        if (_int_or_none(ad.get("server_target_type")) or 0) == 26
+    ]
+    if not seed_t26:
+        return {}, False, None
+    if letter_plans:
+        return {}, True, "type26 wait combined with a letter wait keeps the legacy seeded world_time path"
+    waits = []
+    for aid, ad in seq:
+        if (_int_or_none(ad.get("server_target_type")) or 0) == 26:
+            waits.append((str(aid), str(tid), "main", ad))
+    for p, _pt, pseq in side_specs:
+        for aid, ad in pseq:
+            if (_int_or_none(ad.get("server_target_type")) or 0) == 26:
+                waits.append((str(aid), str(p), "side", ad))
+    if len(waits) != 1:
+        return {}, True, f"expected exactly one type26 wait in driven sequences, found {len(waits)}"
+    aid, owner, role, ad = waits[0]
+    if set(seed_t26) != {aid}:
+        return {}, True, f"type26 action(s) {sorted(set(seed_t26))} include non-driven actions"
+    if str(owner) not in ORDERED_WORLD_TIME_TASKS:
+        return {}, True, (
+            f"task {owner} is not an explicitly verified ordered 20012 case "
+            f"{sorted(ORDERED_WORLD_TIME_TASKS)}; keeping legacy seeded world_time path"
+        )
+    target, err = _world_time_target(ad)
+    if err:
+        return {}, True, f"type26 action {aid}: {err}"
+    plan = {
+        aid: {
+            "action_id": aid,
+            "owner": owner,
+            "role": role,
+            "target_minute": target,
+            "request_cmd": WORLD_TIME_REQUEST_CMD,
+        }
+    }
+    return plan, True, None
+
+
+def _world_time_step_position(task_def, steps, acts, aid):
+    """Authored (step_id, step_idx) containing action aid, or (None, None)."""
+    step_id = str((acts.get(str(aid)) or {}).get("step_id") or "")
+    step_list = [str(s) for s in (task_def.get("steps") or [])]
+    if step_id in step_list:
+        return step_id, step_list.index(step_id)
+    for sid in step_list:
+        if str(aid) in [
+            str(x) for x in ((steps.get(str(sid)) or {}).get("actions") or [])
+        ]:
+            return sid, step_list.index(sid)
+    return None, None
+
+
 def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=None,
-                     activate_event3_triggers=True, event3_fixture_map=None):
+                     activate_event3_triggers=True, event3_fixture_map=None,
+                     drive_world_time=False):
     """Replicate chosen_actions + seed() setup writes for one task.
 
     Returns a dict with fixture writes; does not perform network/protocol work.
@@ -715,7 +865,13 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
     When activate_event3_triggers is true, the post-9b2cdc1 Event=3 trigger
     bridge is mirrored: only the explicit proved (owner, letter) mapping is
     activated at step 0 as a completion-affecting fixture.  Pass false for the
-    historic 9b2cdc1 static model where such waits deferred.
+    historic 9b2cdc1 static model where such waits deferred.  When
+    drive_world_time is true, the post-de48504 ordered 20012 bridge is mirrored
+    for the explicit verified allowlist (task 31081) and valid single-wait
+    shape: no pre_seeded_world_time_type26 write, and out['world_time']
+    describes the expected ordered wait.  Pass false (default) for the
+    historical 9b2cdc1/de48504 static model where every type26 action seeded
+    prog.world_time.
     """
     tid = str(tid)
     out = {
@@ -913,6 +1069,54 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
         seed_actions.extend(pseq)
     out["seed_action_count"] = len(seed_actions)
 
+    # Ordered world-time mode (verified task 31081 only) replaces the legacy
+    # pre_seeded_world_time_type26 fixture with a real 20012 after seed.  The
+    # historical static model (drive_world_time=False) always keeps the seed.
+    if drive_world_time:
+        wt_plan, wt_has_type26, wt_fallback_reason = plan_world_time_events(
+            tid, seq, side_specs, seed_actions, out["letter_waits"]
+        )
+    else:
+        wt_plan = {}
+        wt_has_type26 = any(
+            (_int_or_none(ad.get("server_target_type")) or 0) == 26
+            for _, ad in seed_actions
+        )
+        wt_fallback_reason = None
+    wt_ordered = bool(wt_plan)
+    wt_expected_waits = []
+    if wt_ordered:
+        for aid, info in sorted(wt_plan.items()):
+            owner = str(info["owner"])
+            tdef = tasks.get(owner) or {}
+            step_id, step_idx = _world_time_step_position(tdef, steps, acts, aid)
+            step_list = [str(s) for s in (tdef.get("steps") or [])]
+            next_step_id = None
+            if step_idx is not None and step_idx + 1 < len(step_list):
+                next_step_id = step_list[step_idx + 1]
+            wt_expected_waits.append({
+                "action_id": str(info["action_id"]),
+                "owner": owner,
+                "role": str(info["role"]),
+                "target_minute": int(info["target_minute"]),
+                "request_cmd": int(info.get("request_cmd", WORLD_TIME_REQUEST_CMD)),
+                "wait_step_id": step_id,
+                "wait_step_idx": step_idx,
+                "next_step_id": next_step_id,
+            })
+    out["world_time"] = {
+        "has_type26": bool(wt_has_type26),
+        "mode": (
+            WORLD_TIME_DRIVER_ORDERED if wt_ordered
+            else (WORLD_TIME_DRIVER_LEGACY if wt_has_type26 else None)
+        ),
+        "fallback_reason": wt_fallback_reason,
+        "waits": wt_expected_waits,
+        "baseline_world_time_seed": (
+            WORLD_TIME_SEED_ABSENT_MARKER if wt_ordered else None
+        ),
+    }
+
     fixtures = out["fixtures"]
 
     def add_fixture(kind, action_id=None, detail=None):
@@ -997,7 +1201,8 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
             elif st == 52 and p1:
                 add_fixture("pre_seeded_shop_purchase_type52", aid, {"shop_id": p1})
             elif st == 26 and int(p1):
-                add_fixture("pre_seeded_world_time_type26", aid, {"world_time": int(p1)})
+                if not wt_ordered:
+                    add_fixture("pre_seeded_world_time_type26", aid, {"world_time": int(p1)})
             elif st == 17 and p2 != "2":
                 for part in p1.replace("#", "|").replace(",", "|").split("|"):
                     if part.strip().isdigit():
@@ -1497,6 +1702,11 @@ def inspect_runtime_provenance(row):
             ):
                 if key in baseline and baseline.get(key) != expected:
                     problems.append(f"baseline {key} is not {expected!r}")
+            if "world_time_seed" in baseline:
+                if baseline.get("world_time_seed") != WORLD_TIME_SEED_ABSENT_MARKER:
+                    problems.append("baseline world_time_seed is not the ordered 20012 absent marker")
+                if "world_time_default" in baseline:
+                    problems.append("baseline has both world_time_seed marker and world_time_default")
 
         prov_writes = prov.get("fixture_writes")
         if not isinstance(prov_writes, list):
@@ -1564,6 +1774,34 @@ def inspect_runtime_provenance(row):
                 )
         good_writes.append(write)
     out["writes"] = list(good_writes)
+
+    baseline = out["baseline_defaults"] if isinstance(out.get("baseline_defaults"), dict) else None
+    row_wt_driver = row.get("world_time_driver")
+    if "world_time_driver" in row and row_wt_driver is not None and not isinstance(row_wt_driver, str):
+        problems.append("row world_time_driver is not a string")
+    elif isinstance(row_wt_driver, str) and row_wt_driver not in (
+        WORLD_TIME_DRIVER_ORDERED, WORLD_TIME_DRIVER_LEGACY,
+    ):
+        problems.append(f"row world_time_driver {row_wt_driver!r} is unsupported")
+    if row_wt_driver == WORLD_TIME_DRIVER_ORDERED:
+        if str(row.get("task_id")) not in ORDERED_WORLD_TIME_TASKS:
+            problems.append("ordered_20012 world_time_driver is not verified for this task")
+        if baseline is not None:
+            if baseline.get("world_time_seed") != WORLD_TIME_SEED_ABSENT_MARKER:
+                problems.append("ordered_20012 world_time_driver requires baseline world_time_seed marker")
+            if "world_time_default" in baseline:
+                problems.append("ordered_20012 world_time_driver baseline must not carry world_time_default")
+        else:
+            problems.append("ordered_20012 world_time_driver requires baseline_defaults")
+        if any(
+            isinstance(w, dict) and w.get("kind") == "pre_seeded_world_time_type26"
+            for w in good_writes
+        ):
+            problems.append("ordered_20012 world_time_driver contradicts pre_seeded_world_time_type26 write")
+        if row.get("world_time_fallback_reason") not in (None, ""):
+            problems.append("ordered_20012 world_time_driver must not have a fallback reason")
+    elif baseline is not None and "world_time_seed" in baseline and row_wt_driver != WORLD_TIME_DRIVER_ORDERED:
+        problems.append("baseline world_time_seed marker requires world_time_driver ordered_20012")
 
     # start_task must be an integer/string task id.  The single documented
     # exception is a main_task_as_side setup: the producer stores progress.task
@@ -2260,6 +2498,258 @@ def passed_metadata_problems(row):
     return problems
 
 
+def _is_int_value(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_ordered_world_time_evidence(row, runtime, audit_result):
+    """Validate observed ordered_20012 evidence against authored expectations.
+
+    Re-derives the expected wait identity/target/step from the independent
+    static mirror and checks row-level world_time_driver/world_time_waits,
+    clock/step/reconnect evidence, row finish/reconnect flags, baseline
+    world_time_seed marker and absence of a legacy seed write.  Returns a dict
+    with problems, missing/invalid flags, expected mode/waits and verification
+    result.  Missing or tampered evidence is never accepted as natural.
+    """
+    missing = []
+    invalid = []
+    wt_info = audit_result.get("world_time") if isinstance(audit_result, dict) else None
+    expected_waits = []
+    if not isinstance(wt_info, dict) or wt_info.get("mode") != WORLD_TIME_DRIVER_ORDERED:
+        invalid.append("static audit does not derive ordered_20012 world-time mode for this task")
+        wt_info = {}
+    else:
+        expected_waits = [
+            w for w in (wt_info.get("waits") or []) if isinstance(w, dict)
+        ]
+        if not expected_waits:
+            invalid.append("static audit has no expected ordered world-time wait")
+
+    if not isinstance(row, dict):
+        missing.append("result row unavailable")
+        row = {}
+    driver = row.get("world_time_driver")
+    if "world_time_driver" not in row or driver in (None, ""):
+        missing.append("row world_time_driver missing")
+    elif driver != WORLD_TIME_DRIVER_ORDERED:
+        invalid.append(
+            f"row world_time_driver {driver!r} is not {WORLD_TIME_DRIVER_ORDERED!r}"
+        )
+    if row.get("world_time_fallback_reason") not in (None, ""):
+        invalid.append(
+            "row world_time_fallback_reason must be null/empty in ordered_20012 mode, "
+            f"got {row.get('world_time_fallback_reason')!r}"
+        )
+
+    raw_waits = row.get("world_time_waits")
+    if "world_time_waits" not in row or raw_waits is None:
+        missing.append("row world_time_waits missing")
+        awaits = []
+    elif not isinstance(raw_waits, list):
+        invalid.append("row world_time_waits is not a list")
+        awaits = []
+    else:
+        awaits = raw_waits
+        if not awaits:
+            missing.append("row world_time_waits empty")
+    if awaits and expected_waits and len(awaits) != len(expected_waits):
+        invalid.append(
+            f"row world_time_waits count {len(awaits)} != expected {len(expected_waits)}"
+        )
+
+    for field, expected in (
+        ("finish", True),
+        ("persisted_finish", True),
+        ("reconnect_checked", True),
+        ("reconnect_unchanged", True),
+        ("reconnect_duplicate_finish", False),
+    ):
+        if field not in row:
+            missing.append(f"row {field} missing")
+        elif row.get(field) is not expected:
+            invalid.append(
+                f"row {field} is {row.get(field)!r}, expected {expected!r}"
+            )
+
+    baseline = runtime.get("baseline_defaults") if isinstance(runtime, dict) else None
+    if not isinstance(baseline, dict):
+        missing.append("baseline_defaults unavailable for ordered world-time provenance")
+    else:
+        if "world_time_seed" not in baseline:
+            missing.append("baseline world_time_seed marker missing")
+        elif baseline.get("world_time_seed") != WORLD_TIME_SEED_ABSENT_MARKER:
+            invalid.append(
+                "baseline world_time_seed is not the ordered 20012 absent marker "
+                f"({baseline.get('world_time_seed')!r})"
+            )
+        if "world_time_default" in baseline:
+            invalid.append("baseline world_time_default present in ordered_20012 mode")
+    if isinstance(runtime, dict):
+        for write in runtime.get("writes") or []:
+            if isinstance(write, dict) and write.get("kind") == "pre_seeded_world_time_type26":
+                invalid.append(
+                    "ordered_20012 row contains a pre_seeded_world_time_type26 fixture write"
+                )
+                break
+
+    expected_by_key = {
+        (str(w.get("owner")), str(w.get("action_id"))): w
+        for w in expected_waits
+    }
+    matched_expected = set()
+    for idx, wait in enumerate(awaits):
+        if not isinstance(wait, dict):
+            invalid.append(f"world_time_waits[{idx}] is not an object")
+            continue
+        for field in ("action_id", "owner", "role"):
+            if field not in wait or wait.get(field) in (None, ""):
+                missing.append(f"world_time_waits[{idx}].{field} missing")
+        key = (str(wait.get("owner")), str(wait.get("action_id")))
+        exp = expected_by_key.get(key)
+        if exp is None:
+            invalid.append(
+                f"world_time_waits[{idx}] action {wait.get('action_id')!r} owner "
+                f"{wait.get('owner')!r} does not match authored ordered wait"
+            )
+            exp = expected_waits[0] if len(expected_waits) == 1 else None
+        else:
+            matched_expected.add(key)
+        target_val = wait.get("target_minute") if _is_int_value(wait.get("target_minute")) else None
+        if exp is not None:
+            if "role" in wait and str(wait.get("role")) != str(exp.get("role")):
+                invalid.append(
+                    f"world_time_waits[{idx}].role {wait.get('role')!r} != "
+                    f"expected {exp.get('role')!r}"
+                )
+            if _is_int_value(exp.get("target_minute")):
+                target_val = exp.get("target_minute")
+            for field in (
+                "target_minute", "request_cmd", "wait_step_id",
+                "wait_step_idx", "next_step_id",
+            ):
+                if field not in wait:
+                    missing.append(f"world_time_waits[{idx}].{field} missing")
+                    continue
+                val = wait.get(field)
+                expv = exp.get(field)
+                if field in ("target_minute", "request_cmd", "wait_step_idx"):
+                    if not _is_int_value(val) or val != expv:
+                        invalid.append(
+                            f"world_time_waits[{idx}].{field} {val!r} != expected {expv!r}"
+                        )
+                elif val != expv:
+                    invalid.append(
+                        f"world_time_waits[{idx}].{field} {val!r} != expected {expv!r}"
+                    )
+        for field in (
+            "reply_20013", "reply_20013_before_10302",
+            "wait_action_progress_1", "step_advanced_in_row",
+            "persisted_finished", "persisted_past_wait",
+            "persisted_clock_exact", "persisted_clock_anchor",
+            "reconnect_checked", "reconnect_state_unchanged",
+            "reconnect_clock_safe",
+        ):
+            if field not in wait:
+                missing.append(f"world_time_waits[{idx}].{field} missing")
+            elif wait.get(field) is not True:
+                invalid.append(f"world_time_waits[{idx}].{field} is not true")
+        for field in ("row_task_updates", "row_task_update_actions"):
+            if field not in wait:
+                missing.append(f"world_time_waits[{idx}].{field} missing")
+            elif not isinstance(wait.get(field), list):
+                invalid.append(f"world_time_waits[{idx}].{field} is not a list")
+
+        if "slip_echo" not in wait:
+            missing.append(f"world_time_waits[{idx}].slip_echo missing")
+        else:
+            slip = wait.get("slip_echo")
+            if not _is_int_value(slip) or target_val is None or slip != target_val:
+                invalid.append(
+                    f"world_time_waits[{idx}].slip_echo {slip!r} != target {target_val!r}"
+                )
+
+        clock = wait.get("persisted_clock")
+        if "persisted_clock" not in wait:
+            missing.append(f"world_time_waits[{idx}].persisted_clock missing")
+            clock = None
+        elif not _is_int_value(clock) or target_val is None or clock % 1440 != target_val:
+            invalid.append(
+                f"world_time_waits[{idx}].persisted_clock {clock!r} != target minute {target_val!r}"
+            )
+        if "persisted_clock_forward_delta" not in wait:
+            missing.append(f"world_time_waits[{idx}].persisted_clock_forward_delta missing")
+        else:
+            pdelta = wait.get("persisted_clock_forward_delta")
+            expected_delta = (
+                (clock - target_val) % 1440
+                if _is_int_value(clock) and target_val is not None else None
+            )
+            if not _is_int_value(pdelta) or pdelta != expected_delta:
+                invalid.append(
+                    f"world_time_waits[{idx}].persisted_clock_forward_delta {pdelta!r} "
+                    f"does not match persisted clock/target ({expected_delta!r})"
+                )
+        if "persisted_step_idx" not in wait:
+            missing.append(f"world_time_waits[{idx}].persisted_step_idx missing")
+        elif wait.get("persisted_step_idx") is not None and not _is_int_value(wait.get("persisted_step_idx")):
+            invalid.append(f"world_time_waits[{idx}].persisted_step_idx is not an integer/null")
+        if "persisted_task_id" in wait:
+            ptid = wait.get("persisted_task_id")
+            if ptid is not None and not isinstance(ptid, (str, int)):
+                invalid.append(f"world_time_waits[{idx}].persisted_task_id invalid")
+            elif ptid is not None and str(ptid) != str(wait.get("owner")):
+                invalid.append(
+                    f"world_time_waits[{idx}].persisted_task_id {ptid!r} != owner {wait.get('owner')!r}"
+                )
+
+        if "reconnect_clock" not in wait:
+            missing.append(f"world_time_waits[{idx}].reconnect_clock missing")
+        else:
+            rclock = wait.get("reconnect_clock")
+            if not _is_int_value(rclock):
+                invalid.append(f"world_time_waits[{idx}].reconnect_clock is not an integer")
+            else:
+                if "reconnect_clock_forward_delta" not in wait:
+                    missing.append(f"world_time_waits[{idx}].reconnect_clock_forward_delta missing")
+                else:
+                    rdelta = wait.get("reconnect_clock_forward_delta")
+                    expected_rdelta = (
+                        (rclock - target_val) % 1440 if target_val is not None else None
+                    )
+                    if not _is_int_value(rdelta) or rdelta != expected_rdelta:
+                        invalid.append(
+                            f"world_time_waits[{idx}].reconnect_clock_forward_delta {rdelta!r} "
+                            f"does not match reconnect clock/target ({expected_rdelta!r})"
+                        )
+                    elif rdelta > WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES:
+                        invalid.append(
+                            f"world_time_waits[{idx}].reconnect_clock_forward_delta {rdelta} "
+                            f"exceeds {WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES}m limit"
+                        )
+
+    if expected_waits:
+        for key in expected_by_key:
+            if key not in matched_expected:
+                missing.append(
+                    f"world_time_waits missing authored wait action {key[1]} owner {key[0]}"
+                )
+
+    problems = missing + invalid
+    return {
+        "problems": problems,
+        "present": bool(problems),
+        "missing": bool(missing),
+        "invalid": bool(invalid),
+        "verified": not problems,
+        "expected_mode": wt_info.get("mode"),
+        "expected_waits": expected_waits,
+        "reported_driver": driver,
+        "reported_waits": awaits,
+        "reported_fallback_reason": row.get("world_time_fallback_reason"),
+    }
+
+
 def verify_report(
     results_doc,
     compat_doc=None,
@@ -2433,6 +2923,10 @@ def verify_report(
         "runtime_setup_only_passes": 0,
         "runtime_provisional_rows": 0,
         "runtime_provisional_entries": 0,
+        "ordered_world_time_rows": 0,
+        "ordered_world_time_observed_natural": 0,
+        "ordered_world_time_evidence_invalid": 0,
+        "ordered_world_time_legacy_fixture": 0,
     }
     dispositions = collections.Counter()
     mislabeled_ids = []
@@ -2443,13 +2937,14 @@ def verify_report(
     runtime_observed_any = False
     runtime_inferred_any = False
 
-    def audit_for(tid, activate_event3_triggers=False):
+    def audit_for(tid, activate_event3_triggers=False, drive_world_time=False):
         if not isinstance(tasks_doc, dict) or not tasks:
             return None
         return audit_task_setup(
             tid, tasks, steps, acts, catalog_doc or {}, npc_maps,
             gameplay_doc=gameplay_doc,
             activate_event3_triggers=activate_event3_triggers,
+            drive_world_time=drive_world_time,
         )
 
     for tid in sorted(universe, key=lambda x: (len(x), x)):
@@ -2461,6 +2956,7 @@ def verify_report(
             audit_for(
                 tid,
                 activate_event3_triggers=bool(runtime and runtime["present"]),
+                drive_world_time=bool(runtime and runtime["present"]),
             )
             if row and status == "passed"
             else None
@@ -2490,6 +2986,11 @@ def verify_report(
         declared_vc_raw = row.get("verification_category") if row else None
         declared_vc = declared_vc_raw.strip().lower() if isinstance(declared_vc_raw, str) else None
         declared_seeded = row.get("seeded_prerequisites") if row else None
+        world_time_problems = []
+        world_time_missing = False
+        world_time_invalid = False
+        world_time_summary = None
+        world_time_verified = False
 
         if tid in verified_rc:
             category = "real_client_verified"
@@ -2534,6 +3035,38 @@ def verify_report(
                     "Event=3 trigger fixture validation failed: "
                     + "; ".join(trigger_problems[:8])
                 )
+            elif (
+                tid in ORDERED_WORLD_TIME_TASKS
+                and runtime_present
+                and (
+                    (
+                        row.get("world_time_driver") == WORLD_TIME_DRIVER_ORDERED
+                        and (
+                            declared_fixture_kinds or declared_seeded
+                            or declared_vc in FIXTURE_CATEGORIES
+                        )
+                    )
+                    or (
+                        "world_time_driver" in row
+                        and row.get("world_time_driver") not in (
+                            None, WORLD_TIME_DRIVER_ORDERED, WORLD_TIME_DRIVER_LEGACY,
+                        )
+                    )
+                )
+            ):
+                meta["ordered_world_time_evidence_invalid"] += 1
+                category = "protocol_unknown_unverified"
+                subcategory = "ordered_world_time_provenance_conflict"
+                disposition = "incoherent_provenance"
+                detail = (
+                    "ordered 20012 world-time row has contradictory driver/fixture "
+                    f"provenance: world_time_driver={row.get('world_time_driver')!r}, "
+                    f"fixture_assisted={row.get('fixture_assisted')!r}, "
+                    f"declared_seeded={declared_seeded!r}, "
+                    f"declared_completion_fixtures={declared_fixture_kinds!r}"
+                )
+                world_time_problems = [detail]
+                world_time_invalid = True
             elif declared_vc in NATURAL_CATEGORIES and declared_seeded:
                 category = "protocol_fixture_assisted"
                 subcategory = "contradictory_metadata"
@@ -2628,6 +3161,10 @@ def verify_report(
                         detail = "incomplete/incoherent runtime fixture provenance: " + "; ".join(
                             runtime["problems"][:6]
                         )
+                        if tid in ORDERED_WORLD_TIME_TASKS:
+                            meta["ordered_world_time_evidence_invalid"] += 1
+                            world_time_problems = list(runtime["problems"]) or [detail]
+                            world_time_missing = True
                     elif identity_problems:
                         meta["runtime_identity_mismatch"] += 1
                         category = "protocol_unknown_unverified"
@@ -2655,6 +3192,40 @@ def verify_report(
                         detail = "runtime fixture provenance not tied to complete immutable build/input pin: " + "; ".join(
                             build_assoc["problems"][:8]
                         )
+                    elif tid in ORDERED_WORLD_TIME_TASKS:
+                        wt_check = validate_ordered_world_time_evidence(row, runtime, audit)
+                        world_time_summary = wt_check
+                        world_time_problems = list(wt_check["problems"])
+                        world_time_missing = bool(wt_check["missing"])
+                        world_time_invalid = bool(wt_check["invalid"])
+                        if world_time_problems:
+                            meta["ordered_world_time_evidence_invalid"] += 1
+                            category = "protocol_unknown_unverified"
+                            if world_time_missing and not world_time_invalid:
+                                subcategory = "ordered_world_time_evidence_missing"
+                                disposition = "incomplete_provenance"
+                            else:
+                                subcategory = "ordered_world_time_evidence_invalid"
+                                disposition = "incoherent_provenance"
+                            detail = (
+                                "ordered 20012 world-time evidence invalid: "
+                                + "; ".join(world_time_problems[:8])
+                            )
+                        else:
+                            meta["runtime_observed_natural"] += 1
+                            meta["ordered_world_time_observed_natural"] += 1
+                            category = "protocol_natural_pass"
+                            fixture_kinds = []
+                            setup_kinds = list(runtime["setup_fixture_kinds"])
+                            if setup_kinds:
+                                meta["runtime_setup_only_passes"] += 1
+                                subcategory = "observed_setup_fixtures_reported"
+                            else:
+                                subcategory = "observed_clean_natural"
+                            disposition = "observed_natural"
+                            entry_audit_basis = "runtime_provenance_observed"
+                            runtime_observed_any = True
+                            world_time_verified = True
                     else:
                         meta["runtime_observed_natural"] += 1
                         category = "protocol_natural_pass"
@@ -2803,6 +3374,10 @@ def verify_report(
                         runtime_observed_any = True
                 else:
                     meta["runtime_provenance_passed_incomplete"] += 1
+            if tid in ORDERED_WORLD_TIME_TASKS:
+                meta["ordered_world_time_rows"] += 1
+                if category == "protocol_fixture_assisted":
+                    meta["ordered_world_time_legacy_fixture"] += 1
 
         if fixture_kinds:
             for k in fixture_kinds:
@@ -2814,6 +3389,15 @@ def verify_report(
         categories[category] += 1
         subcategories[subcategory] += 1
         dispositions[disposition] += 1
+        if (
+            tid in ORDERED_WORLD_TIME_TASKS
+            and category == "protocol_unknown_unverified"
+            and not world_time_problems
+            and detail is not None
+        ):
+            world_time_problems = [
+                detail if isinstance(detail, str) else str(detail)
+            ]
         if tid in PROVISIONAL_TASKS:
             provisional_hits.append({"task_id": tid, "note": PROVISIONAL_TASKS[tid]})
 
@@ -2839,6 +3423,33 @@ def verify_report(
             "static_audit_completion_fixture_kinds": static_audit_completion,
             "static_audit_setup_fixture_kinds": static_audit_setup,
         }
+        wt_audit_info = (
+            audit.get("world_time")
+            if isinstance(audit, dict) and isinstance(audit.get("world_time"), dict)
+            else None
+        )
+        if (
+            tid in ORDERED_WORLD_TIME_TASKS
+            or (isinstance(row, dict) and row.get("world_time_driver") is not None)
+            or (wt_audit_info and wt_audit_info.get("has_type26"))
+        ):
+            entry["world_time_provenance"] = {
+                "verified_ordered_task": tid in ORDERED_WORLD_TIME_TASKS,
+                "expected_mode": wt_audit_info.get("mode") if wt_audit_info else None,
+                "expected_waits": list(wt_audit_info.get("waits") or []) if wt_audit_info else [],
+                "expected_fallback_reason": wt_audit_info.get("fallback_reason") if wt_audit_info else None,
+                "reported_driver": row.get("world_time_driver") if isinstance(row, dict) else None,
+                "reported_fallback_reason": row.get("world_time_fallback_reason") if isinstance(row, dict) else None,
+                "reported_waits": (
+                    list(row.get("world_time_waits"))
+                    if isinstance(row, dict) and isinstance(row.get("world_time_waits"), list)
+                    else None
+                ),
+                "evidence_verified": bool(world_time_verified),
+                "problems": list(world_time_problems),
+                "missing": bool(world_time_missing),
+                "invalid": bool(world_time_invalid),
+            }
         if row_provisional:
             entry["provisional_compatibility"] = row_provisional
         if detail is not None:
@@ -2987,6 +3598,7 @@ def verify_report(
             },
             "runtime_provenance_passed_rows": meta["runtime_provenance_passed_present"],
             "runtime_observed_natural": meta["runtime_observed_natural"],
+            "ordered_world_time_tasks": sorted(ORDERED_WORLD_TIME_TASKS),
         },
         "total": total,
         "categories": categories,
@@ -3010,6 +3622,13 @@ def verify_report(
             "observed_natural": meta["runtime_observed_natural"],
             "observed_fixture_assisted": meta["runtime_observed_fixture_assisted"],
             "build_input_association_ok": build_assoc["ok"],
+        },
+        "world_time_provenance": {
+            "verified_ordered_tasks": sorted(ORDERED_WORLD_TIME_TASKS),
+            "ordered_rows": meta["ordered_world_time_rows"],
+            "observed_ordered_natural": meta["ordered_world_time_observed_natural"],
+            "evidence_invalid": meta["ordered_world_time_evidence_invalid"],
+            "legacy_seed_fixture_rows": meta["ordered_world_time_legacy_fixture"],
         },
         "build_input_association": build_assoc,
         "provisional_compatibility": provisional_compatibility,
@@ -3140,6 +3759,10 @@ def format_report_text(report):
         "runtime_setup_only_passes",
         "runtime_provisional_rows",
         "runtime_provisional_entries",
+        "ordered_world_time_rows",
+        "ordered_world_time_observed_natural",
+        "ordered_world_time_evidence_invalid",
+        "ordered_world_time_legacy_fixture",
     ):
         lines.append(f"  {k:<42} {m.get(k, 0):>5}")
     if report["fixture_kind_quests"]:

@@ -23,6 +23,15 @@ and legitimate gameplay events. Current reusable drivers:
     23002 delivery; this is clearly labeled fixture-assisted, never natural or
     setup-only. No other target/letter pair activates a trigger automatically
     and planning never guesses the first of several playable trigger tasks.
+  * world-time waits (26): only the explicitly end-to-end verified quest 31081
+    (single type26 wait, target minute 1140, no letter wait) is driven by a real
+    20012 CS_GameTime_Setup request placed in authored order at the wait step.
+    No world_time value is seeded; the driver verifies the 20013 slip echo
+    precedes the 10302 wait-action progress/step advance, the persisted clock
+    equals the target with an anchor, and reconnect is idempotent. Every other
+    type26 shape (including 11017 and tasks that also have a type41/50 letter
+    wait, multiple type26 waits, or an invalid target) keeps the legacy seeded
+    `pre_seeded_world_time_type26` path.
   * fixture-assisted affinity chain for 41012: starts at task 11002 step 0 and
     traverses 11002 -> 11003 -> 41005 -> 41012 through authored actions, a real
     10402 shop purchase, a real 23005 letter reply, type53 quota preparation at
@@ -56,6 +65,13 @@ fv,fb=base.fv,base.fb
 DRIVER_TYPES={0,1,2,3,6,7,8,15,17,18,20,26,28,31,34,35,36,41,50,52,54}
 MAP_TYPES={4,44,46}
 LETTER_WAIT_TYPES={41,50}
+# Reconnect login advances the persisted world clock by elapsed real time
+# (15x game speed: one game minute per four real seconds). A type26-driven row
+# must stay within this forward window of its authored target after reconnect.
+WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES=30
+# Explicit end-to-end verified allowlist for retiring the seeded world_time
+# fixture. Everything else with a type26 action keeps the legacy seed write.
+ORDERED_WORLD_TIME_TASKS=frozenset({'31081'})
 
 # Fixture kinds mirror tools/capture/quest_verification_audit.py.
 EVENT3_TRIGGER_FIXTURE_KIND = 'pre_activated_event3_trigger_task'
@@ -220,7 +236,60 @@ def chosen_actions(tid, tasks, steps, acts):
   if problem: break
  return seq,problem
 
-def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None):
+def _world_time_target(ad):
+ """Parse one type26 action's authored target minute (mod 1440 must be 1..1439)."""
+ p1=(ad.get('server_param1') or '').strip()
+ if not p1.isdigit():
+  return None,f'non-numeric server_param1 {p1!r}'
+ target=int(p1)%1440
+ if target==0:
+  return None,f'invalid target minute {p1!r}'
+ return target,None
+
+
+def plan_world_time_events(tid, seq, side_specs, seed_actions, letter_plans=None):
+ """Plan ordered real 20012 requests for the validated single-wait shape.
+
+ Returns (plan, has_type26, fallback_reason). plan maps action id string to
+ {action_id, owner, role, target_minute, request_cmd}. It is populated only when
+ the owning task is in ORDERED_WORLD_TIME_TASKS (currently only the
+ end-to-end verified quest 31081), the driven main/side sequences contain
+ exactly one type26 wait with a valid target minute, no type41/50 letter wait
+ is present, and every type26 action in the seed action set is that driven
+ wait. Any other shape keeps the legacy
+ seeded `pre_seeded_world_time_type26` path (has_type26 reports whether any
+ type26 action was present).
+ """
+ seed_t26=[str(aid) for aid,ad in seed_actions if int(ad.get('server_target_type') or 0)==26]
+ if not seed_t26:
+  return {},False,None
+ if letter_plans:
+  return {},True,'type26 wait combined with a letter wait keeps the legacy seeded world_time path'
+ waits=[]
+ for aid,ad in seq:
+  if int(ad.get('server_target_type') or 0)==26:
+   waits.append((str(aid),str(tid),'main',ad))
+ for p,_pt,pseq in side_specs:
+  for aid,ad in pseq:
+   if int(ad.get('server_target_type') or 0)==26:
+    waits.append((str(aid),str(p),'side',ad))
+ if len(waits)!=1:
+  return {},True,f'expected exactly one type26 wait in driven sequences, found {len(waits)}'
+ aid,owner,role,ad=waits[0]
+ if set(seed_t26)!={aid}:
+  return {},True,f'type26 action(s) {sorted(set(seed_t26))} include non-driven actions'
+ if str(owner) not in ORDERED_WORLD_TIME_TASKS:
+  return {},True,(f'task {owner} is not an explicitly verified ordered 20012 case '
+                  f'{sorted(ORDERED_WORLD_TIME_TASKS)}; keeping legacy seeded world_time path')
+ target,err=_world_time_target(ad)
+ if err:
+  return {},True,f'type26 action {aid}: {err}'
+ plan={aid:{'action_id':aid,'owner':owner,'role':role,
+            'target_minute':target,'request_cmd':20012}}
+ return plan,True,None
+
+
+def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None, drive_world_time=False):
  conflict=None
  rid=base.role_id_for(acct)
  map_id=101001001001
@@ -290,8 +359,9 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
     shops[p1]=1
     fixture_writes.append(_fixture_write('pre_seeded_shop_purchase_type52',True,{'shop_id':p1},action_id=aid,file=prog_file))
    elif st==26 and int(p1):
-    world_time=int(p1)
-    fixture_writes.append(_fixture_write('pre_seeded_world_time_type26',True,{'world_time':int(p1)},action_id=aid,file=prog_file))
+    if not drive_world_time:
+     world_time=int(p1)
+     fixture_writes.append(_fixture_write('pre_seeded_world_time_type26',True,{'world_time':int(p1)},action_id=aid,file=prog_file))
    elif st==17 and p2!='2':
     for part in p1.replace('#','|').replace(',','|').split('|'):
      if part.strip().isdigit(): own_clue(int(part.strip()),action_id=aid)
@@ -353,7 +423,10 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
    pt=int(v.get('task_type',1)) if isinstance(v,dict) else 1
    fixture_writes.append(_fixture_write('active_side_task_activation',False,{'task_id':str(k),'task_type':pt,'step_idx':0},action_id=None,file=prog_file))
  prog={"migrated":2,"case":case_state,"side_tasks":side_map,"completed_tasks":sorted(done),
-   "task_finish_claimed":[],"team_level":team,"team_exp":0,"letters_replied":replied,"shop_purchases":shops,"world_time":world_time,"completed_tasks":sorted(done)}
+   "task_finish_claimed":[],"team_level":team,"team_exp":0,"letters_replied":replied,"shop_purchases":shops}
+ if not drive_world_time:
+  prog["world_time"]=world_time
+ prog["completed_tasks"]=sorted(done)
  (data_dir/prog_file).write_text(json.dumps(prog))
  baseline={
   'role_id':rid,'gender':1,'role_name':'Tester','second_role_name':'Partner','named':True,
@@ -368,10 +441,16 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
   'completed_tasks_default':[],
   'task_finish_claimed_default':[],
   'team_level_default':15,'team_exp_default':0,
-  'letters_replied_default':[],'letters_read_default':[],'shop_purchases_default':{},'world_time_default':0,
+  'letters_replied_default':[],'letters_read_default':[],'shop_purchases_default':{},
   'side_tasks_activated':sorted(str(k) for k in side_map),
   'trigger_tasks_activated':sorted(trigger_ids),
  }
+ if drive_world_time:
+  # No world_time field is seeded; the server uses its authored default (401)
+  # until the ordered real 20012 request reaches the wait step.
+  baseline['world_time_seed']='absent (server default 401); ordered real 20012 events'
+ else:
+  baseline['world_time_default']=0
  provenance=_build_provenance(acct,[progress_file,prog_file],baseline,fixture_writes,warnings)
  return conflict,provenance
 
@@ -1238,6 +1317,132 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     }
 
 
+def _world_time_step_position(task_def, steps, acts, aid):
+    """Authored (step_id, step_idx) containing action aid, or (None, None)."""
+    step_id = str((acts.get(str(aid)) or {}).get('step_id') or '')
+    step_list = [str(s) for s in (task_def.get('steps') or [])]
+    if step_id in step_list:
+        return step_id, step_list.index(step_id)
+    for sid in step_list:
+        if str(aid) in [str(x) for x in ((steps.get(str(sid)) or {}).get('actions') or [])]:
+            return sid, step_list.index(sid)
+    return None, None
+
+
+def _world_time_evidence(plan_info, row, tasks, steps, acts, pr, prg):
+    """Validate one ordered 20012 event from its reply row and persisted state.
+
+    Returns (evidence_dict, problems). The row must carry 20013 before any
+    10302, the wait action must appear at progress 1 on the wait step in a
+    10302 frame, the frame or persisted task must advance past the wait step,
+    and the persisted clock must equal the target with an anchor.
+    """
+    aid = plan_info['action_id']
+    owner = plan_info['owner']
+    target = plan_info['target_minute']
+    tdef = tasks.get(str(owner)) or {}
+    step_id, step_idx = _world_time_step_position(tdef, steps, acts, aid)
+    ev = {
+        'action_id': aid, 'owner': owner, 'role': plan_info['role'],
+        'target_minute': target, 'request_cmd': int(plan_info.get('request_cmd', 20012)),
+        'wait_step_id': step_id, 'wait_step_idx': step_idx,
+    }
+    problems = []
+    if row is None:
+        ev.update({
+            'reply_20013': False, 'slip_echo': None,
+            'reply_20013_before_10302': False, 'wait_action_progress_1': False,
+            'step_advanced_in_row': False, 'persisted_past_wait': False,
+            'persisted_clock': None, 'persisted_clock_exact': False,
+            'persisted_clock_anchor': False, 'reconnect_checked': False,
+        })
+        return ev, [f'time {owner} action {aid}: no reply row']
+    cmds = [c for c, _ in row.get('decoded', [])]
+    reps13 = base.replies_of(row, 20013)
+    ev['reply_20013'] = bool(reps13)
+    ev['slip_echo'] = base.get_var_from(base.parse_fields(reps13[0]), 2) if reps13 else None
+    if not reps13:
+        problems.append(f'time {owner} action {aid}: missing 20013')
+    elif ev['slip_echo'] != target:
+        problems.append(f'time {owner} action {aid}: 20013 slip echo {ev["slip_echo"]} != {target}')
+    idx13 = cmds.index(20013) if 20013 in cmds else None
+    idx10302 = next((i for i, c in enumerate(cmds) if c == 10302), None)
+    ev['reply_20013_before_10302'] = bool(idx13 is not None and (idx10302 is None or idx13 < idx10302))
+    if not ev['reply_20013_before_10302']:
+        problems.append(f'time {owner} action {aid}: 20013 did not precede 10302 frames {cmds}')
+    upds = [u for u in base.task_updates(row) if u[0] is not None and int(u[0]) == int(owner)]
+    tact = [t for t in base.task_update_actions(row) if t[0] is not None and int(t[0]) == int(owner)]
+    ev['row_task_updates'] = [list(u) for u in upds]
+    ev['row_task_update_actions'] = [
+        [t[0], t[1], [list(x) for x in t[2]]] for t in tact
+    ]
+    wait_frame = any(
+        str(t[1]) == str(step_id)
+        and any(str(a) == str(aid) and int(p or 0) >= 1 for a, p in (t[2] or []))
+        for t in tact
+    )
+    ev['wait_action_progress_1'] = bool(wait_frame)
+    if not wait_frame:
+        problems.append(f'time {owner} action {aid}: no 10302 progress 1 for wait action on step {step_id}')
+    step_list = [str(s) for s in (tdef.get('steps') or [])]
+    next_step_id = None
+    if step_idx is not None and step_idx + 1 < len(step_list):
+        next_step_id = step_list[step_idx + 1]
+    ev['next_step_id'] = next_step_id
+    advanced = any(int(u[2]) == 2 for u in upds) or (
+        next_step_id is not None and any(str(u[1]) == str(next_step_id) for u in upds)
+    )
+    ev['step_advanced_in_row'] = bool(advanced)
+    if not advanced:
+        problems.append(f'time {owner} action {aid}: no 10302 step advance/FINISH after 20012 ({upds})')
+    finished = task_finished(pr, prg, owner)
+    ev['persisted_finished'] = bool(finished)
+    if plan_info['role'] == 'side':
+        side = (prg.get('side_tasks') or {}).get(str(owner))
+        if side:
+            sidx = side.get('step_idx')
+            persisted_past = bool(finished) or (
+                sidx is not None and step_idx is not None and int(sidx) > step_idx
+            )
+            ev['persisted_step_idx'] = sidx
+        else:
+            persisted_past = bool(finished)
+            ev['persisted_step_idx'] = None
+    else:
+        task = pr.get('task') or {}
+        tid_now = task.get('task_id')
+        persisted_past = bool(finished)
+        if not persisted_past and tid_now is not None and int(tid_now) != int(owner):
+            persisted_past = True
+        if not persisted_past and step_idx is not None:
+            persisted_past = int(task.get('step_idx', 0)) > step_idx
+        ev['persisted_task_id'] = tid_now
+        ev['persisted_step_idx'] = task.get('step_idx')
+    ev['persisted_past_wait'] = bool(persisted_past)
+    if not persisted_past:
+        problems.append(f'time {owner} action {aid}: persisted task did not advance past wait step {step_id}')
+    wt_val = prg.get('world_time')
+    ev['persisted_clock'] = wt_val
+    if isinstance(wt_val, int) and not isinstance(wt_val, bool):
+        ev['persisted_clock_exact'] = (wt_val % 1440 == target)
+        ev['persisted_clock_forward_delta'] = (wt_val - target) % 1440
+        if not ev['persisted_clock_exact']:
+            problems.append(f'time {owner} action {aid}: persisted clock {wt_val} != target {target}')
+    else:
+        ev['persisted_clock_exact'] = False
+        ev['persisted_clock_forward_delta'] = None
+        problems.append(f'time {owner} action {aid}: persisted clock missing/invalid {wt_val!r}')
+    anchor = prg.get('world_time_anchor_ms')
+    ev['persisted_clock_anchor'] = bool(
+        isinstance(anchor, int) and not isinstance(anchor, bool) and anchor > 0
+    )
+    if not ev['persisted_clock_anchor']:
+        problems.append(f'time {owner} action {aid}: persisted clock anchor missing {anchor!r}')
+    if prg.get('world_time_locked'):
+        problems.append(f'time {owner} action {aid}: clock unexpectedly locked')
+    return ev, problems
+
+
 def main():
  ap=argparse.ArgumentParser()
  ap.add_argument('--port',type=int,default=41000)
@@ -1364,10 +1569,12 @@ def main():
    side_seed={p:{"task_id":int(p),"task_type":pt,"step_idx":0,"progress":[],"finished":[],"subquest":False} for p,pt,_ in side_specs}
    seed_actions=list(alltask)
    for p,pt,pseq in side_specs: seed_actions.extend(pseq)
+   wt_plan,wt_has_type26,wt_fallback_reason=plan_world_time_events(tid,seq,side_specs,seed_actions,letter_plans)
+   drive_world_time=bool(wt_plan)
    trigger_specs=delivery_trigger_specs(letter_plans,tasks)
    # Trigger task actions are deliberately NOT added to seed_actions/alltask/reqs:
    # only its step-0 activation is seeded, as a completion-affecting fixture.
-   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs)
+   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs,drive_world_time=drive_world_time)
    if conflict:
     conflict_cls=_fixture_classification(seed_provenance)
     results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict,
@@ -1389,6 +1596,8 @@ def main():
       smi+=1; continue
      if st in SIDE_AUTO_TYPES and ((st==20) or (st==44 and smi>0) or (st!=44 and smi>0)):
       smi+=1; continue
+     if st==26 and drive_world_time and str(aid) in wt_plan:
+      reqs.append((20012,fv(1,wt_plan[str(aid)]['target_minute']))); meta.append(('time',p,aid)); smi+=1; continue
      if st in MAP_TYPES or st==31:
       target=(ad.get('server_param1') or '').strip()
       if st==31 and not (target.isdigit() and int(target)!=0):
@@ -1428,6 +1637,8 @@ def main():
      else:
       reqs.append((23003,fv(1,plan['letter']))); meta.append(('letter_read',tid,aid))
      main_req_count+=1
+    elif st==26 and drive_world_time and str(aid) in wt_plan:
+     reqs.append((20012,fv(1,wt_plan[str(aid)]['target_minute']))); meta.append(('time',tid,aid)); main_req_count+=1
     elif st in MAP_TYPES or st==31:
      target=(ad.get('server_param1') or '').strip()
      if st==31 and not (target.isdigit() and int(target)!=0):
@@ -1453,6 +1664,7 @@ def main():
      if u[2]==2 and str(u[0]) in dep_ids: side_finished.add(str(u[0]))
      if int(u[0])==int(tid) and u[2] in (0,3): step_adv+=1
    letter_evidence={}
+   time_rows={}
    for j,(kind,owner,aid) in enumerate(meta):
     row=rows[L+j] if L+j<len(rows) else None
     if row is None: errs.append(f'{kind} {owner} action {aid}: no row'); continue
@@ -1501,6 +1713,16 @@ def main():
       'advanced_step_ids':advanced_ids,
       'stepped_to_next':bool(next_step_id is not None and next_step_id in [str(x) for x in advanced_ids]),
      }
+    elif kind=='time':
+     info=wt_plan.get(str(aid)) or {}
+     time_rows[str(aid)]=row
+     reps=base.replies_of(row,20013)
+     if not reps:
+      errs.append(f'time {owner} action {aid}: missing 20013')
+     else:
+      echo=base.get_var_from(base.parse_fields(reps[0]),2)
+      if echo!=info.get('target_minute'):
+       errs.append(f"time {owner} action {aid}: 20013 slip echo {echo} != {info.get('target_minute')}")
     elif kind!='map':
      reps=base.replies_of(row,10304)
      if not reps: errs.append(f'{kind} {owner} action {aid}: missing 10304')
@@ -1515,7 +1737,14 @@ def main():
    for p in dep_ids:
     if int(p) not in prg.get('completed_tasks',[]): errs.append(f'type20 prerequisite {p} did not finish')
     if p not in side_finished: errs.append(f'no 10302 FINISH for prerequisite {p}')
+   wt_evidence=[]; wt_errors=[]
+   for aid,info in sorted(wt_plan.items()):
+    ev,probs=_world_time_evidence(info,time_rows.get(aid),tasks,steps,acts,pr,prg)
+    wt_evidence.append(ev); wt_errors.extend(probs)
+   errs.extend(wt_errors)
    re_ok=True; dup_finish=False; reconnect_checked=False
+   snap_before=_state_snapshot(data,acct) if drive_world_time else None
+   pr2=pr; prg2=prg
    if not errs:
     reconnect_checked=True
     rows2=rp.run(acct,base.login(acct))
@@ -1527,6 +1756,24 @@ def main():
     done2=(int(tid) in prg2.get('completed_tasks',[])) if as_side_main else task_finished(pr2,prg2,tid)
     if done2!=done_state: re_ok=False
     if dup_finish: errs.append('reconnect duplicated FINISH')
+   snap_after=_state_snapshot(data,acct) if (drive_world_time and reconnect_checked) else None
+   wt_reconnect_state_unchanged=(snap_before is not None and snap_after==snap_before)
+   if reconnect_checked and drive_world_time and not wt_reconnect_state_unchanged:
+    errs.append('reconnect changed persisted state for ordered world-time row')
+   for ev in wt_evidence:
+    ev['reconnect_checked']=bool(reconnect_checked)
+    ev['reconnect_state_unchanged']=bool(wt_reconnect_state_unchanged) if drive_world_time else None
+    wt2=prg2.get('world_time')
+    ev['reconnect_clock']=wt2
+    if isinstance(wt2,int) and not isinstance(wt2,bool):
+     d2=(wt2-int(ev['target_minute']))%1440
+     ev['reconnect_clock_forward_delta']=d2
+     ev['reconnect_clock_safe']=bool(d2<=WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES)
+    else:
+     ev['reconnect_clock_forward_delta']=None
+     ev['reconnect_clock_safe']=False
+    if reconnect_checked and not ev['reconnect_clock_safe']:
+     errs.append(f"time {ev['owner']} action {ev['action_id']}: reconnect clock {wt2!r} not within {WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES}m forward of target {ev['target_minute']}")
    if not finish: errs.append('no 10302 FINISH observed')
    if not done_state: errs.append('task not finished in persisted state')
    if not re_ok: errs.append('persistence changed on reconnect')
@@ -1547,6 +1794,8 @@ def main():
      "fixture_writes":seed_provenance['fixture_writes'],"fixture_provenance":seed_provenance,
      "completion_fixture_kinds":cls['completion_fixture_kinds'],"setup_fixture_kinds":cls['setup_fixture_kinds'],
      "fixture_notes":_fixture_notes(seed_provenance),"letter_waits":letter_waits,
+     "world_time_driver":"ordered_20012" if drive_world_time else ("legacy_seed_fallback" if wt_has_type26 else None),
+     "world_time_fallback_reason":wt_fallback_reason,"world_time_waits":wt_evidence,
      "delivery_trigger_tasks":sorted({str(s['task_id']) for s in trigger_specs}),
      "delivery_trigger_fixture_kind":EVENT3_TRIGGER_FIXTURE_KIND if trigger_specs else None,
      "letter_23002_login_ids":sorted(delivered_ids),
@@ -1582,7 +1831,7 @@ def main():
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",
   f"Generated {time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())} against port {a.port} using isolated seeded accounts (protocol-level simulation; not real-client verification).","",
-  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason; the only automatic trigger fixture is the explicit proved mapping 21001/31150092/11010: 21001 activates authored predecessor 11010 at step 0 as an explicit completion-affecting fixture `pre_activated_event3_trigger_task`, labeled seeded_prerequisite/fixture-assisted while still requiring the real 23002/23003; no other pair guesses a trigger, unproved rows keep the exact deferral reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
+  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason; the only automatic trigger fixture is the explicit proved mapping 21001/31150092/11010: 21001 activates authored predecessor 11010 at step 0 as an explicit completion-affecting fixture `pre_activated_event3_trigger_task`, labeled seeded_prerequisite/fixture-assisted while still requiring the real 23002/23003; no other pair guesses a trigger, unproved rows keep the exact deferral reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). A single-wait type26 row is retired only for the explicitly verified quest 31081 (no letter wait): a real ordered 20012 request at the wait step with no seeded world_time; every other type26 row (including 11017 and rows combining type26 with a letter wait) keeps the legacy seeded fixture. Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
   "| Status | Quests |","|---|---:|"]
  for k,v in sorted(by_status.items()): lines.append(f"| {k} | {v} |")
  fails=[r for r in results if r['status'] in ('failed','error')]
