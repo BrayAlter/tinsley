@@ -32,3 +32,12 @@ This is a regression from Batch B patrol monster support added between the last 
 ## Verification pending
 
 Rust patrol tests pass (3/3); full tests and deployment verification recorded in `docs/OVERNIGHT-2026-12-25-REPORT.md`. Real-client world entry has NOT yet been confirmed; user must retry login. Do not mark resolved until world entry succeeds.
+
+
+## Deployment status (2026-12-26)
+
+- Fix commit and deployed commit: `8780e00` (`feature/official-gameplay-systems`).
+- Release build verified: `cargo test -p tinsley-server` 112 passed / 0 failed, including patrol placeholder regression test.
+- Deployment: PS PID 18184 on 41000/8080, recorder PID 14864 on 40000/18080; `recording_preflight.py --mode prestart` -> `PRESTART PASS`; `validate_gameplay_data.py` -> 16 datasets pass; `test_patrol_monsters.py` -> PASS (313 clusters across 22 blocks; leading placeholder now carries present-empty pos/rot).
+- Tester4 state after incident preserved in backup: 18 tester4 files unchanged versus backup manifest; no reset or forced progression.
+- Real-client verification: **pending user retry**. World entry is not claimed resolved until the client actually enters the world.
