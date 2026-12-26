@@ -111,7 +111,9 @@ pub fn patrol_monster_pos_res(body: &[u8]) -> Vec<u8> {
         return Vec::new();
     }
     let mut b = Vec::new();
-    proto::put_empty_msg_field(&mut b, 2);
+    // Official placeholder has pos and rot sub-messages present but empty;
+    // omitting them crashes the client's NPC monster server data Lua on world entry.
+    proto::put_pos_rot_placeholder(&mut b, 2);
     proto::put_pos_rot_entries(&mut b, &rows);
     b
 }
@@ -155,7 +157,11 @@ mod tests {
             })
             .collect();
         assert_eq!(entries.len(), 314, "313 clusters plus the official leading placeholder");
-        assert!(entries[0].is_empty(), "leading 21504 placeholder is an empty entry");
+        let ph = parse_fields(entries[0]);
+        let ph_pos = ph.iter().find_map(|f| match f { Field::Bytes(2, b) => Some(*b), _ => None });
+        let ph_rot = ph.iter().find_map(|f| match f { Field::Bytes(3, b) => Some(*b), _ => None });
+        assert!(ph_pos.is_some() && ph_pos.unwrap().is_empty(), "placeholder pos sub-message present and empty");
+        assert!(ph_rot.is_some() && ph_rot.unwrap().is_empty(), "placeholder rot sub-message present and empty");
         let find = |want: u64| -> Option<Vec<u64>> {
             for e in &entries {
                 let mut id = 0u64;

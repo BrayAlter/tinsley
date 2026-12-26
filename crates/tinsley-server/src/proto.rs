@@ -587,6 +587,18 @@ fn put_vec3_int(out: &mut Vec<u8>, field: u32, v: [i32; 3]) {
 
 /// SC_Npc_Pos_Res (24461) and SC_Patrol_Monster_Pos_Res (21504):
 /// result 0, repeated { id, pos, rot } entries with fixed-point x100 integers.
+/// Leading placeholder used by SC_Patrol_Monster_Pos_Res (21504): official
+/// decodes it as `{pos:{}, rot:{}}` (both sub-messages present but empty).
+/// An entirely empty entry decodes without `rot`, causing the client Lua
+/// `s_BW_NPCM_NPCMonster_ServerData.lua` to throw "attempt to index a nil
+/// value (field 'rot')" while entering the world.
+pub fn put_pos_rot_placeholder(out: &mut Vec<u8>, field: u32) {
+    let mut e = Vec::new();
+    put_vec3_int(&mut e, 2, [0, 0, 0]);
+    put_vec3_int(&mut e, 3, [0, 0, 0]);
+    put_bytes_field_always(out, field, &e);
+}
+
 pub fn put_pos_rot_entries(out: &mut Vec<u8>, entries: &[(u64, [i32; 3], [i32; 3])]) {
     for &(id, pos, rot) in entries {
         let mut e = Vec::new();

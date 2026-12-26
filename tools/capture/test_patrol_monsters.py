@@ -49,9 +49,9 @@ def decode_pos_resp(body):
     for f, w, e in base.parse_fields(body):
         if f != 2 or w != 2:
             continue
-        if not e:
-            continue  # official leading empty placeholder
         cid = base.get_var(e, 1)
+        if not cid:
+            continue  # official leading placeholder {pos:{}, rot:{}} has no id
         pos = [0, 0, 0]
         rot = [0, 0, 0]
         for ff, ww, v in base.parse_fields(e):
@@ -109,7 +109,11 @@ def main():
     check(bool(reps), "21503 missing 21504 reply")
     entries = [x for f, w, x in base.parse_fields(reps[0]) if f == 2 and w == 2] if reps else []
     check(len(entries) == len(expected) + 1, f"21504 entry count {len(entries)}, expected {len(expected) + 1} including placeholder")
-    check(bool(entries) and entries[0] == b"", "21504 leading entry must be the empty placeholder")
+    ph_fields = base.parse_fields(entries[0]) if entries else []
+    ph_pos = [x for f, w, x in ph_fields if f == 2 and w == 2]
+    ph_rot = [x for f, w, x in ph_fields if f == 3 and w == 2]
+    check(len(ph_pos) == 1 and ph_pos[0] == b"" and len(ph_rot) == 1 and ph_rot[0] == b"",
+          "21504 leading placeholder must carry present-empty pos and rot sub-messages")
     got = decode_pos_resp(reps[0]) if reps else {}
     check(set(got) == set(expected),
           f"21504 cluster set mismatch: got {len(got)} expected {len(expected)} missing={sorted(set(expected)-set(got))[:5]}")
