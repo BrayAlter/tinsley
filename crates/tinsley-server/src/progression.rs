@@ -1720,17 +1720,20 @@ pub fn accept_cond_met(tb: &Tables, st: &State, cond_id: u32, extra_finished: &[
         1..=3 => st.client_accept_conds.contains(&cond_id),
         4 => i64::from(st.team_level) >= p0,
         5 => {
-            let mut ok = true;
-            if cond.params.is_empty() {
-                return false;
+            // TaskAcceptCond type 5 (PlayerTaskFinish): observed authored rows
+            // are ["1", "<task id>"] (e.g. ["1","11001"], ["1","11002"]).
+            // The first value is the task-type marker, not a completed task 1.
+            if cond.params.len() >= 2 {
+                let tid = cond.params[1].trim().parse::<u32>().unwrap_or(0);
+                return tid != 0
+                    && (st.completed_tasks.contains(&tid) || extra_finished.contains(&tid));
             }
-            for s in &cond.params {
-                let tid = s.trim().parse::<u32>().unwrap_or(0);
-                if tid != 0 && !st.completed_tasks.contains(&tid) && !extra_finished.contains(&tid) {
-                    ok = false;
-                }
+            if cond.params.len() == 1 {
+                let tid = cond.params[0].trim().parse::<u32>().unwrap_or(0);
+                return tid != 0
+                    && (st.completed_tasks.contains(&tid) || extra_finished.contains(&tid));
             }
-            ok
+            false
         }
         6 => {
             // UnlockConditionID referenced from another table; without its

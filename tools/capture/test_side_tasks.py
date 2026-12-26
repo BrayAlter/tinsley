@@ -77,7 +77,9 @@ def main():
     check("11241124" in side, "9006 successor 11241124 not activated")
     check("9000" in side and "9003" in side, "9006 successor closure missing 9000/9003")
     check("9007" not in side, "untriggered root 9007 was auto-activated")
-    check(len(side) == 25, f"expected 25 successor-closure tasks, got {len(side)}")
+    check("1001" in side, "initial POI listener 1001 not bootstrapped")
+    check("9006" not in side, "completed 9006 should not be reactivated")
+    check(len(side) == 26, f"expected 26 side tasks (1001 + 25 successors), got {len(side)}")
     before = set(side.keys())
     rows2 = rp.run(acct, base.login(acct))
     check(set(w.read_prog(data_dir, acct).get("side_tasks", {})) == before,

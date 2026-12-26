@@ -82,7 +82,11 @@ def main():
             "auto_destroy": num(r.get(8), 0),
             "radar_id": num(r.get(12), 0),
             "category": num(r.get(23), 0),
-            "reset": num(r.get(23), 0) > 0,
+            # Field 23 is CollectionCategory (LowBox/MidBox/HighBox), not a
+            # refresh flag. Only the observed refresh config 1003 marks
+            # legitimately resettable board entries; ordinary chests (1001)
+            # must keep their completed state after reconnect.
+            "reset": num(r.get(5), 0) == 1003,
             "refresh_config_id": num(r.get(5), 0),
             "reward_limit_id": num(r.get(6), 0),
         }

@@ -373,12 +373,11 @@ fn load_collect_runtime(data_dir: &std::path::Path) -> CollectRuntime {
                 out.scatter.insert(cfg, sc);
                 let ad = e.get("auto_destroy").and_then(|x| x.as_u64()).unwrap_or(0) != 0;
                 out.auto_destroy.insert(cfg, ad);
-                let radar = e.get("radar_id").and_then(|x| x.as_u64()).unwrap_or(0);
-                let category = e.get("category").and_then(|x| x.as_u64()).unwrap_or(0);
-                let reset = e
-                    .get("reset")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(category > 0 || radar > 0);
+                // Only the explicit authored reset flag from collection meta
+                // may reset a completed object. Category/radar fallback caused
+                // normal chests 107002 (template 201) and 108003 (template 202)
+                // to be re-enabled on reconnect (tester5 Session 2).
+                let reset = e.get("reset").and_then(|x| x.as_bool()).unwrap_or(false);
                 out.reset.insert(cfg, reset);
             }
         }
@@ -5158,26 +5157,13 @@ async fn session(
                                                             }
                                                             continue;
                                                         }
-                                                        // Not recovered exactly: clone the closest sibling
-                                                        // row from the same family (same hundreds, then same
-                                                        // thousands) so the monster still spawns.
-                                                        if let Some(tpl) = BATTLE_TEMPLATES.get() {
-                                                            let attr = *id as u32;
-                                                            let pick = tpl
-                                                                .iter()
-                                                                .find(|(a, _)| *a / 100 == attr / 100)
-                                                                .or_else(|| tpl.iter().find(|(a, _)| *a / 1000 == attr / 1000));
-                                                            if let Some((a, row)) = pick {
-                                                                if let Some(enc) = crate::battle_codec::clone_row_for(row, attr) {
-                                                                    if let Some(ct) = crate::battle_codec::encrypt(rid, proto::WORLD_ID, attr, &enc) {
-                                                                        info!("#{n} battle row {attr} cloned from sibling {a}");
-                                                                        rows.push((*id, ct));
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
+                                                        // Exact recovery only: do not clone an unrelated
+                                                        // sibling row to make a missing monster appear.
+                                                        warn!("#{n} battle row {id} missing from recovered table; refusing partial response");
                                                     }
-                                                    let reply = if rows.is_empty() {
+                                                    let complete = attr_ids.is_empty()
+                                                        || rows.len() == attr_ids.len();
+                                                    let reply = if rows.is_empty() || !complete {
                                                         proto::sc_get_battle_data_rsp_err(key, 1)
                                                     } else {
                                                         info!("#{n} serving {} battle data rows for key={key}", rows.len());
@@ -7526,8 +7512,27 @@ fn ensure_root_side_tasks(
     frames: &mut Vec<(u32, Vec<u8>)>,
 ) -> usize {
     let Some(m) = main else { return 0 };
-    if m.task_id == tasks::FIRST_TASK_ID && m.finished.is_empty() && pstate.completed_tasks.is_empty() {
-        return 0;
+    // Official fresh-account capture (mitm-1797929621 at t=65819) starts the
+    // two authored POI listeners 1001 and 9006 alongside task 10001. The
+    // older successor-only closure never seeded them, so fresh and existing
+    // accounts never received the authored side-quest graph. Ensure only
+    // these two evidence-backed initial listeners; 9006 completion then
+    // activates its 19 direct next successors through the normal closure.
+    let mut initial_pois: Vec<u32> = Vec::new();
+    for tid in [1001u32, 9006u32] {
+        if pstate.side_tasks.contains_key(&tid.to_string())
+            || pstate.accepted_tasks.contains(&tid)
+            || pstate.completed_tasks.contains(&tid)
+            || m.task_id == tid
+            || m.finished.iter().any(|(t, _)| *t == tid)
+        {
+            continue;
+        }
+        let Some(def) = engine.tables.task(tid) else { continue };
+        if def.task_type != 2 || def.active == 0 || def.steps.is_empty() {
+            continue;
+        }
+        initial_pois.push(tid);
     }
     let mut finished_ids: Vec<u32> = pstate.completed_tasks.clone();
     for (t, _) in m.finished.iter() {
@@ -7556,7 +7561,7 @@ fn ensure_root_side_tasks(
     successors.sort_unstable();
     successors.dedup();
     let mut started = 0usize;
-    for tid in successors {
+    for tid in initial_pois.into_iter().chain(successors.into_iter()) {
         let key = tid.to_string();
         if pstate.side_tasks.contains_key(&key)
             || pstate.accepted_tasks.contains(&tid)

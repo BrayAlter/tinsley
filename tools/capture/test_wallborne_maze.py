@@ -164,61 +164,29 @@ def main():
     check(reward_total.get(770002, 0) == 10,
           f"maze: first ball reward wrong: {reward_total}")
 
-    # After completion + relog list, the resettable maze is purged so it can spawn again,
-    # and the client receives official-style 20104 delete_uid + status=1 reset pushes.
+    # Tester5 Session 2 regression: ordinary chest/board templates 200/201/202
+    # must NOT be reset on reconnect (108003/107002/102050). Completed state
+    # persists and no reward is paid again.
     rows = rp.run(acct, login(acct) + [(20100, b"")])
     lst = replies_of(rows[-1], 20101)
-    uniqs = [get_var(it, 1) for it in get_bytes(lst[0], 2)] if lst else []
-    check(102050 not in uniqs, "maze: completed board still persisted as completed in 20101")
-    check(not any(u in uniqs for u, _ in kids), "maze: destroyed children still returned in 20101")
-    reset_rows = []
-    deleted_uids = []
-    for b in replies_of(rows[-1], 20104):
-        f = parse_fields(b)
-        for raw in rel_fields(f, 1):
-            if isinstance(raw, (bytes, bytearray)):
-                deleted_uids.extend(packed_varints(raw))
-        for e in get_bytes(b, 2):
-            if get_var(e, 1) == 102050:
-                reset_rows.append(e)
-    check(any(get_var(e, 3) == 1 for e in reset_rows),
-          f"maze: 20100 did not push 20104 status=1 reset for board: {reset_rows}")
-    check(all(get_var(e, 2) is None and get_var(e, 8) is None for e in reset_rows),
-          f"maze: reset ntf must be minimal uniq+status: {reset_rows}")
-    check(all(u in deleted_uids for u, _ in kids) and 102050 in deleted_uids,
-          f"maze: reset did not delete static board and stale dynamic children: deleted={deleted_uids} kids={kids}")
-    cmds_reset = [c for c, _ in rows[-1]["decoded"]]
-    idx20104 = [i for i, c in enumerate(cmds_reset) if c == 20104]
-    idx20101 = [i for i, c in enumerate(cmds_reset) if c == 20101]
-    check(bool(idx20104) and bool(idx20101) and max(idx20104) < min(idx20101),
-          f"maze: 20104 reset pushes must precede 20101: {cmds_reset}")
-
-    # Operate again: fresh children must spawn (movable ball restored).
+    items = get_bytes(lst[0], 2) if lst else []
+    by_uid = {get_var(it, 1): get_var(it, 3) for it in items}
+    check(by_uid.get(102050) == 3,
+          f"maze: completed board 102050 not restored as status 3 after reconnect: {by_uid.get(102050)}")
+    check(not replies_of(rows[-1], 20104),
+          "maze: completed board emitted 20104 reset/delete on reconnect")
     rows = rp.run(acct, login(acct) + [(20102, fv(1, 102050) + fv(3, 1))])
-    kids2 = children_of(rows[-1])
-    check(len(kids2) == 4, f"maze: replay board did not spawn 4 fresh children: {kids2}")
-    check(all(u not in [k[0] for k in kids] for u, _ in kids2),
-          f"maze: replay reused old child uniqs: {kids2}")
-    # Collect reward child again: no duplicate reward (already claimed).
-    op2 = next(((u, cfg) for u, cfg in kids2 if cfg == 12010), None)
-    check(op2 is not None, f"maze: replay missing reward child 12010: {kids2}")
+    check(not children_of(rows[-1]),
+          f"maze: completed board respawned children after reconnect: {children_of(rows[-1])}")
+    op2 = next(((u, cfg) for u, cfg in kids if cfg == 12010), None)
     if op2:
         rows = rp.run(acct, login(acct) + [(20102, fv(1, op2[0]) + fv(3, 1))])
         dup = rewards_in(rows[-1])
-        check(not dup, f"maze: replay double-paid reward: {dup}")
-    # Re-operating an active board must not purge in-progress children.
+        check(not dup, f"maze: repeated child operate double-paid reward: {dup}")
+    # Direct re-operating an active/completed board must not purge children.
     rows = rp.run(acct, login(acct) + [(20102, fv(1, 102050) + fv(3, 1))])
     check(not children_of(rows[-1]),
-          f"maze: active board reoperate respawned children: {children_of(rows[-1])}")
-    # Collect the remaining replay children, then reoperate the completed board
-    # directly WITHOUT an intervening 20100 list: fresh children must spawn.
-    rest = [(20102, fv(1, u) + fv(3, 1)) for u, _ in kids2 if u != (op2[0] if op2 else 0)]
-    rows = rp.run(acct, login(acct) + rest)
-    rows = rp.run(acct, login(acct) + [(20102, fv(1, 102050) + fv(3, 1))])
-    kids3 = children_of(rows[-1])
-    check(len(kids3) == 4, f"maze: direct completed reoperate did not spawn 4 children: {kids3}")
-    check(all(u not in [k[0] for k in kids2] for u, _ in kids3),
-          f"maze: direct reoperate reused old children: {kids3}")
+          f"maze: direct reoperate respawned children: {children_of(rows[-1])}")
 
     # Configured battle-win unlock fixture: 104039 (template 201, block 100001001002)
     # is locked until battle play id 11120701 is won.
@@ -255,12 +223,12 @@ def main():
     col = json.loads((data / "collection.json").read_text())
     meta = col.get("collection_meta", {})
     check(meta.get("201", {}).get("radar_id") == 2 and meta.get("201", {}).get("category") == 2
-          and meta.get("201", {}).get("reset") is True
+          and meta.get("201", {}).get("reset") is False
           and meta.get("201", {}).get("refresh_config_id") == 1001
           and meta.get("201", {}).get("reward_limit_id") == 1,
           f"maze: collection_meta 201 mapping mismatch: {meta.get('201')}")
     check(meta.get("200", {}).get("radar_id") == 0 and meta.get("200", {}).get("category") == 1
-          and meta.get("200", {}).get("reset") is True,
+          and meta.get("200", {}).get("reset") is False,
           f"maze: collection_meta 200 mapping mismatch: {meta.get('200')}")
     check(meta.get("301", {}).get("reset") is False,
           f"maze: collection_meta 301 should not reset: {meta.get('301')}")
