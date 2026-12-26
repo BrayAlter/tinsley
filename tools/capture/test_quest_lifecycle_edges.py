@@ -226,9 +226,17 @@ def test_negative_type20(rp, data, doc, acct):
     ups = [u for r in rows for u in base.task_updates(r)]
     check(any(t == 9034 and u == 2 for t, _s, u in ups), "type20 resolve: no FINISH for side 9034")
     check(any(t == tid and u == 2 for t, _s, u in ups), "type20 resolve: no FINISH for main 60001")
+    main_fins = finish_updates(rows, tid)
+    side_fins = finish_updates(rows, 9034)
+    check(len(main_fins) == 1,
+          f"type20 resolve: expected exactly one FINISH for main {tid}, got {main_fins}")
+    check(len(side_fins) == 1,
+          f"type20 resolve: expected exactly one FINISH for side 9034, got {side_fins}")
     prg = w.read_prog(data, acct)
     task_doc = w.read_task_progress(data, acct)
     check(tid in finished_ids(task_doc), f"type20 resolve: {tid} not persisted finished: {task_doc}")
+    check(finished_ids(task_doc).count(tid) == 1,
+          f"type20 resolve: {tid} persisted finished count wrong: {task_doc.get('finished')}")
     check((prg.get("completed_tasks") or []).count(9034) == 1,
           f"type20 resolve: completed_tasks 9034 wrong: {prg.get('completed_tasks')}")
     ledger = prg.get("task_finish_claimed") or []

@@ -311,7 +311,13 @@ impl TaskEngine {
                 }
                 return out;
             }
-            // Task finished.
+            // Task finished. A late server-wait report may revisit a terminal
+            // task (e.g. a type20 wait needs progress 2 after an earlier sweep
+            // finished the step at progress 1). Never emit a second FINISH or
+            // append another finished record for the same task.
+            if st.finished.iter().any(|(t, _)| *t == st.task_id) {
+                break;
+            }
             if let Some(sid) = steps.get(st.step_idx) {
                 st.steps_passed.push(sid.clone());
             }
@@ -1122,6 +1128,44 @@ mod tests {
         assert!(frames.iter().any(|(c, _)| *c == CMD_SC_TASK_ACTION_UPDATE));
         assert_eq!(st.step_idx, 9);
         assert_eq!(st.step_id(&engine.tables), Some(11002027));
+    }
+
+    #[test]
+    fn terminal_task_does_not_finish_twice_from_late_wait_progress() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("tasks.json").exists() {
+            eprintln!("skipping: data/tasks.json not present");
+            return;
+        }
+        let engine = TaskEngine::load(&dir).expect("task tables");
+        let mut st = TaskState::start(&engine.tables, 60_001).expect("task 60001");
+        st.step_idx = 2; // 6000103: type20 wait on 9034 with server_param2 = 2
+        st.progress.clear();
+        let is_finish = |b: &[u8]| {
+            let f = proto::parse_fields(b);
+            proto::field_varint(&f, 2) == Some(u64::from(UPDATE_FINISH))
+        };
+        let first = engine.advance(&mut st);
+        assert_eq!(first.iter().filter(|b| is_finish(b)).count(), 1, "first FINISH");
+        assert_eq!(
+            st.finished.iter().filter(|(t, _)| *t == 60_001).count(),
+            1,
+            "first finished record"
+        );
+        // A late on_server_task_finished for the same wait needs progress 2
+        // while the state holds progress 1; it must not re-enter FINISH.
+        st.progress.insert(600_010_301, 1);
+        let late = engine.on_server_task_finished(&mut st, 9034);
+        let finish_frames = late
+            .iter()
+            .filter(|(c, b)| *c == CMD_SC_TASK_PROGRESS_NTF && is_finish(b))
+            .count();
+        assert_eq!(finish_frames, 0, "no duplicate FINISH on late wait progress");
+        assert_eq!(
+            st.finished.iter().filter(|(t, _)| *t == 60_001).count(),
+            1,
+            "finished record must stay unique"
+        );
     }
 
     #[test]
