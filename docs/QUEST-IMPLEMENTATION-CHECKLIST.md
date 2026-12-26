@@ -87,3 +87,10 @@ Hit context limit again. Committed verified changes in follow-up commit. Continu
 - Product-confirmed no-gacha direct grant path has no local official timeline. Per instruction, behavior retained without claiming full official conformance: helper documented as provisional step-entry scripted unlock, isolated from the type3 ownership check (type3 still verifies roster only and never creates required state). If future official evidence identifies exact event, move the call to that event hook.
 - Framework now records `newcomer_chars`; natural 11002 run confirms 10107 character 1004 emitted, task passes, persisted_finish true, no errors. Rust 114 tests pass; deployed preflight PASS.
 - Dedicated regression tests for negative/duplicate/guide-tutorial and bounded fixed-point sweep still to add; full map/chain rerun, consolidated coverage, lifecycle audit, verification categories, and final report remain open.
+
+## Checklist update (tutorial gacha + regressions)
+- Recorded official tutorial gacha sequence as separate conformance requirement in `docs/TUTORIAL-GACHA-CONFORMANCE.md`; provisional step-entry grant remains explicitly non-official compatibility behavior for 11002 only.
+- Added `tools/capture/test_quest_lifecycle_regressions.py`: verifies 11002 emits exactly one 1004 newcomer, type3 satisfied, finished/persisted; 11026 nested side fixed-point cascade; 11009 side->main finalization. PASS.
+- Natural map/chain 18-group targeted rerun: all 18 pass (11002, 11004, 11007, 11008, 11009, 11011, 11014, 11015, 11017, 11024, 11026, 11036, 21135, 70107, 70108, 70119, 111014, 11233802); 11009 initial shard-style miss passed on retest.
+- Full 4-shard natural sweep running; report regeneration next.
+- Remaining open: checklist items 2-8 (case34 sequential, type53, local predicates, battle candidates, resources, full lifecycle audit, verification split, final report).
