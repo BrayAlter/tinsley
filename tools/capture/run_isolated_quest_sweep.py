@@ -3,10 +3,14 @@
 
 Prepares a disposable data directory that contains only the authored gameplay
 datasets required by ``tinsley-server`` and ``quest_progression_framework.py``,
-starts a private server bound to 127.0.0.1 on dedicated ports, and (for a full
-run) executes the framework in deterministic shards, retries failures in fresh
-isolated stages, and verifies exact 910-task coverage plus commit/dataset
-provenance before writing a merged report.
+starts private servers bound to 127.0.0.1 on dedicated ports, and (for a full
+run) executes the framework in deterministic shard waves, retries failures in
+fresh isolated stages, and verifies exact 910-task coverage plus commit/dataset
+provenance before writing a merged report. Each shard in a parallel wave owns
+an independent staged data directory, server process, loopback port pair, and
+framework output; attempt metadata and merged rows are ordered by shard index.
+Full runs are bounded by shard count, parallel width, per-call framework
+timeouts, retry counts, and an overall wall-clock ``--time-budget``.
 
 Safety properties:
   * Never reads the official client Saved directory, manifest/pak keys, or
@@ -33,13 +37,16 @@ import argparse
 import collections
 import hashlib
 import json
+import math
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -97,6 +104,13 @@ AUTO_GATE_PORT_START = 41120
 AUTO_HTTP_PORT_START = 8120
 AUTO_PORT_SCAN = 50
 FAILED_STATUSES = {"failed", "error"}
+# Bounds for the full sweep so a typo cannot stage hundreds of servers or hang
+# indefinitely. The wall-clock budget is enforced across shard waves, shard
+# retries, and task retries.
+MAX_SHARD_COUNT = 16
+MAX_PARALLEL_SHARDS = 4
+DEFAULT_PARALLEL_SHARDS = 2
+DEFAULT_TIME_BUDGET_SECONDS = 7200.0
 
 DEFAULT_SERVER_EXE = ROOT / "target/release/tinsley-server.exe"
 DEFAULT_TOOLS_EXE = ROOT / "target/release/tinsley-tools.exe"
@@ -162,6 +176,64 @@ def tasks_digest(task_ids) -> str:
 def _tail(text: str, limit: int = 2000) -> str:
     text = (text or "").strip()
     return text if len(text) <= limit else text[-limit:]
+
+
+def _budget_remaining(deadline: float, total_seconds: float, label: str) -> float:
+    """Return positive seconds left in the bounded run, or fail clearly."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SweepError(
+            f"{label} exceeded its {total_seconds:g}s time budget; aborting bounded run"
+        )
+    return remaining
+
+
+def validate_full_limits(
+    *,
+    shard_count: int,
+    parallel_shards: int,
+    shard_retries: int,
+    task_retries: int,
+    framework_timeout: float,
+    time_budget: float,
+    task_count: int,
+) -> dict:
+    """Validate and normalise bounded full-sweep limits before staging."""
+    if not isinstance(shard_count, int) or shard_count < 1:
+        raise SweepError(f"shard count must be an integer >= 1, got {shard_count!r}")
+    if shard_count > MAX_SHARD_COUNT:
+        raise SweepError(
+            f"shard count {shard_count} exceeds bounded maximum {MAX_SHARD_COUNT}"
+        )
+    if shard_count > task_count:
+        raise SweepError(f"shard count {shard_count} exceeds task count {task_count}")
+    if not isinstance(parallel_shards, int) or parallel_shards < 1:
+        raise SweepError(f"parallel shards must be an integer >= 1, got {parallel_shards!r}")
+    if parallel_shards > MAX_PARALLEL_SHARDS:
+        raise SweepError(
+            f"parallel shards {parallel_shards} exceeds bounded maximum {MAX_PARALLEL_SHARDS}"
+        )
+    if not isinstance(shard_retries, int) or shard_retries < 0:
+        raise SweepError(f"shard retries must be an integer >= 0, got {shard_retries!r}")
+    if not isinstance(task_retries, int) or task_retries < 0:
+        raise SweepError(f"task retries must be an integer >= 0, got {task_retries!r}")
+    if not math.isfinite(float(framework_timeout)) or float(framework_timeout) <= 0:
+        raise SweepError(
+            f"framework timeout must be a finite positive value, got {framework_timeout!r}"
+        )
+    if not math.isfinite(float(time_budget)) or float(time_budget) <= 0:
+        raise SweepError(
+            f"time budget must be a finite positive value, got {time_budget!r}"
+        )
+    return {
+        "shard_count": shard_count,
+        # A max wider than the shard count simply means one wave.
+        "parallel_shards": min(parallel_shards, shard_count),
+        "shard_retries": shard_retries,
+        "task_retries": task_retries,
+        "framework_timeout": float(framework_timeout),
+        "time_budget": float(time_budget),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -732,6 +804,33 @@ class IsolatedStage:
 # Framework invocation and deterministic merge helpers
 # ---------------------------------------------------------------------------
 
+def _kill_process_tree(proc) -> None:
+    """Kill the framework process and any replay children it spawned."""
+    pid = getattr(proc, "pid", None)
+    if os.name == "nt" and pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True, text=True, timeout=15,
+            )
+        except Exception:
+            pass
+    elif pid:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except Exception:
+            pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
 def run_framework(
     framework: Path,
     tools_exe: Path,
@@ -765,26 +864,48 @@ def run_framework(
         cmd += ["--shard-count", str(shard_count), "--shard-index", str(shard_index)]
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("TINSLEY_")}
     started = time.time()
+    popen_kwargs = {
+        "cwd": str(ROOT),
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen_kwargs)
     try:
-        proc = subprocess.run(
-            cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=timeout, env=env
-        )
-    except subprocess.TimeoutExpired as e:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_process_tree(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except Exception:
+            stdout, stderr = "", ""
+    duration = round(time.time() - started, 3)
+    if isinstance(stdout, bytes):
+        stdout = stdout.decode(errors="replace")
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    if timed_out:
         return {
             "ok": False,
             "error": f"framework timed out after {timeout}s",
-            "duration_seconds": round(time.time() - started, 3),
+            "duration_seconds": duration,
             "returncode": None,
-            "stdout_tail": _tail(e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")),
-            "stderr_tail": _tail(e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")),
+            "stdout_tail": _tail(stdout or ""),
+            "stderr_tail": _tail(stderr or ""),
         }
-    duration = round(time.time() - started, 3)
     result = {
         "ok": proc.returncode == 0,
         "returncode": proc.returncode,
         "duration_seconds": duration,
-        "stdout_tail": _tail(proc.stdout),
-        "stderr_tail": _tail(proc.stderr),
+        "stdout_tail": _tail(stdout or ""),
+        "stderr_tail": _tail(stderr or ""),
         "out_json": str(out_json),
         "out_md": str(out_md),
         "doc": None,
@@ -868,6 +989,21 @@ def plan_shards(task_ids, shard_count: int) -> dict[int, list[str]]:
     for index, tid in enumerate(ids):
         plan[index % shard_count].append(tid)
     return plan
+
+
+def plan_shard_batches(pending, parallel_shards: int) -> list[list[int]]:
+    """Group pending shard indices into deterministic bounded batches."""
+    if not isinstance(parallel_shards, int) or parallel_shards < 1:
+        raise SweepError(f"parallel shards must be >= 1, got {parallel_shards!r}")
+    ordered = sorted(int(x) for x in pending)
+    return [ordered[i:i + parallel_shards] for i in range(0, len(ordered), parallel_shards)]
+
+
+def shard_stage_name(round_no: int, shard_index: int) -> str:
+    """Deterministic, unique stage directory name for a shard attempt."""
+    if round_no == 0:
+        return "stage-main" if shard_index == 0 else f"stage-shard-{shard_index}"
+    return f"stage-shard-retry-{round_no}-{shard_index}"
 
 
 def merge_shard_rows(shard_docs: dict, task_ids, shard_count: int) -> dict:
@@ -1278,18 +1414,174 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
     return 0
 
 
-def _new_retry_stage(work_dir: Path, name: str, source_data: Path, main_prov: dict,
-                     lock, pin: dict, task_ids, expected_task_count: int) -> IsolatedStage:
+def prepare_isolated_stage(
+    work_dir: Path,
+    name: str,
+    source_data: Path,
+    reference_digest: str | None,
+    lock,
+    pin: dict,
+    task_ids,
+) -> tuple[IsolatedStage, dict, dict]:
+    """Stage a fresh data copy, verify its digest/lock, and validate it."""
     stage = IsolatedStage(work_dir, name, source_data)
     prov = stage.prepare()
-    if prov["dataset_set_sha256"] != main_prov["dataset_set_sha256"]:
+    if reference_digest is not None and prov["dataset_set_sha256"] != reference_digest:
         raise SweepError(
-            f"retry stage dataset digest {prov['dataset_set_sha256']} != main {main_prov['dataset_set_sha256']}"
+            f"stage {name} dataset digest {prov['dataset_set_sha256']} != main {reference_digest}"
         )
     if lock:
         verify_dataset_lock(lock, prov, pin, task_ids)
-    run_validator(stage.data_dir)
+    validator = run_validator(stage.data_dir)
+    return stage, prov, validator
+
+
+def _new_retry_stage(work_dir: Path, name: str, source_data: Path, main_prov: dict,
+                     lock, pin: dict, task_ids, expected_task_count: int) -> IsolatedStage:
+    stage, _prov, _validator = prepare_isolated_stage(
+        work_dir, name, source_data, main_prov["dataset_set_sha256"],
+        lock, pin, task_ids,
+    )
     return stage
+
+
+def execute_shard_wave(
+    *,
+    work_dir: Path,
+    source_data: Path,
+    indices,
+    round_no: int,
+    shard_count: int,
+    plan: dict,
+    main_prov: dict | None,
+    lock,
+    pin: dict,
+    task_ids,
+    server_exe: Path,
+    tools_exe: Path,
+    framework: Path,
+    timeout: float,
+    used_ports: set,
+    port_overrides: dict | None = None,
+    max_workers: int = 1,
+) -> dict:
+    """Run a batch of shards, each against its own staged data and server ports.
+
+    Every shard gets a fresh data copy (verified against the main dataset
+    digest/lock), a dedicated server process on unique loopback ports, and a
+    dedicated framework invocation/output. Results are returned keyed by shard
+    index so callers can append attempt metadata and merge deterministically
+    regardless of completion order. All started servers are stopped even when
+    a shard fails.
+    """
+    indices = sorted(int(i) for i in indices)
+    if not indices:
+        raise SweepError("shard wave has no shard indices")
+    port_overrides = dict(port_overrides or {})
+    stages = {}
+    provenance = {}
+    validators = {}
+    ports = {}
+    reference_digest = main_prov["dataset_set_sha256"] if main_prov else None
+    for idx in indices:
+        name = shard_stage_name(round_no, idx)
+        stage, prov, validator = prepare_isolated_stage(
+            work_dir, name, source_data, reference_digest, lock, pin, task_ids
+        )
+        if reference_digest is None:
+            reference_digest = prov["dataset_set_sha256"]
+        if idx in port_overrides:
+            gate_port, http_port = select_ports(
+                int(port_overrides[idx][0]), int(port_overrides[idx][1]),
+                exclude=used_ports,
+            )
+        else:
+            gate_port, http_port = select_ports(0, 0, exclude=used_ports)
+        # Reserve before launching/allocating the next shard so concurrent
+        # stages can never be handed the same loopback pair.
+        used_ports.update((gate_port, http_port))
+        stages[idx] = stage
+        provenance[idx] = prov
+        validators[idx] = validator
+        ports[idx] = (gate_port, http_port)
+
+    def run_one(idx: int):
+        stage = stages[idx]
+        gate_port, http_port = ports[idx]
+        out_json = work_dir / "shards" / f"shard-{idx}.json"
+        out_md = work_dir / "shards" / f"shard-{idx}.md"
+        meta = {
+            "kind": "shard", "round": round_no, "shard_index": idx,
+            "stage": stage.name, "ports": [gate_port, http_port],
+            "ok": False, "returncode": None,
+            "duration_seconds": None,
+            "out_json": str(out_json.resolve()),
+            "error": None,
+        }
+        doc = None
+        stop_rc = None
+        try:
+            stage.start(server_exe, gate_port, http_port)
+            res = run_framework(
+                framework, tools_exe, gate_port, stage.data_dir,
+                out_json, out_md, shard_index=idx, shard_count=shard_count,
+                timeout=timeout,
+            )
+            meta["returncode"] = res.get("returncode")
+            meta["duration_seconds"] = res.get("duration_seconds")
+            meta["error"] = res.get("error")
+            if res.get("ok") and res.get("doc") is not None:
+                try:
+                    validate_shard_document(
+                        res["doc"], plan[idx], f"shard {idx} round {round_no}"
+                    )
+                    doc = res["doc"]
+                    meta["ok"] = True
+                    meta["out_sha256"] = res.get("out_sha256")
+                    meta["counts"] = res["doc"].get("counts")
+                except SweepError as e:
+                    meta["error"] = str(e)
+            elif res.get("ok"):
+                meta["error"] = "no parsed result document"
+            if not meta["ok"]:
+                meta["stderr_tail"] = res.get("stderr_tail", "")
+                meta["stdout_tail"] = res.get("stdout_tail", "")
+        except Exception as e:
+            meta["error"] = f"stage start/run failed: {e}"
+            meta["server_log_tail"] = stage.log_tail()
+        finally:
+            try:
+                stop_rc = stage.stop()
+            except Exception as e:
+                if meta["error"] is None:
+                    meta["error"] = f"stage stop failed: {e}"
+        meta["server_stop_returncode"] = stop_rc
+        return idx, meta, doc
+
+    results = {}
+    worker_count = max(1, min(int(max_workers), len(indices)))
+    if worker_count == 1:
+        for idx in indices:
+            out_idx, meta, doc = run_one(idx)
+            results[out_idx] = (meta, doc)
+    else:
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            futures = [pool.submit(run_one, idx) for idx in indices]
+            for fut in futures:
+                out_idx, meta, doc = fut.result()
+                results[out_idx] = (meta, doc)
+    ordered_results_map = {idx: results[idx] for idx in indices}
+    for idx in indices:
+        verify_datasets_unchanged(
+            stages[idx].data_dir, provenance[idx], f"stage {stages[idx].name}"
+        )
+    return {
+        "results": ordered_results_map,
+        "stages": stages,
+        "provenance": provenance,
+        "validators": validators,
+        "ports": ports,
+    }
 
 
 def run_full(args, ctx, work_dir: Path) -> int:
@@ -1306,80 +1598,80 @@ def run_full(args, ctx, work_dir: Path) -> int:
         )
     task_ids = ctx["task_ids"]
     expected = args.expected_task_count
-    shard_count = args.shard_count
+    limits = validate_full_limits(
+        shard_count=args.shard_count,
+        parallel_shards=getattr(args, "parallel_shards", DEFAULT_PARALLEL_SHARDS),
+        shard_retries=args.shard_retries,
+        task_retries=args.task_retries,
+        framework_timeout=args.framework_timeout,
+        time_budget=getattr(args, "time_budget", DEFAULT_TIME_BUDGET_SECONDS),
+        task_count=len(task_ids),
+    )
+    shard_count = limits["shard_count"]
+    parallel_shards = limits["parallel_shards"]
+    framework_timeout = limits["framework_timeout"]
+    time_budget = limits["time_budget"]
+    deadline = time.monotonic() + time_budget
     plan = plan_shards(task_ids, shard_count)
 
-    main_stage = IsolatedStage(work_dir, "stage-main", ctx["source_data"])
-    main_prov = main_stage.prepare()
-    if ctx["lock"]:
-        verify_dataset_lock(ctx["lock"], main_prov, ctx["pin"], task_ids)
-    validator = run_validator(main_stage.data_dir)
-
+    main_stage = None
+    main_prov = None
+    validator = None
     used_ports = set()
     shard_docs = {}
     attempts = []
     pending = list(range(shard_count))
     round_no = 0
     while pending:
-        if round_no == 0:
-            stage = main_stage
-            gate_port, http_port = ctx["gate_port"], ctx["http_port"]
-        else:
-            stage = _new_retry_stage(
-                work_dir, f"stage-shard-retry-{round_no}", ctx["source_data"],
-                main_prov, ctx["lock"], ctx["pin"], task_ids, expected,
+        _budget_remaining(deadline, time_budget, "full shard sweep")
+        for batch_indices in plan_shard_batches(pending, parallel_shards):
+            remaining = _budget_remaining(deadline, time_budget, "full shard sweep")
+            timeout = min(framework_timeout, remaining)
+            port_overrides = (
+                {0: (ctx["gate_port"], ctx["http_port"])}
+                if round_no == 0 and 0 in batch_indices else {}
             )
-            gate_port, http_port = select_ports(0, 0, exclude=used_ports)
-        used_ports.update((gate_port, http_port))
-        started = False
-        try:
-            stage.start(Path(args.server_exe), gate_port, http_port)
-            started = True
-            for idx in pending:
-                out_json = work_dir / "shards" / f"shard-{idx}.json"
-                out_md = work_dir / "shards" / f"shard-{idx}.md"
-                res = run_framework(
-                    Path(args.framework), Path(args.tools_exe), gate_port, stage.data_dir,
-                    out_json, out_md, shard_index=idx, shard_count=shard_count,
-                    timeout=args.framework_timeout,
-                )
-                meta = {
-                    "kind": "shard", "round": round_no, "shard_index": idx,
-                    "stage": stage.name, "ports": [gate_port, http_port],
-                    "ok": False, "returncode": res.get("returncode"),
-                    "duration_seconds": res.get("duration_seconds"),
-                    "out_json": str(out_json.resolve()),
-                    "error": res.get("error"),
-                }
-                if res["ok"] and res.get("doc") is not None:
-                    try:
-                        validate_shard_document(res["doc"], plan[idx], f"shard {idx} round {round_no}")
-                        shard_docs[idx] = res["doc"]
-                        meta["ok"] = True
-                        meta["out_sha256"] = res.get("out_sha256")
-                        meta["counts"] = res["doc"].get("counts")
-                    except SweepError as e:
-                        meta["error"] = str(e)
-                elif res["ok"]:
-                    meta["error"] = "no parsed result document"
-                if not meta["ok"]:
-                    meta["stderr_tail"] = res.get("stderr_tail", "")
-                    meta["stdout_tail"] = res.get("stdout_tail", "")
+            wave = execute_shard_wave(
+                work_dir=work_dir,
+                source_data=ctx["source_data"],
+                indices=batch_indices,
+                round_no=round_no,
+                shard_count=shard_count,
+                plan=plan,
+                main_prov=main_prov,
+                lock=ctx["lock"],
+                pin=ctx["pin"],
+                task_ids=task_ids,
+                server_exe=Path(args.server_exe),
+                tools_exe=Path(args.tools_exe),
+                framework=Path(args.framework),
+                timeout=timeout,
+                used_ports=used_ports,
+                port_overrides=port_overrides,
+                max_workers=parallel_shards,
+            )
+            # Append in deterministic shard-index order, never completion order.
+            for idx in batch_indices:
+                meta, doc = wave["results"][idx]
                 attempts.append(meta)
-        finally:
-            stop_rc = stage.stop()
-            if attempts and attempts[-1]["stage"] == stage.name:
-                attempts[-1]["server_stop_returncode"] = stop_rc
+                if doc is not None:
+                    shard_docs[idx] = doc
+            if round_no == 0 and 0 in batch_indices:
+                main_stage = wave["stages"][0]
+                main_prov = wave["provenance"][0]
+                validator = wave["validators"][0]
         failed = [idx for idx in pending if idx not in shard_docs]
         if not failed:
             break
-        if round_no >= args.shard_retries:
+        if round_no >= limits["shard_retries"]:
             detail = [a for a in attempts if a.get("shard_index") in failed and not a.get("ok")]
             raise SweepError(
                 f"shard(s) {failed} failed after {round_no + 1} attempt(s): {detail[-3:]}"
             )
         pending = failed
         round_no += 1
+    if main_stage is None or main_prov is None:
+        raise SweepError("full sweep did not prepare a main stage")
     main_stage.stop()
     verify_datasets_unchanged(main_stage.data_dir, main_prov, "main stage data after shards")
 
@@ -1389,9 +1681,10 @@ def run_full(args, ctx, work_dir: Path) -> int:
     failed_ids = canonical_task_keys(
         tid for tid, row in current_rows.items() if str(row.get("status")) in FAILED_STATUSES
     )
-    for retry_round in range(1, args.task_retries + 1):
+    for retry_round in range(1, limits["task_retries"] + 1):
         if not failed_ids:
             break
+        _budget_remaining(deadline, time_budget, f"task retry round {retry_round}")
         stage = _new_retry_stage(
             work_dir, f"stage-task-retry-{retry_round}", ctx["source_data"],
             main_prov, ctx["lock"], ctx["pin"], task_ids, expected,
@@ -1402,12 +1695,13 @@ def run_full(args, ctx, work_dir: Path) -> int:
         try:
             stage.start(Path(args.server_exe), gate_port, http_port)
             for tid in failed_ids:
+                remaining = _budget_remaining(deadline, time_budget, f"task retry round {retry_round}")
                 out_json = work_dir / "retries" / f"retry-{retry_round}-{tid}.json"
                 out_md = work_dir / "retries" / f"retry-{retry_round}-{tid}.md"
                 res = run_framework(
                     Path(args.framework), Path(args.tools_exe), gate_port, stage.data_dir,
                     out_json, out_md, task=tid,
-                    timeout=min(args.framework_timeout, 900.0),
+                    timeout=min(framework_timeout, 900.0, remaining),
                 )
                 meta = {
                     "kind": "task_retry", "round": retry_round, "task_id": tid,
@@ -1463,6 +1757,8 @@ def run_full(args, ctx, work_dir: Path) -> int:
             "task_count": len(task_ids),
             "task_ids_digest": tasks_digest(task_ids),
             "shard_count": shard_count,
+            "parallel_shards": parallel_shards,
+            "time_budget_seconds": time_budget,
             "shard_attempts": attempts,
             "retry_attempts": retry_history,
             "stage": {
@@ -1495,6 +1791,8 @@ def run_full(args, ctx, work_dir: Path) -> int:
         "out_json": str(out_json),
         "out_md": str(out_md),
         "counts": counts,
+        "parallel_shards": parallel_shards,
+        "time_budget_seconds": time_budget,
         "retry_attempts": retry_history,
     })
     if not args.keep_stage_data:
@@ -1532,6 +1830,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--dataset-lock", default="", help="dataset-lock.json from a previous dry-run")
     ap.add_argument("--expected-task-count", type=int, default=EXPECTED_TASK_COUNT)
     ap.add_argument("--shard-count", type=int, default=4)
+    ap.add_argument(
+        "--parallel-shards", type=int, default=DEFAULT_PARALLEL_SHARDS,
+        help=(
+            "maximum shards run concurrently, each with its own staged data dir, "
+            f"server process, and loopback ports (1..{MAX_PARALLEL_SHARDS}; "
+            f"default {DEFAULT_PARALLEL_SHARDS})"
+        ),
+    )
+    ap.add_argument(
+        "--time-budget", type=float, default=DEFAULT_TIME_BUDGET_SECONDS,
+        help=(
+            "wall-clock budget in seconds for the full sweep including shard and "
+            f"task retries (default {DEFAULT_TIME_BUDGET_SECONDS:g})"
+        ),
+    )
     ap.add_argument("--shard-retries", type=int, default=1)
     ap.add_argument("--task-retries", type=int, default=1)
     ap.add_argument("--framework-timeout", type=float, default=1800.0)

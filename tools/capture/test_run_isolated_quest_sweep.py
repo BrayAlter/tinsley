@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -409,6 +413,380 @@ class LockTests(unittest.TestCase):
         self.assertEqual(len(set(ids)), 910)
         self.assertEqual(len(tasks_doc["tasks"]), 910)
         self.assertEqual(len(compat_doc["quests"]), 910)
+
+
+class BatchAndBudgetTests(unittest.TestCase):
+    def test_validate_full_limits_bounds(self):
+        base = dict(
+            shard_count=4, parallel_shards=2, shard_retries=1, task_retries=1,
+            framework_timeout=1800.0, time_budget=7200.0, task_count=910,
+        )
+        valid = sweep.validate_full_limits(**base)
+        self.assertEqual(valid["shard_count"], 4)
+        self.assertEqual(valid["parallel_shards"], 2)
+        self.assertEqual(valid["time_budget"], 7200.0)
+        overrides = [
+            {"shard_count": 0},
+            {"shard_count": sweep.MAX_SHARD_COUNT + 1},
+            {"shard_count": 911},
+            {"parallel_shards": 0},
+            {"shard_count": 10, "parallel_shards": sweep.MAX_PARALLEL_SHARDS + 1},
+            {"shard_retries": -1},
+            {"task_retries": -1},
+            {"framework_timeout": 0},
+            {"framework_timeout": float("inf")},
+            {"time_budget": 0},
+            {"time_budget": float("nan")},
+        ]
+        for change in overrides:
+            kwargs = dict(base, **change)
+            with self.subTest(change=change):
+                with self.assertRaises(sweep.SweepError):
+                    sweep.validate_full_limits(**kwargs)
+        # A parallel width wider than the shard count is clamped, not an error.
+        wide = sweep.validate_full_limits(**dict(base, shard_count=2, parallel_shards=4))
+        self.assertEqual(wide["parallel_shards"], 2)
+
+    def test_cli_defaults_and_new_flags(self):
+        args = sweep.build_arg_parser().parse_args(["--full"])
+        self.assertEqual(args.parallel_shards, sweep.DEFAULT_PARALLEL_SHARDS)
+        self.assertEqual(args.time_budget, sweep.DEFAULT_TIME_BUDGET_SECONDS)
+        explicit = sweep.build_arg_parser().parse_args([
+            "--full", "--shard-count", "4", "--parallel-shards", "3",
+            "--time-budget", "1234",
+        ])
+        self.assertEqual(explicit.parallel_shards, 3)
+        self.assertEqual(explicit.time_budget, 1234.0)
+
+    def test_plan_shard_batches_and_stage_names_deterministic(self):
+        self.assertEqual(sweep.plan_shard_batches([3, 0, 2, 1], 2), [[0, 1], [2, 3]])
+        self.assertEqual(sweep.plan_shard_batches([2, 0], 2), [[0, 2]])
+        self.assertEqual(sweep.plan_shard_batches([], 2), [])
+        with self.assertRaises(sweep.SweepError):
+            sweep.plan_shard_batches([0, 1], 0)
+        self.assertEqual(sweep.shard_stage_name(0, 0), "stage-main")
+        self.assertEqual(sweep.shard_stage_name(0, 2), "stage-shard-2")
+        self.assertEqual(sweep.shard_stage_name(1, 2), "stage-shard-retry-1-2")
+        names = [sweep.shard_stage_name(0, i) for i in range(4)]
+        self.assertEqual(len(set(names)), 4)
+
+    def test_budget_remaining_enforced(self):
+        with mock.patch.object(sweep.time, "monotonic", return_value=100.0):
+            self.assertAlmostEqual(sweep._budget_remaining(160.0, 60.0, "sweep"), 60.0)
+            self.assertAlmostEqual(sweep._budget_remaining(100.5, 60.0, "sweep"), 0.5)
+            with self.assertRaises(sweep.SweepError) as ctx:
+                sweep._budget_remaining(100.0, 60.0, "sweep")
+            self.assertIn("time budget", str(ctx.exception))
+
+
+class FrameworkTimeoutTests(unittest.TestCase):
+    def test_timeout_kills_process_tree_and_reports(self):
+        class FakeProc:
+            pid = 4321
+            returncode = None
+
+            def __init__(self):
+                self.calls = 0
+                self.killed = False
+
+            def communicate(self, timeout=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise subprocess.TimeoutExpired(cmd=["python"], timeout=timeout)
+                return ("out-tail", "err-tail")
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        fake = FakeProc()
+        with _tmpdir() as td:
+            base = Path(td)
+            with mock.patch.object(sweep.subprocess, "Popen", return_value=fake) as popen, \
+                 mock.patch.object(sweep, "_kill_process_tree") as kill_tree:
+                def do_kill(proc):
+                    proc.killed = True
+                    proc.returncode = -9
+                kill_tree.side_effect = do_kill
+                res = sweep.run_framework(
+                    Path("fw.py"), Path("tools.exe"), 41120, base,
+                    base / "shard.json", base / "shard.md", timeout=5,
+                )
+        self.assertFalse(res["ok"])
+        self.assertIn("timed out", res["error"])
+        self.assertIsNone(res["returncode"])
+        self.assertEqual(res["stdout_tail"], "out-tail")
+        self.assertEqual(res["stderr_tail"], "err-tail")
+        kill_tree.assert_called_once_with(fake)
+        self.assertTrue(fake.killed)
+        popen.assert_called_once()
+
+
+class ShardWaveTests(unittest.TestCase):
+    def _lifecycle_patches(self, started, stopped):
+        lock = threading.Lock()
+
+        def fake_start(self, server_exe, gate_port, http_port, timeout=20.0):
+            if self.proc is not None:
+                raise sweep.SweepError(f"stage {self.name}: server already started")
+            with lock:
+                started.append({
+                    "name": self.name, "gate": gate_port, "http": http_port,
+                    "data_dir": str(self.data_dir),
+                })
+            self.proc = mock.Mock(pid=9999)
+            self.ports = (gate_port, http_port)
+
+        def fake_stop(self):
+            rc = 0
+            if self.proc is not None:
+                with lock:
+                    stopped.append(self.name)
+                self.proc = None
+            return rc
+
+        return (
+            mock.patch.object(sweep.IsolatedStage, "start", fake_start),
+            mock.patch.object(sweep.IsolatedStage, "stop", fake_stop),
+        )
+
+    def test_wave_isolation_parallelism_and_deterministic_result_order(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            work = base / "work"
+            work.mkdir()
+            tasks_doc, compat_doc, ids = make_task_universe(910)
+            plan = sweep.plan_shards(ids, 4)
+            docs = make_shard_docs(ids, 4)
+            barrier = threading.Barrier(2)
+            calls = []
+            calls_lock = threading.Lock()
+
+            def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
+                                   *, shard_index=0, shard_count=1, task=None, timeout=1800.0):
+                barrier.wait(timeout=5)  # both shards must be in flight together
+                if shard_index == 1:
+                    time.sleep(0.05)  # finish shard 1 after shard 2
+                with calls_lock:
+                    calls.append({
+                        "shard_index": shard_index, "port": port,
+                        "data_dir": str(data_dir), "timeout": timeout,
+                    })
+                return {
+                    "ok": True, "returncode": 0, "duration_seconds": 0.01,
+                    "stdout_tail": "", "stderr_tail": "",
+                    "out_json": str(out_json), "out_md": str(out_md),
+                    "doc": json.loads(json.dumps(docs[shard_index])),
+                    "out_sha256": "a" * 64,
+                }
+
+            started, stopped = [], []
+            start_patch, stop_patch = self._lifecycle_patches(started, stopped)
+            used_ports = set()
+            with mock.patch.object(sweep, "netstat_listeners", return_value={}), \
+                 mock.patch.object(sweep, "_bind_probe", return_value=True), \
+                 mock.patch.object(sweep, "run_validator", return_value={"ok": True}), \
+                 mock.patch.object(sweep, "run_framework", side_effect=fake_run_framework), \
+                 start_patch, stop_patch:
+                wave = sweep.execute_shard_wave(
+                    work_dir=work, source_data=source, indices=[2, 1],
+                    round_no=0, shard_count=4, plan=plan, main_prov=None,
+                    lock=None, pin={}, task_ids=ids,
+                    server_exe=Path("srv.exe"), tools_exe=Path("tools.exe"),
+                    framework=Path("fw.py"), timeout=42.0,
+                    used_ports=used_ports, max_workers=2,
+                )
+            self.assertEqual(list(wave["results"]), [1, 2])
+            for idx in (1, 2):
+                meta, doc = wave["results"][idx]
+                self.assertTrue(meta["ok"], meta)
+                self.assertIsNotNone(doc)
+                self.assertEqual(meta["shard_index"], idx)
+                self.assertEqual(meta["round"], 0)
+                self.assertEqual(meta["duration_seconds"], 0.01)
+            # Independent data dirs/stages and unique loopback port pairs.
+            self.assertEqual(sorted(s["name"] for s in started), ["stage-shard-1", "stage-shard-2"])
+            self.assertEqual(len({s["data_dir"] for s in started}), 2)
+            pairs = {(s["gate"], s["http"]) for s in started}
+            self.assertEqual(len(pairs), 2)
+            self.assertEqual(used_ports, {41120, 8120, 41121, 8121})
+            self.assertEqual({c["data_dir"] for c in calls}, {s["data_dir"] for s in started})
+            self.assertTrue(all(c["timeout"] == 42.0 for c in calls))
+            self.assertEqual(sorted(stopped), ["stage-shard-1", "stage-shard-2"])
+            provs = wave["provenance"]
+            self.assertEqual(provs[1]["dataset_set_sha256"], provs[2]["dataset_set_sha256"])
+
+    def test_wave_stops_all_servers_when_one_shard_raises(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            work = base / "work"
+            work.mkdir()
+            tasks_doc, compat_doc, ids = make_task_universe(910)
+            plan = sweep.plan_shards(ids, 4)
+            docs = make_shard_docs(ids, 4)
+
+            def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
+                                   *, shard_index=0, shard_count=1, task=None, timeout=1800.0):
+                if shard_index == 1:
+                    raise RuntimeError("boom")
+                return {
+                    "ok": True, "returncode": 0, "duration_seconds": 0.01,
+                    "stdout_tail": "", "stderr_tail": "",
+                    "out_json": str(out_json), "out_md": str(out_md),
+                    "doc": docs[shard_index], "out_sha256": "b" * 64,
+                }
+
+            started, stopped = [], []
+            start_patch, stop_patch = self._lifecycle_patches(started, stopped)
+            with mock.patch.object(sweep, "netstat_listeners", return_value={}), \
+                 mock.patch.object(sweep, "_bind_probe", return_value=True), \
+                 mock.patch.object(sweep, "run_validator", return_value={"ok": True}), \
+                 mock.patch.object(sweep, "run_framework", side_effect=fake_run_framework), \
+                 start_patch, stop_patch:
+                wave = sweep.execute_shard_wave(
+                    work_dir=work, source_data=source, indices=[1, 2],
+                    round_no=0, shard_count=4, plan=plan, main_prov=None,
+                    lock=None, pin={}, task_ids=ids,
+                    server_exe=Path("srv.exe"), tools_exe=Path("tools.exe"),
+                    framework=Path("fw.py"), timeout=10.0,
+                    used_ports=set(), max_workers=2,
+                )
+            meta_bad, doc_bad = wave["results"][1]
+            meta_ok, doc_ok = wave["results"][2]
+            self.assertFalse(meta_bad["ok"])
+            self.assertIsNone(doc_bad)
+            self.assertIn("boom", meta_bad["error"])
+            self.assertTrue(meta_ok["ok"])
+            self.assertIsNotNone(doc_ok)
+            self.assertEqual(sorted(stopped), ["stage-shard-1", "stage-shard-2"])
+
+
+class FullRunParallelTests(unittest.TestCase):
+    def test_parallel_shards_fresh_retry_stage_and_deterministic_report(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            work = base / "work"
+            work.mkdir()
+            tasks_doc, compat_doc, ids = make_task_universe(910)
+            docs = make_shard_docs(ids, 4)
+            pin = {
+                "commit": "a" * 40, "commit_short": "a" * 7,
+                "source_clean": True, "dirty_source_paths": [],
+                "server_path": "srv.exe", "server_sha256": "b" * 64,
+                "tools_path": "tools.exe", "tools_sha256": "c" * 64,
+                "framework_sha256": "d" * 64, "compat_report_sha256": "e" * 64,
+                "freshness": {
+                    "server_stale": False, "tools_stale": False, "stale": False,
+                    "server_newest_source": None, "server_newest_source_mtime_ns": 0,
+                    "tools_newest_source": None, "tools_newest_source_mtime_ns": 0,
+                },
+            }
+            ctx = {
+                "source_data": source,
+                "tasks_doc": tasks_doc,
+                "compat_doc": compat_doc,
+                "task_ids": ids,
+                "pin": pin,
+                "gate_port": 41120,
+                "http_port": 8120,
+                "warnings": [],
+                "lock": None,
+                "framework_path": str(base / "fw.py"),
+                "compat_report_path": str(base / "compat.json"),
+                "expected_task_count": 910,
+            }
+            args = SimpleNamespace(
+                shard_count=4, parallel_shards=2, shard_retries=1, task_retries=0,
+                framework_timeout=60.0, time_budget=300.0, expected_task_count=910,
+                server_exe="srv.exe", tools_exe="tools.exe", framework="fw.py",
+                dataset_lock="", keep_stage_data=False, out_json="", out_md="",
+                allow_stale_build=False, allow_dirty_source=False,
+            )
+            calls = []
+            calls_lock = threading.Lock()
+            failed_once = {"done": False}
+
+            def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
+                                   *, shard_index=0, shard_count=1, task=None, timeout=1800.0):
+                with calls_lock:
+                    calls.append({
+                        "shard_index": shard_index, "port": port,
+                        "data_dir": str(data_dir),
+                    })
+                if shard_index == 2 and not failed_once["done"]:
+                    failed_once["done"] = True
+                    return {
+                        "ok": False, "returncode": 1, "duration_seconds": 0.01,
+                        "stdout_tail": "", "stderr_tail": "transient",
+                        "error": "transient failure",
+                    }
+                return {
+                    "ok": True, "returncode": 0, "duration_seconds": 0.01,
+                    "stdout_tail": "", "stderr_tail": "",
+                    "out_json": str(out_json), "out_md": str(out_md),
+                    "doc": json.loads(json.dumps(docs[shard_index])),
+                    "out_sha256": "a" * 64,
+                }
+
+            started, stopped = [], []
+            lock = threading.Lock()
+
+            def fake_start(self, server_exe, gate_port, http_port, timeout=20.0):
+                with lock:
+                    started.append((self.name, gate_port, http_port, str(self.data_dir)))
+                self.proc = mock.Mock(pid=9998)
+                self.ports = (gate_port, http_port)
+
+            def fake_stop(self):
+                rc = 0
+                if self.proc is not None:
+                    with lock:
+                        stopped.append(self.name)
+                    self.proc = None
+                return rc
+
+            with mock.patch.object(sweep, "netstat_listeners", return_value={}), \
+                 mock.patch.object(sweep, "_bind_probe", return_value=True), \
+                 mock.patch.object(sweep, "run_validator", return_value={"ok": True}), \
+                 mock.patch.object(sweep, "run_framework", side_effect=fake_run_framework), \
+                 mock.patch.object(sweep, "verify_merged_report", return_value={"task_count": 910}), \
+                 mock.patch.object(sweep, "verify_context_end"), \
+                 mock.patch.object(sweep.IsolatedStage, "start", fake_start), \
+                 mock.patch.object(sweep.IsolatedStage, "stop", fake_stop):
+                rc = sweep.run_full(args, ctx, work)
+
+            self.assertEqual(rc, 0)
+            report = json.loads((work / "quest-executable-results.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["counts"], {"passed": 910})
+            self.assertEqual([r["task_id"] for r in report["results"]], sweep.canonical_task_keys(ids))
+            prov = report["provenance"]
+            self.assertEqual(prov["parallel_shards"], 2)
+            self.assertEqual(prov["time_budget_seconds"], 300.0)
+            attempts = prov["shard_attempts"]
+            self.assertEqual([a["shard_index"] for a in attempts], [0, 1, 2, 3, 2])
+            self.assertEqual([a["round"] for a in attempts], [0, 0, 0, 0, 1])
+            self.assertEqual([a["ok"] for a in attempts], [True, True, False, True, True])
+            self.assertEqual(attempts[-1]["stage"], "stage-shard-retry-1-2")
+            # Four concurrent-safe round-0 stages plus one fresh retry stage,
+            # all on independent loopback port pairs.
+            self.assertEqual(len(started), 5)
+            self.assertEqual(len({s[3] for s in started}), 5)
+            port_pairs = {(s[1], s[2]) for s in started}
+            self.assertEqual(len(port_pairs), 5)
+            self.assertEqual(len({a["stage"] for a in attempts if a["round"] == 0}), 4)
+            self.assertEqual(sorted(stopped), sorted(s[0] for s in started))
+            self.assertEqual(prov["stage"]["name"], "stage-main")
+            for child in work.iterdir():
+                if child.is_dir():
+                    self.assertFalse(child.name.startswith("stage-"))
 
 
 if __name__ == "__main__":
