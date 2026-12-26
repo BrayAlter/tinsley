@@ -24,7 +24,7 @@ import test_integrated_gameplay as base
 from test_server_waits import Replay, cleanup_account
 
 fv,fb=base.fv,base.fb
-DRIVER_TYPES={0,1,2,3,6,7,8,15,17,18,20,26,28,31,34,35,36,41,52}
+DRIVER_TYPES={0,1,2,3,6,7,8,15,17,18,20,26,28,31,34,35,36,41,52,54}
 MAP_TYPES={4,44,46}
 
 def chosen_actions(tid, tasks, steps, acts):
@@ -60,7 +60,7 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
    p1=(a.get('server_param1') or '').strip(); p2=(a.get('server_param2') or '').strip()
    tgt=int(p1) if p1.isdigit() and int(p1)!=0 else (npc_map.get(int(p2)) if p2.isdigit() else 0)
    if tgt: map_id=tgt; break
- items=[]; team=15; replied=[]; shops={}; world_time=0
+ items=[]; team=15; replied=[]; shops={}; world_time=0; done=set()
  case_state={"evidence":{},"stages":{},"played_videos":[],"unlocked_cases":[1001,1002],"hidden_cases":[],
    "finished_cases":[],"clue_owned":{},"clue_on_slot":{},"clue_deduced":[],"current_stage":{},"finished_stages":[],
    "published_phases":{},"ending_phases":{},"reward_claimed":[]}
@@ -73,8 +73,7 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
  for a in actions:
   st=int(a.get('server_target_type') or 0); p1=(a.get('server_param1') or '').strip(); p2=(a.get('server_param2') or '').strip(); p3=(a.get('server_param3') or '').strip()
   try:
-   if st==54 and p3=='1' and p2=='1' and int(p1):
-    pass  # handled by server completed_tasks only if seeded externally; not used for client driver
+   if st==54 and p3=='1' and p2=='1' and int(p1): done.add(int(p1))
    elif st==6 and int(p1): team=max(team,int(p1))
    elif st in (2,3) and p1:
     for part in p1.split('|'):
@@ -109,8 +108,8 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
  side_map=dict(side_tasks)
  if main_as_side:
   side_map[str(task)]={"task_id":int(task),"task_type":int(task_type),"step_idx":0,"progress":[],"finished":[],"subquest":False}
- prog={"migrated":2,"case":case_state,"side_tasks":side_map,"completed_tasks":[],
-   "task_finish_claimed":[],"team_level":team,"team_exp":0,"letters_replied":replied,"shop_purchases":shops,"world_time":world_time}
+ prog={"migrated":2,"case":case_state,"side_tasks":side_map,"completed_tasks":sorted(done),
+   "task_finish_claimed":[],"team_level":team,"team_exp":0,"letters_replied":replied,"shop_purchases":shops,"world_time":world_time,"completed_tasks":sorted(done)}
  (data_dir/f"prog_{acct}.json").write_text(json.dumps(prog))
  return conflict
 
@@ -185,6 +184,8 @@ def main():
     bad_type=(aid,st); break
    if st==17 and (ad.get('server_param2') or '').strip()=='2':
     bad_type=(aid,'17_mode2'); break
+   if st==54 and (ad.get('server_param3') or '').strip()!='1':
+    bad_type=(aid,'54_p3_0'); break
    if st==41 and (ad.get('server_param2') or '').strip() in ('','0'):
     bad_type=(aid,'41_p2_0'); break
   if bad_type:
@@ -210,6 +211,8 @@ def main():
       dep_problem=f'type20 prerequisite task {p} uses type17 mode2 (evidence barrier)'; break
      if any(int(x.get('server_target_type') or 0)==41 and (x.get('server_param2') or '').strip() in ('','0') for _,x in pseq):
       dep_problem=f'type20 prerequisite task {p} uses type41 p2=0 (evidence barrier)'; break
+     if any(int(x.get('server_target_type') or 0)==54 and (x.get('server_param3') or '').strip()!='1' for _,x in pseq):
+      dep_problem=f'type20 prerequisite task {p} uses type54 p3=0 (evidence barrier)'; break
      dep_ids.append(p); side_specs.append((p,int(tasks[p].get('task_type',1)),pseq))
   if dep_problem:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":dep_problem})
@@ -230,7 +233,7 @@ def main():
     results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict})
     counts['not_drivable']+=1; cleanup_account(data,acct); continue
    reqs=[]; meta=[]
-   SIDE_AUTO_TYPES={3,6,18,20,31,36,41,44,52}
+   SIDE_AUTO_TYPES={3,6,18,20,31,36,41,44,52,54}
    rid=base.role_id_for(acct)
    for p,pt,pseq in side_specs:
     smi=0
@@ -254,7 +257,7 @@ def main():
    # task already finished (see 99988 gate). Keep the first action report when
    # the task starts directly on an auto wait; skip later auto waits and all
    # type20 waits (completed by the side task finish event).
-   AUTO_WAIT_TYPES={3,6,18,20,41,52}
+   AUTO_WAIT_TYPES={3,6,18,20,41,52,54}
    main_seq=[]
    for mi,(aid,ad) in enumerate(seq):
     st=int(ad.get('server_target_type') or 0)

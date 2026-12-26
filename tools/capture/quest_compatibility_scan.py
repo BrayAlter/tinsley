@@ -100,6 +100,18 @@ def main():
         te["actions"] += 1
         te["quests"].update(qids)
 
+    mode_rules = {k: v["parameter_modes"] for k, v in matrix.get("server_target_types", {}).items() if isinstance(v, dict) and v.get("parameter_modes")}
+    def action_mode_supported(st, ad):
+        rule = mode_rules.get(str(st))
+        if not rule:
+            return True
+        field = rule.get("field")
+        val = str(ad.get(field, "") or "").strip()
+        modes = rule.get("modes", {})
+        if val in modes:
+            return modes[val].get("status") in {"implemented_auto_tested", "implemented_real_client_verified", "not_applicable_client_driven"}
+        return True
+
     src_refs = source_server_action_refs(args.src_dir)
     st_matrix = matrix.get("server_target_types", {})
     st_report = {}
@@ -108,7 +120,7 @@ def main():
         m = st_matrix.get(str(st), {})
         status = m.get("status", "not_implemented")
         referenced = sorted(src_refs.get(st, []), key=lambda r: (r["file"], r["line"]))
-        if status in {"implemented_auto_tested", "implemented_real_client_verified", "not_applicable_client_driven"}:
+        if status in {"implemented_auto_tested", "implemented_real_client_verified", "not_applicable_client_driven"} or (status == "partially_implemented" and m.get("parameter_modes")):
             supported_st.add(st)
         st_report[str(st)] = {
             "status": status,
@@ -281,12 +293,18 @@ def main():
     for tid, tdef in tasks.items():
         sts = collections.Counter()
         tts = collections.Counter()
+        unsupported_mode_actions = []
         for sid in tdef.get("steps", []):
             for aid in steps.get(str(sid), {}).get("actions", []):
                 ad = actions.get(str(aid), {})
-                sts[int(ad.get("server_target_type", 0))] += 1
+                st = int(ad.get("server_target_type", 0))
+                sts[st] += 1
                 tts[int(ad.get("target_type", 0))] += 1
+                if st in supported_st and not action_mode_supported(st, ad):
+                    unsupported_mode_actions.append({"action_id": str(aid), "server_target_type": st, "server_param1": ad.get("server_param1", ""), "server_param2": ad.get("server_param2", ""), "server_param3": ad.get("server_param3", "")})
         missing_st = sorted(set(sts) - supported_st)
+        if unsupported_mode_actions and not missing_st:
+            missing_st = sorted({x["server_target_type"] for x in unsupported_mode_actions})
         has_mp = tid in mind_palace["quests"]
         if tid in broken_quests or missing_st:
             status = "not_implemented_or_unverified"
@@ -299,6 +317,7 @@ def main():
             "action_count": sum(sts.values()),
             "server_target_types": {str(k): v for k, v in sorted(sts.items())},
             "unsupported_server_target_types": missing_st,
+            "unsupported_action_modes": unsupported_mode_actions,
             "target_types": {str(k): v for k, v in sorted(tts.items())},
             "mind_palace": has_mp,
             "status": status,

@@ -1,6 +1,6 @@
 {
  "version": 1,
- "notes": "Support status for the quest compatibility scanner. 'implementation' and 'verification' are deliberately separate: a handler existing in Rust does not prove a quest is playable. Update this file when a system is implemented, automatically verified, or verified on the real client.",
+ "notes": "Support status for the quest compatibility scanner. 'implementation' and 'verification' are deliberately separate: a handler existing in Rust does not prove a quest is playable. Update this file when a system is implemented, automatically verified, or verified on the real client. Parameter-mode rules are evaluated per action by quest_compatibility_scan.py: type54 p3=1 supported, p3=0 unsupported; type17 mode0 supported, mode2 unsupported.",
  "status_values": [
   "not_implemented",
   "partially_implemented",
@@ -135,7 +135,24 @@
    "status": "partially_implemented",
    "implementation": "cases.rs clues_owned_for_wait enforces default clue ownership; mode 2 remains pending/1202 barrier.",
    "evidence": "data/case_catalog.json 140 type 17 actions; 8 mode-2 rows unresolved.",
-   "verification": "Integrated 4n: pending barrier before ownership, accepts after ownership. Mode 2 not verified."
+   "verification": "Integrated 4n: pending barrier before ownership, accepts after ownership. Mode 2 not verified.",
+   "parameter_modes": {
+    "field": "server_param2",
+    "modes": {
+     "": {
+      "status": "implemented_auto_tested",
+      "meaning": "mode 0 / empty: clue ownership"
+     },
+     "0": {
+      "status": "implemented_auto_tested",
+      "meaning": "mode 0: clue ownership"
+     },
+     "2": {
+      "status": "insufficient_evidence",
+      "meaning": "mode 2 unresolved clue condition"
+     }
+    }
+   }
   },
   "34": {
    "status": "implemented_auto_tested",
@@ -159,7 +176,20 @@
    "status": "partially_implemented",
    "implementation": "gateway.rs server_wait_satisfied/progress_server_waits: p2=1,p3=1 rows complete when referenced task id p1 is in completed_tasks; p3=0 rows remain a 1202 pending barrier. Official capture proves p3=1 (7010700200 after 70100 FINISH, auto-advance 70107002->70107003 in publish burst); p3=0 condition unresolved.",
    "evidence": "Official recovered capture 20261225-203913-official decoded mitm-1798202407-1.timeline.json events 22134-22145 (10712 publish -> 70100 FINISH, 70107 NEW step 70107002 already progressed, immediate step 70107003); data/tasks.json 86 actions. p3=0 examples 8060800800-804 reference sibling/child tasks; exact meaning not observed in any capture.",
-   "verification": "tools/capture/test_type54_task_wait.py: gate not satisfied without 70100, 10303 rejected 1202; with completed_tasks 70100 accepted and 70107 step_idx 0->1 with 10302 update. p3=0/live publish burst pending."
+   "verification": "tools/capture/test_type54_task_wait.py: gate not satisfied without 70100, 10303 rejected 1202; with completed_tasks 70100 accepted and 70107 step_idx 0->1 with 10302 update. p3=0/live publish burst pending.",
+   "parameter_modes": {
+    "field": "server_param3",
+    "modes": {
+     "1": {
+      "status": "implemented_auto_tested",
+      "meaning": "referenced task completed; official capture 1798202407"
+     },
+     "0": {
+      "status": "insufficient_evidence",
+      "meaning": "unresolved task-state variant"
+     }
+    }
+   }
   },
   "49": {
    "status": "insufficient_evidence",

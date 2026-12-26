@@ -3990,6 +3990,18 @@ async fn session(
                                                         let prev_fin = ts.finished.len();
                                                         let mut sframes = engine.on_enter_map_side(&mut ts, map_id);
                                                         if sframes.is_empty() {
+                                                            // Side return/map-open (type 46) actions complete when the
+                                                            // player enters their authored target map even if the task
+                                                            // was already rolled back to the return step (e.g. 11004).
+                                                            let mid_s = map_id.to_string();
+                                                            let opens_target = ts.actions(&engine.tables).iter().any(|aid| {
+                                                                engine.tables.action(*aid).map(|d| d.server_target_type == 46 && d.server_param1.trim() == mid_s).unwrap_or(false)
+                                                            });
+                                                            if opens_target {
+                                                                sframes = engine.on_exit_instance_map(&mut ts);
+                                                            }
+                                                        }
+                                                        if sframes.is_empty() {
                                                             continue;
                                                         }
                                                         let passed: Vec<String> = ts.steps_passed.drain(..).collect();

@@ -1,9 +1,9 @@
 {
- "generated": "2026-12-26T14:02:48Z",
+ "generated": "2026-12-26T15:06:52Z",
  "counts": {
-  "passed": 742,
-  "not_eligible_for_client_driver": 96,
-  "not_drivable": 72
+  "passed": 785,
+  "not_eligible_for_client_driver": 62,
+  "not_drivable": 63
  },
  "results": [
   {
@@ -589,8 +589,17 @@
   {
    "task_id": "11005",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 91004 needs server target types [4, 44, 46]"
+   "status": "passed",
+   "actions": 23,
+   "side_actions": 52,
+   "type20_deps": [
+    "91004"
+   ],
+   "finish": true,
+   "step_updates": 19,
+   "persisted_finish": true,
+   "reward_frames": 4,
+   "errors": []
   },
   {
    "task_id": "11006",
@@ -749,7 +758,7 @@
    "task_id": "11026",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 11024 needs server target types [20, 46]"
+   "reason": "type20 prerequisite task 11024 needs server target types [20]"
   },
   {
    "task_id": "11027",
@@ -806,8 +815,18 @@
   {
    "task_id": "11031",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 11030 needs server target types [46]"
+   "status": "passed",
+   "actions": 65,
+   "side_actions": 26,
+   "type20_deps": [
+    "11030",
+    "11033"
+   ],
+   "finish": true,
+   "step_updates": 57,
+   "persisted_finish": true,
+   "reward_frames": 2,
+   "errors": []
   },
   {
    "task_id": "11032",
@@ -838,8 +857,17 @@
   {
    "task_id": "11034",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 11033 needs server target types [44, 46]"
+   "status": "passed",
+   "actions": 7,
+   "side_actions": 11,
+   "type20_deps": [
+    "11033"
+   ],
+   "finish": true,
+   "step_updates": 6,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "11035",
@@ -865,14 +893,32 @@
   {
    "task_id": "11037",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 11029 needs server target types [46]"
+   "status": "passed",
+   "actions": 0,
+   "side_actions": 58,
+   "type20_deps": [
+    "11029"
+   ],
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "11038",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 11030 needs server target types [46]"
+   "status": "passed",
+   "actions": 0,
+   "side_actions": 15,
+   "type20_deps": [
+    "11030"
+   ],
+   "finish": true,
+   "step_updates": 0,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "11039",
@@ -901,7 +947,7 @@
    "task_id": "21122",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 21120 needs server target types [23, 37, 44, 46]"
+   "reason": "type20 prerequisite task 21120 needs server target types [23, 37]"
   },
   {
    "task_id": "21125",
@@ -1023,8 +1069,16 @@
   },
   {
    "task_id": "30305",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 12,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 6,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "30306",
@@ -1725,7 +1779,7 @@
   {
    "task_id": "70100",
    "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17,23"
+   "reason": "unsupported server target types: 23"
   },
   {
    "task_id": "70101",
@@ -1781,28 +1835,54 @@
   },
   {
    "task_id": "70105",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "70106",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 9,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "70107",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "type20 prerequisite task 70125 needs server target types [4, 44, 46]"
   },
   {
    "task_id": "70108",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "type20 prerequisite task 70115 needs server target types [46]"
   },
   {
    "task_id": "70109",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "70110",
@@ -1819,8 +1899,16 @@
   },
   {
    "task_id": "70111",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "70112",
@@ -1921,7 +2009,7 @@
    "task_id": "70119",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 70127 needs server target types [20, 44, 46]"
+   "reason": "type20 prerequisite task 70127 needs server target types [20]"
   },
   {
    "task_id": "70121",
@@ -2050,13 +2138,29 @@
   },
   {
    "task_id": "70130",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "70131",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 3,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80101",
@@ -2128,8 +2232,16 @@
   },
   {
    "task_id": "80114",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 9,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80201",
@@ -2183,13 +2295,29 @@
   },
   {
    "task_id": "80215",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 13,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 6,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80301",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 28,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 11,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80302",
@@ -2297,8 +2425,16 @@
   },
   {
    "task_id": "80351",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 32,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 12,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80352",
@@ -2392,19 +2528,35 @@
   },
   {
    "task_id": "80358",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80359",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80360",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80358 needs server target types [54]"
+   "reason": "case34 stage conflict case 2011: 2011105 vs 20111032"
   },
   {
    "task_id": "80361",
@@ -2453,13 +2605,29 @@
   },
   {
    "task_id": "80397",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 6,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80398",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 7,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 5,
+   "persisted_finish": true,
+   "reward_frames": 2,
+   "errors": []
   },
   {
    "task_id": "80399",
@@ -2476,8 +2644,16 @@
   },
   {
    "task_id": "80401",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 22,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 10,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80402",
@@ -2583,7 +2759,7 @@
    "task_id": "80432",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80436 needs server target types [54]"
+   "reason": "type20 prerequisite task 80436 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80433",
@@ -2617,17 +2793,26 @@
    "task_id": "80438",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80436 needs server target types [54]"
+   "reason": "type20 prerequisite task 80436 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80439",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "type20 prerequisite task 80436 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80461",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 27,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 15,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80462",
@@ -2648,13 +2833,13 @@
    "task_id": "80465",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80462 needs server target types [54]"
+   "reason": "type20 prerequisite task 80462 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80466",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80462 needs server target types [54]"
+   "reason": "type20 prerequisite task 80462 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80467",
@@ -2731,30 +2916,41 @@
    "task_id": "80472",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80462 needs server target types [54]"
+   "reason": "type20 prerequisite task 80462 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80473",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80462 needs server target types [54]"
+   "reason": "type20 prerequisite task 80462 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80474",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80462 needs server target types [54]"
+   "reason": "type20 prerequisite task 80462 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80475",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80462 needs server target types [54]"
+   "reason": "type20 prerequisite task 80462 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80501",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 25,
+   "side_actions": 4,
+   "type20_deps": [
+    "80506",
+    "80507"
+   ],
+   "finish": true,
+   "step_updates": 18,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80502",
@@ -2855,8 +3051,16 @@
   },
   {
    "task_id": "80601",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 33,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 20,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80602",
@@ -2958,20 +3162,30 @@
   },
   {
    "task_id": "80610",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 31,
+   "type20_deps": [
+    "80601"
+   ],
+   "finish": true,
+   "step_updates": 3,
+   "persisted_finish": true,
+   "reward_frames": 4,
+   "errors": []
   },
   {
    "task_id": "80611",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80608 needs server target types [54]"
+   "reason": "type20 prerequisite task 80608 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80612",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80608 needs server target types [54]"
+   "reason": "type20 prerequisite task 80608 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80613",
@@ -2990,30 +3204,30 @@
    "task_id": "80614",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80608 needs server target types [54]"
+   "reason": "type20 prerequisite task 80608 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80615",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80608 needs server target types [54]"
+   "reason": "type20 prerequisite task 80608 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80616",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80608 needs server target types [54]"
+   "reason": "type20 prerequisite task 80608 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80617",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80608 needs server target types [54]"
+   "reason": "type20 prerequisite task 80608 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80701",
    "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17,51"
+   "reason": "unsupported server target types: 51"
   },
   {
    "task_id": "80702",
@@ -3029,7 +3243,7 @@
    "task_id": "80704",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80702 needs server target types [54]"
+   "reason": "type20 prerequisite task 80702 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80705",
@@ -3056,8 +3270,9 @@
   },
   {
    "task_id": "80709",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "not_drivable",
+   "reason": "type20 prerequisite task 80701 needs server target types [51]"
   },
   {
    "task_id": "80710",
@@ -3082,13 +3297,13 @@
    "task_id": "80712",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80726 needs server target types [20, 54]"
+   "reason": "type20 prerequisite task 80726 needs server target types [20]"
   },
   {
    "task_id": "80713",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80702 needs server target types [54]"
+   "reason": "type20 prerequisite task 80702 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80714",
@@ -3100,25 +3315,25 @@
    "task_id": "80715",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80727 needs server target types [20, 54]"
+   "reason": "type20 prerequisite task 80727 needs server target types [20]"
   },
   {
    "task_id": "80716",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80702 needs server target types [54]"
+   "reason": "type20 prerequisite task 80702 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80717",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80728 needs server target types [20, 54]"
+   "reason": "type20 prerequisite task 80728 needs server target types [20]"
   },
   {
    "task_id": "80718",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80703 needs server target types [54]"
+   "reason": "type20 prerequisite task 80703 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80726",
@@ -3158,8 +3373,16 @@
   },
   {
    "task_id": "80802",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 29,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 20,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80803",
@@ -3215,8 +3438,16 @@
   },
   {
    "task_id": "80807",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 21,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 10,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80808",
@@ -3405,30 +3636,38 @@
    "task_id": "80827",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80819 needs server target types [54]"
+   "reason": "type20 prerequisite task 80819 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80828",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80819 needs server target types [54]"
+   "reason": "type20 prerequisite task 80819 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80829",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80808 needs server target types [54]"
+   "reason": "type20 prerequisite task 80808 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80830",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 80808 needs server target types [54]"
+   "reason": "type20 prerequisite task 80808 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "80901",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 32,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 19,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80902",
@@ -3535,13 +3774,29 @@
   },
   {
    "task_id": "80909",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 11,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80910",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 11,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 7,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80911",
@@ -3591,26 +3846,62 @@
   {
    "task_id": "80914",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 80909 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 10,
+   "type20_deps": [
+    "80909"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80915",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 80909 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 10,
+   "type20_deps": [
+    "80909"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80916",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 80910 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 10,
+   "type20_deps": [
+    "80910"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "80917",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 80910 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 10,
+   "type20_deps": [
+    "80910"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81201",
@@ -3715,7 +4006,7 @@
    "task_id": "81210",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 81206 needs server target types [54]"
+   "reason": "type20 prerequisite task 81206 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "81211",
@@ -3751,30 +4042,38 @@
    "task_id": "81213",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 81206 needs server target types [54]"
+   "reason": "type20 prerequisite task 81206 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "81214",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 81206 needs server target types [54]"
+   "reason": "type20 prerequisite task 81206 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "81215",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 81207 needs server target types [54]"
+   "reason": "type20 prerequisite task 81207 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "81216",
    "task_type": 1,
    "status": "not_drivable",
-   "reason": "type20 prerequisite task 81207 needs server target types [54]"
+   "reason": "type20 prerequisite task 81207 uses type54 p3=0 (evidence barrier)"
   },
   {
    "task_id": "81301",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 17"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 31,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 21,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81302",
@@ -3868,13 +4167,29 @@
   },
   {
    "task_id": "81308",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 12,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 6,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81309",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 12,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 6,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81310",
@@ -3924,26 +4239,62 @@
   {
    "task_id": "81313",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 81308 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 11,
+   "type20_deps": [
+    "81308"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81314",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 81308 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 11,
+   "type20_deps": [
+    "81308"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81315",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 81309 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 11,
+   "type20_deps": [
+    "81309"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81316",
    "task_type": 1,
-   "status": "not_drivable",
-   "reason": "type20 prerequisite task 81309 needs server target types [54]"
+   "status": "passed",
+   "actions": 2,
+   "side_actions": 11,
+   "type20_deps": [
+    "81309"
+   ],
+   "finish": true,
+   "step_updates": 2,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81401",
@@ -4366,13 +4717,29 @@
   },
   {
    "task_id": "81608",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81609",
-   "status": "not_eligible_for_client_driver",
-   "reason": "unsupported server target types: 54"
+   "task_type": 1,
+   "status": "passed",
+   "actions": 5,
+   "side_actions": 0,
+   "type20_deps": [],
+   "finish": true,
+   "step_updates": 4,
+   "persisted_finish": true,
+   "reward_frames": 0,
+   "errors": []
   },
   {
    "task_id": "81610",

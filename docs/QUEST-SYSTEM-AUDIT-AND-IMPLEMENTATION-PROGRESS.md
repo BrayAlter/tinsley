@@ -128,3 +128,11 @@ Final run across 910 tasks (four shards, one transient parallel-load missing-rep
 - Deployment preflight PASS on 41000/40000/8080/18080 (manifest 1.0.1.16, 1881 files, 16 datasets, cache_removed, missing_probe 404).
 - Tester5/checkpoints/evidence untouched; no manual QA requested.
 
+## 10. Batch 4: mode-granular eligibility and driver expansion
+
+- Updated `tools/capture/quest_compatibility_scan.py` and `tools/capture/quest_support_matrix.json` to evaluate parameter modes per action: type 54 p3=1 supported (official capture), p3=0 unsupported; type 17 mode 0 supported, mode 2 unsupported. Scanner quest matrix now reports **848 system-level / 62 not implemented-or-unverified** (was 814/96); not-eligible quests dropped 96→62.
+- Framework now seeds type 54 p3=1 referenced-completed prerequisites (`completed_tasks`) and auto-skips type 54 server waits; side prerequisites with type 54 p3=0 or type 17 mode 2/type 41 p2=0 remain explicit barriers.
+- Recovered **43 quests** in executable verification: **785 passed**, 63 not_drivable, 62 not_eligible, 0 failed. Recovered set includes 19 type-17-mode-0 quests and 24 type-54-p3=1 quests/chains (e.g. 30306, 80603, 80605, 80610, 80914-17, 81313-16, plus 17-mode-0 case tasks).
+- Gateway: side-task map-entry block now checks type 46 return/map-open target actions when entering the target map; Rust 114 tests pass; deployed preflight PASS.
+- Not yet completed in this batch: side-task map sequencing for the remaining 18 map/chain not-drivable quests, sequential case34 multi-ending fixture (3 quests), type53 affinity driver (41012), Phase 2 local predicate resolution, Phase 3 promotion of 13 battle candidates, and Phase 4 resource-integrity work. These remain actionable backlog; do not mark them resolved.
+
