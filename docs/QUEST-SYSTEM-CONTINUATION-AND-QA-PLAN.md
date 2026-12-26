@@ -7,7 +7,7 @@ Date: 2026-12-26. Branch `feature/official-gameplay-systems`. Model: DeepSeek V4
 | Layer | Result | Meaning |
 |---|---|---|
 | Static scanner (`docs/reports/quest-compatibility-report.json`) | 910 tasks; 814 system-level handler status; 96 unverified/partial | Handler/data matrix only, not execution |
-| Executable progression (`docs/reports/quest-executable-results.json`) | Protocol-level isolated execution across all eligible client-driven/action-drivable quests; see report for final counts | 10303 -> 10304 -> 10302, finish, reward notification presence, reconnect persistence |
+| Executable progression (`docs/reports/quest-executable-results.json`) | 742 passed / 72 not_drivable / 96 not_eligible / 0 failed | Protocol-level isolated execution across all eligible action/map/case/side-chain quests; drivers listed in report |
 | Targeted protocol tests | `test_type54_task_wait`, `test_side_case_actions`, `test_scripted_combat_crime`, plus deployed suite | Specific mechanisms, boundaries, and regressions |
 | Real-client verification | Pending consolidated QA session | Only a real client confirms UI, scene, combat, and cutscene behavior |
 
@@ -56,6 +56,10 @@ Do not record new official captures solely to demonstrate already automated beha
 5. Complete one side quest affected by type 54 p3=1 (e.g. case publish branch 70107 if reachable) and one type 49/50 objective if reachable; capture client log if it stalls.
 6. Run one scripted combat and one dungeon row from the targeted list; record raw mitm if 20909 refuses due missing exact row.
 7. Verify Evidence Board clue flow once more (regression test flaked once under parallel load; single run passed).
+
+## Batch 3 update
+
+Executable coverage expanded from 581 to 742 passed (0 failed). New drivers cover type20 side-task prerequisite chains, map transitions (4/44/46), NPC map/interaction (31), dungeon-clear (28), case prerequisites (17 mode 0/18/34/36), hand-in/gates/letters/shop/world-time (2/3/6/26/41/52) and case effects (7/8/35). New server fixes: type20 waits auto-complete on step entry from completed_tasks; side tasks finishing via progress_side_waits now trigger main on_server_task_finished + progress_main_with_finalize (80729 fixed); stale action step routing; type54 p3=1. Remaining 72 not_drivable are prerequisite-chain evidence/driver limits (mostly prerequisite task requiring 54/51/map-side), 3 case34 multi-ending stage conflicts, 1 affinity type53, 1 type41 p2=0 barrier.
 
 ## Continuation backlog (next actionable batches)
 

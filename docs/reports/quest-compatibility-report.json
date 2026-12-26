@@ -1163,7 +1163,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 4657,
+          "line": 4676,
           "op": "==",
           "text": "if def.server_target_type == 20 {"
         },
@@ -1311,7 +1311,7 @@
         },
         {
           "file": "gateway.rs",
-          "line": 3660,
+          "line": 3679,
           "op": "==",
           "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 15).unwrap_or(false) {"
         }
@@ -1885,7 +1885,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 8564,
+          "line": 8590,
           "op": "==",
           "text": "&& !(include_type36 && def.server_target_type == 36)"
         },
@@ -1986,7 +1986,7 @@
         },
         {
           "file": "gateway.rs",
-          "line": 3694,
+          "line": 3713,
           "op": "==",
           "text": "if progress > 0 && action_def.map(|d| d.server_target_type == 1).unwrap_or(false) {"
         }
@@ -2356,10 +2356,10 @@
       "source_refs": []
     },
     "47": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; pending barrier.",
+      "evidence": "12 actions, one per character story task (11113701, 11143701, 11213701, 11223702, 11233701, 11243701, 11253701, 11263701 and sibling rows); p1=160001#160002. Inspected P_OutsideBuffTable: 160001 stamina recovery buff, 160002 stamina cost modifier; action sits with client target_type 55 in story task steps. No official capture or server definition shows whether type47 applies buffs, checks buffs, or controls a vehicle/stamina state.",
+      "verification": "No test; evidence gap.",
       "action_count": 12,
       "quest_count": 12,
       "quest_ids": [
@@ -2396,10 +2396,10 @@
       "source_refs": []
     },
     "48": {
-      "status": "not_implemented",
-      "implementation": "",
-      "evidence": "",
-      "verification": "",
+      "status": "insufficient_evidence",
+      "implementation": "Not implemented; pending barrier.",
+      "evidence": "12 actions in the same character story task family; p1=160001#160002 (outside buff ids), follows client target_type 33 step in task 11233701. No official capture observed.",
+      "verification": "No test; evidence gap.",
       "action_count": 12,
       "quest_count": 12,
       "quest_ids": [
@@ -2697,7 +2697,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 3571,
+          "line": 3590,
           "op": "==",
           "text": "if def.server_target_type == 2 {"
         }
@@ -2853,7 +2853,7 @@
       "source_refs": [
         {
           "file": "gateway.rs",
-          "line": 8482,
+          "line": 8508,
           "op": "!=",
           "text": "if def.server_target_type != 53 {"
         }

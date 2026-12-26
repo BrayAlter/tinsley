@@ -208,6 +208,18 @@
    "implementation": "Not implemented; 1 action (4100800200) pending barrier.",
    "evidence": "Single row p1=0 in task 41008 step 41008002; neighboring task family uses map/scenario steps; inspected timelines and scripts_src, no official capture.",
    "verification": "No test; evidence gap."
+  },
+  "47": {
+   "status": "insufficient_evidence",
+   "implementation": "Not implemented; pending barrier.",
+   "evidence": "12 actions, one per character story task (11113701, 11143701, 11213701, 11223702, 11233701, 11243701, 11253701, 11263701 and sibling rows); p1=160001#160002. Inspected P_OutsideBuffTable: 160001 stamina recovery buff, 160002 stamina cost modifier; action sits with client target_type 55 in story task steps. No official capture or server definition shows whether type47 applies buffs, checks buffs, or controls a vehicle/stamina state.",
+   "verification": "No test; evidence gap."
+  },
+  "48": {
+   "status": "insufficient_evidence",
+   "implementation": "Not implemented; pending barrier.",
+   "evidence": "12 actions in the same character story task family; p1=160001#160002 (outside buff ids), follows client target_type 33 step in task 11233701. No official capture observed.",
+   "verification": "No test; evidence gap."
   }
  },
  "condition_types": {

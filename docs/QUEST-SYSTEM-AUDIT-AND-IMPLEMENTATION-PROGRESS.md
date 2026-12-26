@@ -90,3 +90,41 @@ Evidence from `mitm-1798288272-1.log`:
 - Investigated remaining unsupported mechanisms (54 p3=0, 49, 50, 23, 27, 51, 33, 37, 43, 17 mode 2, case stage advance_type 4) and recorded sources/missing evidence in `tools/capture/quest_support_matrix.json`, `docs/reports/quest-compatibility-report.md`, and `docs/QUEST-SYSTEM-CONTINUATION-AND-QA-PLAN.md`.
 - Rust: `cargo test -p tinsley-server` 114 passed, 0 failed. Deployment: CONFIG PASS, RESOURCE CHECK PASS, PRESTART PASS on 41000/40000/8080/18080.
 - Continuation document includes consolidated official-recording request and single-session player QA plan; tester5 and prior checkpoints/evidence untouched.
+
+## 9. Batch 3: expanded executable drivers and progression fixes
+
+### Executable coverage (protocol-level simulation, not real-client verification)
+
+`tools/capture/quest_progression_framework.py` now drives:
+- client reports (0), reward/start/case effects (1, 7, 8, 15, 35)
+- hand-in spending (2), ownership/level/letter/shop/world-time gates (3, 6, 41, 52, 26)
+- case prerequisites (17 mode 0 clue ownership, 18 stage wait, 34 task-stage completion, 36 publish-stage wait) seeded from authored case catalog state
+- referenced-completed-task waits (20) by seeding the referenced task as an active side task and completing it through its own authored actions, firing the real side finish event
+- map arrival/return transitions (4, 46), exit step-entry auto completion (44), NPC map wait + interaction report (31), and dungeon-clear flow (28 via 20204/20205 with the task as a side task)
+- optional-only step action reporting, server auto-wait skipping, and login-sweep finish detection
+
+Final run across 910 tasks (four shards, one transient parallel-load missing-reply rerun sequentially):
+- **742 passed** (from 581; includes 90 quests with type20 dependencies and 1,975 side-task actions)
+- **72 not_drivable** (67 blocked by prerequisite chains needing unsupported/dedicated drivers, 3 case34 conflicting multi-ending stages, 1 type53 affinity, 1 type41 p2=0 evidence barrier)
+- **96 not_eligible** (unsupported server target types: 23, 17 mode 2, 54, 27, 47, 48, 49, 50, 51, 33, 37, 43)
+- **0 failed**
+
+### New server fixes discovered by the expanded framework
+
+1. **Type20 wait not auto-completing when prerequisite finished earlier**: `progress_server_waits` omitted type 20, so a main task entering a wait step after its side prerequisite was already in `completed_tasks` stayed stuck (e.g. 60001 waiting on finished 9034). Added type 20 to the sweep with `completed_tasks` predicate. Regression: `tools/capture/test_type20_wait_step_entry.py` (positive + pending negative).
+2. **Side task finishing through `progress_side_waits` did not advance the main task**: when a side task finished on a server auto-wait inside `progress_side_waits` rather than a direct client action, the local `finished` flag was false and the main `on_server_task_finished`/main sweep did not run. Task 80729 (two type20 waits on 80901 and 80301) stayed unfinished until relog. Fixed by detecting `finished_via_waits` (side key removed and tid in completed_tasks), then running main `on_server_task_finished` + `progress_main_with_finalize` and saving. Framework 80729 now passes in one session.
+3. **Stale action step routing** (retained from batch 2): `action_step_index` prefers authored step action list, fixing 11132101/11223701.
+4. **Type54 p3=1 official wait** (retained from batch 2): completed referenced task satisfies p3=1; p3=0 remains evidence barrier.
+
+### Unsupported mechanism investigation additions
+
+- Added matrix entries for types 47 and 48: p1=160001#160002 are P_OutsideBuffTable stamina recovery / stamina cost modifier ids, paired with character story client target types 55/33/66; semantics not captured.
+- Remaining evidence blockers unchanged: type54 p3=0, 49, 50, 23 normal rows, 27, 51, 33, 37, 43, 17 mode2, 41 p2=0, case stage advance_type4, missing battle rows 102/1106/34001-34003, Vitality/Free Time rules.
+
+### Verification
+
+- `cargo test -p tinsley-server`: 114 passed, 0 failed (includes new type20 test).
+- Deployed tests PASS: `test_type20_wait_step_entry`, `test_type54_task_wait`, `test_side_case_actions`, `test_scripted_combat_crime`, `test_evidence_board`, `test_accept_lifecycle`, `test_s3_regressions`.
+- Deployment preflight PASS on 41000/40000/8080/18080 (manifest 1.0.1.16, 1881 files, 16 datasets, cache_removed, missing_probe 404).
+- Tester5/checkpoints/evidence untouched; no manual QA requested.
+

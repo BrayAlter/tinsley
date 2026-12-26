@@ -3421,13 +3421,32 @@ async fn session(
                                                                 &mut pending_awards,
                                                                 n,
                                                             );
-                                                            if finished {
+                                                            let finished_via_waits = !pst.side_tasks.contains_key(&tid.to_string())
+                                                                && pst.completed_tasks.contains(&tid);
+                                                            if finished || finished_via_waits {
                                                                 if !saved.subquest {
                                                                     sframes.push((10315, crate::progression_net::sc_task_accept_ntf_raw(4, &[], &[(tid, ts.task_type)])));
                                                                 }
                                                                 if let Some(st) = task_state.as_mut() {
                                                                     let mf = engine.on_server_task_finished(st, tid);
                                                                     sframes.extend(mf);
+                                                                    let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                                    if progress_main_with_finalize(
+                                                                        engine,
+                                                                        st,
+                                                                        &mut pst,
+                                                                        &mut items,
+                                                                        &mut roster,
+                                                                        &mut ach,
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                        current_map as u64,
+                                                                        &mut wf,
+                                                                        &mut pending_awards,
+                                                                        n,
+                                                                    ) {
+                                                                        sframes.extend(wf);
+                                                                    }
                                                                     save_progress(
                                                                         &cfg.data_dir,
                                                                         &account,
@@ -8424,6 +8443,13 @@ fn server_wait_satisfied(
             let flag = def.server_param3.trim().parse::<u32>().unwrap_or(0);
             want != 0 && state == 1 && flag == 1 && pstate.completed_tasks.contains(&want)
         }
+        20 => {
+            // Referenced completed task wait: when the referenced task was
+            // already finished before the main task reached this step, the
+            // wait still completes on step entry (60001 -> side task 9034).
+            let want = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            want != 0 && pstate.completed_tasks.contains(&want)
+        }
         36 => {
             let case_id = def.server_param1.trim().parse::<u32>().unwrap_or(0);
             let stage_id = def.server_param2.trim().parse::<u32>().unwrap_or(0);
@@ -8560,7 +8586,7 @@ fn progress_server_waits(
         let mut did = false;
         for aid in acts {
             let Some(def) = engine.tables.action(aid) else { continue };
-            if !matches!(def.server_target_type, 3 | 6 | 18 | 31 | 41 | 42 | 52 | 53 | 54)
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 20 | 31 | 41 | 42 | 52 | 53 | 54)
                 && !(include_type36 && def.server_target_type == 36)
             {
                 continue;
