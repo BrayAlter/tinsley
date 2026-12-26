@@ -15,6 +15,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import quest_verification_audit as audit  # noqa: E402
 
+MODEL_COMMIT = audit.FIXTURE_MODEL_COMMIT
+
 
 def _action(st, p1="", p2="", p3="", necessary=True, map_id=0):
     return {
@@ -229,7 +231,7 @@ class VerifyReportTests(unittest.TestCase):
     def test_five_category_accounting(self):
         data, compat, results, ledger = self._fixture()
         report = audit.verify_report(
-            {"generated": "2026-12-27T00:00:00Z", "tested_commit": "abc123", "counts": {"passed": 8, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": results},
+            {"generated": "2026-12-27T00:00:00Z", "tested_commit": MODEL_COMMIT, "counts": {"passed": 8, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": results},
             compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={}, real_client_doc=ledger,
         )
         self.assertEqual(report["total"], 13)
@@ -251,6 +253,7 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(by_id["1006"]["subcategory"], "type17_mode2")
         self.assertEqual(by_id["1007"]["subcategory"], "case34_case_back")
         self.assertEqual(by_id["1008"]["subcategory"], "driver_gap")
+        self.assertEqual(by_id["1008"]["disposition"], "missing_implementation")
         self.assertEqual(by_id["1009"]["subcategory"], "failed")
         self.assertEqual(by_id["1010"]["category"], "real_client_verified")
         self.assertEqual(by_id["1011"]["subcategory"], "real_client_failed")
@@ -258,13 +261,20 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(by_id["1013"]["subcategory"], "setup_fixtures_reported")
         self.assertIn("active_side_task_activation", by_id["1013"]["audit_setup_fixture_kinds"])
         self.assertEqual(by_id["1001"]["subcategory"], "clean_natural")
+        self.assertEqual(by_id["1001"]["disposition"], "audited_natural")
+        self.assertEqual(by_id["1002"]["disposition"], "audit_detected_fixture")
+        self.assertEqual(by_id["1003"]["disposition"], "declared_fixture")
+        self.assertEqual(by_id["1005"]["disposition"], "evidence_blocker")
+        self.assertEqual(report["inputs"]["audit_basis"], "matched_tested_commit")
+        self.assertTrue(report["inputs"]["tested_commit_matches_fixture_model"])
+        self.assertEqual(sum(report["dispositions"].values()), 13)
         self.assertTrue(any("1001" in w for w in report["integrity"]["warnings"]))
         self.assertTrue(report["integrity"]["ok"])
 
     def test_fixture_audit_unavailable_keeps_unknown(self):
         data, compat, results, ledger = self._fixture()
         report = audit.verify_report(
-            {"generated": "t", "tested_commit": "c", "counts": {"passed": 8, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": results},
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"passed": 8, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": results},
             compat_doc=compat, tasks_doc=None, catalog_doc=None, npcs_doc=None, real_client_doc=ledger,
         )
         by_id = {q["task_id"]: q for q in report["quests"]}
@@ -279,7 +289,7 @@ class VerifyReportTests(unittest.TestCase):
         data, compat, results, ledger = self._fixture()
         dup = list(results) + [dict(results[0])]
         report = audit.verify_report(
-            {"generated": "t", "tested_commit": "c", "counts": {"passed": 1}, "results": dup},
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"passed": 1}, "results": dup},
             compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
         )
         self.assertFalse(report["integrity"]["ok"])
@@ -289,13 +299,203 @@ class VerifyReportTests(unittest.TestCase):
         # Remove one result and mark report non-partial -> missing-result error, still counted.
         subset = [r for r in results if r["task_id"] != "2001"]
         report2 = audit.verify_report(
-            {"generated": "t", "tested_commit": "c", "counts": {"passed": 7, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": subset},
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"passed": 7, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": subset},
             compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
         )
         self.assertFalse(report2["integrity"]["ok"])
         by_id = {q["task_id"]: q for q in report2["quests"]}
         self.assertEqual(by_id["2001"]["subcategory"], "missing_result")
         self.assertEqual(sum(report2["categories"].values()), report2["total"])
+
+    def test_commits_match_full_and_short_hashes(self):
+        self.assertTrue(audit.commits_match(MODEL_COMMIT, MODEL_COMMIT + "0123456789"))
+        self.assertTrue(audit.commits_match(MODEL_COMMIT.upper(), MODEL_COMMIT))
+        self.assertFalse(audit.commits_match(MODEL_COMMIT, MODEL_COMMIT[:-1] + "0"))
+        self.assertFalse(audit.commits_match(None, MODEL_COMMIT))
+        self.assertFalse(audit.commits_match("", MODEL_COMMIT))
+
+    def test_historical_commit_mismatch_keeps_natural_claims_unknown_inferred(self):
+        data, compat, results, ledger = self._fixture()
+        report = audit.verify_report(
+            {"generated": "t", "tested_commit": "16b55b2", "counts": {"passed": 8, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": results},
+            compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={}, real_client_doc=ledger,
+        )
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        self.assertEqual(report["inputs"]["commit_basis"], "commit_mismatch")
+        self.assertEqual(report["inputs"]["audit_basis"], "inferred_current_code")
+        self.assertFalse(report["inputs"]["tested_commit_matches_fixture_model"])
+        # Clean natural claim on audit of current code is inferred only, category unknown.
+        self.assertEqual(by_id["1001"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["1001"]["subcategory"], "audit_basis_commit_mismatch")
+        self.assertEqual(by_id["1001"]["disposition"], "inferred")
+        self.assertEqual(by_id["1001"]["audit_basis"], "inferred_current_code")
+        # Static audit infers fixtures, but that also cannot prove past writes.
+        self.assertEqual(by_id["1002"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["1002"]["subcategory"], "audit_basis_commit_mismatch_inferred_fixtures")
+        self.assertEqual(by_id["1002"]["disposition"], "inferred")
+        self.assertIn("pre_owned_clue_type17", by_id["1002"]["inferred_completion_fixture_kinds"])
+        self.assertIn("pre_owned_clue_type17", by_id["1002"]["audit_completion_fixture_kinds"])
+        # Setup-only side task activation is also an inferred natural claim.
+        self.assertEqual(by_id["1013"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["1013"]["subcategory"], "audit_basis_commit_mismatch")
+        # Explicit report-declared fixture provenance is honored even at a different commit.
+        self.assertEqual(by_id["1003"]["category"], "protocol_fixture_assisted")
+        self.assertEqual(by_id["1003"]["disposition"], "declared_fixture")
+        # Evidence-blocked classification is unaffected by report commit basis.
+        self.assertEqual(report["categories"]["evidence_blocked"], 3)
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 1)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 8)
+        self.assertEqual(sum(report["categories"].values()), 13)
+        self.assertEqual(report["metadata"]["audit_basis_commit_mismatch"], 4)
+        self.assertEqual(report["metadata"]["inferred_clean_natural_claims"], 3)
+        self.assertEqual(report["metadata"]["inferred_fixture_assisted_claims"], 1)
+        self.assertEqual(report["metadata"]["mislabeled_natural"], 0)
+        self.assertEqual(report["mislabeled_natural_ids"], [])
+        self.assertTrue(any("16b55b2" in w and "does not match" in w for w in report["integrity"]["warnings"]))
+        self.assertTrue(any("inferred" in w for w in report["integrity"]["warnings"]))
+        self.assertTrue(report["integrity"]["ok"])
+
+    def test_missing_tested_commit_keeps_natural_claims_unknown(self):
+        data, compat, results, ledger = self._fixture()
+        report = audit.verify_report(
+            {"generated": "t", "counts": {"passed": 8, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1}, "results": results},
+            compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={}, real_client_doc=ledger,
+        )
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        self.assertEqual(report["inputs"]["commit_basis"], "missing_tested_commit")
+        self.assertEqual(report["inputs"]["audit_basis"], "missing_tested_commit")
+        self.assertEqual(by_id["1001"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["1001"]["subcategory"], "missing_tested_commit")
+        self.assertEqual(by_id["1001"]["disposition"], "inferred")
+        self.assertEqual(by_id["1002"]["subcategory"], "missing_tested_commit_inferred_fixtures")
+        self.assertIn("pre_owned_clue_type17", by_id["1002"]["inferred_completion_fixture_kinds"])
+        self.assertEqual(by_id["1003"]["category"], "protocol_fixture_assisted")
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["metadata"]["audit_basis_missing_tested_commit"], 4)
+        self.assertEqual(report["metadata"]["inferred_clean_natural_claims"], 3)
+        self.assertEqual(report["metadata"]["inferred_fixture_assisted_claims"], 1)
+        self.assertTrue(any("missing tested_commit" in w for w in report["integrity"]["warnings"]))
+        self.assertEqual(sum(report["categories"].values()), 13)
+
+    def test_explicit_completion_fixtures_honored_and_missing_provenance_unknown(self):
+        data = make_data([
+            ("1", 1, [("a1", 0)]),
+            ("2", 1, [("a2", 0)]),
+            ("3", 1, [("a3", 0)]),
+            ("4", 1, [("a4", 0)]),
+            ("5", 1, [("a5", 0)]),
+            ("6", 1, [("a6", 0)]),
+            ("7", 1, [("a7", 0)]),
+        ])
+        results = [
+            _result("1", fixture_assisted=True),
+            _result("2", completion_fixture_kinds=["pre_seeded_completed_task_type54"]),
+            _result("3", seeded_prerequisites=["999"]),
+            _result("4", seeded_prerequisites=None, fixture_assisted=True),
+            _result("5", fixture_kinds=["active_side_task_activation"]),
+            _result("6", fixture_assisted=False),
+            _result("7", fixture_writes=[
+                {"kind": "pre_seeded_team_level_type6", "completion_affecting": True},
+                {"kind": "active_side_task_activation", "completion_affecting": False},
+            ]),
+        ]
+        compat = {"quests": [{"task_id": str(i), "unsupported_server_target_types": []} for i in range(1, 8)]}
+        report = audit.verify_report(
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"passed": 7}, "results": results},
+            compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        self.assertEqual(by_id["1"]["category"], "protocol_fixture_assisted")
+        self.assertEqual(by_id["1"]["subcategory"], "explicit_fixture_declaration")
+        self.assertEqual(by_id["1"]["disposition"], "declared_fixture")
+        self.assertIn("fixture_assisted_flag", by_id["1"]["declared_completion_fixtures"])
+        self.assertEqual(by_id["2"]["category"], "protocol_fixture_assisted")
+        self.assertEqual(by_id["2"]["subcategory"], "explicit_fixture_declaration")
+        self.assertIn("pre_seeded_completed_task_type54", by_id["2"]["declared_completion_fixtures"])
+        self.assertEqual(by_id["3"]["category"], "protocol_fixture_assisted")
+        self.assertEqual(by_id["3"]["subcategory"], "contradictory_metadata")
+        # Missing provenance wins over an explicit fixture flag: stays unknown.
+        self.assertEqual(by_id["4"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["4"]["subcategory"], "incomplete_metadata")
+        self.assertEqual(by_id["4"]["disposition"], "incomplete_provenance")
+        self.assertEqual(by_id["5"]["category"], "protocol_fixture_assisted")
+        self.assertIn("active_side_task_activation", by_id["5"]["declared_completion_fixtures"])
+        self.assertEqual(by_id["6"]["category"], "protocol_natural_pass")
+        self.assertEqual(by_id["6"]["subcategory"], "clean_natural")
+        self.assertEqual(by_id["7"]["category"], "protocol_fixture_assisted")
+        self.assertEqual(by_id["7"]["declared_completion_fixtures"], ["pre_seeded_team_level_type6"])
+        self.assertEqual(report["metadata"]["explicit_fixture_declared_passes"], 4)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 5)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 1)
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 1)
+        self.assertEqual(sum(report["categories"].values()), 7)
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+
+    def test_not_eligible_uses_explicit_evidence_or_implementation_disposition(self):
+        ids = [str(i) for i in range(1, 9)]
+        data = make_data([(tid, 1, [(f"a{tid}", 0)]) for tid in ids])
+        results = [
+            {"task_id": "1", "status": "not_eligible_for_client_driver", "reason": "unsupported server target types: 54"},
+            {"task_id": "2", "status": "not_eligible_for_client_driver", "reason": "unsupported server target types: 53"},
+            {"task_id": "3", "status": "not_eligible_for_client_driver", "reason": "not in scanner"},
+            {"task_id": "4", "status": "not_eligible_for_client_driver", "reason": "custom unexplained blocker"},
+            {"task_id": "5", "status": "not_eligible_for_client_driver", "reason": "unsupported server target types: 17,53"},
+            {"task_id": "6", "status": "not_drivable", "reason": "action x server target 53 needs dedicated driver"},
+            {"task_id": "7", "status": "not_drivable", "reason": "type20 prerequisite task p needs server target types [17,53]"},
+            {"task_id": "8", "status": "not_drivable", "reason": "type20 prerequisite task p needs server target types [51]"},
+        ]
+        compat = {"quests": [
+            {"task_id": "1", "unsupported_server_target_types": [54]},
+            {"task_id": "2", "unsupported_server_target_types": [53]},
+            {"task_id": "3", "unsupported_server_target_types": []},
+            {"task_id": "4", "unsupported_server_target_types": []},
+            {"task_id": "5", "unsupported_server_target_types": [17, 53]},
+            {"task_id": "6", "unsupported_server_target_types": []},
+            {"task_id": "7", "unsupported_server_target_types": [17, 53]},
+            {"task_id": "8", "unsupported_server_target_types": [51]},
+        ]}
+        report = audit.verify_report(
+            {"generated": "t", "tested_commit": MODEL_COMMIT, "counts": {"not_eligible_for_client_driver": 5, "not_drivable": 3}, "results": results},
+            compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        by_id = {q["task_id"]: q for q in report["quests"]}
+        # Known evidence-gated type stays evidence_blocked.
+        self.assertEqual(by_id["1"]["category"], "evidence_blocked")
+        self.assertEqual(by_id["1"]["subcategory"], "type54_p3_0")
+        self.assertEqual(by_id["1"]["disposition"], "evidence_blocker")
+        # Non-allowlisted unsupported type is missing implementation, not evidence.
+        self.assertEqual(by_id["2"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["2"]["subcategory"], "implementation_gap_types:type53")
+        self.assertEqual(by_id["2"]["disposition"], "missing_implementation")
+        # Bare not_eligible reasons are no longer evidence_blocked by default.
+        self.assertEqual(by_id["3"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["3"]["subcategory"], "not_in_scanner")
+        self.assertEqual(by_id["3"]["disposition"], "missing_implementation")
+        self.assertEqual(by_id["4"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["4"]["subcategory"], "not_eligible_unclassified")
+        self.assertEqual(by_id["4"]["disposition"], "unknown_blocker")
+        # Mixed evidence + implementation is not counted as evidence_blocked.
+        self.assertEqual(by_id["5"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["5"]["subcategory"], "mixed_target_types:type17_mode2+type53")
+        self.assertEqual(by_id["5"]["disposition"], "mixed_evidence_and_implementation")
+        self.assertEqual(by_id["6"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["6"]["subcategory"], "driver_gap")
+        self.assertEqual(by_id["6"]["disposition"], "missing_implementation")
+        self.assertEqual(by_id["7"]["category"], "protocol_unknown_unverified")
+        self.assertEqual(by_id["7"]["subcategory"], "mixed_prereq_types:type17_mode2+type53")
+        self.assertEqual(by_id["7"]["disposition"], "mixed_evidence_and_implementation")
+        self.assertEqual(by_id["8"]["category"], "evidence_blocked")
+        self.assertEqual(by_id["8"]["subcategory"], "type51_collection")
+        self.assertEqual(by_id["8"]["disposition"], "evidence_blocker")
+        self.assertEqual(report["categories"]["evidence_blocked"], 2)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 6)
+        self.assertEqual(report["dispositions"]["evidence_blocker"], 2)
+        self.assertEqual(report["dispositions"]["missing_implementation"], 3)
+        self.assertEqual(report["dispositions"]["mixed_evidence_and_implementation"], 2)
+        self.assertEqual(report["dispositions"]["unknown_blocker"], 1)
+        self.assertEqual(audit.classify_blocked_reason("not_eligible_for_client_driver", "mystery", set()),
+                         (False, "not_eligible_unclassified"))
 
     def test_cli_fixture_audit_and_verify(self):
         buf = io.StringIO()
@@ -311,7 +511,7 @@ class VerifyReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             (td / "results.json").write_text(json.dumps({
-                "generated": "t", "tested_commit": "c",
+                "generated": "t", "tested_commit": MODEL_COMMIT,
                 "counts": {"passed": 8, "not_eligible_for_client_driver": 1, "not_drivable": 3, "failed": 1},
                 "results": results,
             }), encoding="utf-8")
@@ -364,6 +564,23 @@ class VerifyReportTests(unittest.TestCase):
         )
         self.assertEqual(sum(report["categories"].values()), report["total"])
         self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(len(report["quests"]), report["total"])
+        self.assertEqual(sum(report["dispositions"].values()), report["total"])
+        self.assertEqual(report["inputs"]["fixture_model_commit"], audit.FIXTURE_MODEL_COMMIT)
+        tested = results_doc.get("tested_commit")
+        if audit.commits_match(tested, audit.FIXTURE_MODEL_COMMIT):
+            self.assertTrue(report["inputs"]["tested_commit_matches_fixture_model"])
+            self.assertEqual(report["inputs"]["audit_basis"], "matched_tested_commit")
+        elif tested:
+            self.assertEqual(report["inputs"]["audit_basis"], "inferred_current_code")
+            self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        else:
+            self.assertEqual(report["inputs"]["audit_basis"], "missing_tested_commit")
+            self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        for q in report["quests"]:
+            self.assertTrue(q["disposition"])
+            if q["category"] == "evidence_blocked":
+                self.assertEqual(q["disposition"], "evidence_blocker")
         if report["total"] >= 910:
             self.assertEqual(report["total"], 910)
 

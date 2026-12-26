@@ -15,24 +15,70 @@ the driver (which imports server/protocol test helpers).  It has two jobs:
        A separate real-client ledger names the quest as verified and supplies
        an evidence reference.  This is never inferred from protocol results.
    ``evidence_blocked``
-       The report blocked the quest (not_eligible / not_drivable) because of an
-       evidence-gated server mechanism or the multi-ending case-back blocker.
+       The report blocked the quest (not_eligible / not_drivable) on a
+       documented evidence-gated mechanism or the multi-ending case-back
+       blocker.  The per-quest ``disposition`` is ``evidence_blocker``.
    ``protocol_natural_pass``
        Report status is passed, provenance metadata is complete, the report
-       declares a natural driver with no seeded prerequisites, and an independent
-       replication of the framework seed path finds no completion-affecting
-       fixture writes.  Baseline harness setup and setup-only fixtures (side
-       task activation, map position) are still reported separately.
+       declares a natural driver with no declared prerequisites, the report's
+       ``tested_commit`` matches the reviewed fixture-model commit, and an
+       independent replication of the framework seed path at that basis finds
+       no completion-affecting fixture writes.  Baseline harness setup and
+       setup-only fixtures (side task activation, map position) are still
+       reported separately.
    ``protocol_fixture_assisted``
-       Passed with seeded prerequisites declared, OR the report claims natural
-       but the independent fixture audit finds completion-affecting fixture
-       writes.  The result is a protocol-level pass with fixture state, not a
-       natural progression pass.
+       Passed with explicit fixture provenance (declared seeded prerequisites,
+       ``fixture_assisted: true``, or a non-empty ``completion_fixtures`` list),
+       OR the report claims natural but the independent fixture audit finds
+       completion-affecting fixture writes on a matching commit basis.  The
+       result is a protocol-level pass with fixture state, not a natural
+       progression pass.
    ``protocol_unknown_unverified``
        Anything that cannot be counted as a verified protocol pass: incomplete
-       provenance metadata (kept unknown, never upgraded to natural), unknown
-       verification_category, failed/error results, driver-gap not_drivable,
+       provenance metadata (kept unknown, never upgraded to natural), a natural
+       claim whose static audit basis is unproven (report ``tested_commit``
+       missing or different from the fixture-model commit; findings recorded as
+       ``disposition: inferred``), unknown verification_category,
+       failed/error results, driver-gap / missing-implementation not_drivable,
        missing results, or real-client failures.
+
+Provenance and disposition rules
+--------------------------------
+The static fixture audit replicates the framework seed path at
+``FIXTURE_MODEL_COMMIT``.  Static audit of current code cannot prove actual
+writes performed by a different historical ``tested_commit``.  When the report
+commit differs or is missing, audit findings are recorded as inferred only
+(per-quest ``disposition == "inferred"`` and, when present,
+``inferred_completion_fixture_kinds``) and the quest stays in
+``protocol_unknown_unverified``.  Explicit fixture declarations from the report
+are honored regardless of commit basis because they are report-provided
+provenance, not an audit inference.  Passed rows missing required provenance
+metadata (``verification_category`` or ``seeded_prerequisites``) stay unknown.
+
+Blocked rows carry an explicit ``disposition``.  ``evidence_blocker`` is used
+only when the reported blocker matches the evidence-gated mechanism allowlist
+(``EVIDENCE_GATED_TARGET_TYPES``) or the documented case-back conflict;
+otherwise the disposition is ``missing_implementation`` (driver/scanner gap),
+``mixed_evidence_and_implementation``, or ``unknown_blocker``, and the category
+is ``protocol_unknown_unverified``.  A bare ``not_eligible_for_client_driver``
+status is never treated as evidence-blocked by default.
+
+Driver result schema contract (the driver is not imported)
+----------------------------------------------------------
+Top level: ``generated``, ``tested_commit``, optional ``partial``, ``counts``,
+``results``.
+Passed rows: ``task_id``, ``task_type``, ``status="passed"``,
+``verification_category`` (string; natural_driver / seeded_prerequisite / ...),
+``seeded_prerequisites`` (list, required; non-empty means fixture-assisted),
+optional ``fixture_assisted`` (bool; true means fixture-assisted), optional
+``completion_fixture_kinds`` or ``completion_fixtures`` (list of
+completion-affecting fixture kind strings; aliases accepted:
+``completion_affecting_fixtures``, ``fixture_kinds``, ``seeded_fixtures``,
+``seeded_fixture_kinds``), optional structured ``fixture_writes`` entries with
+``completion_affecting: true``, optional ``setup_fixture_kinds`` (informational),
+plus ``finish`` / ``persisted_finish`` / ``errors``.
+Blocked rows: ``task_id``, ``status`` (``not_eligible_for_client_driver`` or
+``not_drivable``), ``reason``.
 
 The five counts sum to the number of quests in the accounting universe
 (report results plus compatibility-report quests, deduplicated).  The tool also
@@ -65,7 +111,7 @@ DEFAULT_TASKS = ROOT / "data/tasks.json"
 DEFAULT_CATALOG = ROOT / "data/case_catalog.json"
 DEFAULT_NPCS = ROOT / "data/npcs.json"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 CATEGORY_ORDER = [
     "real_client_verified",
@@ -77,10 +123,10 @@ CATEGORY_ORDER = [
 
 CATEGORY_DEFINITIONS = {
     "real_client_verified": "Explicit real-client ledger entry with evidence reference.",
-    "evidence_blocked": "Blocked on documented evidence-gated mechanism (not protocol-tested).",
-    "protocol_natural_pass": "Protocol pass, complete metadata, declared natural, no completion-affecting fixture writes found by audit.",
-    "protocol_fixture_assisted": "Protocol pass with declared or audit-detected completion-affecting fixture writes.",
-    "protocol_unknown_unverified": "Incomplete metadata, unknown/failed/driver-gap/missing result, or real-client failure; never counted natural.",
+    "evidence_blocked": "Blocked on documented evidence-gated mechanism (not protocol-tested); explicit evidence_blocker disposition.",
+    "protocol_natural_pass": "Protocol pass, complete metadata, declared natural, tested_commit matches fixture model commit, no completion-affecting fixture writes found by audit.",
+    "protocol_fixture_assisted": "Protocol pass with explicit or audited completion-affecting fixture provenance; not natural progression.",
+    "protocol_unknown_unverified": "Incomplete metadata, unproven audit basis (inferred), unknown/failed/missing-implementation/missing result, or real-client failure; never counted natural.",
 }
 
 # Mirrors quest_progression_framework.py constants (driver file is not imported).
@@ -89,6 +135,21 @@ MAP_TYPES = {4, 44, 46}
 AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 52, 54}
 NATURAL_CATEGORIES = {"natural_driver", "natural", "natural_sequential", "sequential_natural"}
 FIXTURE_CATEGORIES = {"seeded_prerequisite", "seeded_fixture", "fixture_assisted"}
+
+# Explicit allowlist of target types whose unsupported/blocked status is due to
+# missing game evidence (evidence-gated mechanism), not missing driver code.
+# Types outside this set must never be labeled evidence_blocked by default.
+EVIDENCE_GATED_TARGET_TYPES = {17, 23, 27, 33, 37, 41, 43, 47, 48, 49, 50, 51, 54}
+
+# Row fields that explicitly declare completion-affecting fixture usage.
+EXPLICIT_COMPLETION_FIXTURE_FIELDS = (
+    "completion_fixture_kinds",
+    "completion_fixtures",
+    "completion_affecting_fixtures",
+    "fixture_kinds",
+    "seeded_fixtures",
+    "seeded_fixture_kinds",
+)
 
 PROVISIONAL_TASKS = {
     "11002": "step-entry scripted character unlock is provisional compatibility behavior; official tutorial gacha not conformance-verified",
@@ -115,10 +176,11 @@ SETUP_FIXTURE_KINDS = {
 }
 
 # Static inventory of the framework seed path (quest_progression_framework.py
-# at baseline commit 9f02384; reviewed lines 30-160 and 239-360).
+# reviewed at 772ec2a; seed() semantics unchanged from the 9f02384 baseline
+# review, driver orchestration around it changed).
 FRAMEWORK_FIXTURE_AUDIT = {
     "framework": "tools/capture/quest_progression_framework.py",
-    "reviewed_baseline": "9f02384",
+    "reviewed_baseline": "772ec2a",
     "isolation": {
         "account": "fresh per-task account qaud<stamp><pid%100000><idx>; cleanup_account called before seed and in finally",
         "files_overwritten": [
@@ -302,14 +364,20 @@ FRAMEWORK_FIXTURE_AUDIT = {
         },
     ],
     "provenance_gaps": [
-        "seeded_deps is initialized to set() at main line 195 and never populated; verification_category at line 356 is therefore always 'natural_driver' and seeded_prerequisites is always [] even when seed() wrote completed_tasks/clues/stages/items/replies/shop/world_time/team level from action params.",
+        "seeded_deps is initialized to set() in main (line 781 at 772ec2a) and never populated; verification_category (line 940) is therefore always 'natural_driver' and seeded_prerequisites is always [] even when seed() wrote completed_tasks/clues/stages/items/replies/shop/world_time/team level from action params.",
         "seed() writes no per-result fixture metadata; all field writes above are invisible in the report except indirectly through actions/type20_deps.",
         "baseline defaults (task step_idx 0, side tasks activated at step 0, team_level 15, unlocked_cases [1001,1002], map default) are never listed per result.",
         "case catalog/npc optional fallbacks silently degrade behavior without recording a warning in results.",
         "only type34 stage conflicts are surfaced; other seed conversion errors are swallowed.",
         "11002 passes using a provisional step-entry scripted character unlock in server code; framework metadata does not mark it provisional.",
+        "at reviewed baseline 772ec2a the generic main loop emits neither fixture_assisted nor completion_fixture_kinds; only the special 41012 path emits fixture_assisted and free-text fixture_notes describing seeded start cursor/side tasks/11003 case stage (a driver update adding fixture_assisted/completion_fixture_kinds/fixture_writes/fixture_provenance is consumed as explicit fixture provenance when present).",
     ],
 }
+
+# Commit whose framework seed path the static audit models.  Reports tested at a
+# different commit (or with no tested_commit) cannot be certified by this audit;
+# their audit findings are inferred only.
+FIXTURE_MODEL_COMMIT = FRAMEWORK_FIXTURE_AUDIT["reviewed_baseline"]
 
 
 def load_json_file(path, errors, label, required=True):
@@ -639,14 +707,14 @@ def _evidence_type_name(t):
         49: "type49_task_state",
         50: "type50_letter",
         51: "type51_collection",
-    }.get(t, f"type{t}_evidence_gated")
+    }.get(t, f"type{t}")
 
 
 def derive_evidence_types(compat):
     """Union of server target types the scanner marks unsupported/partial."""
     out = set()
     if not isinstance(compat, dict):
-        return {17, 23, 27, 33, 37, 41, 43, 47, 48, 49, 50, 51, 54}
+        return set(EVIDENCE_GATED_TARGET_TYPES)
     for q in compat.get("quests", []):
         for t in q.get("unsupported_server_target_types", []) or []:
             tv = _int_or_none(t)
@@ -657,11 +725,28 @@ def derive_evidence_types(compat):
                 tv = _int_or_none(m.get("server_target_type"))
                 if tv is not None:
                     out.add(tv)
-    return out or {17, 23, 27, 33, 37, 41, 43, 47, 48, 49, 50, 51, 54}
+    return out or set(EVIDENCE_GATED_TARGET_TYPES)
 
 
-def classify_blocked_reason(status, reason, evidence_types):
-    """Return (is_evidence_blocked, subcategory) for blocked statuses."""
+def _partition_evidence_types(types, evidence_types):
+    """Split reported types into evidence-gated vs implementation-gap sets."""
+    ev = sorted({t for t in types if t in EVIDENCE_GATED_TARGET_TYPES and t in evidence_types})
+    non = sorted({t for t in types if t not in ev})
+    return ev, non
+
+
+def _blocker_detail(subcategory, disposition, is_evidence_blocked, ev=None, non=None):
+    return {
+        "is_evidence_blocked": bool(is_evidence_blocked),
+        "subcategory": subcategory,
+        "disposition": disposition,
+        "evidence_types": list(ev or []),
+        "non_evidence_types": list(non or []),
+    }
+
+
+def classify_blocked_reason_detail(status, reason, evidence_types):
+    """Classify a blocked row with an explicit evidence/implementation disposition."""
     reason = str(reason or "")
     low = reason.lower()
     if status == "not_eligible_for_client_driver":
@@ -669,42 +754,89 @@ def classify_blocked_reason(status, reason, evidence_types):
         if m:
             types = [int(x) for x in re.findall(r"\d+", m.group(1))]
             if types:
-                return True, "+".join(_evidence_type_name(t) for t in sorted(types))
-        return True, "not_eligible_other"
+                ev, non = _partition_evidence_types(types, evidence_types)
+                names = "+".join(_evidence_type_name(t) for t in sorted(set(types)))
+                if not non:
+                    return _blocker_detail(
+                        "+".join(_evidence_type_name(t) for t in ev),
+                        "evidence_blocker",
+                        True,
+                        ev=ev,
+                    )
+                if ev:
+                    return _blocker_detail(
+                        "mixed_target_types:" + names,
+                        "mixed_evidence_and_implementation",
+                        False,
+                        ev=ev,
+                        non=non,
+                    )
+                return _blocker_detail(
+                    "implementation_gap_types:" + names,
+                    "missing_implementation",
+                    False,
+                    non=non,
+                )
+        if "not in scanner" in low:
+            return _blocker_detail("not_in_scanner", "missing_implementation", False)
+        return _blocker_detail("not_eligible_unclassified", "unknown_blocker", False)
 
     if status == "not_drivable":
         if "case34 stage conflict" in low:
-            return True, "case34_case_back"
+            return _blocker_detail("case34_case_back", "evidence_blocker", True, ev=[34])
         if "evidence barrier" in low:
             if "type54 p3=0" in low:
-                return True, "type54_p3_0"
+                return _blocker_detail("type54_p3_0", "evidence_blocker", True, ev=[54])
             if "type17 mode2" in low:
-                return True, "type17_mode2"
+                return _blocker_detail("type17_mode2", "evidence_blocker", True, ev=[17])
             if "type41 p2=0" in low:
-                return True, "type41_p2_0"
-            return True, "evidence_barrier_other"
+                return _blocker_detail("type41_p2_0", "evidence_blocker", True, ev=[41])
+            return _blocker_detail("evidence_barrier_other", "evidence_blocker", True)
         if "41_p2_0" in low:
-            return True, "type41_p2_0"
+            return _blocker_detail("type41_p2_0", "evidence_blocker", True, ev=[41])
         if "54_p3_0" in low:
-            return True, "type54_p3_0"
+            return _blocker_detail("type54_p3_0", "evidence_blocker", True, ev=[54])
         if "17_mode2" in low:
-            return True, "type17_mode2"
+            return _blocker_detail("type17_mode2", "evidence_blocker", True, ev=[17])
         m = re.search(r"needs server target types\s*\[([0-9,\s]+)\]", reason)
         if m:
             types = [int(x) for x in re.findall(r"\d+", m.group(1))]
-            evidence_hits = [t for t in types if t in evidence_types]
-            names = "+".join(_evidence_type_name(t) for t in sorted(types))
-            if evidence_hits and len(evidence_hits) == len(types):
-                return True, names
-            if evidence_hits:
-                return True, "mixed_prereq_types:" + names
-            return False, "prereq_driver_gap_types:" + names
+            if types:
+                ev, non = _partition_evidence_types(types, evidence_types)
+                names = "+".join(_evidence_type_name(t) for t in sorted(set(types)))
+                if not non:
+                    return _blocker_detail(
+                        "+".join(_evidence_type_name(t) for t in ev),
+                        "evidence_blocker",
+                        True,
+                        ev=ev,
+                    )
+                if ev:
+                    return _blocker_detail(
+                        "mixed_prereq_types:" + names,
+                        "mixed_evidence_and_implementation",
+                        False,
+                        ev=ev,
+                        non=non,
+                    )
+                return _blocker_detail(
+                    "prereq_driver_gap_types:" + names,
+                    "missing_implementation",
+                    False,
+                    non=non,
+                )
         if "needs dedicated driver" in low or "needs combined driver" in low:
-            return False, "driver_gap"
+            return _blocker_detail("driver_gap", "missing_implementation", False)
         if "case34" in low:
-            return True, "case34_case_back"
-        return False, "not_drivable_other"
-    return False, "unclassified"
+            return _blocker_detail("case34_case_back", "evidence_blocker", True, ev=[34])
+        return _blocker_detail("not_drivable_other", "unknown_blocker", False)
+    return _blocker_detail("unclassified", "unknown_blocker", False)
+
+
+def classify_blocked_reason(status, reason, evidence_types):
+    """Return (is_evidence_blocked, subcategory) for blocked statuses."""
+    d = classify_blocked_reason_detail(status, reason, evidence_types)
+    return d["is_evidence_blocked"], d["subcategory"]
 
 
 def normalize_real_client_ledger(data, errors, warnings):
@@ -775,6 +907,99 @@ def normalize_real_client_ledger(data, errors, warnings):
     return verified, failed, notes
 
 
+def _normalize_commit(value):
+    if value is None:
+        return ""
+    return str(value).strip().lower()
+
+
+def commits_match(a, b):
+    """True when two commit identifiers name the same commit (exact or short prefix)."""
+    a = _normalize_commit(a)
+    b = _normalize_commit(b)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 7 and len(b) >= 7:
+        return a.startswith(b) or b.startswith(a)
+    return False
+
+
+def explicit_completion_fixtures(row, warnings=None):
+    """Declared completion-affecting fixture kinds/flag from a passed result row."""
+    out = []
+    if not isinstance(row, dict):
+        return out
+    if row.get("fixture_assisted") is True:
+        out.append("fixture_assisted_flag")
+    for field in EXPLICIT_COMPLETION_FIXTURE_FIELDS:
+        if field not in row:
+            continue
+        val = row.get(field)
+        if val is None or val is False:
+            continue
+        if isinstance(val, str):
+            if val.strip():
+                out.append(val.strip())
+        elif isinstance(val, (list, tuple)):
+            for item in val:
+                if item is None or item is False:
+                    continue
+                s = str(item).strip()
+                if s:
+                    out.append(s)
+        elif isinstance(val, dict):
+            for item in val:
+                s = str(item).strip()
+                if s:
+                    out.append(s)
+        elif val is True:
+            out.append(field)
+        elif warnings is not None:
+            warnings.append(
+                f"result row {row.get('task_id')} field {field} has unrecognized fixture declaration {val!r}; ignored"
+            )
+    # Structured fixture-write provenance (driver schema): honor entries tagged
+    # completion_affecting=true; setup-only writes are reported separately by the
+    # driver in setup_fixture_kinds and do not make a pass fixture-assisted.
+    for source in ("fixture_writes",):
+        writes = row.get(source)
+        if isinstance(writes, list):
+            for w in writes:
+                if isinstance(w, dict) and w.get("completion_affecting") is True:
+                    kind = str(w.get("kind") or "").strip()
+                    if kind:
+                        out.append(kind)
+    prov = row.get("fixture_provenance")
+    if isinstance(prov, dict) and isinstance(prov.get("fixture_writes"), list):
+        for w in prov["fixture_writes"]:
+            if isinstance(w, dict) and w.get("completion_affecting") is True:
+                kind = str(w.get("kind") or "").strip()
+                if kind:
+                    out.append(kind)
+    seen = set()
+    uniq = []
+    for kind in out:
+        if kind not in seen:
+            seen.add(kind)
+            uniq.append(kind)
+    return uniq
+
+
+def passed_metadata_problems(row):
+    """Required provenance metadata fields absent/malformed on a passed row."""
+    problems = []
+    vc = row.get("verification_category") if isinstance(row, dict) else None
+    if not isinstance(vc, str) or not vc.strip():
+        problems.append("verification_category")
+    if not isinstance(row, dict) or "seeded_prerequisites" not in row or not isinstance(
+        row.get("seeded_prerequisites"), list
+    ):
+        problems.append("seeded_prerequisites")
+    return problems
+
+
 def verify_report(
     results_doc,
     compat_doc=None,
@@ -783,6 +1008,7 @@ def verify_report(
     npcs_doc=None,
     real_client_doc=None,
     results_label="quest-executable-results.json",
+    audit_basis_commit=None,
 ):
     """Verify a quest results report and return accounting + integrity details."""
     errors = []
@@ -884,8 +1110,25 @@ def verify_report(
         warnings.append("results report has no counts object")
     if "generated" not in results_doc:
         warnings.append("results report missing generated timestamp")
-    if "tested_commit" not in results_doc:
-        warnings.append("results report missing tested_commit; build provenance unknown")
+    tested_commit_raw = results_doc.get("tested_commit")
+    model_commit = audit_basis_commit if audit_basis_commit is not None else FIXTURE_MODEL_COMMIT
+    model_commit_display = str(model_commit)
+    if not _normalize_commit(tested_commit_raw):
+        commit_basis = "missing_tested_commit"
+        audit_basis = "missing_tested_commit"
+        warnings.append(
+            "results report missing tested_commit; static fixture audit findings are inferred only and natural claims stay unknown"
+        )
+    elif commits_match(tested_commit_raw, model_commit):
+        commit_basis = "matched_tested_commit"
+        audit_basis = "matched_tested_commit"
+    else:
+        commit_basis = "commit_mismatch"
+        audit_basis = "inferred_current_code"
+        warnings.append(
+            f"results report tested_commit {tested_commit_raw!r} does not match fixture model commit "
+            f"{model_commit_display!r}; static audit of current code cannot prove past writes; natural claims stay unknown (inferred)"
+        )
     if results_doc.get("partial"):
         warnings.append("results report is marked partial")
 
@@ -904,15 +1147,22 @@ def verify_report(
         "declared_natural_driver": 0,
         "declared_seeded_prerequisite": 0,
         "declared_unknown_category": 0,
+        "explicit_fixture_declared_passes": 0,
         "audit_available_passed": 0,
         "audit_unavailable_passed": 0,
         "audit_clean_natural": 0,
         "audit_fixture_assisted": 0,
+        "audit_basis_commit_mismatch": 0,
+        "audit_basis_missing_tested_commit": 0,
+        "inferred_clean_natural_claims": 0,
+        "inferred_fixture_assisted_claims": 0,
         "mislabeled_natural": 0,
         "natural_claims_missing_audited_seeded_completion": 0,
         "type20_side_activation_quests": 0,
     }
+    dispositions = collections.Counter()
     mislabeled_ids = []
+    inferred_fixture_ids = []
     missing_audit_ids = []
     provisional_hits = []
 
@@ -928,106 +1178,162 @@ def verify_report(
         audit = audit_for(tid) if row and status == "passed" else None
         category = "protocol_unknown_unverified"
         subcategory = ""
+        disposition = "unknown"
         detail = None
         fixture_kinds = []
         setup_kinds = []
-        declared_vc = row.get("verification_category") if row else None
+        inferred_fixture_kinds = []
+        declared_fixture_kinds = []
+        declared_vc_raw = row.get("verification_category") if row else None
+        declared_vc = declared_vc_raw.strip().lower() if isinstance(declared_vc_raw, str) else None
         declared_seeded = row.get("seeded_prerequisites") if row else None
 
         if tid in verified_rc:
             category = "real_client_verified"
             subcategory = "verified_ledger"
+            disposition = "real_client_ledger_verified"
             detail = verified_rc[tid]
         elif tid in failed_rc:
             category = "protocol_unknown_unverified"
             subcategory = "real_client_failed"
+            disposition = "real_client_ledger_failed"
             detail = failed_rc[tid]
         elif row is None:
             category = "protocol_unknown_unverified"
             subcategory = "missing_result"
+            disposition = "unknown"
             detail = "no results row for compatibility-report quest"
         elif status == "passed":
             passed_total += 1
-            if (
-                not isinstance(declared_vc, str)
-                or declared_vc.strip() == ""
-                or not isinstance(declared_seeded, list)
-                or "seeded_prerequisites" not in row
-            ):
-                if not isinstance(declared_vc, str) or declared_vc.strip() == "":
+            problems = passed_metadata_problems(row)
+            declared_fixture_kinds = explicit_completion_fixtures(row, warnings)
+            if problems:
+                if "verification_category" in problems:
                     meta["passed_missing_verification_category"] += 1
-                if "seeded_prerequisites" not in row or not isinstance(declared_seeded, list):
+                if "seeded_prerequisites" in problems:
                     meta["passed_missing_seeded_prerequisites"] += 1
                 category = "protocol_unknown_unverified"
                 subcategory = "incomplete_metadata"
-                detail = "passed row lacks verification_category or seeded_prerequisites list"
+                disposition = "incomplete_provenance"
+                detail = "passed row lacks valid provenance field(s): " + ", ".join(problems)
             elif declared_vc in NATURAL_CATEGORIES and declared_seeded:
                 category = "protocol_fixture_assisted"
                 subcategory = "contradictory_metadata"
+                disposition = "declared_fixture"
                 detail = "declared natural but seeded_prerequisites is non-empty"
+            elif declared_fixture_kinds:
+                meta["explicit_fixture_declared_passes"] += 1
+                category = "protocol_fixture_assisted"
+                subcategory = "explicit_fixture_declaration"
+                disposition = "declared_fixture"
+                detail = "explicit completion-affecting fixture declaration: " + ",".join(declared_fixture_kinds)
             elif declared_vc in FIXTURE_CATEGORIES or declared_seeded:
                 category = "protocol_fixture_assisted"
                 subcategory = "declared_fixture"
-                if declared_vc in NATURAL_CATEGORIES:
-                    subcategory = "contradictory_metadata"
+                disposition = "declared_fixture"
+                detail = "declared fixture verification_category or seeded_prerequisites"
             elif declared_vc in NATURAL_CATEGORIES:
                 if audit is None:
                     meta["audit_unavailable_passed"] += 1
                     missing_audit_ids.append(tid)
                     category = "protocol_unknown_unverified"
                     subcategory = "fixture_audit_unavailable"
+                    disposition = "unknown"
                     detail = "no tasks data to independently verify natural driver claim"
                 elif not audit.get("available"):
                     meta["audit_unavailable_passed"] += 1
                     missing_audit_ids.append(tid)
                     category = "protocol_unknown_unverified"
                     subcategory = "fixture_audit_unavailable"
+                    disposition = "unknown"
                     detail = "task not found in tasks data"
                 elif audit.get("problem"):
                     meta["audit_unavailable_passed"] += 1
                     missing_audit_ids.append(tid)
                     category = "protocol_unknown_unverified"
                     subcategory = "fixture_audit_problem"
+                    disposition = "unknown"
                     detail = audit["problem"]
                 elif audit.get("conflict"):
                     meta["audit_unavailable_passed"] += 1
                     missing_audit_ids.append(tid)
                     category = "protocol_unknown_unverified"
                     subcategory = "fixture_audit_conflict"
+                    disposition = "unknown"
                     detail = audit["conflict"]
                 else:
                     meta["audit_available_passed"] += 1
                     fixture_kinds = audit["completion_fixture_kinds"]
                     setup_kinds = audit["setup_fixture_kinds"]
-                    if fixture_kinds:
-                        meta["audit_fixture_assisted"] += 1
-                        category = "protocol_fixture_assisted"
-                        subcategory = "undeclared_fixture_audit"
-                        detail = "seed path pre-writes: " + ",".join(fixture_kinds)
-                        mislabeled_ids.append(tid)
+                    if commit_basis == "matched_tested_commit":
+                        if fixture_kinds:
+                            meta["audit_fixture_assisted"] += 1
+                            category = "protocol_fixture_assisted"
+                            subcategory = "undeclared_fixture_audit"
+                            disposition = "audit_detected_fixture"
+                            detail = "seed path pre-writes: " + ",".join(fixture_kinds)
+                            mislabeled_ids.append(tid)
+                        else:
+                            meta["audit_clean_natural"] += 1
+                            category = "protocol_natural_pass"
+                            subcategory = "clean_natural" if not setup_kinds else "setup_fixtures_reported"
+                            disposition = "audited_natural"
                     else:
-                        meta["audit_clean_natural"] += 1
-                        category = "protocol_natural_pass"
-                        subcategory = "clean_natural" if not setup_kinds else "setup_fixtures_reported"
+                        if commit_basis == "missing_tested_commit":
+                            meta["audit_basis_missing_tested_commit"] += 1
+                            base_sub = "missing_tested_commit"
+                            commit_why = "tested_commit is missing"
+                        else:
+                            meta["audit_basis_commit_mismatch"] += 1
+                            base_sub = "audit_basis_commit_mismatch"
+                            commit_why = (
+                                f"tested_commit {tested_commit_raw!r} != fixture model {model_commit_display!r}"
+                            )
+                        if fixture_kinds:
+                            meta["inferred_fixture_assisted_claims"] += 1
+                            inferred_fixture_kinds = list(fixture_kinds)
+                            subcategory = base_sub + "_inferred_fixtures"
+                            detail = (
+                                "static audit of current code infers completion-affecting fixtures ("
+                                + ",".join(fixture_kinds)
+                                + f") but {commit_why}; inferred only, not proof of past writes"
+                            )
+                            inferred_fixture_ids.append(tid)
+                        else:
+                            meta["inferred_clean_natural_claims"] += 1
+                            subcategory = base_sub
+                            detail = (
+                                f"static audit of current code finds no completion-affecting fixtures but {commit_why}; "
+                                "natural claim unproven (inferred only)"
+                            )
+                        category = "protocol_unknown_unverified"
+                        disposition = "inferred"
             else:
                 category = "protocol_unknown_unverified"
                 subcategory = "unknown_verification_category"
-                detail = f"unrecognized verification_category {declared_vc!r}"
+                disposition = "unknown"
+                detail = f"unrecognized verification_category {declared_vc_raw!r}"
         elif status in ("not_eligible_for_client_driver", "not_drivable"):
-            is_evidence, sub = classify_blocked_reason(status, reason, evidence_types)
-            if is_evidence:
+            bd = classify_blocked_reason_detail(status, reason, evidence_types)
+            disposition = bd["disposition"]
+            subcategory = bd["subcategory"]
+            if bd["is_evidence_blocked"]:
                 category = "evidence_blocked"
-                subcategory = sub
-                evidence_breakdown[sub] += 1
+                evidence_breakdown[subcategory] += 1
             else:
                 category = "protocol_unknown_unverified"
-                subcategory = sub
+            detail = {
+                "evidence_types": bd["evidence_types"],
+                "non_evidence_types": bd["non_evidence_types"],
+            }
         elif status in ("failed", "error"):
             category = "protocol_unknown_unverified"
             subcategory = status
+            disposition = "unknown"
         else:
             category = "protocol_unknown_unverified"
             subcategory = "unrecognized_status"
+            disposition = "unknown"
 
         # Declared metadata stats independent of category.
         if row and status == "passed":
@@ -1060,6 +1366,7 @@ def verify_report(
 
         categories[category] += 1
         subcategories[subcategory] += 1
+        dispositions[disposition] += 1
         if tid in PROVISIONAL_TASKS:
             provisional_hits.append({"task_id": tid, "note": PROVISIONAL_TASKS[tid]})
 
@@ -1068,9 +1375,13 @@ def verify_report(
             "report_status": status,
             "category": category,
             "subcategory": subcategory,
-            "declared_verification_category": declared_vc if isinstance(declared_vc, str) else None,
+            "disposition": disposition,
+            "audit_basis": audit_basis,
+            "declared_verification_category": declared_vc_raw if isinstance(declared_vc_raw, str) else None,
             "declared_seeded_prerequisites": declared_seeded if isinstance(declared_seeded, list) else None,
+            "declared_completion_fixtures": declared_fixture_kinds,
             "audit_completion_fixture_kinds": fixture_kinds,
+            "inferred_completion_fixture_kinds": inferred_fixture_kinds,
             "audit_setup_fixture_kinds": setup_kinds,
         }
         if detail is not None:
@@ -1083,7 +1394,11 @@ def verify_report(
     meta["passed_total"] = passed_total
     if mislabeled_ids:
         warnings.append(
-            f"{len(mislabeled_ids)} passed rows declare natural_driver but independent seed audit finds completion-affecting fixture writes"
+            f"{len(mislabeled_ids)} passed rows declare natural_driver but independent seed audit on the matching commit basis finds completion-affecting fixture writes"
+        )
+    if inferred_fixture_ids:
+        warnings.append(
+            f"{len(inferred_fixture_ids)} passed rows' static audit infers completion-affecting fixtures on an unproven tested_commit basis; kept unknown (inferred)"
         )
     if meta["passed_missing_verification_category"] or meta["passed_missing_seeded_prerequisites"]:
         warnings.append(
@@ -1112,7 +1427,11 @@ def verify_report(
         "inputs": {
             "results": results_label,
             "generated": results_doc.get("generated"),
-            "tested_commit": results_doc.get("tested_commit"),
+            "tested_commit": tested_commit_raw,
+            "fixture_model_commit": model_commit_display,
+            "tested_commit_matches_fixture_model": commit_basis == "matched_tested_commit",
+            "commit_basis": commit_basis,
+            "audit_basis": audit_basis,
             "partial": bool(results_doc.get("partial")),
             "compat_quests": len(compat_by_id),
             "tasks_available": bool(tasks),
@@ -1125,6 +1444,7 @@ def verify_report(
         "category_order": list(CATEGORY_ORDER),
         "category_definitions": dict(CATEGORY_DEFINITIONS),
         "subcategories": dict(sorted(subcategories.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "dispositions": dict(sorted(dispositions.items(), key=lambda kv: (-kv[1], kv[0]))),
         "status_counts": dict(sorted(actual_status_counts.items())),
         "declared_counts": declared_counts if isinstance(declared_counts, dict) else None,
         "metadata": meta,
@@ -1132,6 +1452,7 @@ def verify_report(
         "setup_fixture_kind_quests": dict(sorted(setup_kind_quests.items(), key=lambda kv: (-kv[1], kv[0]))),
         "evidence_blocked_breakdown": dict(sorted(evidence_breakdown.items(), key=lambda kv: (-kv[1], kv[0]))),
         "mislabeled_natural_ids": sorted(mislabeled_ids, key=lambda x: (len(x), x)),
+        "inferred_fixture_ids": sorted(inferred_fixture_ids, key=lambda x: (len(x), x)),
         "audit_unavailable_ids": sorted(missing_audit_ids, key=lambda x: (len(x), x)),
         "provisional_tasks": provisional_hits,
         "integrity": {
@@ -1150,6 +1471,8 @@ def format_fixture_audit_text():
         "Quest harness fixture-path audit",
         "================================",
         f"Framework: {a['framework']} (baseline {a['reviewed_baseline']})",
+        "Evidence-gated target-type allowlist (only these may be evidence_blocked): "
+        + ",".join(str(t) for t in sorted(EVIDENCE_GATED_TARGET_TYPES)),
         "",
         "Isolation",
         f"  account: {a['isolation']['account']}",
@@ -1200,6 +1523,8 @@ def format_report_text(report):
         "===============================",
         f"Results: {inp['results']}",
         f"Generated: {inp['generated']}  Tested commit: {inp['tested_commit']}  Partial: {inp['partial']}",
+        f"Fixture model commit: {inp.get('fixture_model_commit')}  Commit basis: {inp.get('commit_basis')}  "
+        f"Audit basis: {inp.get('audit_basis')}",
         f"Universe: {report['total']} quests (compat rows: {inp['compat_quests']}, "
         f"tasks data: {inp['tasks_available']}, catalog: {inp['catalog_available']}, "
         f"npc maps: {inp['npcs_maps_loaded']})",
@@ -1215,6 +1540,11 @@ def format_report_text(report):
     lines.append("Subcategories")
     for k, v in report["subcategories"].items():
         lines.append(f"  {k:<42} {v:>5}")
+    if report.get("dispositions"):
+        lines.append("")
+        lines.append("Explicit dispositions")
+        for k, v in report["dispositions"].items():
+            lines.append(f"  {k:<42} {v:>5}")
     lines.append("")
     lines.append("Metadata / fixture audit of passed rows")
     for k in (
@@ -1222,12 +1552,17 @@ def format_report_text(report):
         "declared_natural_driver",
         "declared_seeded_prerequisite",
         "declared_unknown_category",
+        "explicit_fixture_declared_passes",
         "passed_missing_verification_category",
         "passed_missing_seeded_prerequisites",
         "audit_available_passed",
         "audit_unavailable_passed",
         "audit_clean_natural",
         "audit_fixture_assisted",
+        "audit_basis_commit_mismatch",
+        "audit_basis_missing_tested_commit",
+        "inferred_clean_natural_claims",
+        "inferred_fixture_assisted_claims",
         "mislabeled_natural",
         "natural_claims_missing_audited_seeded_completion",
         "type20_side_activation_quests",
@@ -1273,6 +1608,11 @@ def build_arg_parser():
     ap.add_argument("--json-out", default="", help="write full audit JSON to this path")
     ap.add_argument("--md-out", default="", help="write summary text/markdown to this path")
     ap.add_argument("--fixture-audit", action="store_true", help="print framework fixture path audit and exit")
+    ap.add_argument(
+        "--audit-basis-commit",
+        default="",
+        help=f"fixture-model commit basis for static audit (default {FIXTURE_MODEL_COMMIT})",
+    )
     ap.add_argument("--include-quests-in-json", action="store_true", help="keep per-quest rows in --json-out (default keeps them too)")
     ap.add_argument("--strict", action="store_true", help="exit 1 on warnings as well as errors")
     return ap
@@ -1305,6 +1645,7 @@ def main(argv=None):
         npcs_doc=npcs_doc,
         real_client_doc=real_client_doc,
         results_label=str(args.results),
+        audit_basis_commit=args.audit_basis_commit or None,
     )
     if errors:
         report["integrity"]["errors"] = errors + report["integrity"]["errors"]

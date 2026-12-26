@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Standalone tests for tools/capture/run_isolated_quest_sweep.py."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import run_isolated_quest_sweep as sweep  # noqa: E402
+
+
+def _tmpdir():
+    root = os.environ.get("TMPDIR") or os.environ.get("TEMP") or tempfile.gettempdir()
+    return tempfile.TemporaryDirectory(dir=root)
+
+
+def make_source(root: Path):
+    root.mkdir(parents=True, exist_ok=True)
+    for name in sweep.AUTHORED_DATASETS:
+        (root / name).write_text(json.dumps({"name": name}), encoding="utf-8")
+    # Files that must never be staged.
+    for name in [
+        "progress_tester4.json", "prog_tester4.json", "chars_tester4.json",
+        "ach_tester4.json", "events_tester4.json", "manifest.json",
+        "pak_keys.json", "client_urls.json", "affinity_quest_tester4.json",
+        "probe.bin",
+    ]:
+        (root / name).write_text('{"secret":"must-not-copy"}', encoding="utf-8")
+    return root
+
+
+def make_task_universe(count=910):
+    # Mix digit lengths so canonical ordering is non-trivial.
+    ids = [str(100 + i) for i in range(count - 10)] + [str(10000 + i) for i in range(10)]
+    ids = sweep.canonical_task_keys(ids)
+    tasks = {tid: {"task_type": 1, "steps": [f"{tid}0"]} for tid in ids}
+    steps = {f"{tid}0": {"task_id": int(tid), "task_type": 1, "actions": [f"{tid}00"]} for tid in ids}
+    acts = {f"{tid}00": {"server_target_type": 0, "necessary": True} for tid in ids}
+    tasks_doc = {"tasks": tasks, "steps": steps, "actions": acts}
+    compat = {"quests": [{"task_id": tid, "unsupported_server_target_types": []} for tid in ids]}
+    return tasks_doc, compat, ids
+
+
+def make_rows(ids, status="passed"):
+    return {
+        str(tid): {
+            "task_id": str(tid),
+            "task_type": 1,
+            "status": status,
+            "verification_category": "natural_driver",
+            "seeded_prerequisites": [],
+            "errors": [],
+        }
+        for tid in ids
+    }
+
+
+def make_shard_docs(ids, shard_count=4, status="passed"):
+    plan = sweep.plan_shards(ids, shard_count)
+    docs = {}
+    for idx, shard_ids in plan.items():
+        rows = [make_rows(shard_ids, status)[tid] for tid in shard_ids]
+        counts = {}
+        for r in rows:
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+        docs[idx] = {"generated": "t", "counts": counts, "results": rows}
+    return docs
+
+
+class StagingTests(unittest.TestCase):
+    def test_copies_only_allowlisted_datasets_with_hashes(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            stage = base / "stage" / "data"
+            prov = sweep.stage_isolated_data(source, stage)
+            self.assertEqual(sorted(p.name for p in stage.iterdir()), sorted(sweep.AUTHORED_DATASETS))
+            self.assertTrue(prov["isolated"])
+            self.assertEqual(prov["source_data_dir"], str(source.resolve()))
+            self.assertEqual(prov["staged_data_dir"], str(stage.resolve()))
+            self.assertEqual(set(prov["datasets"]), set(sweep.AUTHORED_DATASETS))
+            self.assertEqual(prov["dataset_set_sha256"], sweep.dataset_set_digest(prov["datasets"]))
+            for name in sweep.AUTHORED_DATASETS:
+                self.assertEqual(
+                    sweep.sha256_file(stage / name), prov["datasets"][name]["sha256"]
+                )
+            # Source untouched, forbidden files stayed in source.
+            self.assertTrue((source / "progress_tester4.json").exists())
+            self.assertFalse((stage / "progress_tester4.json").exists())
+            self.assertFalse((stage / "manifest.json").exists())
+            self.assertFalse((stage / "pak_keys.json").exists())
+            self.assertEqual(sweep.check_stage_residue(stage)["unexpected"], [])
+
+    def test_allowlist_excludes_accounts_credentials_resource_files(self):
+        excluded = {
+            "manifest.json", "pak_keys.json", "client_urls.json",
+            "progress_tester4.json", "prog_tester4.json", "chars_tester4.json",
+            "ach_tester4.json", "events_x.json", "affinity_quest_tester4.json",
+            "probe.bin", "recorder.log",
+        }
+        self.assertFalse(excluded & set(sweep.AUTHORED_DATASETS))
+
+    def test_stage_requires_empty_directory(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            stage = base / "stage"
+            stage.mkdir()
+            (stage / "occupied").write_text("x")
+            with self.assertRaises(sweep.SweepError):
+                sweep.stage_isolated_data(source, stage)
+
+    def test_stage_rejects_missing_authored_dataset(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            (source / "tasks.json").unlink()
+            with self.assertRaises(sweep.SweepError) as ctx:
+                sweep.stage_isolated_data(source, base / "stage")
+            self.assertIn("missing authored datasets", str(ctx.exception))
+
+    def test_resolve_source_rejects_official_like_paths(self):
+        with _tmpdir() as td:
+            good = make_source(Path(td) / "data")
+            self.assertEqual(sweep.resolve_source_data(good), good.resolve())
+            bad = Path(td) / "Silver Palace" / "SilverPalace" / "Saved"
+            bad.mkdir(parents=True)
+            with self.assertRaises(sweep.SweepError):
+                sweep.resolve_source_data(bad)
+
+    def test_verify_datasets_unchanged_detects_tamper(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            stage = base / "stage"
+            prov = sweep.stage_isolated_data(source, stage)
+            (stage / "tasks.json").write_text("tampered")
+            with self.assertRaises(sweep.SweepError):
+                sweep.verify_datasets_unchanged(stage, prov, "stage")
+
+
+class PortTests(unittest.TestCase):
+    def test_reserved_and_same_ports_rejected(self):
+        with mock.patch.object(sweep, "netstat_listeners", return_value={}), \
+             mock.patch.object(sweep, "_bind_probe", return_value=True):
+            with self.assertRaises(sweep.SweepError):
+                sweep.select_ports(41100, 8120)  # reserved PS soak port
+            with self.assertRaises(sweep.SweepError):
+                sweep.select_ports(41120, 41120)  # same port
+            with self.assertRaises(sweep.SweepError):
+                sweep.select_ports(41120, 0)  # half explicit
+
+    def test_explicit_busy_port_refuses_without_touching(self):
+        listeners = {41120: [{"addr": "127.0.0.1", "pid": 99999}], 8120: []}
+        with mock.patch.object(sweep, "netstat_listeners", return_value=listeners), \
+             mock.patch.object(sweep, "_bind_probe", return_value=True):
+            with self.assertRaises(sweep.SweepError) as ctx:
+                sweep.select_ports(41120, 8120)
+            self.assertIn("already listening", str(ctx.exception))
+            self.assertIn("refusing to stop", str(ctx.exception))
+
+    def test_auto_skips_busy_pairs_and_returns_loopback_pair(self):
+        listeners = {
+            41120: [{"addr": "127.0.0.1", "pid": 1}],
+            8120: [{"addr": "127.0.0.1", "pid": 1}],
+        }
+        with mock.patch.object(sweep, "netstat_listeners", return_value=listeners), \
+             mock.patch.object(sweep, "_bind_probe", return_value=True):
+            ports = sweep.select_ports(0, 0)
+            self.assertEqual(ports, (41121, 8121))
+
+    def test_server_env_has_loopback_only_and_no_official_vars(self):
+        with mock.patch.dict(os.environ, {
+            "TINSLEY_SAVED_DIR": "D:/Game/Silver Palace/SilverPalace/Saved",
+            "TINSLEY_MANIFEST": "data/manifest.json",
+            "TINSLEY_GATE_FORWARD": "127.0.0.1:41000",
+            "TINSLEY_RECORD_PROFILE": "official",
+            "TINSLEY_DATA_DIR": "data",
+        }, clear=False):
+            env = sweep.build_server_env(Path("C:/stage/data"), 41120, 8120)
+        for key in env:
+            self.assertFalse(key.upper().startswith("TINSLEY_") and key in {
+                "TINSLEY_SAVED_DIR", "TINSLEY_MANIFEST", "TINSLEY_GATE_FORWARD",
+                "TINSLEY_RECORD_PROFILE",
+            })
+        self.assertEqual(env["TINSLEY_DATA_DIR"], str(Path("C:/stage/data").resolve()))
+        self.assertEqual(env["TINSLEY_GATE_HOST"], "127.0.0.1")
+        self.assertEqual(env["TINSLEY_PUBLIC_HOST"], "127.0.0.1")
+        self.assertEqual(env["TINSLEY_HTTP_HOST"], "127.0.0.1")
+        self.assertEqual(env["TINSLEY_GATE_PORT"], "41120")
+        self.assertEqual(env["TINSLEY_HTTP_PORT"], "8120")
+        self.assertNotIn("TINSLEY_SAVED_DIR", env)
+        self.assertNotIn("TINSLEY_MANIFEST", env)
+        self.assertNotIn("TINSLEY_GATE_FORWARD", env)
+        self.assertNotIn("TINSLEY_RECORD_PROFILE", env)
+
+
+class MergeTests(unittest.TestCase):
+    def test_plan_shards_exact_unique_deterministic(self):
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        plan1 = sweep.plan_shards(ids, 4)
+        plan2 = sweep.plan_shards(list(reversed(ids)), 4)
+        self.assertEqual(plan1, plan2)
+        flat = [tid for idx in range(4) for tid in plan1[idx]]
+        self.assertEqual(len(flat), 910)
+        self.assertEqual(len(set(flat)), 910)
+        self.assertEqual(set(flat), set(ids))
+        # Framework shard assignment: canonical index mod shard_count.
+        for idx in range(4):
+            expected = [tid for i, tid in enumerate(sweep.canonical_task_keys(ids)) if i % 4 == idx]
+            self.assertEqual(plan1[idx], expected)
+
+    def test_merge_exact_910_and_deterministic_order(self):
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        docs = make_shard_docs(ids, 4)
+        merged = sweep.merge_shard_rows(docs, ids, 4)
+        self.assertEqual(set(merged), set(ids))
+        self.assertEqual(len(merged), 910)
+        ordered, counts = sweep.ordered_results(merged, ids)
+        self.assertEqual(len(ordered), 910)
+        self.assertEqual(counts, {"passed": 910})
+        self.assertEqual([r["task_id"] for r in ordered], sweep.canonical_task_keys(ids))
+        # Shard order should not affect merged result order.
+        reordered = sweep.merge_shard_rows({3: docs[3], 0: docs[0], 2: docs[2], 1: docs[1]}, ids, 4)
+        self.assertEqual([r["task_id"] for r in sweep.ordered_results(reordered, ids)[0]],
+                         [r["task_id"] for r in ordered])
+
+    def test_merge_rejects_missing_shard_partial_duplicate_counts(self):
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        docs = make_shard_docs(ids, 4)
+        with self.assertRaises(sweep.SweepError):
+            sweep.merge_shard_rows({0: docs[0], 1: docs[1], 2: docs[2]}, ids, 4)
+
+        partial = json.loads(json.dumps(docs[0]))
+        partial["partial"] = True
+        with self.assertRaises(sweep.SweepError):
+            sweep.merge_shard_rows({**docs, 0: partial}, ids, 4)
+
+        dup = json.loads(json.dumps(docs[0]))
+        dup["results"].append(dict(dup["results"][0]))
+        with self.assertRaises(sweep.SweepError):
+            sweep.merge_shard_rows({**docs, 0: dup}, ids, 4)
+
+        bad_count = json.loads(json.dumps(docs[0]))
+        bad_count["counts"] = {"passed": 1}
+        with self.assertRaises(sweep.SweepError):
+            sweep.merge_shard_rows({**docs, 0: bad_count}, ids, 4)
+
+        wrong_ids = json.loads(json.dumps(docs[0]))
+        wrong_ids["results"].pop()
+        wrong_ids["counts"] = {"passed": len(wrong_ids["results"])}
+        with self.assertRaises(sweep.SweepError):
+            sweep.merge_shard_rows({**docs, 0: wrong_ids}, ids, 4)
+
+    def test_merge_rejects_duplicate_across_shards_and_extra_task(self):
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        docs = make_shard_docs(ids, 4)
+        # Move one row from shard 1 into shard 0 by replacing a shard 0 row.
+        plan = sweep.plan_shards(ids, 4)
+        tid0 = plan[0][0]
+        tid1 = plan[1][0]
+        docs[0]["results"] = [r for r in docs[0]["results"] if r["task_id"] != tid0]
+        docs[0]["results"].append(dict(docs[1]["results"][0]))
+        docs[0]["counts"] = {"passed": len(docs[0]["results"])}
+        with self.assertRaises(sweep.SweepError):
+            sweep.merge_shard_rows(docs, ids, 4)
+
+    def test_retry_overrides_are_scoped_and_deterministic(self):
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        docs = make_shard_docs(ids, 4)
+        rows = sweep.merge_shard_rows(docs, ids, 4)
+        target = ids[0]
+        rows[target] = dict(rows[target], status="failed", errors=["boom"])
+        failed = [tid for tid, r in rows.items() if r["status"] == "failed"]
+        self.assertEqual(failed, [target])
+        retry_row = dict(rows[target], status="passed", errors=[])
+        updated = sweep.apply_overrides(rows, {target: retry_row}, failed, "retry")
+        self.assertEqual(updated[target]["status"], "passed")
+        self.assertEqual(rows[target]["status"], "failed")  # original map untouched
+        with self.assertRaises(sweep.SweepError):
+            sweep.apply_overrides(updated, {ids[1]: retry_row}, failed, "retry")
+        with self.assertRaises(sweep.SweepError):
+            sweep.apply_overrides(updated, {"999999999": retry_row}, failed, "retry")
+        with self.assertRaises(sweep.SweepError):
+            sweep.apply_overrides(updated, {target: {"task_id": "other"}}, failed, "retry")
+
+
+class LockTests(unittest.TestCase):
+    def _setup(self):
+        td = _tmpdir()
+        base = Path(td.name)
+        source = make_source(base / "source")
+        prov = sweep.stage_isolated_data(source, base / "stage")
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        pin = {
+            "commit": "a" * 40, "commit_short": "a" * 7,
+            "server_sha256": "b" * 64, "tools_sha256": "c" * 64,
+            "framework_sha256": "d" * 64, "compat_report_sha256": "e" * 64,
+        }
+        lock = sweep.build_dataset_lock(prov, pin, ids, 910)
+        return td, base, source, prov, pin, ids, lock
+
+    def test_lock_roundtrip_and_tamper_checks(self):
+        td, base, source, prov, pin, ids, lock = self._setup()
+        try:
+            p = base / "lock.json"
+            p.write_text(json.dumps(lock), encoding="utf-8")
+            loaded = sweep.load_dataset_lock(p)
+            sweep.verify_dataset_lock(loaded, prov, pin, ids)
+
+            # Tamper dataset content -> verification fails.
+            bad_prov = json.loads(json.dumps(prov))
+            name = sweep.AUTHORED_DATASETS[0]
+            bad_prov["datasets"][name]["sha256"] = "0" * 64
+            bad_prov["dataset_set_sha256"] = sweep.dataset_set_digest(bad_prov["datasets"])
+            with self.assertRaises(sweep.SweepError):
+                sweep.verify_dataset_lock(loaded, bad_prov, pin, ids)
+
+            # Tamper commit in lock -> mismatch against pin.
+            bad_lock = dict(loaded, commit="f" * 40)
+            with self.assertRaises(sweep.SweepError):
+                sweep.verify_dataset_lock(bad_lock, prov, pin, ids)
+
+            # Tamper digest in lock JSON -> loader rejects.
+            broken = json.loads(json.dumps(lock))
+            broken["dataset_set_sha256"] = "1" * 64
+            p2 = base / "broken.json"
+            p2.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaises(sweep.SweepError):
+                sweep.load_dataset_lock(p2)
+        finally:
+            td.cleanup()
+
+    def test_merged_report_provenance_and_exact_910_verification(self):
+        td, base, source, prov, pin, ids, lock = self._setup()
+        try:
+            tasks_doc, compat_doc, ids = make_task_universe(910)
+            plan = sweep.plan_shards(ids, 4)
+            base_rows = {}
+            for idx, shard_ids in plan.items():
+                for tid in shard_ids:
+                    base_rows[tid] = {
+                        "task_id": tid, "task_type": 1, "status": "not_drivable",
+                        "reason": "unit test fixture", "errors": [],
+                    }
+            ordered, counts = sweep.ordered_results(base_rows, ids)
+            pin_full = dict(pin)
+            pin_full.update({"source_clean": True, "dirty_source_paths": []})
+            report = {
+                "generated": "2026-12-27T00:00:00Z",
+                "tested_commit": pin["commit"],
+                "counts": counts,
+                "provenance": {
+                    "build": {"commit": pin["commit"], "server_sha256": pin["server_sha256"],
+                              "tools_sha256": pin["tools_sha256"]},
+                    "datasets": {k: v["sha256"] for k, v in prov["datasets"].items()},
+                    "dataset_set_sha256": prov["dataset_set_sha256"],
+                    "task_count": 910,
+                },
+                "results": ordered,
+            }
+            dummy_audit = mock.Mock()
+            dummy_audit.verify_report.return_value = {
+                "total": 910,
+                "categories": {"evidence_blocked": 910},
+                "integrity": {"ok": True, "errors": [], "warnings": []},
+            }
+            with mock.patch.dict(sys.modules, {"quest_verification_audit": dummy_audit}):
+                summary = sweep.verify_merged_report(
+                    report, tasks_doc, compat_doc, prov, pin_full, 910,
+                    catalog_doc={}, npcs_doc={},
+                )
+            self.assertEqual(summary["task_count"], 910)
+            self.assertEqual(summary["counts"], {"not_drivable": 910})
+            self.assertTrue(summary["audit"]["ok"])
+            md = sweep.render_markdown(report)
+            self.assertIn("exact unique coverage verified", md)
+            # Missing one task must fail exact-910 verification.
+            short = dict(report, results=ordered[:-1], counts={"not_drivable": 909})
+            with self.assertRaises(sweep.SweepError):
+                sweep.verify_merged_report(
+                    short, tasks_doc, compat_doc, prov, pin_full, 910,
+                    catalog_doc={}, npcs_doc={},
+                )
+            # Wrong commit must fail.
+            with self.assertRaises(sweep.SweepError):
+                sweep.verify_merged_report(
+                    dict(report, tested_commit="0" * 40), tasks_doc, compat_doc,
+                    prov, pin_full, 910, catalog_doc={}, npcs_doc={},
+                )
+        finally:
+            td.cleanup()
+
+    def test_real_repo_task_universe_is_exact_910(self):
+        tasks_path = sweep.ROOT / "data" / "tasks.json"
+        compat_path = sweep.ROOT / "docs" / "reports" / "quest-compatibility-report.json"
+        if not tasks_path.is_file() or not compat_path.is_file():
+            self.skipTest("repo datasets not present")
+        tasks_doc, compat_doc, ids = sweep.load_task_catalog(tasks_path, compat_path, 910)
+        self.assertEqual(len(ids), 910)
+        self.assertEqual(len(set(ids)), 910)
+        self.assertEqual(len(tasks_doc["tasks"]), 910)
+        self.assertEqual(len(compat_doc["quests"]), 910)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -10,14 +10,22 @@ and legitimate gameplay events. Current reusable drivers:
     active side task with its authored task_type and finished through its own
     authored actions, which fires the real side-task finish event and lets the
     server advance the main task's type-20 wait. No completed_tasks forcing.
-  * natural affinity chain for 41012: starts at task 11002 step 0 and traverses
-    11002 -> 11003 -> 41005 -> 41012 through authored actions, a real 10402
-    shop purchase, a real 23005 letter reply, type53 quota preparation at step
-    41012003, the pre-gift type42 block, and a real 22306 gift. No completed
-    tasks, roster, items, letters or affinity are seeded; the only fixture state
-    is the start cursor, the two type20 referenced side tasks (91001, 91003)
-    activated as side tasks and driven through their authored actions, and
-    11003's authored case stage used by the framework's case driver.
+  * fixture-assisted affinity chain for 41012: starts at task 11002 step 0 and
+    traverses 11002 -> 11003 -> 41005 -> 41012 through authored actions, a real
+    10402 shop purchase, a real 23005 letter reply, type53 quota preparation at
+    step 41012003, the pre-gift type42 block, and a real 22306 gift. No
+    completed tasks, roster, items, letters, shop purchases, world_time or
+    affinity are seeded; the chain is still fixture-assisted (not fixture-free):
+    the start cursor is seeded, the two type20 referenced side tasks (91001,
+    91003) are active side tasks driven through authored actions, and 11003's
+    authored case stage 1002103 is staged finished (completion-affecting; it
+    satisfies the type18 wait without driving case evidence clues). Provisional
+    Lorin/1004 compatibility from 11002's step-entry scripted unlock is recorded
+    separately from fixture provenance; no pointer handoff is used.
+
+Per-run results emit actual fixture provenance (`fixture_writes`,
+`fixture_provenance`, completion/setup kinds, `seeded_prerequisites`) recorded
+at the seed/write sites, instead of a static natural-driver claim.
 
 Quests whose authored actions need other subsystems (map transitions, case
 stages, affinity, timers, ownership, shop/letter, dungeon-clear) are classified
@@ -25,7 +33,7 @@ not_drivable with the exact action/type reason. This is protocol-level
 simulation, not real-client verification.
 """
 from __future__ import annotations
-import argparse, collections, json, sys, time, os
+import argparse, collections, json, sys, time, os, uuid
 from pathlib import Path
 HERE=Path(__file__).resolve().parent; ROOT=HERE.parents[1]; sys.path.insert(0,str(HERE))
 import test_integrated_gameplay as base
@@ -34,6 +42,140 @@ from test_server_waits import Replay, cleanup_account
 fv,fb=base.fv,base.fb
 DRIVER_TYPES={0,1,2,3,6,7,8,15,17,18,20,26,28,31,34,35,36,41,52,54}
 MAP_TYPES={4,44,46}
+
+# Fixture kinds mirror tools/capture/quest_verification_audit.py.
+COMPLETION_FIXTURE_KINDS = {
+    'pre_seeded_completed_task_type54',
+    'pre_owned_clue_type17',
+    'pre_finished_case_stage_type18',
+    'pre_finished_case_stage_type36',
+    'pre_current_case_stage_type34',
+    'auto_granted_stage_clue_type34',
+    'pre_seeded_inventory_type2_3',
+    'pre_seeded_team_level_type6',
+    'pre_seeded_letter_reply_type41',
+    'pre_seeded_shop_purchase_type52',
+    'pre_seeded_world_time_type26',
+}
+SETUP_FIXTURE_KINDS = {
+    'map_position_override_type31',
+    'active_side_task_activation',
+    'main_task_as_side',
+}
+PROVISIONAL_LORIN = {
+    'task_id': '11002',
+    'character_id': 1004,
+    'character_name': 'Lorin',
+    'mechanism': 'step_entry_scripted_character_unlock',
+    'server_behavior': 'grant_step_scripted_characters',
+    'conformance_verified': False,
+    'note': ('Provisional compatibility behavior: entering 11002 step 11002061 grants '
+             'item 11041004 / character 1004 via the normal roster pipeline. Official '
+             'tutorial gacha recruitment is a separate conformance requirement '
+             '(docs/TUTORIAL-GACHA-CONFORMANCE.md).'),
+}
+
+
+def _fixture_write(kind, completion_affecting, detail, action_id=None, file=None):
+    return {
+        'kind': kind,
+        'completion_affecting': bool(completion_affecting),
+        'action_id': None if action_id is None else str(action_id),
+        'detail': detail,
+        'file': file,
+    }
+
+
+def _build_provenance(acct, files_written, baseline_defaults, fixture_writes, warnings=None):
+    completion_kinds = sorted({w['kind'] for w in fixture_writes if w['completion_affecting']})
+    setup_kinds = sorted({w['kind'] for w in fixture_writes if not w['completion_affecting']})
+    return {
+        'schema_version': 1,
+        'account': acct,
+        'isolation': {
+            'files_written': list(files_written),
+            'merge_behavior': 'state files replaced, not merged',
+        },
+        'baseline_defaults': baseline_defaults,
+        'fixture_writes': list(fixture_writes),
+        'completion_fixture_kinds': completion_kinds,
+        'setup_fixture_kinds': setup_kinds,
+        'completion_affecting': bool(completion_kinds),
+        'setup_only': bool(setup_kinds) and not completion_kinds,
+        'warnings': list(warnings or []),
+    }
+
+
+def _fixture_key(write):
+    kind = write['kind']
+    detail = write.get('detail') or {}
+    if kind == 'pre_seeded_completed_task_type54':
+        return str(detail.get('task_id'))
+    if kind in ('pre_owned_clue_type17', 'auto_granted_stage_clue_type34'):
+        return f"clue:{detail.get('clue_id')}"
+    if kind in ('pre_finished_case_stage_type18', 'pre_finished_case_stage_type36',
+                'pre_current_case_stage_type34'):
+        return f"case_stage:{detail.get('stage_id')}"
+    if kind == 'pre_seeded_inventory_type2_3':
+        return f"item:{detail.get('item_id')}x{detail.get('count')}"
+    if kind == 'pre_seeded_team_level_type6':
+        return f"team_level:{detail.get('team_level')}"
+    if kind == 'pre_seeded_letter_reply_type41':
+        return f"letter_reply:{detail.get('letter_id')}:{detail.get('option_id')}"
+    if kind == 'pre_seeded_shop_purchase_type52':
+        return f"shop_purchase:{detail.get('shop_id')}"
+    if kind == 'pre_seeded_world_time_type26':
+        return f"world_time:{detail.get('world_time')}"
+    if kind == 'map_position_override_type31':
+        return f"map_override:{detail.get('map_id')}"
+    if kind == 'active_side_task_activation':
+        return f"side_task:{detail.get('task_id')}"
+    if kind == 'main_task_as_side':
+        return f"main_as_side:{detail.get('task_id')}"
+    return kind
+
+
+def _fixture_classification(provenance):
+    writes = provenance.get('fixture_writes') or []
+    completion = [w for w in writes if w.get('completion_affecting')]
+    return {
+        'verification_category': 'seeded_prerequisite' if completion else 'natural_driver',
+        'seeded_prerequisites': sorted({_fixture_key(w) for w in completion}),
+        'fixture_assisted': bool(completion),
+        'completion_fixture_kinds': sorted({w['kind'] for w in completion}),
+        'setup_fixture_kinds': sorted({w['kind'] for w in writes if not w.get('completion_affecting')}),
+    }
+
+
+def _fixture_notes(provenance):
+    writes = provenance.get('fixture_writes') or []
+    def fmt(w):
+        bits = [w['kind']]
+        if w.get('action_id') is not None:
+            bits.append(f"action {w['action_id']}")
+        bits.append(json.dumps(w.get('detail') or {}, sort_keys=True))
+        bits.append('completion-affecting' if w.get('completion_affecting') else 'setup-only')
+        return ' '.join(bits)
+    completion = [fmt(w) for w in writes if w.get('completion_affecting')]
+    setup = [fmt(w) for w in writes if not w.get('completion_affecting')]
+    notes = [
+        'completion-affecting fixtures: ' + ('; '.join(completion) if completion else 'none'),
+        'setup-only fixtures: ' + ('; '.join(setup) if setup else 'none'),
+    ]
+    baseline = provenance.get('baseline_defaults') or {}
+    if baseline:
+        notes.append('baseline: ' + json.dumps(baseline, sort_keys=True))
+    return ' | '.join(notes)
+
+
+def _provisional_entries(task_ids):
+    out = []
+    for tid in task_ids:
+        if str(tid) == PROVISIONAL_LORIN['task_id']:
+            entry = dict(PROVISIONAL_LORIN)
+            out.append(entry)
+    return out
+
 
 def chosen_actions(tid, tasks, steps, acts):
  seq=[]; problem=None
@@ -55,19 +197,38 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
  conflict=None
  rid=base.role_id_for(acct)
  map_id=101001001001
+ progress_file=f'progress_{acct}.json'
+ prog_file=f'prog_{acct}.json'
+ fixture_writes=[]
+ warnings=[]
+ # Accept (action_id, action_dict) pairs; keep dict-only input usable with empty ids.
+ norm_actions=[]
+ for item in actions:
+  if isinstance(item,(tuple,list)) and len(item)==2 and isinstance(item[1],dict):
+   norm_actions.append((str(item[0]),item[1]))
+  elif isinstance(item,dict):
+   aid=item.get('id',item.get('action_id'))
+   norm_actions.append(('' if aid is None else str(aid),item))
+ actions=norm_actions
  npc_map={}
  try:
   nd=json.loads((data_dir/'npcs.json').read_text()); nrows=nd.get('npcs',nd) if isinstance(nd,dict) else nd
   if isinstance(nrows,dict): nrows=list(nrows.values())
   for r in nrows:
    if isinstance(r,dict) and r.get('id') is not None: npc_map[int(r['id'])]=int(r.get('map_id') or 0)
- except Exception: pass
- has_map_transition=any(int(a.get('server_target_type') or 0) in MAP_TYPES for a in actions)
- for a in actions:
+ except Exception as e:
+  warnings.append(f'npcs.json optional lookup failed: {e}')
+ has_map_transition=any(int(a.get('server_target_type') or 0) in MAP_TYPES for _,a in actions)
+ for aid,a in actions:
   if int(a.get('server_target_type') or 0)==31 and not has_map_transition:
    p1=(a.get('server_param1') or '').strip(); p2=(a.get('server_param2') or '').strip()
    tgt=int(p1) if p1.isdigit() and int(p1)!=0 else (npc_map.get(int(p2)) if p2.isdigit() else 0)
-   if tgt: map_id=tgt; break
+   if tgt:
+    map_id=tgt
+    fixture_writes.append(_fixture_write('map_position_override_type31',False,{'map_id':tgt},action_id=aid,file=progress_file))
+    break
+   if not p1.isdigit() or int(p1)==0:
+    warnings.append(f'type31 action {aid} map target unresolved (p1={p1!r}, p2={p2!r}); default map kept')
  items=[]; team=15; replied=[]; shops={}; world_time=0; done=set()
  case_state={"evidence":{},"stages":{},"played_videos":[],"unlocked_cases":[1001,1002],"hidden_cases":[],
    "finished_cases":[],"clue_owned":{},"clue_on_slot":{},"clue_deduced":[],"current_stage":{},"finished_stages":[],
@@ -75,51 +236,98 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
  stages=catalog.get('server_stages',{}) if catalog else {}
  def unlock_case(cid):
   if cid and cid not in case_state['unlocked_cases']: case_state['unlocked_cases'].append(cid)
- def own_clue(cid,deduce=True):
+ def own_clue(cid,deduce=True,action_id=None):
   case_state['clue_owned'][str(cid)]=1
   if deduce and cid not in case_state['clue_deduced']: case_state['clue_deduced'].append(cid)
- for a in actions:
+  fixture_writes.append(_fixture_write('pre_owned_clue_type17',True,{'clue_id':cid,'deduced':True},action_id=action_id,file=prog_file))
+ for aid,a in actions:
   st=int(a.get('server_target_type') or 0); p1=(a.get('server_param1') or '').strip(); p2=(a.get('server_param2') or '').strip(); p3=(a.get('server_param3') or '').strip()
   try:
-   if st==54 and p3=='1' and p2=='1' and int(p1): done.add(int(p1))
-   elif st==6 and int(p1): team=max(team,int(p1))
+   if st==54 and p3=='1' and p2=='1' and int(p1):
+    if int(p1) not in done:
+     done.add(int(p1))
+     fixture_writes.append(_fixture_write('pre_seeded_completed_task_type54',True,{'task_id':int(p1)},action_id=aid,file=prog_file))
+   elif st==6 and int(p1):
+    if int(p1)>team:
+     team=int(p1)
+     fixture_writes.append(_fixture_write('pre_seeded_team_level_type6',True,{'team_level':team},action_id=aid,file=prog_file))
    elif st in (2,3) and p1:
     for part in p1.split('|'):
      if '#' in part:
       iid,cnt=part.split('#',1); items.append([int(iid),int(cnt)])
+      fixture_writes.append(_fixture_write('pre_seeded_inventory_type2_3',True,{'item_id':int(iid),'count':int(cnt)},action_id=aid,file=progress_file))
      elif part.strip().isdigit():
       items.append([int(part.strip()),1])
-   elif st==41 and int(p1) and int(p2): replied.append([int(p1),int(p2)])
-   elif st==52 and p1: shops[p1]=1
-   elif st==26 and int(p1): world_time=int(p1)
+      fixture_writes.append(_fixture_write('pre_seeded_inventory_type2_3',True,{'item_id':int(part.strip()),'count':1},action_id=aid,file=progress_file))
+   elif st==41 and int(p1) and int(p2):
+    replied.append([int(p1),int(p2)])
+    fixture_writes.append(_fixture_write('pre_seeded_letter_reply_type41',True,{'letter_id':int(p1),'option_id':int(p2)},action_id=aid,file=prog_file))
+   elif st==52 and p1:
+    shops[p1]=1
+    fixture_writes.append(_fixture_write('pre_seeded_shop_purchase_type52',True,{'shop_id':p1},action_id=aid,file=prog_file))
+   elif st==26 and int(p1):
+    world_time=int(p1)
+    fixture_writes.append(_fixture_write('pre_seeded_world_time_type26',True,{'world_time':int(p1)},action_id=aid,file=prog_file))
    elif st==17 and p2!='2':
     for part in p1.replace('#','|').replace(',','|').split('|'):
-     if part.strip().isdigit(): own_clue(int(part.strip()))
+     if part.strip().isdigit(): own_clue(int(part.strip()),action_id=aid)
    elif st==18 and int(p1):
+    sc=None
     if p1 in stages:
      sc=int(stages[p1]['case_id']); unlock_case(sc)
-    if int(p1) not in case_state['finished_stages']: case_state['finished_stages'].append(int(p1))
+    if int(p1) not in case_state['finished_stages']:
+     case_state['finished_stages'].append(int(p1))
+     fixture_writes.append(_fixture_write('pre_finished_case_stage_type18',True,{'stage_id':int(p1),'unlocked_case':sc},action_id=aid,file=prog_file))
    elif st==36 and int(p1) and int(p2):
     unlock_case(int(p1))
-    if int(p2) not in case_state['finished_stages']: case_state['finished_stages'].append(int(p2))
+    if int(p2) not in case_state['finished_stages']:
+     case_state['finished_stages'].append(int(p2))
+     fixture_writes.append(_fixture_write('pre_finished_case_stage_type36',True,{'unlocked_case':int(p1),'stage_id':int(p2)},action_id=aid,file=prog_file))
    elif st==34 and int(p1) and int(p2):
     ck=str(int(p1)); prev=case_state['current_stage'].get(ck)
     if prev is not None and int(prev)!=int(p2): raise ValueError(f'case34 stage conflict case {ck}: {prev} vs {p2}')
     unlock_case(int(p1)); case_state['current_stage'][ck]=int(p2)
     sdef=stages.get(p2) or {}
-    for cid in sdef.get('clue_ids',[]): own_clue(int(cid))
+    clues=[]
+    for cid in sdef.get('clue_ids',[]):
+     clues.append(int(cid)); own_clue(int(cid),action_id=aid)
+    fixture_writes.append(_fixture_write('pre_current_case_stage_type34',True,{'case_id':int(p1),'stage_id':int(p2),'clues':clues},action_id=aid,file=prog_file))
   except Exception as e:
    if str(e).startswith('case34 stage conflict'): conflict=str(e)
+   else: warnings.append(f'action {aid} seed conversion ignored: {e}')
  progress={"role_id":rid,"gender":1,"role_name":"Tester","second_role_name":"Partner","named":True,
    "map_id":map_id,"task":({"task_id":int(task),"task_type":int(task_type),"step_idx":0,"progress":[],"finished":[]} if not main_as_side else None),"items":items}
- (data_dir/f"progress_{acct}.json").write_text(json.dumps(progress))
+ (data_dir/progress_file).write_text(json.dumps(progress))
  side_map=dict(side_tasks)
  if main_as_side:
   side_map[str(task)]={"task_id":int(task),"task_type":int(task_type),"step_idx":0,"progress":[],"finished":[],"subquest":False}
+ for k,v in side_map.items():
+  if main_as_side and str(k)==str(task):
+   fixture_writes.append(_fixture_write('main_task_as_side',False,{'task_id':str(k)},action_id=None,file=prog_file))
+  else:
+   pt=int(v.get('task_type',1)) if isinstance(v,dict) else 1
+   fixture_writes.append(_fixture_write('active_side_task_activation',False,{'task_id':str(k),'task_type':pt,'step_idx':0},action_id=None,file=prog_file))
  prog={"migrated":2,"case":case_state,"side_tasks":side_map,"completed_tasks":sorted(done),
    "task_finish_claimed":[],"team_level":team,"team_exp":0,"letters_replied":replied,"shop_purchases":shops,"world_time":world_time,"completed_tasks":sorted(done)}
- (data_dir/f"prog_{acct}.json").write_text(json.dumps(prog))
- return conflict
+ (data_dir/prog_file).write_text(json.dumps(prog))
+ baseline={
+  'role_id':rid,'gender':1,'role_name':'Tester','second_role_name':'Partner','named':True,
+  'map_id':map_id,
+  'start_task':None if main_as_side else int(task),
+  'start_task_type':int(task_type),
+  'start_step_idx':0,
+  'task_as_side':bool(main_as_side),
+  'items_default':[],
+  'migrated':2,
+  'unlocked_cases_default':[1001,1002],
+  'completed_tasks_default':[],
+  'task_finish_claimed_default':[],
+  'team_level_default':15,'team_exp_default':0,
+  'letters_replied_default':[],'shop_purchases_default':{},'world_time_default':0,
+  'side_tasks_activated':sorted(str(k) for k in side_map),
+ }
+ provenance=_build_provenance(acct,[progress_file,prog_file],baseline,fixture_writes,warnings)
+ return conflict,provenance
 
 def load_npc_maps(data_dir):
  out={}
@@ -318,17 +526,25 @@ def _state_snapshot(data_dir, acct):
 
 
 def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, npc_maps):
-    """Natural type53/type42 affinity chain for 41012 (11002 -> 11003 -> 41005 -> 41012).
+    """Affinity type53/type42 chain for 41012 (11002 -> 11003 -> 41005 -> 41012).
 
-    Only the start cursor (11002 step 0), the two type20 referenced side tasks
-    (91001, 91003) as active side tasks driven through authored actions, and
-    11003's authored case stage (framework case driver) are seeded. Never seeds
-    completed tasks, roster, items, letters_replied or affinity.
+    The chain is fixture-assisted, not fixture-free: 11003's authored type18
+    case stage (1002103) is pre-finished in the seed so its case wait passes
+    without driving the evidence-board clue/deduction flow, and type20 side
+    tasks 91001/91003 are activated as active side tasks. The 1002103 stage is
+    treated as completion-affecting unless demonstrated inert. No completed
+    tasks, roster, items, letters_replied, shop purchases, world_time or
+    affinity are seeded; those are acquired through live protocol actions.
+    Provisional Lorin/1004 compatibility (11002 step-entry scripted unlock) is
+    recorded separately, not as a fixture write.
     """
     data_dir = Path(data_dir)
     errors = []
     detail = {}
     rid = base.role_id_for(acct)
+    progress_file = f'progress_{acct}.json'
+    prog_file = f'prog_{acct}.json'
+    fixture_writes = []
     seqs = {tid: _chain_seq(tid, tasks, steps, acts) for tid in CHAIN_41012}
     side_ids = []
     for aid, ad in seqs['11002']:
@@ -349,7 +565,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'task': {'task_id': 11002, 'task_type': 1, 'step_idx': 0, 'progress': [], 'finished': []},
         'items': [],
     }
-    (data_dir / f'progress_{acct}.json').write_text(json.dumps(progress))
+    (data_dir / progress_file).write_text(json.dumps(progress))
     case_state = {
         'evidence': {}, 'stages': {}, 'played_videos': [], 'unlocked_cases': [1001, 1002],
         'hidden_cases': [], 'finished_cases': [], 'clue_owned': {}, 'clue_on_slot': {},
@@ -358,12 +574,13 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     }
     case_stages_seeded = []
     stages = (catalog or {}).get('server_stages', {})
-    acts_11003 = [acts[str(aid)] for sid in tasks['11003'].get('steps', [])
+    acts_11003 = [(str(aid), acts[str(aid)]) for sid in tasks['11003'].get('steps', [])
                   for aid in steps.get(str(sid), {}).get('actions', []) if str(aid) in acts]
-    for ad in acts_11003:
+    for aid, ad in acts_11003:
         st = int(ad.get('server_target_type') or 0)
         p1 = (ad.get('server_param1') or '').strip()
         if st == 18 and p1.isdigit():
+            sc = None
             if p1 in stages:
                 sc = int(stages[p1]['case_id'])
                 if sc not in case_state['unlocked_cases']:
@@ -371,19 +588,53 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
             if int(p1) not in case_state['finished_stages']:
                 case_state['finished_stages'].append(int(p1))
                 case_stages_seeded.append(int(p1))
+                # Staged case completion: this satisfies 11003's type18 wait
+                # without driving case 1002 clues/deduction; treat as
+                # completion-affecting unless proven inert.
+                fixture_writes.append(_fixture_write(
+                    'pre_finished_case_stage_type18', True,
+                    {'stage_id': int(p1), 'unlocked_case': sc},
+                    action_id=aid, file=prog_file))
+    side_tasks_seeded = {}
+    for p, pt, _ in side_specs:
+        side_tasks_seeded[p] = {'task_id': int(p), 'task_type': pt, 'step_idx': 0, 'progress': [],
+                                'finished': [], 'subquest': False}
+        fixture_writes.append(_fixture_write(
+            'active_side_task_activation', False,
+            {'task_id': p, 'task_type': pt, 'step_idx': 0},
+            action_id=None, file=prog_file))
     prog = {
         'migrated': 2, 'case': case_state,
-        'side_tasks': {p: {'task_id': int(p), 'task_type': pt, 'step_idx': 0, 'progress': [],
-                            'finished': [], 'subquest': False} for p, pt, _ in side_specs},
+        'side_tasks': side_tasks_seeded,
         'completed_tasks': [], 'task_finish_claimed': [], 'team_level': 15, 'team_exp': 0,
         'letters_replied': [], 'shop_purchases': {}, 'world_time': 0, 'accepted_tasks': [],
     }
-    (data_dir / f'prog_{acct}.json').write_text(json.dumps(prog))
+    (data_dir / prog_file).write_text(json.dumps(prog))
+    baseline = {
+        'role_id': rid, 'gender': 1, 'role_name': 'Tester', 'second_role_name': 'Partner', 'named': True,
+        'map_id': 100001001001,
+        'start_task': 11002, 'start_task_type': 1, 'start_step_idx': 0,
+        'items_default': [],
+        'migrated': 2,
+        'unlocked_cases_default': [1001, 1002],
+        'completed_tasks_default': [],
+        'task_finish_claimed_default': [],
+        'team_level_default': 15, 'team_exp_default': 0,
+        'letters_replied_default': [], 'shop_purchases_default': {}, 'world_time_default': 0,
+        'accepted_tasks_default': [],
+        'side_tasks_activated': sorted(side_tasks_seeded),
+    }
+    provenance = _build_provenance(acct, [progress_file, prog_file], baseline, fixture_writes)
     detail['seed'] = {
         'start_task': 11002, 'start_step_idx': 0,
         'completed_tasks': [], 'items': [], 'roster_seeded': False,
         'letters_replied': [], 'affinity_seeded': False,
         'side_tasks': side_ids, 'case_stages_seeded': case_stages_seeded,
+        'fixture_writes': fixture_writes,
+        'fixture_provenance': provenance,
+        'completion_fixture_kinds': provenance['completion_fixture_kinds'],
+        'setup_fixture_kinds': provenance['setup_fixture_kinds'],
+        'staged_case_completion_affecting': bool(case_stages_seeded),
     }
 
     all_rows = []
@@ -691,6 +942,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     detail['post_finish_absent_gift_code'] = absent_gift_code
 
     status = 'passed' if not errors else 'failed'
+    classification = _fixture_classification(provenance)
     return {
         'task_id': '41012',
         'task_type': 1,
@@ -698,15 +950,18 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'actions': len(seqs['41012']),
         'side_actions': side_req_total,
         'type20_deps': side_ids,
-        'verification_category': 'natural_driver',
+        'verification_category': classification['verification_category'],
         'pointer_handoff': False,
-        'fixture_assisted': False,
+        'fixture_assisted': classification['fixture_assisted'],
         'chain': list(CHAIN_41012),
         'chain_actions': sum(len(seqs[t]) for t in CHAIN_41012),
-        'seeded_prerequisites': [],
-        'fixture_notes': ('start cursor 11002 step 0; type20 prerequisites 91001/91003 active side tasks '
-                          'driven through authored actions; 11003 authored case stage seeded per framework '
-                          'driver; no completed tasks, roster, items, letters or affinity seeded'),
+        'seeded_prerequisites': classification['seeded_prerequisites'],
+        'fixture_writes': list(fixture_writes),
+        'fixture_provenance': provenance,
+        'completion_fixture_kinds': classification['completion_fixture_kinds'],
+        'setup_fixture_kinds': classification['setup_fixture_kinds'],
+        'fixture_notes': _fixture_notes(provenance),
+        'provisional_compatibility': _provisional_entries(CHAIN_41012),
         'finish': bool(finish_41012),
         'step_updates': step_updates,
         'persisted_finish': bool(done_state),
@@ -749,13 +1004,17 @@ def main():
     "reason":"unsupported server target types: "+','.join(str(x) for x in q.get('unsupported_server_target_types',[])) if q else 'not in scanner'})
    counts['not_eligible']+=1; continue
   if tid=='41012':
-   acct=f'qaud{stamp}{os.getpid()%100000}{idx}'
+   acct=f'qaud{stamp}{os.getpid()%100000}{idx}{uuid.uuid4().hex[:4]}'
    cleanup_account(data,acct)
    try:
     res=run_affinity_41012_chain(data,rp,acct,tasks,steps,acts,catalog,npc_maps)
    except Exception as e:
     res={"task_id":tid,"task_type":qtype,"status":"error","actions":0,"chain":list(CHAIN_41012),
-     "verification_category":"natural_driver","pointer_handoff":False,"fixture_assisted":False,"errors":[repr(e)]}
+     "verification_category":"seeded_prerequisite","pointer_handoff":False,"fixture_assisted":True,
+     "seeded_prerequisites":[],"fixture_writes":[],
+     "fixture_provenance":{"schema_version":1,"account":acct,"error":"chain raised before provenance emitted"},
+     "fixture_notes":"chain aborted before per-run fixture provenance emission; not classified natural",
+     "provisional_compatibility":_provisional_entries(CHAIN_41012),"errors":[repr(e)]}
    finally:
     cleanup_account(data,acct)
    results.append(res); counts[res.get('status','error')]+=1; continue
@@ -778,7 +1037,7 @@ def main():
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":f"action {bad_type[0]} server target {bad_type[1]} needs dedicated driver"})
    counts['not_drivable']+=1; continue
   # type20 prerequisites: resolve each referenced task as an active side task driven by authored actions.
-  dep_ids=[]; side_specs=[]; dep_problem=None; seeded_deps=set()
+  dep_ids=[]; side_specs=[]; dep_problem=None
   for aid,ad in seq:
    if int(ad.get('server_target_type') or 0)==20:
     p=(ad.get('server_param1') or '').strip()
@@ -826,16 +1085,20 @@ def main():
   if as_side_main and side_specs:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":"type28 dungeon-clear task combined with type20 prerequisites needs combined driver"})
    counts['not_drivable']+=1; continue
-  acct=f'qaud{stamp}{os.getpid()%100000}{idx}'
+  acct=f'qaud{stamp}{os.getpid()%100000}{idx}{uuid.uuid4().hex[:4]}'
   cleanup_account(data,acct)
+  seed_provenance=None
   try:
-   alltask=[acts[str(aid)] for sid in t.get('steps',[]) for aid in steps.get(str(sid),{}).get('actions',[]) if str(aid) in acts]
+   alltask=[(str(aid),acts[str(aid)]) for sid in t.get('steps',[]) for aid in steps.get(str(sid),{}).get('actions',[]) if str(aid) in acts]
    side_seed={p:{"task_id":int(p),"task_type":pt,"step_idx":0,"progress":[],"finished":[],"subquest":False} for p,pt,_ in side_specs}
    seed_actions=list(alltask)
-   for p,pt,pseq in side_specs: seed_actions.extend([ad for _,ad in pseq])
-   conflict=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main)
+   for p,pt,pseq in side_specs: seed_actions.extend(pseq)
+   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main)
    if conflict:
-    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict})
+    conflict_cls=_fixture_classification(seed_provenance)
+    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict,
+      "fixture_assisted":conflict_cls['fixture_assisted'],"fixture_writes":seed_provenance['fixture_writes'],
+      "fixture_provenance":seed_provenance})
     counts['not_drivable']+=1; cleanup_account(data,acct); continue
    reqs=[]; meta=[]
    rid=base.role_id_for(acct)
@@ -920,7 +1183,7 @@ def main():
    done_state=(int(tid) in prg.get('completed_tasks',[])) if as_side_main else task_finished(pr,prg,tid)
    for p in dep_ids:
     if int(p) not in prg.get('completed_tasks',[]): errs.append(f'type20 prerequisite {p} did not finish')
-    if p not in seeded_deps and p not in side_finished: errs.append(f'no 10302 FINISH for prerequisite {p}')
+    if p not in side_finished: errs.append(f'no 10302 FINISH for prerequisite {p}')
    re_ok=True; dup_finish=False
    if not errs:
     rows2=rp.run(acct,base.login(acct))
@@ -936,15 +1199,30 @@ def main():
    if not done_state: errs.append('task not finished in persisted state')
    if not re_ok: errs.append('persistence changed on reconnect')
    status='passed' if not errs else 'failed'
+   cls=_fixture_classification(seed_provenance)
    results.append({"task_id":tid,"task_type":qtype,"status":status,"actions":len(main_seq),"side_actions":len(reqs)-main_req_count,
-     "type20_deps":dep_ids,"verification_category":("seeded_prerequisite" if seeded_deps else "natural_driver"),"seeded_prerequisites":sorted(seeded_deps),"finish":finish,"step_updates":step_adv,"persisted_finish":bool(done_state),
+     "type20_deps":dep_ids,"verification_category":cls['verification_category'],"seeded_prerequisites":cls['seeded_prerequisites'],
+     "fixture_assisted":cls['fixture_assisted'],"pointer_handoff":False,
+     "fixture_writes":seed_provenance['fixture_writes'],"fixture_provenance":seed_provenance,
+     "completion_fixture_kinds":cls['completion_fixture_kinds'],"setup_fixture_kinds":cls['setup_fixture_kinds'],
+     "fixture_notes":_fixture_notes(seed_provenance),
+     "provisional_compatibility":_provisional_entries([str(tid)]),
+     "finish":finish,"step_updates":step_adv,"persisted_finish":bool(done_state),
      "reward_frames":sum(1 for r in rows for c,_ in r.get('decoded',[]) if c in (10212,10217,10404)),
      "newcomer_chars":sorted({cid for r in rows for c,b in r.get('decoded',[]) if c==10107 for cid in ([next((v for ff,ww,v in base.parse_fields(next((x for f,wv,x in base.parse_fields(b) if f==1 and wv==2), b'')) if ff==2 and ww==0), None)] if True else []) if cid is not None}),
      "newcomer_events":len([1 for r in rows for c,b in r.get('decoded',[]) if c==10107]),
      "errors":errs})
    counts[status]+=1
   except Exception as e:
-   results.append({"task_id":tid,"task_type":qtype,"status":"error","actions":len(seq),"errors":[repr(e)]})
+   row={"task_id":tid,"task_type":qtype,"status":"error","actions":len(seq),
+        "provisional_compatibility":_provisional_entries([str(tid)]),"errors":[repr(e)]}
+   if seed_provenance is not None:
+    err_cls=_fixture_classification(seed_provenance)
+    row.update({"verification_category":err_cls['verification_category'],
+      "seeded_prerequisites":err_cls['seeded_prerequisites'],"fixture_assisted":err_cls['fixture_assisted'],
+      "pointer_handoff":False,"fixture_writes":seed_provenance['fixture_writes'],
+      "fixture_provenance":seed_provenance,"fixture_notes":_fixture_notes(seed_provenance)})
+   results.append(row)
    counts['error']+=1
   finally:
    cleanup_account(data,acct)
@@ -958,7 +1236,7 @@ def main():
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",
   f"Generated {time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())} against port {a.port} using isolated seeded accounts (protocol-level simulation; not real-client verification).","",
-  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, and the natural 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005). Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
+  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
   "| Status | Quests |","|---|---:|"]
  for k,v in sorted(by_status.items()): lines.append(f"| {k} | {v} |")
  fails=[r for r in results if r['status'] in ('failed','error')]
