@@ -320,21 +320,281 @@ fn spend_item(
     true
 }
 
+// ---------------------------------------------------------------------------
+// Deterministic tutorial recruitment (captured fresh-account first pull only).
+//
+// Evidence: docs/TUTORIAL-RECRUITMENT-NEXT-SLICE.md sections 2, 4 and 5
+// (docs/TUTORIAL-GACHA-CONFORMANCE.md:5-11, capture mitm-1797997335-1;
+// docs/TESTER5-QA-REVELATION-FIX.md:15,21-23). Only the exact captured case is
+// encoded here: a fresh account's first single pull on pool 1001 costs
+// 21100001 x1 and grants item 11041004 (character resolved from the item
+// table's use_type 6 param, not hardcoded) with the captured extra
+// 21100003 x3. Draw weights, pity and duplicate rules are deliberately not
+// consulted for this transaction; those remain local-default-not-official
+// for ordinary randomized gacha. action_id is opaque correlation data.
+//
+// Interaction with the retained provisional step-entry unlock: entering
+// task 11002's final step 11002061 can grant 1004 before any pull
+// (gateway::grant_step_scripted_characters). Preflight excludes an already
+// owned target with FallThrough, so dispatch then keeps the existing ordinary
+// gacha path for the user-requested pull (normal cost debit; no tutorial
+// extra/newcomer/10206 shape). The deterministic branch is reachable for a
+// fresh pool-1001 single pull before that ownership exists. Tutorial
+// duplicate conversion is not evidenced, so it is deliberately not guessed
+// here, and the provisional helper remains unchanged in this slice.
+// ---------------------------------------------------------------------------
+mod tutorial_recruitment {
+    use super::*;
+
+    // docs/TUTORIAL-RECRUITMENT-NEXT-SLICE.md section 5 "Allowed changes" /
+    // "Required invariants": tutorial pool, single pull, captured cost,
+    // guaranteed tutorial item, and captured character extra.
+    pub(super) const POOL_ID: u32 = 1001;
+    pub(super) const COST_ITEM: u32 = 21100001;
+    pub(super) const COST_COUNT: u32 = 1;
+    pub(super) const REWARD_ITEM: u32 = 11041004;
+    pub(super) const REWARD_COUNT: u32 = 1;
+    pub(super) const EXTRA_ITEM: u32 = 21100003;
+    pub(super) const EXTRA_COUNT: u32 = 3;
+
+    pub(super) trait TutorialTables {
+        fn item_exists(&self, item_id: u32) -> bool;
+        fn item_use_type(&self, item_id: u32) -> i32;
+        fn item_param(&self, item_id: u32) -> Vec<u32>;
+        fn character_exists(&self, character_id: u32) -> bool;
+    }
+
+    impl TutorialTables for pg::Tables {
+        fn item_exists(&self, item_id: u32) -> bool {
+            self.item(item_id).is_some()
+        }
+        fn item_use_type(&self, item_id: u32) -> i32 {
+            pg::Tables::item_use_type(self, item_id)
+        }
+        fn item_param(&self, item_id: u32) -> Vec<u32> {
+            pg::Tables::item_param(self, item_id)
+        }
+        fn character_exists(&self, character_id: u32) -> bool {
+            self.character(character_id).is_some()
+        }
+    }
+
+    pub(super) enum Preflight {
+        FallThrough,
+        Reject(u32),
+        Ready { character_id: u32 },
+    }
+
+    pub(super) enum Outcome {
+        FallThrough,
+        Reject(u32),
+        Done(Vec<u8>),
+    }
+
+    /// Resolve the fixed tutorial reward through the client item table. The
+    /// reward item must be the captured use_type 6 character unlock with a
+    /// nonzero character param that exists in the character table; the
+    /// captured extra item must also exist. Missing/mismatched tables fail
+    /// closed before any bag/state mutation.
+    pub(super) fn validate_spec<T: TutorialTables>(tables: &T) -> Option<u32> {
+        if !tables.item_exists(REWARD_ITEM) {
+            return None;
+        }
+        if tables.item_use_type(REWARD_ITEM) != 6 {
+            return None;
+        }
+        let character_id = *tables.item_param(REWARD_ITEM).first()?;
+        if character_id == 0 || !tables.character_exists(character_id) {
+            return None;
+        }
+        if !tables.item_exists(EXTRA_ITEM) {
+            return None;
+        }
+        Some(character_id)
+    }
+
+    /// Pool metadata, when used, must agree with the captured pool-1001 cost
+    /// (21100001 x1). Rewards/pity/duplicate fields are intentionally ignored.
+    pub(super) fn pool_metadata_matches(pool: &RulePool) -> bool {
+        pool.id == POOL_ID
+            && pool.currencies.as_slice() == [COST_ITEM]
+            && pool.single_cost == COST_COUNT
+    }
+
+    /// Pure validation for the narrow captured tutorial case. No mutation.
+    /// Ordering matters: a fresh matching request with broken tutorial
+    /// spec/tables/currency/pool-cost fails closed (Reject) instead of
+    /// falling through to randomized gacha or spending. A target character
+    /// that is already owned is not eligible for the deterministic tutorial
+    /// transaction: this returns FallThrough so dispatch preserves the
+    /// existing ordinary gacha path (including its normal cost debit), and
+    /// does not invent unevidenced tutorial duplicate conversion. Direct
+    /// `attempt` callers see FallThrough with no mutation at all.
+    pub(super) fn preflight<T: TutorialTables>(
+        request_pool_id: u32,
+        is_mult: bool,
+        pool: &RulePool,
+        tables: &T,
+        pool_state: &GachaPoolState,
+        other_pool_has_draw: bool,
+        items: &[(u32, u32)],
+        roster: &[u32],
+    ) -> Preflight {
+        if request_pool_id != POOL_ID
+            || is_mult
+            || pool_state.total_draws != 0
+            || pool_state.first_single_done
+            || other_pool_has_draw
+        {
+            return Preflight::FallThrough;
+        }
+        let Some(character_id) = validate_spec(tables) else {
+            return Preflight::Reject(1);
+        };
+        if !pool_metadata_matches(pool) {
+            return Preflight::Reject(1);
+        }
+        if roster.contains(&character_id) {
+            return Preflight::FallThrough;
+        }
+        if pg::bag_count(items, COST_ITEM) < COST_COUNT {
+            return Preflight::Reject(7);
+        }
+        Preflight::Ready { character_id }
+    }
+
+    /// Run the deterministic tutorial transaction. All validation and cloning
+    /// happen before spending; failure returns a nonzero gacha error with no
+    /// bag/roster/state mutation and no frames. The existing atomic
+    /// progression_net::commit contract rolls back on save failure.
+    pub(super) fn attempt(
+        request_pool_id: u32,
+        is_mult: bool,
+        pool: &RulePool,
+        tables: &pg::Tables,
+        ctx: &mut Ctx,
+    ) -> Outcome {
+        let key = POOL_ID.to_string();
+        let raw_state = ctx.state.gacha.get(&key).cloned().unwrap_or_default();
+        let other_pool_has_draw = ctx
+            .state
+            .gacha
+            .iter()
+            .any(|(k, s)| k != &key && s.total_draws > 0);
+        let character_id = match preflight(
+            request_pool_id,
+            is_mult,
+            pool,
+            tables,
+            &raw_state,
+            other_pool_has_draw,
+            ctx.items,
+            ctx.roster,
+        ) {
+            Preflight::FallThrough => return Outcome::FallThrough,
+            Preflight::Reject(code) => return Outcome::Reject(code),
+            Preflight::Ready { character_id } => character_id,
+        };
+
+        let mut st = ctx.state.clone();
+        let mut items = ctx.items.clone();
+        let mut roster = ctx.roster.clone();
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        if !spend_item(tables, &mut items, COST_ITEM, COST_COUNT, &mut frames) {
+            return Outcome::Reject(7);
+        }
+
+        // One tutorial item grant through the existing use_type 6 routing
+        // (10107 character newcomer) plus the captured extra 21100003 x3.
+        let grants = [(REWARD_ITEM, REWARD_COUNT), (EXTRA_ITEM, EXTRA_COUNT)];
+        pg::grant_items(tables, &mut st, &mut items, &mut roster, &grants, 18, 1, &mut frames);
+
+        // Fixed 10206 presentation shape: one entry, is_new=true, no repeat
+        // conversion, captured extra. It must precede 10217 and 10721.
+        let precious = [proto::PreciousAwardEntry {
+            item_id: REWARD_ITEM,
+            is_new: true,
+            repeat_convert: Vec::new(),
+            extra_items: vec![(EXTRA_ITEM, EXTRA_COUNT)],
+        }];
+        let precious_frame = (
+            proto::CMD_SC_PRECIOUS_AWARD,
+            proto::sc_precious_award_entries(&precious, 18),
+        );
+        if let Some(pos) = frames
+            .iter()
+            .position(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF)
+        {
+            frames.insert(pos, precious_frame);
+        } else {
+            frames.push(precious_frame);
+        }
+
+        // Set only the recorded post-pull pool flags. Pity counters
+        // (sr_left/ssr_left/ssrup_left) are neither consulted nor modified;
+        // their official post-pull values are not evidenced. first_mult_done
+        // is not set.
+        let mut ps = raw_state;
+        ps.total_draws = 1;
+        ps.daily_draws = 1;
+        ps.daily_key = gp::day_key();
+        ps.first_single_done = true;
+        st.gacha.insert(key, ps);
+
+        // 20802 attribute updates for the newly owned character instance.
+        if roster.contains(&character_id) {
+            let inst = proto::owned_inst_id(character_id);
+            frames.extend(pn::attrib_ntf_for_state(&st, &[inst]));
+        }
+
+        if !pn::commit(ctx, st, items, roster, frames, true) {
+            return Outcome::Reject(8);
+        }
+        let mut out = Vec::new();
+        put_varint_field(&mut out, 1, 0);
+        let mut cost = Vec::new();
+        put_varint_field(&mut cost, 1, COST_ITEM as u64);
+        put_varint_field(&mut cost, 2, COST_COUNT as u64);
+        put_bytes_field_always(&mut out, 2, &cost);
+        put_bytes_field_always(&mut out, 3, &encode_pool_info(pool, ctx));
+        Outcome::Done(out)
+    }
+}
+
 fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let pool_id = field_varint(&f, 1).unwrap_or(0) as u32;
+    let Some(r) = rules() else { return gacha_error(1) };
+    let Some(p) = r.pools.iter().find(|p| p.id == pool_id) else { return gacha_error(2) };
+    let Some(pt) = pg::tables() else { return gacha_error(1) };
+    do_gacha_pool(p, pt, body, ctx)
+}
+
+fn gacha_error(code: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, code as u64);
+    b
+}
+
+fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let pool_id = field_varint(&f, 1).unwrap_or(0) as u32;
     let is_mult = field_varint(&f, 2).unwrap_or(0) != 0;
     let action_id = field_varint(&f, 3).unwrap_or(0);
-    let error = |code: u32| -> Vec<u8> {
-        let mut b = Vec::new();
-        put_varint_field(&mut b, 1, code as u64);
-        b
-    };
-    let Some(r) = rules() else { return error(1) };
-    let Some(p) = r.pools.iter().find(|p| p.id == pool_id) else { return error(2) };
-    let Some(pt) = pg::tables() else { return error(1) };
+    let error = |code: u32| -> Vec<u8> { gacha_error(code) };
     if !pool_unlocked(p, ctx) {
         return error(3);
+    }
+    // Official capture 1797997335: first single pull on beginner pool 1001 is
+    // the deterministic tutorial recruitment case. Dispatch before any Rng,
+    // weight, pity or duplicate-rule logic and before spending. Missing or
+    // mismatched tutorial spec/tables fail closed with no mutation/frames.
+    if pool_id == tutorial_recruitment::POOL_ID && !is_mult {
+        match tutorial_recruitment::attempt(pool_id, is_mult, p, pt, ctx) {
+            tutorial_recruitment::Outcome::FallThrough => {}
+            tutorial_recruitment::Outcome::Reject(code) => return error(code),
+            tutorial_recruitment::Outcome::Done(reply) => return reply,
+        }
     }
     let count = if is_mult { p.ten_cost } else { p.single_cost };
     if count == 0 {
@@ -357,10 +617,6 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut ps = pool_state(ctx, p);
-    // Official capture 1797997335: the first single pull on the beginner pool
-    // 1001 guarantees the tutorial character item 11041004 (character 1004),
-    // which is the ownership wait for task 11002 step 11002061.
-    let tutorial_first_single = pool_id == 1001 && !is_mult && !ps.first_single_done && ps.total_draws == 0;
     if p.daily_limit != 0 && ps.daily_draws.saturating_add(draws) > p.daily_limit {
         return error(5);
     }
@@ -381,7 +637,7 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     );
     let mut chosen: Vec<u32> = Vec::new();
     let mut sr_or_better = false;
-    for draw_idx in 0..draws {
+    for _ in 0..draws {
         ps.total_draws = ps.total_draws.saturating_add(1);
         ps.daily_draws = ps.daily_draws.saturating_add(1);
         ps.ssr_left = ps.ssr_left.saturating_sub(1);
@@ -392,9 +648,7 @@ fn do_gacha(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         let force_featured = p.featured_pity != 0 && ps.ssrup_left == 0 && p.featured_item != 0;
         let force_ssr = p.ssr_pity != 0 && ps.ssr_left == 0;
         let force_sr = p.sr_pity != 0 && ps.sr_left == 0;
-        let reward = if draw_idx == 0 && tutorial_first_single {
-            p.rewards.iter().find(|x| x.item == 11041004)
-        } else if force_featured {
+        let reward = if force_featured {
             pick_weighted(p, &mut rng, |x| x.item == p.featured_item)
                 .or_else(|| pick_weighted(p, &mut rng, |x| x.tier == "ssr"))
         } else if force_ssr {
@@ -647,4 +901,1046 @@ fn self_select_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::Field;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn ensure_tables() -> Option<&'static pg::Tables> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("progression.json").exists() {
+            return None;
+        }
+        if pg::tables().is_none() {
+            assert!(pg::init(&dir), "progression tables failed to load");
+        }
+        crate::systems::init(&dir);
+        pg::tables()
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_gacha_{}_{}_{}",
+            tag,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn gacha_body(pool_id: u32, is_mult: bool, action_id: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, pool_id as u64);
+        if is_mult {
+            put_varint_field(&mut b, 2, 1);
+        }
+        put_varint_field(&mut b, 3, action_id);
+        b
+    }
+
+    struct TestEnv {
+        dir: PathBuf,
+        account: String,
+        state: State,
+        items: Vec<(u32, u32)>,
+        roster: Vec<u32>,
+        extra: Vec<(u32, Vec<u8>)>,
+    }
+
+    impl TestEnv {
+        fn new(tag: &str, state: State, items: Vec<(u32, u32)>, roster: Vec<u32>) -> Self {
+            let dir = temp_dir(tag);
+            let account = format!("g_{tag}");
+            state.save(&dir, &account).unwrap();
+            pg::save_bag(&dir, &account, &items).unwrap();
+            pg::save_roster_file(&dir, &account, &roster).unwrap();
+            TestEnv {
+                dir,
+                account,
+                state,
+                items,
+                roster,
+                extra: Vec::new(),
+            }
+        }
+
+        fn send_cmd(&mut self, cmd: u32, body: &[u8]) -> (u32, Vec<u8>) {
+            let task_state: Option<crate::tasks::TaskState> = None;
+            let mut extra = Vec::new();
+            let result = {
+                let mut ctx = Ctx {
+                    data_dir: &self.dir,
+                    account: &self.account,
+                    state: &mut self.state,
+                    items: &mut self.items,
+                    roster: &mut self.roster,
+                    role_gender: 0,
+                    role_id: 0,
+                    role_name: Vec::new(),
+                    role_named: false,
+                    task_state: &task_state,
+                    engine: None,
+                    extra: &mut extra,
+                };
+                handle(cmd, body, &mut ctx).expect("handler returned None")
+            };
+            self.extra = extra;
+            result
+        }
+
+        fn send_pool(
+            &mut self,
+            pool: &RulePool,
+            pool_id: u32,
+            is_mult: bool,
+            action_id: u64,
+        ) -> Vec<u8> {
+            let tb = pg::tables().expect("progression tables");
+            let body = gacha_body(pool_id, is_mult, action_id);
+            let task_state: Option<crate::tasks::TaskState> = None;
+            let mut extra = Vec::new();
+            let resp = {
+                let mut ctx = Ctx {
+                    data_dir: &self.dir,
+                    account: &self.account,
+                    state: &mut self.state,
+                    items: &mut self.items,
+                    roster: &mut self.roster,
+                    role_gender: 0,
+                    role_id: 0,
+                    role_name: Vec::new(),
+                    role_named: false,
+                    task_state: &task_state,
+                    engine: None,
+                    extra: &mut extra,
+                };
+                do_gacha_pool(pool, tb, &body, &mut ctx)
+            };
+            self.extra = extra;
+            resp
+        }
+
+        fn call_attempt(&mut self, pool: &RulePool) -> tutorial_recruitment::Outcome {
+            let tb = pg::tables().expect("progression tables");
+            let task_state: Option<crate::tasks::TaskState> = None;
+            let mut extra = Vec::new();
+            let outcome = {
+                let mut ctx = Ctx {
+                    data_dir: &self.dir,
+                    account: &self.account,
+                    state: &mut self.state,
+                    items: &mut self.items,
+                    roster: &mut self.roster,
+                    role_gender: 0,
+                    role_id: 0,
+                    role_name: Vec::new(),
+                    role_named: false,
+                    task_state: &task_state,
+                    engine: None,
+                    extra: &mut extra,
+                };
+                tutorial_recruitment::attempt(1001, false, pool, tb, &mut ctx)
+            };
+            self.extra = extra;
+            outcome
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn valid_pool() -> RulePool {
+        RulePool {
+            id: 1001,
+            activity: 1001,
+            currencies: vec![21100001],
+            single_cost: 1,
+            ten_cost: 10,
+            ssr_pity: 80,
+            sr_pity: 10,
+            featured_pity: 0,
+            start: 0,
+            end: 0,
+            daily_limit: 9999,
+            max_draws: 0,
+            self_select_draws: 0,
+            self_select_items: Vec::new(),
+            featured_item: 0,
+            is_open: true,
+            duplicate: DuplicateRules::default(),
+            rewards: Vec::new(),
+        }
+    }
+
+    fn benign_pool() -> RulePool {
+        let mut p = valid_pool();
+        p.rewards = vec![Reward {
+            item: 770003,
+            weight: 1,
+            tier: "r".to_string(),
+            featured: false,
+        }];
+        p
+    }
+
+    #[derive(Clone)]
+    struct FakeTables {
+        reward_present: bool,
+        reward_use_type: i32,
+        reward_param: Vec<u32>,
+        character_present: bool,
+        extra_present: bool,
+    }
+
+    impl Default for FakeTables {
+        fn default() -> Self {
+            FakeTables {
+                reward_present: true,
+                reward_use_type: 6,
+                reward_param: vec![1004],
+                character_present: true,
+                extra_present: true,
+            }
+        }
+    }
+
+    impl tutorial_recruitment::TutorialTables for FakeTables {
+        fn item_exists(&self, item_id: u32) -> bool {
+            match item_id {
+                11041004 => self.reward_present,
+                21100003 => self.extra_present,
+                _ => false,
+            }
+        }
+        fn item_use_type(&self, item_id: u32) -> i32 {
+            if item_id == 11041004 {
+                self.reward_use_type
+            } else {
+                0
+            }
+        }
+        fn item_param(&self, item_id: u32) -> Vec<u32> {
+            if item_id == 11041004 {
+                self.reward_param.clone()
+            } else {
+                Vec::new()
+            }
+        }
+        fn character_exists(&self, character_id: u32) -> bool {
+            self.character_present && character_id == 1004
+        }
+    }
+
+    fn reply_code(body: &[u8]) -> u64 {
+        let f = parse_fields(body);
+        // Success result 0 is proto3 default and omitted on the wire.
+        field_varint(&f, 1).unwrap_or(0)
+    }
+
+    fn reply_cost(body: &[u8]) -> Option<(u32, u32)> {
+        let f = parse_fields(body);
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let cf = parse_fields(b);
+                return Some((
+                    field_varint(&cf, 1).unwrap_or(0) as u32,
+                    field_varint(&cf, 2).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        None
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct PreciousView {
+        item_id: u32,
+        is_new: bool,
+        repeat: Vec<(u32, u32)>,
+        extra: Vec<(u32, u32)>,
+    }
+
+    fn parse_precious(body: &[u8]) -> (u32, Vec<PreciousView>) {
+        let f = parse_fields(body);
+        let source = field_varint(&f, 1).unwrap_or(0) as u32;
+        let mut entries = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let ef = parse_fields(b);
+                let mut entry = PreciousView {
+                    item_id: field_varint(&ef, 1).unwrap_or(0) as u32,
+                    is_new: field_varint(&ef, 2).unwrap_or(0) != 0,
+                    repeat: Vec::new(),
+                    extra: Vec::new(),
+                };
+                for e in &ef {
+                    match e {
+                        Field::Bytes(3, rb) => {
+                            let rf = parse_fields(rb);
+                            entry.repeat.push((
+                                field_varint(&rf, 1).unwrap_or(0) as u32,
+                                field_varint(&rf, 2).unwrap_or(0) as u32,
+                            ));
+                        }
+                        Field::Bytes(4, eb) => {
+                            let cf = parse_fields(eb);
+                            entry.extra.push((
+                                field_varint(&cf, 1).unwrap_or(0) as u32,
+                                field_varint(&cf, 2).unwrap_or(0) as u32,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                entries.push(entry);
+            }
+        }
+        (source, entries)
+    }
+
+    fn parse_award_items(body: &[u8]) -> Vec<(u32, u32, bool)> {
+        let f = parse_fields(body);
+        let mut items = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(1, b) = fl {
+                let ef = parse_fields(b);
+                items.push((
+                    field_varint(&ef, 1).unwrap_or(0) as u32,
+                    field_varint(&ef, 2).unwrap_or(0) as u32,
+                    field_varint(&ef, 3).unwrap_or(0) != 0,
+                ));
+            }
+        }
+        items
+    }
+
+    fn parse_bag_change(body: &[u8]) -> (u32, Vec<(u32, u32)>) {
+        let f = parse_fields(body);
+        let reason = field_varint(&f, 1).unwrap_or(0) as u32;
+        let mut items = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let ef = parse_fields(b);
+                items.push((
+                    field_varint(&ef, 1).unwrap_or(0) as u32,
+                    field_varint(&ef, 2).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        (reason, items)
+    }
+
+    fn parse_newcomer(body: &[u8]) -> Option<(u64, u32, u32)> {
+        let f = parse_fields(body);
+        for fl in &f {
+            if let Field::Bytes(1, b) = fl {
+                let nf = parse_fields(b);
+                return Some((
+                    field_varint(&nf, 1)?,
+                    field_varint(&nf, 2)? as u32,
+                    field_varint(&nf, 3)? as u32,
+                ));
+            }
+        }
+        None
+    }
+
+    fn parse_attrib_inst(body: &[u8]) -> Option<u64> {
+        let f = parse_fields(body);
+        for fl in &f {
+            if let Field::Bytes(1, b) = fl {
+                let nf = parse_fields(b);
+                return field_varint(&nf, 1);
+            }
+        }
+        None
+    }
+
+    fn parse_pool_info(body: &[u8]) -> (Vec<(u32, u32)>, Option<u64>, Option<u64>) {
+        let f = parse_fields(body);
+        let mut pools = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let pf = parse_fields(b);
+                pools.push((
+                    field_varint(&pf, 2).unwrap_or(0) as u32,
+                    field_varint(&pf, 1).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        (pools, field_varint(&f, 3), field_varint(&f, 4))
+    }
+
+    fn assert_evidenced_tutorial_frames(extra: &[(u32, Vec<u8>)]) {
+        // 10107 newcomer for character 1004, from the use_type 6 item route.
+        let newcomer = extra
+            .iter()
+            .find(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER)
+            .map(|(_, b)| parse_newcomer(b).expect("newcomer payload"))
+            .expect("10107 frame missing");
+        assert_eq!(newcomer.1, 1004);
+        assert_eq!(newcomer.0, proto::owned_inst_id(1004));
+
+        // Fixed 10206 presentation shape.
+        let precious_pos = extra
+            .iter()
+            .position(|(c, _)| *c == proto::CMD_SC_PRECIOUS_AWARD)
+            .expect("10206 frame missing");
+        let (source, entries) = parse_precious(&extra[precious_pos].1);
+        assert_eq!(source, 18);
+        assert_eq!(
+            entries,
+            vec![PreciousView {
+                item_id: 11041004,
+                is_new: true,
+                repeat: Vec::new(),
+                extra: vec![(21100003, 3)],
+            }]
+        );
+
+        // 10217 summary contains 11041004 and follows 10206.
+        let award_pos = extra
+            .iter()
+            .position(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF)
+            .expect("10217 frame missing");
+        assert!(precious_pos < award_pos, "10206 must precede 10217");
+        let awards = parse_award_items(&extra[award_pos].1);
+        assert!(
+            awards
+                .iter()
+                .any(|&(id, cnt, is_new)| id == 11041004 && cnt == 1 && is_new),
+            "10217 missing is_new 11041004: {awards:?}"
+        );
+
+        // Cost bag change uses reason 46 and leaves currency at 0.
+        let bag46 = extra
+            .iter()
+            .filter(|(c, _)| *c == proto::CMD_SC_ITEM_BAG_CHANGE_NTF)
+            .map(|(_, b)| parse_bag_change(b))
+            .find(|(reason, _)| *reason == 46)
+            .expect("reason 46 bag change missing");
+        assert_eq!(bag46.1, vec![(21100001, 0)]);
+
+        // 20802 for the new owned 1004 instance.
+        let attrib_pos = extra
+            .iter()
+            .position(|(c, _)| *c == proto::CMD_SC_OUTSIDE_ATTRIB_NTF)
+            .expect("20802 frame missing");
+        assert_eq!(
+            parse_attrib_inst(&extra[attrib_pos].1),
+            Some(proto::owned_inst_id(1004))
+        );
+
+        // Out of scope for this slice: do not emit guessed 23916 payloads.
+        assert!(
+            !extra.iter().any(|(c, _)| *c == 23916),
+            "23916 must not be emitted without evidenced payload"
+        );
+    }
+
+    fn assert_fresh_unchanged(env: &TestEnv, items: &[(u32, u32)], roster: &[u32]) {
+        assert_eq!(env.items, items);
+        assert_eq!(env.roster, roster);
+        assert!(env.extra.is_empty(), "failed tutorial must emit no frames");
+        assert!(env.state.gacha.is_empty(), "tutorial state must stay untouched");
+        assert_eq!(env.state.wallet(7), 0);
+        assert!(env.state.char_get(proto::owned_inst_id(1004)).is_none());
+    }
+
+    #[test]
+    fn tutorial_spec_validation_fails_closed_for_invalid_item_or_character_tables() {
+        use tutorial_recruitment::{validate_spec, Preflight};
+
+        let valid = FakeTables::default();
+        assert_eq!(validate_spec(&valid), Some(1004));
+
+        let mut missing_item = FakeTables::default();
+        missing_item.reward_present = false;
+        assert_eq!(validate_spec(&missing_item), None);
+
+        let mut wrong_use_type = FakeTables::default();
+        wrong_use_type.reward_use_type = 7;
+        assert_eq!(validate_spec(&wrong_use_type), None);
+
+        let mut zero_param = FakeTables::default();
+        zero_param.reward_param = vec![0];
+        assert_eq!(validate_spec(&zero_param), None);
+
+        let mut missing_param = FakeTables::default();
+        missing_param.reward_param = Vec::new();
+        assert_eq!(validate_spec(&missing_param), None);
+
+        let mut missing_char = FakeTables::default();
+        missing_char.character_present = false;
+        assert_eq!(validate_spec(&missing_char), None);
+
+        let mut missing_extra = FakeTables::default();
+        missing_extra.extra_present = false;
+        assert_eq!(validate_spec(&missing_extra), None);
+
+        // Every broken tutorial table/spec variant must fail preflight
+        // closed; the immutable inputs stay unchanged and no cost is debited.
+        let pool = valid_pool();
+        let state = GachaPoolState::default();
+        let items = vec![(21100001, 1)];
+        let roster = vec![1002];
+        for broken in [
+            &missing_item,
+            &wrong_use_type,
+            &zero_param,
+            &missing_param,
+            &missing_char,
+            &missing_extra,
+        ] {
+            let pre = tutorial_recruitment::preflight(
+                1001,
+                false,
+                &pool,
+                broken,
+                &state,
+                false,
+                &items,
+                &roster,
+            );
+            assert!(matches!(pre, Preflight::Reject(1)));
+            assert_eq!(items, vec![(21100001, 1)]);
+            assert_eq!(roster, vec![1002]);
+        }
+    }
+
+    #[test]
+    fn tutorial_preflight_is_strict_and_does_not_mutate() {
+        use tutorial_recruitment::{preflight, Preflight};
+
+        let pool = valid_pool();
+        let tables = FakeTables::default();
+        let fresh = GachaPoolState::default();
+
+        // Exact captured case is ready.
+        let p = preflight(
+            1001,
+            false,
+            &pool,
+            &tables,
+            &fresh,
+            false,
+            &[(21100001, 1)],
+            &[1002],
+        );
+        assert!(matches!(p, Preflight::Ready { character_id: 1004 }));
+
+        // Pool metadata must agree with captured currency/cost.
+        let mut bad_currency = valid_pool();
+        bad_currency.currencies = vec![21100002];
+        assert!(matches!(
+            preflight(
+                1001,
+                false,
+                &bad_currency,
+                &tables,
+                &fresh,
+                false,
+                &[(21100001, 1)],
+                &[1002]
+            ),
+            Preflight::Reject(1)
+        ));
+        let mut bad_cost = valid_pool();
+        bad_cost.single_cost = 2;
+        assert!(matches!(
+            preflight(
+                1001,
+                false,
+                &bad_cost,
+                &tables,
+                &fresh,
+                false,
+                &[(21100001, 1)],
+                &[1002]
+            ),
+            Preflight::Reject(1)
+        ));
+
+        // Insufficient currency fails closed.
+        assert!(matches!(
+            preflight(1001, false, &pool, &tables, &fresh, false, &[], &[1002]),
+            Preflight::Reject(7)
+        ));
+        assert!(matches!(
+            preflight(
+                1001,
+                false,
+                &pool,
+                &tables,
+                &fresh,
+                false,
+                &[(21100002, 1)],
+                &[1002]
+            ),
+            Preflight::Reject(7)
+        ));
+
+        // Any non-tutorial eligibility state falls through, not Ready.
+        let mut drawn = GachaPoolState::default();
+        drawn.total_draws = 1;
+        assert!(matches!(
+            preflight(
+                1001,
+                false,
+                &pool,
+                &tables,
+                &drawn,
+                false,
+                &[(21100001, 1)],
+                &[1002]
+            ),
+            Preflight::FallThrough
+        ));
+        let mut first_done = GachaPoolState::default();
+        first_done.first_single_done = true;
+        assert!(matches!(
+            preflight(
+                1001,
+                false,
+                &pool,
+                &tables,
+                &first_done,
+                false,
+                &[(21100001, 1)],
+                &[1002]
+            ),
+            Preflight::FallThrough
+        ));
+        assert!(matches!(
+            preflight(
+                1001,
+                false,
+                &pool,
+                &tables,
+                &fresh,
+                true,
+                &[(21100001, 1)],
+                &[1002]
+            ),
+            Preflight::FallThrough
+        ));
+        assert!(matches!(
+            preflight(
+                1001,
+                true,
+                &pool,
+                &tables,
+                &fresh,
+                false,
+                &[(21100001, 1)],
+                &[1002]
+            ),
+            Preflight::FallThrough
+        ));
+        assert!(matches!(
+            preflight(
+                1002,
+                false,
+                &pool,
+                &tables,
+                &fresh,
+                false,
+                &[(21100001, 1)],
+                &[1002]
+            ),
+            Preflight::FallThrough
+        ));
+        assert!(matches!(
+            preflight(
+                1001,
+                false,
+                &pool,
+                &tables,
+                &fresh,
+                false,
+                &[(21100001, 1)],
+                &[1002, 1004]
+            ),
+            Preflight::FallThrough
+        ));
+    }
+
+    #[test]
+    fn tutorial_first_single_grants_evidenced_reward_frames_and_pool_state() {
+        let Some(_tb) = ensure_tables() else {
+            eprintln!("skip: data/progression.json missing");
+            return;
+        };
+        let mut env = TestEnv::new(
+            "happy",
+            State::default(),
+            vec![(21100001, 1)],
+            vec![1002, 1006],
+        );
+        // Local-default policy omits 11041004 and has empty duplicate rules;
+        // the deterministic tutorial grant must not depend on either.
+        let pool = valid_pool();
+        let resp = env.send_pool(&pool, 1001, false, 1_798_120_000_000);
+
+        assert_eq!(reply_code(&resp), 0);
+        assert_eq!(reply_cost(&resp), Some((21100001, 1)));
+        assert_eq!(pg::bag_count(&env.items, 21100001), 0);
+        assert!(env.roster.contains(&1004));
+        assert!(env.state.char_get(proto::owned_inst_id(1004)).is_some());
+        // Character extra 21100003 x3 is money type 7 via the item table.
+        assert_eq!(env.state.wallet(7), 3);
+
+        let ps = env.state.gacha.get("1001").expect("pool 1001 state");
+        assert_eq!(ps.total_draws, 1);
+        assert_eq!(ps.daily_draws, 1);
+        assert_eq!(ps.daily_key, gp::day_key());
+        assert!(ps.first_single_done);
+        assert!(!ps.first_mult_done);
+        // Pity counters were not consulted or modified by tutorial path.
+        assert_eq!(ps.sr_left, 0);
+        assert_eq!(ps.ssr_left, 0);
+        assert_eq!(ps.ssrup_left, 0);
+
+        assert_evidenced_tutorial_frames(&env.extra);
+    }
+
+    #[test]
+    fn tutorial_grant_is_independent_of_local_default_rewards_and_duplicate_rule() {
+        let Some(_tb) = ensure_tables() else {
+            eprintln!("skip: data/progression.json missing");
+            return;
+        };
+        // Regression for the old in-loop find(p.rewards == 11041004) defect:
+        // omitting the reward or zeroing its weight must still grant 11041004
+        // and 21100003 x3, with duplicate.character empty/zero.
+        let variants: Vec<(&str, Vec<Reward>)> = vec![
+            ("omit", Vec::new()),
+            (
+                "zero",
+                vec![Reward {
+                    item: 11041004,
+                    weight: 0,
+                    tier: "sr".to_string(),
+                    featured: false,
+                }],
+            ),
+        ];
+        for (idx, (name, rewards)) in variants.into_iter().enumerate() {
+            let mut pool = valid_pool();
+            pool.rewards = rewards;
+            pool.duplicate = DuplicateRules::default();
+            let mut env = TestEnv::new(
+                &format!("indep{idx}"),
+                State::default(),
+                vec![(21100001, 1)],
+                vec![1002],
+            );
+            let resp = env.send_pool(&pool, 1001, false, 0);
+            assert_eq!(reply_code(&resp), 0, "variant {name} failed: {resp:?}");
+            assert_eq!(reply_cost(&resp), Some((21100001, 1)));
+            assert!(env.roster.contains(&1004), "variant {name} missing 1004");
+            assert_eq!(env.state.wallet(7), 3, "variant {name} missing extra");
+            let (source, entries) = env
+                .extra
+                .iter()
+                .find(|(c, _)| *c == proto::CMD_SC_PRECIOUS_AWARD)
+                .map(|(_, b)| parse_precious(b))
+                .expect("10206 frame");
+            assert_eq!(source, 18);
+            assert_eq!(
+                entries,
+                vec![PreciousView {
+                    item_id: 11041004,
+                    is_new: true,
+                    repeat: Vec::new(),
+                    extra: vec![(21100003, 3)],
+                }],
+                "variant {name} 10206 shape"
+            );
+        }
+    }
+
+    #[test]
+    fn tutorial_invalid_pool_metadata_and_insufficient_currency_fail_closed() {
+        let Some(_tb) = ensure_tables() else {
+            eprintln!("skip: data/progression.json missing");
+            return;
+        };
+
+        for (idx, (currencies, single_cost)) in [
+            (vec![21100002], 1u32),
+            (vec![21100001, 21100002], 1u32),
+            (vec![21100001], 2u32),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut pool = valid_pool();
+            pool.currencies = currencies;
+            pool.single_cost = single_cost;
+            let mut env = TestEnv::new(
+                &format!("badmeta{idx}"),
+                State::default(),
+                vec![(21100001, 1)],
+                vec![1002],
+            );
+            let state_path = pg::state_file(&env.dir, &env.account);
+            let state_before = std::fs::read(&state_path).unwrap();
+            let resp = env.send_pool(&pool, 1001, false, 0);
+            assert_ne!(reply_code(&resp), 0);
+            assert_fresh_unchanged(&env, &[(21100001, 1)], &[1002]);
+            assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+        }
+
+        for (idx, items) in [
+            Vec::<(u32, u32)>::new(),
+            vec![(21100002, 1)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pool = valid_pool();
+            let mut env = TestEnv::new(
+                &format!("poor{idx}"),
+                State::default(),
+                items.clone(),
+                vec![1002],
+            );
+            let state_path = pg::state_file(&env.dir, &env.account);
+            let state_before = std::fs::read(&state_path).unwrap();
+            let resp = env.send_pool(&pool, 1001, false, 0);
+            assert_eq!(reply_code(&resp), 7);
+            assert_fresh_unchanged(&env, &items, &[1002]);
+            assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+        }
+    }
+
+    #[test]
+    fn tutorial_commit_failure_rolls_back_files_state_bag_roster_and_frames() {
+        let Some(_tb) = ensure_tables() else {
+            eprintln!("skip: data/progression.json missing");
+            return;
+        };
+        let pool = valid_pool();
+        let mut env = TestEnv::new(
+            "commitfail",
+            State::default(),
+            vec![(21100001, 1)],
+            vec![1002],
+        );
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let state_before = std::fs::read(&state_path).unwrap();
+        let progress_before = std::fs::read(&progress_path).ok();
+        let roster_path = pg::roster_file(&env.dir, &env.account);
+        std::fs::remove_file(&roster_path).unwrap();
+        std::fs::create_dir(&roster_path).unwrap();
+
+        let resp = env.send_pool(&pool, 1001, false, 0);
+        assert_eq!(reply_code(&resp), 8, "commit failure returns nonzero");
+        assert_fresh_unchanged(&env, &[(21100001, 1)], &[1002]);
+        assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+        assert_eq!(std::fs::read(&progress_path).ok(), progress_before);
+
+        // Even on commit failure no cost/roster/state mutation may be staged.
+        assert_eq!(pg::bag_count(&env.items, 21100001), 1);
+        assert!(!env.roster.contains(&1004));
+        assert!(!env.state.gacha.contains_key("1001"));
+    }
+
+    #[test]
+    fn tutorial_no_repeat_or_duplicate_path_consumes_tutorial_state() {
+        let Some(_tb) = ensure_tables() else {
+            eprintln!("skip: data/progression.json missing");
+            return;
+        };
+        let pool = benign_pool();
+
+        // Direct attempt on a second single (already drawn) must not run the
+        // deterministic transaction or mutate anything.
+        let mut second = TestEnv::new(
+            "repeat_attempt",
+            State::default(),
+            vec![(21100001, 1)],
+            vec![1002, 1004],
+        );
+        second.state.gacha.insert(
+            "1001".to_string(),
+            GachaPoolState {
+                total_draws: 1,
+                daily_draws: 1,
+                first_single_done: true,
+                ..Default::default()
+            },
+        );
+        let out = second.call_attempt(&pool);
+        assert!(matches!(out, tutorial_recruitment::Outcome::FallThrough));
+        assert_eq!(second.items, vec![(21100001, 1)]);
+        assert_eq!(second.roster, vec![1002, 1004]);
+        assert!(second.extra.is_empty());
+        assert_eq!(second.state.gacha.len(), 1);
+        assert_eq!(second.state.gacha.get("1001").unwrap().total_draws, 1);
+        assert_eq!(second.state.wallet(7), 0);
+
+        // Pre-owned 1004 before any draw is not eligible either: direct
+        // attempt falls through and does not consume tutorial state.
+        let mut preowned = TestEnv::new(
+            "preowned_attempt",
+            State::default(),
+            vec![(21100001, 1)],
+            vec![1002, 1004],
+        );
+        let out = preowned.call_attempt(&pool);
+        assert!(matches!(out, tutorial_recruitment::Outcome::FallThrough));
+        assert_eq!(preowned.items, vec![(21100001, 1)]);
+        assert!(preowned.state.gacha.is_empty());
+        assert!(preowned.extra.is_empty());
+        assert_eq!(preowned.state.wallet(7), 0);
+
+        // Through dispatch, pre-owned falls back to the existing ordinary
+        // randomized gacha path: that user-requested pull is debited by the
+        // ordinary engine (not the tutorial transaction), with no tutorial
+        // grant/extra/frame; the synthetic pool has no 11041004. No tutorial
+        // duplicate-conversion semantics are guessed here.
+        let mut fallback = TestEnv::new(
+            "preowned_fallback",
+            State::default(),
+            vec![(21100001, 1)],
+            vec![1002, 1004],
+        );
+        let resp = fallback.send_pool(&pool, 1001, false, 0);
+        assert_eq!(reply_code(&resp), 0);
+        assert_eq!(pg::bag_count(&fallback.items, 21100001), 0);
+        assert_eq!(pg::bag_count(&fallback.items, 770003), 1);
+        assert_eq!(fallback.state.wallet(7), 0, "no tutorial extra on duplicate");
+        assert_eq!(
+            fallback.state.gacha.get("1001").map(|s| (s.total_draws, s.first_single_done)),
+            Some((1, true)),
+            "ordinary pull progression, not a tutorial transaction"
+        );
+        assert!(
+            !fallback
+                .extra
+                .iter()
+                .any(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER),
+            "pre-owned duplicate must not emit 10107 tutorial newcomer"
+        );
+        for (c, b) in &fallback.extra {
+            if *c == proto::CMD_SC_PRECIOUS_AWARD {
+                let (_, entries) = parse_precious(b);
+                assert!(
+                    entries.iter().all(|e| e.item_id != 11041004
+                        && !e.extra.contains(&(21100003, 3))),
+                    "duplicate must not claim tutorial precious shape"
+                );
+            }
+        }
+
+        // Second single after a successful tutorial is ordinary too.
+        let mut after = TestEnv::new(
+            "repeat_after",
+            State::default(),
+            vec![(21100001, 1)],
+            vec![1002],
+        );
+        let first = after.send_pool(&valid_pool(), 1001, false, 0);
+        assert_eq!(reply_code(&first), 0);
+        assert_eq!(after.state.wallet(7), 3);
+        after.extra.clear();
+        after.items = vec![(21100001, 1)];
+        let second = after.send_pool(&pool, 1001, false, 0);
+        assert_eq!(reply_code(&second), 0);
+        assert_eq!(after.state.wallet(7), 3, "no repeated tutorial extra");
+        assert_eq!(after.state.gacha.get("1001").unwrap().total_draws, 2);
+        assert_eq!(after.roster.iter().filter(|&&c| c == 1004).count(), 1);
+        assert!(
+            !after
+                .extra
+                .iter()
+                .any(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER),
+            "second single must not re-emit tutorial 10107"
+        );
+        for (c, b) in &after.extra {
+            if *c == proto::CMD_SC_PRECIOUS_AWARD {
+                let (_, entries) = parse_precious(b);
+                assert!(entries.iter().all(|e| e.item_id != 11041004));
+            }
+        }
+    }
+
+    #[test]
+    fn tutorial_pool_info_before_after_matches_recorded_10723_shape() {
+        let Some(_tb) = ensure_tables() else {
+            eprintln!("skip: data/progression.json missing");
+            return;
+        };
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !data_dir.join("gacha_rules.json").exists() || !data_dir.join("gameplay.json").exists() {
+            eprintln!("skip: generated local data tables missing");
+            return;
+        }
+        let mut env = TestEnv::new(
+            "poolinfo",
+            State::default(),
+            vec![(21100001, 1)],
+            vec![1002],
+        );
+
+        let (cmd, before) = env.send_cmd(10722, b"");
+        assert_eq!(cmd, 10723);
+        let (pools, f3, f4) = parse_pool_info(&before);
+        assert_eq!(
+            pools,
+            vec![(1001, 0), (1002, 1), (2001, 1), (3001, 1), (4001, 1)],
+            "pre-tutorial 10723 pool states"
+        );
+        assert_eq!((f3, f4), (Some(1), Some(1)));
+
+        let (cmd, resp) = env.send_cmd(10720, &gacha_body(1001, false, 1_798_120_000_000));
+        assert_eq!(cmd, 10721);
+        assert_eq!(reply_code(&resp), 0);
+        assert_eq!(reply_cost(&resp), Some((21100001, 1)));
+        assert!(env.roster.contains(&1004));
+
+        let (cmd, after) = env.send_cmd(10722, b"");
+        assert_eq!(cmd, 10723);
+        let (pools, f3, f4) = parse_pool_info(&after);
+        assert_eq!(
+            pools,
+            vec![(1001, 0), (1002, 0), (2001, 0), (3001, 0), (4001, 0)],
+            "post-tutorial 10723 opens all five official pools; 2002/3002 absent"
+        );
+        assert_eq!(f3, None, "is_first_gacha absent after first draw");
+        assert_eq!(f4, Some(1), "is_first_mult=1");
+        assert!(!pools.iter().any(|(id, _)| *id == 2002 || *id == 3002));
+
+        // 4001 disappears at its 50-draw cap; behavior unchanged.
+        env.state.gacha.insert(
+            "4001".to_string(),
+            GachaPoolState {
+                total_draws: 50,
+                first_single_done: true,
+                ..Default::default()
+            },
+        );
+        let (_, capped) = env.send_cmd(10722, b"");
+        let (pools, _, _) = parse_pool_info(&capped);
+        assert_eq!(
+            pools,
+            vec![(1001, 0), (1002, 0), (2001, 0), (3001, 0)],
+            "capped 4001 omitted; others unchanged"
+        );
+    }
 }

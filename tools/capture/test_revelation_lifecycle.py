@@ -4,6 +4,17 @@
 Checks the 10206 precious-award presentation, 10217 summary, 10721 result
 ordering, reward extras, single and multi pulls, and the server-owned tutorial
 wait completing in the same pull burst without extra currency deduction.
+
+Known baseline limitation (documented, not weakened): `seed_tutorial` seeds
+task 11002 directly at its final step 11002061. Entering that step runs the
+retained provisional step-entry scripted unlock in `gateway.rs`
+(`grant_step_scripted_characters`), which grants character 1004 and finishes
+11002 on login before any 10720 pull. The honest pre-pull assertion below and
+its dependent same-pull 11002-finish check therefore fail on baseline d364368
+independently of the deterministic tutorial recruitment slice; they are kept
+intact here, and the provisional path is not retired. The isolated
+deterministic tutorial regression with a staged precondition lives in
+`test_tutorial_recruitment.py`.
 """
 import argparse
 import json
@@ -107,6 +118,9 @@ def main():
     check(ps_before == ([(1001, 0), (1002, 1), (2001, 1), (3001, 1), (4001, 1)], 1, 1),
           f"revelation: pre-tutorial banner states mismatch official: {ps_before}")
     st = w.read_task_progress(data_dir, acct)
+    # Known baseline limitation: the seeded final step 11002061 triggers the
+    # provisional step-entry scripted unlock on login, so this pre-pull
+    # conformance assertion fails on baseline d364368; keep it honest.
     check(st.get("step_idx") == tasks["tasks"]["11002"]["steps"].index("11002061"),
           f"revelation: tutorial advanced before pull: step_idx={st.get('step_idx')}")
 
@@ -191,6 +205,7 @@ def main():
                 g4001["daily_key"] = ""
                 pp.write_text(json.dumps(pr))
     check(hit, f"revelation: character 1004 not obtained after {pulls} multi pulls")
+
     # Reconnect must not duplicate 10206 or re-deduct currency.
     bag_before = {int(i): int(c) for i, c in w.read_progress(data_dir, acct).get("items", [])}
     rows = rp.run(acct, login(acct))
