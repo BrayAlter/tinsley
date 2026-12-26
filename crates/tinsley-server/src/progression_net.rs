@@ -723,8 +723,8 @@ fn character_break_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 
 fn item_use(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
-    let iid = field_varint(&f, 1).unwrap_or(0) as u32;
-    let num = field_varint(&f, 2).unwrap_or(0) as u32;
+    let iid_raw = field_varint(&f, 1).unwrap_or(0);
+    let num_raw = field_varint(&f, 2).unwrap_or(0);
     let params = parse_repeated_u64(&f, 3);
     let _expire = field_varint(&f, 4).unwrap_or(0);
     let reply_err = |iid: u32, total: u32| -> Vec<u8> {
@@ -734,6 +734,13 @@ fn item_use(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         put_varint_field(&mut b, 3, 0);
         put_varint_field(&mut b, 4, total as u64);
         b
+    };
+    // Reject out-of-range wire values instead of truncating `as u32` (a
+    // wrapped 2^32+1 would otherwise look like a valid single-item use).
+    let (Ok(iid), Ok(num)) = (u32::try_from(iid_raw), u32::try_from(num_raw)) else {
+        let iid_echo = u32::try_from(iid_raw).unwrap_or(0);
+        let num_echo = u32::try_from(num_raw).unwrap_or(u32::MAX);
+        return reply_err(iid_echo, num_echo);
     };
     let Some(tb) = pg::tables() else { return reply_err(iid, num) };
     if iid == 0 || num == 0 || pg::bag_count(ctx.items, iid) < num {
@@ -794,6 +801,46 @@ fn item_use(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
                 grants.push((*s, num));
             }
             pg::grant_items(tb, &mut st, &mut items, &mut roster, &grants, 3, 2, &mut frames);
+            success = num;
+        }
+        3 => {
+            // AddStamina (UseEffectType.AddStamina = 3): manual use through
+            // 10213 (client StaminaExchangeItemEntry:ExecuteExchange ->
+            // UseItem -> _toUseItemReqBody sends item_num=count). Param[1] is
+            // the authored Vitality per item. The client redeem UI caps a
+            // single exchange at UseLimit (0 = unlimited) and at
+            // current + Param[1]*count <= max_stamina; the server enforces
+            // both authored constraints here (the UseLimit rejection has no
+            // official capture and is authored-table validation, not claimed
+            // capture conformance). Grants never auto-convert this type; only
+            // this manual path consumes the bag stack and adds Vitality
+            // atomically.
+            if let Some(limit) = tb.item_use_limit(iid) {
+                if limit > 0 && num > limit {
+                    return reply_err(iid, num);
+                }
+            }
+            let Some(total) = tb.stamina_restore_total(iid, num) else {
+                return reply_err(iid, num);
+            };
+            let Some(cfg) = pg::stamina_config() else {
+                return reply_err(iid, num);
+            };
+            let Some(left) = pg::bag_count(&items, iid).checked_sub(num) else {
+                return reply_err(iid, num);
+            };
+            let Some((after, fulltime)) = st.restore_stamina(now_ms(), total, &cfg) else {
+                return reply_err(iid, num);
+            };
+            pg::bag_set_count(&mut items, iid, left);
+            frames.push(bag_change_frame(3, &[(iid, left)]));
+            frames.push((
+                proto::CMD_SC_PLAYER_ATTR_UPDATE_NTF,
+                proto::sc_player_attr_update_ntf(&[
+                    (3, u64::from(after), false),
+                    (4, fulltime, true),
+                ]),
+            ));
             success = num;
         }
         _ => {
@@ -3769,6 +3816,304 @@ mod tests {
         assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
         assert!(env.state.activity.daily.progress.get("22").is_none());
         assert!(env.state.activity.daily.progress.get("113").is_none());
+        assert_eq!(std::fs::read(&progress_path).ok(), progress_before);
+        assert_eq!(std::fs::read(&roster_path).ok(), roster_before);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    const ITEM_VITALITY: u32 = 770003;
+    const ITEM_VITALITY_60: u32 = 21308001;
+
+    fn item_use_body(iid: u32, num: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, iid as u64);
+        put_varint_field(&mut b, 2, num);
+        b
+    }
+
+    fn item_use_reply(resp: &[u8]) -> (u32, u32, u32, u32) {
+        let f = parse_fields(resp);
+        (
+            field_varint(&f, 1).unwrap_or(0) as u32,
+            field_varint(&f, 2).unwrap_or(0) as u32,
+            field_varint(&f, 3).unwrap_or(0) as u32,
+            field_varint(&f, 4).unwrap_or(0) as u32,
+        )
+    }
+
+    fn bag_change_frames(env: &TestEnv) -> Vec<(u32, Vec<(u32, u32)>)> {
+        let mut out = Vec::new();
+        for (cmd, body) in &env.extra {
+            if *cmd != proto::CMD_SC_ITEM_BAG_CHANGE_NTF {
+                continue;
+            }
+            let f = parse_fields(body);
+            let reason = field_varint(&f, 1).unwrap_or(0) as u32;
+            let mut changes = Vec::new();
+            for fl in f {
+                if let Field::Bytes(2, b) = fl {
+                    let e = parse_fields(&b);
+                    changes.push((
+                        field_varint(&e, 1).unwrap_or(0) as u32,
+                        field_varint(&e, 2).unwrap_or(0) as u32,
+                    ));
+                }
+            }
+            out.push((reason, changes));
+        }
+        out
+    }
+
+    #[test]
+    fn item_use_vitality_restores_authored_amount_and_persists() {
+        ensure_tables();
+        let mut st = State::default();
+        st.stamina = Some(240);
+        let mut env = TestEnv::new(
+            "vitality_use",
+            st,
+            vec![
+                (ITEM_VITALITY, 5),
+                (ITEM_VITALITY_60, 2),
+                (11201003, 1),
+            ],
+            Vec::new(),
+        );
+
+        // 770003 restores Param[1]=1 each: item_num=3 -> +3 exactly.
+        let (rcmd, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, 3));
+        assert_eq!(rcmd, 10214);
+        assert_eq!(item_use_reply(&resp), (0, ITEM_VITALITY, 3, 3));
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY), 2);
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY_60), 2);
+        assert_eq!(pg::bag_count(&env.items, 11201003), 1);
+        assert_eq!(env.state.stamina, Some(243));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(attr_updates(&env), vec![(3, 243, false), (4, 0, true)]);
+        assert_eq!(
+            bag_change_frames(&env),
+            vec![(3, vec![(ITEM_VITALITY, 2)])]
+        );
+        assert_eq!(
+            env.state.activity.daily.progress.get("26"),
+            Some(&3),
+            "successful manual uses advance the consumable-use mission"
+        );
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(
+            (loaded.stamina, loaded.stamina_fulltime_ms),
+            (Some(243), 0)
+        );
+        assert_eq!(loaded.activity.daily.progress.get("26"), Some(&3));
+        let prog =
+            crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&prog.items, ITEM_VITALITY), 2);
+
+        // 21308001 restores 60 each: item_num=2 -> +120, stack removed at 0.
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY_60, 2));
+        assert_eq!(item_use_reply(&resp), (0, ITEM_VITALITY_60, 2, 2));
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY_60), 0);
+        assert_eq!(env.state.stamina, Some(363));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(attr_updates(&env), vec![(3, 363, false), (4, 0, true)]);
+        assert_eq!(
+            bag_change_frames(&env),
+            vec![(3, vec![(ITEM_VITALITY_60, 0)])]
+        );
+        assert_eq!(env.state.activity.daily.progress.get("26"), Some(&5));
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.stamina, Some(363));
+        let prog =
+            crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&prog.items, ITEM_VITALITY_60), 0);
+        assert_eq!(pg::bag_count(&prog.items, 11201003), 1);
+    }
+
+    #[test]
+    fn item_use_vitality_enforces_total_cap_without_mutation() {
+        ensure_tables();
+        let mut st = State::default();
+        st.stamina = Some(9996);
+        let mut env = TestEnv::new(
+            "vitality_cap",
+            st,
+            vec![(ITEM_VITALITY, 5), (ITEM_VITALITY_60, 2)],
+            Vec::new(),
+        );
+
+        // 9996 + 60 > 9999: reject before consuming or writing anything.
+        let snap = env.snapshot();
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY_60, 1));
+        assert_eq!(item_use_reply(&resp), (1, ITEM_VITALITY_60, 0, 1));
+        assert!(env.extra.is_empty());
+        assert_eq!(
+            (env.state.stamina, env.state.stamina_fulltime_ms),
+            (Some(9996), 0)
+        );
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY_60), 2);
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY), 5);
+        assert_eq!(env.snapshot(), snap);
+
+        // Exact boundary allowed: 9996 -> 9997 -> 9999.
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, 1));
+        assert_eq!(item_use_reply(&resp), (0, ITEM_VITALITY, 1, 1));
+        assert_eq!(env.state.stamina, Some(9997));
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, 2));
+        assert_eq!(item_use_reply(&resp), (0, ITEM_VITALITY, 2, 2));
+        assert_eq!(env.state.stamina, Some(9999));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+
+        // 9999 + 1 exceeds the authored total cap and must not debit the bag.
+        let snap = env.snapshot();
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, 1));
+        assert_eq!(item_use_reply(&resp), (1, ITEM_VITALITY, 0, 1));
+        assert!(env.extra.is_empty());
+        assert_eq!(env.state.stamina, Some(9999));
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY), 2);
+        assert_eq!(env.snapshot(), snap);
+        let loaded = State::load(&env.dir, &env.account).unwrap();
+        assert_eq!(loaded.stamina, Some(9999));
+    }
+
+    #[test]
+    fn item_use_vitality_enforces_authored_use_limit_without_mutation() {
+        ensure_tables();
+        let mut st = State::default();
+        st.stamina = Some(100);
+        let mut env = TestEnv::new(
+            "vitality_use_limit",
+            st,
+            vec![(ITEM_VITALITY_60, 100)],
+            Vec::new(),
+        );
+        let snap = env.snapshot();
+
+        // 21308001 UseLimit=99: count 100 rejected before any debit/grant.
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY_60, 100));
+        assert_eq!(item_use_reply(&resp), (1, ITEM_VITALITY_60, 0, 100));
+        assert!(env.extra.is_empty());
+        assert_eq!(env.state.stamina, Some(100));
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY_60), 100);
+        assert_eq!(env.snapshot(), snap);
+
+        // Exactly UseLimit allowed: 100 + 99*60 = 6040, above natural cap so
+        // attr4 clears; stack count/debit and persistence match the request.
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY_60, 99));
+        assert_eq!(item_use_reply(&resp), (0, ITEM_VITALITY_60, 99, 99));
+        assert_eq!(env.state.stamina, Some(100 + 99 * 60));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(
+            attr_updates(&env),
+            vec![(3, 100 + 99 * 60, false), (4, 0, true)]
+        );
+        assert_eq!(
+            bag_change_frames(&env),
+            vec![(3, vec![(ITEM_VITALITY_60, 1)])]
+        );
+        assert_eq!(env.state.activity.daily.progress.get("26"), Some(&99));
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(
+            (loaded.stamina, loaded.stamina_fulltime_ms),
+            (Some(100 + 99 * 60), 0)
+        );
+        let prog =
+            crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&prog.items, ITEM_VITALITY_60), 1);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn item_use_vitality_rejects_wire_count_overflow_and_zero_without_mutation() {
+        ensure_tables();
+        let mut st = State::default();
+        st.stamina = Some(100);
+        let mut env = TestEnv::new(
+            "vitality_overflow",
+            st,
+            vec![(ITEM_VITALITY, 2)],
+            Vec::new(),
+        );
+        let snap = env.snapshot();
+
+        // item_num = 2^32 + 1 would truncate to 1 if parsed as u32; reject.
+        // 770003 UseLimit=0 means no per-use cap, so this exercises the wire
+        // range guard rather than the UseLimit guard.
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, (1u64 << 32) + 1));
+        assert_eq!(item_use_reply(&resp), (1, ITEM_VITALITY, 0, u32::MAX));
+        assert!(env.extra.is_empty());
+
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, 0));
+        assert_eq!(item_use_reply(&resp), (1, ITEM_VITALITY, 0, 0));
+        assert!(env.extra.is_empty());
+
+        assert_eq!(env.state.stamina, Some(100));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY), 2);
+        assert_eq!(env.snapshot(), snap);
+    }
+
+    #[test]
+    fn item_use_vitality_below_cap_moves_regen_anchor_earlier() {
+        ensure_tables();
+        let cfg = stamina_cfg();
+        let interval = cfg.regen_interval_ms;
+        let now = now_ms();
+        let mut st = State::default();
+        st.stamina = Some(210);
+        st.stamina_fulltime_ms = now + 30 * interval;
+        let mut env = TestEnv::new("vitality_anchor", st, vec![(ITEM_VITALITY, 1)], Vec::new());
+
+        let (_, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, 1));
+        assert_eq!(item_use_reply(&resp), (0, ITEM_VITALITY, 1, 1));
+        assert_eq!(env.state.stamina, Some(211));
+        // Derived below-cap timer: anchor moves earlier by one interval
+        // (240 - 211 = 29 remaining ticks).
+        let expected_ft = now + 29 * interval;
+        assert_eq!(env.state.stamina_fulltime_ms, expected_ft);
+        assert_eq!(
+            attr_updates(&env),
+            vec![(3, 211, false), (4, expected_ft, true)]
+        );
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(
+            (loaded.stamina, loaded.stamina_fulltime_ms),
+            (Some(211), expected_ft)
+        );
+    }
+
+    #[test]
+    fn item_use_vitality_commit_failure_rolls_back_bag_and_state() {
+        ensure_tables();
+        let mut st = State::default();
+        st.stamina = Some(240);
+        let mut env = TestEnv::new(
+            "vitality_rollback",
+            st,
+            vec![(ITEM_VITALITY, 3), (11201003, 1)],
+            vec![1002],
+        );
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let roster_path = pg::roster_file(&env.dir, &env.account);
+        let progress_before = std::fs::read(&progress_path).ok();
+        let roster_before = std::fs::read(&roster_path).ok();
+        // Make the final state write fail after bag and roster succeed.
+        std::fs::remove_file(&state_path).unwrap();
+        std::fs::create_dir(&state_path).unwrap();
+
+        let (rcmd, resp) = env.send(10213, &item_use_body(ITEM_VITALITY, 2));
+        assert_eq!(rcmd, 10214);
+        assert_eq!(item_use_reply(&resp), (1, ITEM_VITALITY, 0, 2));
+        assert!(env.extra.is_empty(), "failed commit must not emit frames");
+        assert_eq!(
+            (env.state.stamina, env.state.stamina_fulltime_ms),
+            (Some(240), 0)
+        );
+        assert_eq!(pg::bag_count(&env.items, ITEM_VITALITY), 3);
+        assert_eq!(pg::bag_count(&env.items, 11201003), 1);
+        assert!(env.state.activity.daily.progress.get("26").is_none());
         assert_eq!(std::fs::read(&progress_path).ok(), progress_before);
         assert_eq!(std::fs::read(&roster_path).ok(), roster_before);
         let _ = std::fs::remove_dir_all(&env.dir);

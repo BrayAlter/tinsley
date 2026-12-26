@@ -239,10 +239,7 @@ Result: `CARGO_TARGET_DIR=target/alpha-release cargo test --workspace` →
    run a background per-session timer to emit tick notifications. Evidence
    exists for the schedule, but integration needs a session timer if exact
    real-time push parity is required.
-2. **Total cap / replenishment (`MaxStamina=9999`, item 770003 / Reactor
-   Crystals) is not implemented.** No capture showing item-770003 use,
-   overflow conversion, or above-240 replenishment was found; only natural regen
-   capped at 240 is implemented.
+2. **Manual Vitality replenishment is implemented for authored AddStamina (`use_type=3`) items.** The handler checks the authored per-use count limit and total cap, deducts the bag stack and updates Vitality in one transaction, and emits bag and attr 3/4 updates. An isolated loopback regression verifies 770003, 21308001, the exact cap and per-use limit, rejection without mutation, and reconnect persistence. The below-cap attr 4 shift is derived from the existing regeneration anchor; the official use response, auto-use conversion, and Reactor Crystal exchange costs remain unverified.
 3. **Insufficient Vitality rejection code/display remains provisional.** Official
    capture contains no insufficient-Vitality 22600 rejection; server continues to
    return code 5 and no official error payload/UI is claimed.
@@ -251,12 +248,7 @@ Result: `CARGO_TARGET_DIR=target/alpha-release cargo test --workspace` →
    does not modify stamina/wallet and does not credit subtype 114 without a
    real spend. It still grants replay rewards without a validated Free Time
    debit, which remains an evidence gap; no value was invented.
-5. **`global_conf` is not emitted in server 10016.** Official 10016 includes
-   `role_info.global_conf#3` (satiety_limit 200, stamina_regen_max 240,
-   max_stamina 9999, stamina_regen_interval 360, etc.); server 10016 still sends
-   only `base_info`/`map_info` and player_attr. Values are now read from
-   `P_ServerGlobalConfig` for regen, but the client-facing config block remains a
-   gap if the client relies on it for cap/timer display.
+5. **10016 now sends the authored Vitality subset of `role_info.global_conf#3`.** This supplies fields 3–5 (regen cap, total cap, interval) without fabricating unrelated fields. Wire shape is verified; visual behavior in the real client is not.
 6. **Cross-file crash window is narrowed but not journaled.** Rollback handles
    I/O failures; if the process crashes between bag/roster writes and the final
    state write, bag/roster may contain grants for an unclaimed reward (retry

@@ -376,6 +376,9 @@ pub fn sc_enter_map(role_id: u64, map_id: u64, world_time: u32, weather: u32) ->
 /// SC_Fin_Enter_Map (10016): result 0, role_id, map_id, role_info, world_map_id.
 /// `stamina` and `stamina_fulltime_ms` are player_attr attr 3 / attr 4 (official
 /// 10016 evidence: 240 / 0 at full, live balance / completion epoch-ms after spend).
+/// `global_conf` contains the config-backed `RoleInfo.global_conf#3`
+/// (`GlobalConf`) fields for Vitality display; an empty slice omits the
+/// submessage (fail-closed when the authored config is unavailable).
 #[allow(clippy::too_many_arguments)]
 pub fn sc_fin_enter_map(
     role_id: u64,
@@ -392,6 +395,7 @@ pub fn sc_fin_enter_map(
     money: &[(u32, u64)],
     stamina: u32,
     stamina_fulltime_ms: u64,
+    global_conf: &[(u32, u64)],
     world_map_id: u64,
     last_location: Option<[i32; 3]>,
     born_pos_type: u32,
@@ -452,6 +456,26 @@ pub fn sc_fin_enter_map(
     }
     let mut ri = Vec::new();
     put_bytes_field(&mut ri, 1, &base);
+    // 3 global_conf (RoleInfo.global_conf = GlobalConf). The client's
+    // g_NetWorkManager.lua OnEnterMapFinishRsp copies this block into
+    // NetWorkManager.ServerGlobalConfig, which drives the Vitality
+    // current/cap/regen display. Only config-backed stamina fields (3
+    // stamina_regen_max, 4 max_stamina, 5 stamina_regen_interval) are
+    // emitted; unrelated GlobalConf members are neither copied from
+    // recordings nor invented. The resulting partial block is safe because
+    // every omitted field the client reads has an explicit fallback
+    // (satiety_limit `or 200`, default_character -> 1001, and
+    // max_silver_creature_cost/num defaulted to 15/6 by NetWorkManager).
+    // Keep this nested under role_info (outer 10016 field 3 is map_id).
+    if !global_conf.is_empty() {
+        let mut gc = Vec::new();
+        for &(field, value) in global_conf {
+            put_varint_field(&mut gc, field, value);
+        }
+        if !gc.is_empty() {
+            put_bytes_field(&mut ri, 3, &gc);
+        }
+    }
     let mut b = Vec::new();
     put_varint_field(&mut b, 2, role_id);
     put_varint_field(&mut b, 3, map_id);
@@ -2719,7 +2743,7 @@ mod attr_zero_tests {
 
     #[test]
     fn fin_enter_map_keeps_zero_player_attr_values_on_wire() {
-        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 240, 0, 900001001001, None, 0, 1001);
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 240, 0, &[], 900001001001, None, 0, 1001);
         let outer = parse_fields(&b);
         let role_info = field_bytes(&outer, 4).expect("role_info");
         let ri = parse_fields(role_info);
@@ -2749,7 +2773,7 @@ mod attr_zero_tests {
     #[test]
     fn fin_enter_map_and_attr_update_carry_live_stamina_and_fulltime() {
         let fulltime = 1_798_236_802_044u64;
-        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 150, fulltime, 900001001001, None, 0, 1001);
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 150, fulltime, &[], 900001001001, None, 0, 1001);
         let outer = parse_fields(&b);
         let role_info = field_bytes(&outer, 4).expect("role_info");
         let ri = parse_fields(role_info);
@@ -2786,6 +2810,73 @@ mod attr_zero_tests {
         assert_eq!(field_varint(&a4, 1), Some(4));
         assert_eq!(field_varint(&a4, 4), Some(fulltime));
         assert!(a4.iter().all(|f| !matches!(f, Field::Varint(3, _))));
+    }
+
+    #[test]
+    fn fin_enter_map_emits_role_info_global_conf_from_authored_config() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if crate::systems::tables().is_none() {
+            crate::systems::init(&dir);
+        }
+        let Some(cfg) = crate::progression::stamina_config() else {
+            eprintln!("skip: no gameplay.json p_serverglobalconfig");
+            return;
+        };
+        let fields = cfg.global_conf_fields();
+        assert_eq!(fields, [(3, 240), (4, 9999), (5, 360)]);
+        let b = sc_fin_enter_map(
+            1,
+            900001001001,
+            b"name",
+            b"",
+            1,
+            true,
+            &[],
+            0,
+            &[],
+            &[],
+            (1, 1, 1, 0),
+            &[],
+            240,
+            0,
+            &fields,
+            900001001001,
+            None,
+            0,
+            1001,
+        );
+        let outer = parse_fields(&b);
+        assert_eq!(field_varint(&outer, 2), Some(1), "role_id");
+        assert_eq!(
+            field_varint(&outer, 3),
+            Some(900001001001),
+            "outer map_id#3 must stay intact"
+        );
+        let role_info = field_bytes(&outer, 4).expect("role_info#4");
+        let ri = parse_fields(role_info);
+        assert!(field_bytes(&ri, 1).is_some(), "base_info#1");
+        let conf = field_bytes(&ri, 3).expect("role_info.global_conf#3");
+        let cf = parse_fields(conf);
+        assert_eq!(field_varint(&cf, 3), Some(240), "stamina_regen_max");
+        assert_eq!(field_varint(&cf, 4), Some(9999), "max_stamina");
+        assert_eq!(field_varint(&cf, 5), Some(360), "stamina_regen_interval");
+        assert_eq!(cf.len(), 3, "only authored stamina config fields are sent");
+        assert!(cf
+            .iter()
+            .all(|f| matches!(f, Field::Varint(n, _) if matches!(*n, 3 | 4 | 5))));
+    }
+
+    #[test]
+    fn fin_enter_map_omits_global_conf_when_authored_config_missing() {
+        let b = sc_fin_enter_map(1, 900001001001, b"name", b"", 1, true, &[], 0, &[], &[], (1, 1, 1, 0), &[], 240, 0, &[], 900001001001, None, 0, 1001);
+        let outer = parse_fields(&b);
+        let role_info = field_bytes(&outer, 4).expect("role_info");
+        let ri = parse_fields(role_info);
+        assert!(field_bytes(&ri, 1).is_some(), "base_info#1 still present");
+        assert!(
+            field_bytes(&ri, 3).is_none(),
+            "global_conf#3 must be omitted rather than fabricated"
+        );
     }
 }
 

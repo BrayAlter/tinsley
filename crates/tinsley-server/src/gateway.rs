@@ -4278,6 +4278,15 @@ async fn session(
                                                 }
                                                 let (stamina_now, stamina_fulltime) =
                                                     pstate.stamina_at(stamina_now_ms, stamina_cfg.as_ref());
+                                                // RoleInfo.global_conf#3 carries the config-backed
+                                                // Vitality display fields (3/4/5). If the authored
+                                                // config is unavailable, send no block at all rather
+                                                // than inventing or copying recording values.
+                                                let global_conf_fields: Vec<(u32, u64)> =
+                                                    match stamina_cfg.as_ref() {
+                                                        Some(cfg) => cfg.global_conf_fields().to_vec(),
+                                                        None => Vec::new(),
+                                                    };
                                                 let level_snap = (pstate.world_level_max, pstate.world_level, pstate.team_level, pstate.team_exp);
                                                 let money_snap: Vec<(u32, u64)> = pstate
                                                     .wallet
@@ -4308,6 +4317,7 @@ async fn session(
                                                         &money_snap,
                                                         stamina_now,
                                                         stamina_fulltime,
+                                                        &global_conf_fields,
                                                         world_map_id,
                                                         last_loc,
                                                         born_pos_type,

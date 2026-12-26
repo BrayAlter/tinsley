@@ -370,6 +370,45 @@ impl Tables {
         let cost = row.get("vitality_cost")?.as_u64()? as u32;
         Some(if multi { cost.saturating_mul(2) } else { cost })
     }
+    /// Vitality restored by one AddStamina item (`UseEffectType.AddStamina = 3`).
+    /// `P_ItemTable.Param[1]` is the authored Vitality amount: client
+    /// `StaminaExchangeItemEntry:GetSingleClaimCount()` returns `Param[1]` and
+    /// the redeem popup shows `GetSingleClaimCount() * count` as the Vitality
+    /// gained. Item 770003 is `{use_type: 3, param: [1]}`; 21308001/21308002
+    /// are `{use_type: 3, param: [60]}` / `[30]`. Unknown items, non-AddStamina
+    /// items, and missing/non-positive params return None (fail-closed).
+    pub fn stamina_restore_amount(&self, id: u32) -> Option<u32> {
+        let item = self.item(id)?;
+        if json_i32(item.get("use_type"), 0) != 3 {
+            return None;
+        }
+        match self.item_param(id).first().copied() {
+            Some(amount) if amount > 0 => Some(amount),
+            _ => None,
+        }
+    }
+    /// Total Vitality restored by manually using `count` of an authored
+    /// AddStamina item: `Param[1] * count` with checked `u32` arithmetic.
+    /// Zero count, non-AddStamina/unknown items, and amount/count overflow all
+    /// return None (fail-closed) so callers reject instead of wrapping or
+    /// clamping a request into a smaller valid debit.
+    pub fn stamina_restore_total(&self, id: u32, count: u32) -> Option<u32> {
+        if count == 0 {
+            return None;
+        }
+        self.stamina_restore_amount(id)?.checked_mul(count)
+    }
+    /// Authored per-use count cap (`P_ItemTable.UseLimit`). The client
+    /// `StaminaExchangeItemEntry:GetSingleExchangeMaxCount` and
+    /// `s_CSM_IU_Data:GetMaxUseCount` treat 0 as "no cap" and otherwise cap a
+    /// single exchange/use at this value. Returns None when the item or field
+    /// is absent so callers do not invent a limit.
+    pub fn item_use_limit(&self, id: u32) -> Option<u32> {
+        self.item(id)?
+            .get("use_limit")?
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+    }
 }
 
 /// Observed official initial Vitality for accounts without a persisted balance
@@ -419,6 +458,20 @@ impl StaminaConfig {
             max_stamina,
             regen_interval_ms,
         })
+    }
+    /// Wire fields the client reads from 10016 `role_info.global_conf#3`
+    /// (`PlayerGlobalConfig`) for Vitality display, cap and regen timer:
+    /// field 3 `stamina_regen_max`, field 4 `max_stamina`, field 5
+    /// `stamina_regen_interval` (seconds). Official 10016 capture
+    /// (20261225-203913 t_ms=6757) carries exactly 240 / 9999 / 360, matching
+    /// this config. Used as the narrow contract for proto/gateway to emit the
+    /// block instead of hardcoding display constants.
+    pub fn global_conf_fields(&self) -> [(u32, u64); 3] {
+        [
+            (3, u64::from(self.regen_cap)),
+            (4, u64::from(self.max_stamina)),
+            (5, self.regen_interval_ms / 1000),
+        ]
     }
 }
 
@@ -1303,6 +1356,66 @@ impl State {
         if after >= cap {
             fulltime = 0;
         }
+        self.stamina = Some(after);
+        self.stamina_fulltime_ms = fulltime;
+        Some((after, fulltime))
+    }
+    /// Reconcile then restore `amount` Vitality from an authored AddStamina
+    /// item (`Tables::stamina_restore_amount`). Returns updated
+    /// `(balance, fulltime_ms)`, or None without any mutation when `amount` is
+    /// zero or the total would exceed the authored total ceiling
+    /// (`StaminaConfig::max_stamina`). The client StaminaExchange redeem path
+    /// checks `current + claim * count <= max_stamina` (9999), so replenished
+    /// balances may sit above `regen_cap`; at/above the natural cap attr4 is 0
+    /// because no regeneration is pending. Below the natural cap attr4 keeps
+    /// the observed fixed anchor (`fulltime - missing * interval`), i.e. it
+    /// moves earlier by `amount * interval`. Exact official attr4 after a
+    /// replenish is uncaptured; this is the anchor-preserving extension of the
+    /// capture-verified regeneration model.
+    ///
+    /// Derived timer formula (not directly captured): when `after < regen_cap`,
+    /// `fulltime = base - amount * interval` where `base` is the reconciled
+    /// `fulltime` if nonzero, otherwise `now + (regen_cap - before) * interval`.
+    /// At/above `regen_cap` the timer is cleared to 0. The client displays the
+    /// timer only below `stamina_regen_max`; this matches the observed model.
+    pub fn restore_stamina(
+        &mut self,
+        now_ms: u64,
+        amount: u32,
+        cfg: &StaminaConfig,
+    ) -> Option<(u32, u64)> {
+        let saved_stamina = self.stamina;
+        let saved_fulltime = self.stamina_fulltime_ms;
+        self.reconcile_stamina(now_ms, cfg);
+        let reject = |this: &mut Self| -> Option<(u32, u64)> {
+            this.stamina = saved_stamina;
+            this.stamina_fulltime_ms = saved_fulltime;
+            None
+        };
+        if amount == 0 {
+            return reject(self);
+        }
+        let before = self.stamina_persisted_or_default();
+        if before >= cfg.max_stamina || amount > cfg.max_stamina - before {
+            return reject(self);
+        }
+        let after = before + amount;
+        let interval = cfg.regen_interval_ms.max(1);
+        let fulltime = if after >= cfg.regen_cap {
+            0
+        } else {
+            let prior_ft = if self.stamina.is_some() {
+                self.stamina_fulltime_ms
+            } else {
+                0
+            };
+            let base_ft = if prior_ft == 0 {
+                now_ms.saturating_add((cfg.regen_cap - before) as u64 * interval)
+            } else {
+                prior_ft
+            };
+            base_ft.saturating_sub(u64::from(amount).saturating_mul(interval))
+        };
         self.stamina = Some(after);
         self.stamina_fulltime_ms = fulltime;
         Some((after, fulltime))
@@ -2841,6 +2954,12 @@ mod tests {
         assert_eq!(st.motives.values().next().unwrap().motive_id, 12031001);
         assert_eq!(st.equipment.values().next().unwrap().tid, 71201011);
         assert_eq!(st.next_motive_id, motive_id_base() + 1);
+        // AddStamina consumables (use_type 3) stay in the bag as items; grants
+        // must not auto-convert them into Vitality or consume them.
+        grant_items(tb, &mut st, &mut items, &mut roster, &[(770003, 2)], 9, 2, &mut frames);
+        assert_eq!(bag_count(&items, 770003), 2);
+        assert!(st.stamina.is_none(), "AddStamina grant must not mutate Vitality");
+        assert_eq!(st.stamina_fulltime_ms, 0);
     }
 
     #[test]
@@ -2977,6 +3096,142 @@ mod tests {
             regen_interval_ms: 360_000,
         };
         assert_eq!(st.stamina_at(123_456_789, Some(&cfg)), (240, 0));
+    }
+
+    #[test]
+    fn stamina_restore_amount_resolves_add_stamina_items() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        assert_eq!(tb.stamina_restore_amount(770003), Some(1));
+        assert_eq!(tb.stamina_restore_amount(21308001), Some(60));
+        assert_eq!(tb.stamina_restore_amount(21308002), Some(30));
+        assert_eq!(tb.stamina_restore_amount(21308007), Some(30));
+        assert_eq!(tb.stamina_restore_amount(770002), None, "AddCoin is not AddStamina");
+        assert_eq!(tb.stamina_restore_amount(770004), None, "AddTeamExp is not AddStamina");
+        assert_eq!(tb.stamina_restore_amount(0), None);
+        assert_eq!(tb.stamina_restore_amount(u32::MAX), None);
+        // Fail-closed on missing/zero params even when the row claims AddStamina.
+        let raw: Value = serde_json::from_str(
+            r#"{"items":{"1":{"use_type":3,"param":[]},"2":{"use_type":3},"3":{"use_type":3,"param":[0]},"4":{"use_type":3,"param":[7]}}}"#,
+        )
+        .unwrap();
+        let synthetic = Tables { raw };
+        assert_eq!(synthetic.stamina_restore_amount(1), None);
+        assert_eq!(synthetic.stamina_restore_amount(2), None);
+        assert_eq!(synthetic.stamina_restore_amount(3), None);
+        assert_eq!(synthetic.stamina_restore_amount(4), Some(7));
+    }
+
+    #[test]
+    fn stamina_item_use_limit_reads_authored_use_limit() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        assert_eq!(tb.item_use_limit(770003), Some(0), "0 means no per-use cap");
+        assert_eq!(tb.item_use_limit(21308001), Some(99));
+        assert_eq!(tb.item_use_limit(21308002), Some(99));
+        assert_eq!(tb.item_use_limit(21308007), Some(99));
+        assert_eq!(tb.item_use_limit(770002), Some(0));
+        assert_eq!(tb.item_use_limit(0), None);
+        let raw: Value = serde_json::from_str(
+            r#"{"items":{"1":{"use_limit":7},"2":{},"3":{"use_limit":-1},"4":{"use_limit":4294967296}}}"#,
+        )
+        .unwrap();
+        let synthetic = Tables { raw };
+        assert_eq!(synthetic.item_use_limit(1), Some(7));
+        assert_eq!(synthetic.item_use_limit(2), None);
+        assert_eq!(synthetic.item_use_limit(3), None);
+        assert_eq!(synthetic.item_use_limit(4), None);
+    }
+
+    #[test]
+    fn stamina_restore_total_rejects_count_overflow_and_zero() {
+        let raw: Value = serde_json::from_str(
+            r#"{"items":{"1":{"use_type":3,"param":[7]},"2":{"use_type":3,"param":[4294967295]},"3":{"use_type":9,"param":[7]}}}"#,
+        )
+        .unwrap();
+        let synthetic = Tables { raw };
+        assert_eq!(synthetic.stamina_restore_total(1, 0), None);
+        assert_eq!(synthetic.stamina_restore_total(1, 1), Some(7));
+        assert_eq!(synthetic.stamina_restore_total(1, 3), Some(21));
+        // 7 * (u32::MAX) exceeds u32: must fail closed, never wrap.
+        assert_eq!(synthetic.stamina_restore_total(1, u32::MAX), None);
+        // Per-use amount at u32::MAX is valid only for count 1; count 2 overflows.
+        assert_eq!(synthetic.stamina_restore_total(2, 1), Some(u32::MAX));
+        assert_eq!(synthetic.stamina_restore_total(2, 2), None);
+        assert_eq!(synthetic.stamina_restore_total(3, 1), None);
+        assert_eq!(synthetic.stamina_restore_total(0, 1), None);
+        assert_eq!(synthetic.stamina_restore_total(u32::MAX, 1), None);
+    }
+
+    #[test]
+    fn stamina_global_conf_fields_match_official_10016() {
+        let Some(cfg) = load_test_stamina_config() else {
+            eprintln!("skip: no gameplay.json p_serverglobalconfig");
+            return;
+        };
+        assert_eq!(cfg.global_conf_fields(), [(3, 240), (4, 9999), (5, 360)]);
+    }
+
+    #[test]
+    fn restore_stamina_uses_authored_amount_and_total_cap() {
+        let cfg = StaminaConfig {
+            regen_cap: 240,
+            max_stamina: 9999,
+            regen_interval_ms: 360_000,
+        };
+        let now = 1_798_204_402_044u64;
+        // Legacy None displays 240; a successful use is a mutation and stores Some.
+        let mut st = State::default();
+        assert_eq!(st.restore_stamina(now, 0, &cfg), None);
+        assert!(st.stamina.is_none(), "zero amount must not mutate legacy state");
+        assert_eq!(st.restore_stamina(now, 1, &cfg), Some((241, 0)));
+        assert_eq!(st.stamina, Some(241));
+        assert_eq!(st.stamina_fulltime_ms, 0);
+        // 240 + 60 -> 300 stays above the natural cap with no pending regen.
+        let mut st = State::default();
+        assert_eq!(st.restore_stamina(now, 60, &cfg), Some((300, 0)));
+        // Ceiling: reject over-max without mutating balance/fulltime.
+        let mut st = State::default();
+        st.stamina = Some(9998);
+        st.stamina_fulltime_ms = 0;
+        assert_eq!(st.restore_stamina(now, 2, &cfg), None);
+        assert_eq!((st.stamina, st.stamina_fulltime_ms), (Some(9998), 0));
+        assert_eq!(st.restore_stamina(now, 1, &cfg), Some((9999, 0)));
+        assert_eq!(st.restore_stamina(now, 1, &cfg), None);
+        assert_eq!((st.stamina, st.stamina_fulltime_ms), (Some(9999), 0));
+    }
+
+    #[test]
+    fn restore_stamina_preserves_regen_anchor_below_cap_and_allows_overcap_spend() {
+        let cfg = StaminaConfig {
+            regen_cap: 240,
+            max_stamina: 9999,
+            regen_interval_ms: 360_000,
+        };
+        let now = 1_798_204_402_044u64;
+        let mut st = State::default();
+        assert_eq!(
+            st.spend_stamina(now, 30, &cfg),
+            Some((210, 1_798_215_202_044))
+        );
+        // After 12 official regen ticks (210 -> 222) attr4 is unchanged;
+        // restoring one 770003 (+1) retains the fixed tick anchor and moves
+        // attr4 earlier by one interval (240 - 223 = 17 remaining ticks).
+        let at = now + 12 * 360_000;
+        let fixed_ft = st.stamina_at(at, Some(&cfg)).1;
+        assert_eq!(fixed_ft, 1_798_215_202_044);
+        let expected_ft = fixed_ft - 360_000;
+        assert_eq!(st.restore_stamina(at, 1, &cfg), Some((223, expected_ft)));
+        assert_eq!(st.stamina_at(at, Some(&cfg)), (223, expected_ft));
+        assert_eq!(st.stamina_fulltime_ms, at + 17 * 360_000);
+        // Restoring across the natural cap clears attr4; spending back down
+        // from overcap restarts the schedule from the resulting balance.
+        let at2 = at + 5 * 360_000;
+        assert_eq!(st.stamina_at(at2, Some(&cfg)), (228, expected_ft));
+        assert_eq!(st.restore_stamina(at2, 60, &cfg), Some((288, 0)));
+        assert_eq!(st.spend_stamina(at2, 30, &cfg), Some((258, 0)));
+        assert_eq!(
+            st.spend_stamina(at2, 30, &cfg),
+            Some((228, at2 + 12 * 360_000))
+        );
     }
 
     #[test]
