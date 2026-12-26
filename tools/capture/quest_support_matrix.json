@@ -85,9 +85,18 @@
   },
   "41": {
    "status": "implemented_auto_tested",
-   "implementation": "gateway server_wait_satisfied checks letters_replied for exact (letter_id, option_id) with non-zero option; story_letters.rs delivers P_Letters Event=3 23002 when its trigger task becomes active; gateway 23005 reply hook evaluates waits in the same reply burst. p2=0 row 111001 stays a pending barrier (unconfirmed any-reply meaning).",
-   "evidence": "docs/UNSUPPORTED-TYPES-PRIORITY.md type 41; official mitm-1797997335 23005 reply 5001 -> 10302 4100500900 and 23002 on 41005 receive.",
-   "verification": "tools/capture/test_server_waits.py type41-letter: wrong reply pending; exact reply emits 10302/10304 in same 23005 response; reconnect persists; duplicate report ignored. tools/capture/test_gate4_mechanics.py: 23002 Event=3 delivery once, no reconnect duplicate. 111001 p2=0 pending."
+   "implementation": "gateway server_wait_satisfied checks letters_replied for exact (letter_id, option_id) when p2!=0; authored p2=0 row 11100100101 (letter 31150009) resolves only through story_letters::single_reply_option: p_letters.ReplyTemp must author exactly one distinct non-zero p_letter_replycontent.OptionId (46001), else the wait stays pending (no any-reply fallback). story_letters.rs delivers P_Letters Event=3 23002 when its trigger task becomes active; gateway 23005 reply hook evaluates waits in the same reply burst.",
+   "evidence": "docs/LETTER-PREDICATE-EVIDENCE.md; data/gameplay.json p_letters 31150009 ReplyTemp 46 with single p_letter_replycontent row 31160070 OptionId 46001; client s_CSM_L_LetterData.lua rejects RequestLetterReply option_id 0; official mitm-1797997335 23005 reply 5001 -> 10302 4100500900 and 23002 on 41005 receive. p2=0 row has no official capture confirmation (derived from authored catalog + client flow, not claimed official conformance).",
+   "verification": "Rust story_letters tests: unique-option resolution and synthetic two-option template p2=0 stays unsatisfied. tools/capture/test_letter_waits.py type41-p2zero: unread/login pending, pending 10303 rejected 1202, option 0/wrong option 5001/letter 0/missing option/unknown letter rejected, unrelated delivered reply 31150008/6001 accepted but unsatisfied, exact 31150009/46001 emits 10302/10304 in same 23005 burst, persists letters_replied, reconnect persists, duplicate reply/10303 no double-advance. tools/capture/test_server_waits.py type41-letter regression still passes.",
+   "parameter_modes": {
+    "field": "server_param2",
+    "modes": {
+     "0": {
+      "status": "implemented_auto_tested",
+      "meaning": "letter ReplyTemp must author exactly one option; exact single option matched; unknown/multi-option templates fail closed pending"
+     }
+    }
+   }
   },
   "52": {
    "status": "implemented_auto_tested",
@@ -198,10 +207,10 @@
    "verification": "No test; evidence gap."
   },
   "50": {
-   "status": "insufficient_evidence",
-   "implementation": "Not implemented; pending barrier.",
-   "evidence": "4 actions (2100100200 letter 31150092; 6100100100 letter 31150056; 91000100100 letter 31150078; 11101700101 letter 31150091). Inspected P_Letters/P_LetterReplyContent in data/gameplay.json: Event=3 delivers 23002 when trigger task starts; story_letters.rs persists delivered letters and letters_read. Type 50 could be delivered/received vs read; no official capture containing these actions to disambiguate.",
-   "verification": "No test; evidence gap; delivered-state wait left unimplemented to avoid premature completion."
+   "status": "implemented_auto_tested",
+   "implementation": "gateway server_wait_satisfied type 50: letter = server_param1; satisfied only when letter != 0 and letters_read contains it (READ state or later; letter_reply also appends letters_read so REPLIED counts). Type 50 added to server_action_type_supported, progress_server_waits, server_authoritative_action and the gateway 23003 read burst hook so 23004 and 10302/10304 share one reply burst. No new protocol or seeding.",
+   "evidence": "docs/LETTER-PREDICATE-EVIDENCE.md; authored type50 rows 11100400200 -> 31150056, 11101700101 -> 31150078, 8080100200 -> 31150091, 2100100200 -> 31150092. All four letters lack ReplyTemp (client cannot send 23005); delivery happens at task start or earlier (21001 via ancestor 11010), each row is paired with the client target_type=65 OpenLetterUI action whose only server-visible effect is 23003 CS_LETTER_READ_REQ -> READ. No official capture contains these rows; derived from authored tables + client Lua + captured read/reply flow of other letters (not claimed official conformance).",
+   "verification": "tools/capture/test_letter_waits.py type50 (111004/111017/80801 side task/21001): delivered unread 23002 state 1 does not satisfy; 23003 id 0 and unrelated delivered read 31150009 do not satisfy; pending 10303 rejected 1202; target 23003 emits 23004 + 10302/10304 in same burst, persists letters_read, reconnect persists, duplicate 23003/10303 no double-advance. 21001 letter seeded only in delivery store and remains pending until 23003."
   },
   "23": {
    "status": "insufficient_evidence",

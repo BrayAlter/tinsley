@@ -212,10 +212,165 @@ pub fn deliver_for_task(
     fresh
 }
 
+/// Resolve the unique reply option authored for a letter from raw gameplay
+/// tables. Requires the letter row's `ReplyTemp` and exactly one distinct
+/// non-zero `p_letter_replycontent.OptionId` for that template. Missing
+/// letter/tables, absent/zero ReplyTemp, zero option or more than one option
+/// all return `None` so wait predicates fail closed instead of guessing
+/// "any reply".
+pub fn single_reply_option_in_value(gameplay: &Value, letter_id: u32) -> Option<u32> {
+    if letter_id == 0 {
+        return None;
+    }
+    let letter = gameplay
+        .get("p_letters")?
+        .get("rows")?
+        .get(letter_id.to_string())?;
+    let temp = letter.get("ReplyTemp")?.as_u64()?;
+    if temp == 0 || temp > u32::MAX as u64 {
+        return None;
+    }
+    let rows = gameplay
+        .get("p_letter_replycontent")?
+        .get("rows")?
+        .as_object()?;
+    let mut found: Option<u32> = None;
+    for (_k, row) in rows {
+        if row.get("TempId").and_then(|v| v.as_u64()) != Some(temp) {
+            continue;
+        }
+        let oid = row.get("OptionId").and_then(|v| v.as_u64()).unwrap_or(0);
+        if oid == 0 || oid > u32::MAX as u64 {
+            return None;
+        }
+        let oid = oid as u32;
+        match found {
+            None => found = Some(oid),
+            Some(prev) if prev == oid => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+/// Table-backed `single_reply_option_in_value` over `data/gameplay.json`.
+pub fn single_reply_option(letter_id: u32) -> Option<u32> {
+    if letter_id == 0 {
+        return None;
+    }
+    let g = crate::systems::tables()?;
+    let letter = g.row("p_letters", letter_id)?;
+    let temp = crate::systems::u32v(letter, "ReplyTemp");
+    if temp == 0 {
+        return None;
+    }
+    let mut found: Option<u32> = None;
+    for (_k, row) in g.rows("p_letter_replycontent") {
+        if crate::systems::u32v(row, "TempId") != temp {
+            continue;
+        }
+        let oid = crate::systems::u32v(row, "OptionId");
+        if oid == 0 {
+            return None;
+        }
+        match found {
+            None => found = Some(oid),
+            Some(prev) if prev == oid => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+/// Narrow type41 letter-reply wait predicate. A non-zero authored `p2`
+/// requires that exact `(letter, option)` reply. `p2=0` is resolved only via
+/// the letter's authored single-option `ReplyTemp` (`single_option`); an
+/// unknown or multi-option template stays unsatisfied. Option id 0 is never
+/// matched literally.
+pub fn type41_wait_satisfied(
+    replied: &[(u32, u32)],
+    letter: u32,
+    opt: u32,
+    single_option: Option<u32>,
+) -> bool {
+    if letter == 0 {
+        return false;
+    }
+    let want = if opt != 0 {
+        opt
+    } else {
+        match single_option {
+            Some(x) if x != 0 => x,
+            _ => return false,
+        }
+    };
+    replied.iter().any(|(l, o)| *l == letter && *o == want)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn single_reply_option_requires_unique_nonzero_authored_option() {
+        let g = json!({
+            "p_letters": { "rows": {
+                "31150009": {"ID": 31150009, "Event": 3, "TriggerIntArgs": [1, 111001], "ReplyTemp": 46},
+                "31150008": {"ID": 31150008, "Event": 3, "TriggerIntArgs": [1, 41002], "ReplyTemp": 6},
+                "31150087": {"ID": 31150087, "ReplyTemp": 14},
+                "31150090": {"ID": 31150090},
+                "31150091": {"ID": 31150091, "ReplyTemp": 99},
+                "31150093": {"ID": 31150093, "ReplyTemp": 7}
+            }},
+            "p_letter_replycontent": { "rows": {
+                "31160070": {"ID": 31160070, "TempId": 46, "OptionId": 46001, "OptionType": 1},
+                "31160071": {"ID": 31160071, "TempId": 6, "OptionId": 6001, "OptionType": 1},
+                "31160072": {"ID": 31160072, "TempId": 14, "OptionId": 14001, "OptionType": 1},
+                "31160073": {"ID": 31160073, "TempId": 14, "OptionId": 14002, "OptionType": 1},
+                "31160074": {"ID": 31160074, "TempId": 7, "OptionId": 0, "OptionType": 1}
+            }}
+        });
+        assert_eq!(single_reply_option_in_value(&g, 31150009), Some(46001));
+        assert_eq!(single_reply_option_in_value(&g, 31150008), Some(6001));
+        assert_eq!(single_reply_option_in_value(&g, 31150087), None, "multi-option template must fail closed");
+        assert_eq!(single_reply_option_in_value(&g, 31150090), None, "missing ReplyTemp must fail closed");
+        assert_eq!(single_reply_option_in_value(&g, 31150091), None, "missing content must fail closed");
+        assert_eq!(single_reply_option_in_value(&g, 31150093), None, "zero OptionId must fail closed");
+        assert_eq!(single_reply_option_in_value(&g, 31159999), None, "unknown letter must fail closed");
+        assert_eq!(single_reply_option_in_value(&g, 0), None);
+    }
+
+    #[test]
+    fn type41_p2_zero_rejects_multi_option_and_requires_exact_single_option() {
+        let g = json!({
+            "p_letters": { "rows": {
+                "31150087": {"ID": 31150087, "ReplyTemp": 14},
+                "31150009": {"ID": 31150009, "ReplyTemp": 46}
+            }},
+            "p_letter_replycontent": { "rows": {
+                "1": {"ID": 1, "TempId": 14, "OptionId": 14001},
+                "2": {"ID": 2, "TempId": 14, "OptionId": 14002},
+                "3": {"ID": 3, "TempId": 46, "OptionId": 46001}
+            }}
+        });
+        let multi = single_reply_option_in_value(&g, 31150087);
+        assert_eq!(multi, None);
+        let any_multi_reply = vec![(31150087, 14001), (31150087, 14002)];
+        assert!(
+            !type41_wait_satisfied(&any_multi_reply, 31150087, 0, multi),
+            "p2=0 on a multi-option letter must stay unsatisfied"
+        );
+        let single = single_reply_option_in_value(&g, 31150009);
+        assert_eq!(single, Some(46001));
+        assert!(type41_wait_satisfied(&[(31150009, 46001)], 31150009, 0, single));
+        assert!(!type41_wait_satisfied(&[(31150009, 5001)], 31150009, 0, single));
+        assert!(!type41_wait_satisfied(&[(31150009, 0)], 31150009, 0, single));
+        assert!(type41_wait_satisfied(&[(31150009, 46001)], 31150009, 46001, None));
+        assert!(!type41_wait_satisfied(&[(31150009, 5001)], 31150009, 46001, None));
+        assert!(!type41_wait_satisfied(&[(31150008, 6001)], 31150009, 0, single));
+        assert!(!type41_wait_satisfied(&[(31150009, 46001)], 0, 0, single));
+    }
 
     #[test]
     fn event3_task_trigger_selects_only_authored_letters() {

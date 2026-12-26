@@ -4555,10 +4555,10 @@ async fn session(
                                                         }
                                                     }
                                                 }
-                                                // Story letter replies (23005) and affinity gifts (22306)
+                                                // Story letter reads/replies (23003/23005) and affinity gifts (22306)
                                                 // are server-state events too: evaluate pending server waits
                                                 // immediately so the reply and 10302/10304 share a burst.
-                                                if matches!(env.cmd, 23005 | 22306 | 10702 | 10712 | 10772 | 21152 | 21154 | 20204 | 22600) {
+                                                if matches!(env.cmd, 23003 | 23005 | 22306 | 10702 | 10712 | 10772 | 21152 | 21154 | 20204 | 22600) {
                                                     let reply_ok = prog_reply
                                                         .as_ref()
                                                         .and_then(|(_, b)| {
@@ -8446,7 +8446,7 @@ fn server_action_type_supported(t: u32) -> bool {
     }
     matches!(t, 0 | 1 | 4 | 15 | 20 | 26 | 28 | 44 | 46)
         || (t == 18 && crate::cases::catalog().is_some())
-        || matches!(t, 2 | 3 | 6 | 31 | 41 | 42 | 52 | 53 | 54)
+        || matches!(t, 2 | 3 | 6 | 31 | 41 | 42 | 50 | 52 | 53 | 54)
 }
 
 fn parse_hash_u32s(s: &str) -> Vec<u32> {
@@ -8530,15 +8530,22 @@ fn server_wait_satisfied(
         41 => {
             let letter = def.server_param1.trim().parse::<u32>().unwrap_or(0);
             let opt = def.server_param2.trim().parse::<u32>().unwrap_or(0);
-            // p2=0 (111001 / letter 31150009) is an authored-parameter caveat
-            // whose "any reply" meaning is unconfirmed; keep it as a pending
-            // barrier rather than guessing.
-            letter != 0
-                && opt != 0
-                && pstate
-                    .letters_replied
-                    .iter()
-                    .any(|(l, o)| *l == letter && *o == opt)
+            // Authored p2=0 row 11100100101 (letter 31150009) resolves only
+            // through the letter's ReplyTemp when that template authors exactly
+            // one option id (46001). Unknown or multi-option templates stay
+            // pending; p2=0 is never "any reply".
+            let single = if opt == 0 {
+                crate::story_letters::single_reply_option(letter)
+            } else {
+                None
+            };
+            crate::story_letters::type41_wait_satisfied(&pstate.letters_replied, letter, opt, single)
+        }
+        50 => {
+            // Letter read wait: state READ or later. letters_read also records
+            // replies (letter_reply appends to it), so REPLIED counts as >= READ.
+            let letter = def.server_param1.trim().parse::<u32>().unwrap_or(0);
+            letter != 0 && pstate.letters_read.contains(&letter)
         }
         42 => {
             let recipient = def.server_param1.trim().parse::<u32>().unwrap_or(0);
@@ -8707,7 +8714,7 @@ fn progress_server_waits(
         let mut did = false;
         for aid in acts {
             let Some(def) = engine.tables.action(aid) else { continue };
-            if !matches!(def.server_target_type, 3 | 6 | 18 | 20 | 31 | 41 | 42 | 52 | 53 | 54)
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 20 | 31 | 41 | 42 | 50 | 52 | 53 | 54)
                 && !(include_type36 && def.server_target_type == 36)
             {
                 continue;
@@ -8744,7 +8751,7 @@ fn progress_server_waits(
 }
 
 fn server_authoritative_action(t: u32) -> bool {
-    matches!(t, 3 | 6 | 18 | 20 | 26 | 31 | 41 | 42 | 52 | 53 | 54)
+    matches!(t, 3 | 6 | 18 | 20 | 26 | 31 | 41 | 42 | 50 | 52 | 53 | 54)
 }
 
 /// Authorize a client 10303 report for a server-authoritative action before
