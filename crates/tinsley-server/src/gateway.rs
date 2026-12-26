@@ -6764,13 +6764,11 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     proto::put_varint_field(&mut veh, 1, vuid);
                                                     proto::put_varint_field(&mut veh, 2, 1001);
                                                     proto::put_varint_field(&mut veh, 3, 201001001);
-                                                    let mut owned = Vec::new();
-                                                    proto::put_bytes_field_always(&mut owned, 1, &veh);
-                                                    let mut unowned = Vec::new();
-                                                    let _ = &mut unowned;
                                                     let mut vd = Vec::new();
-                                                    proto::put_bytes_field_always(&mut vd, 1, &owned);
-                                                    proto::put_bytes_field_always(&mut vd, 2, &unowned);
+                                                    // VehicleData.owned is `repeated OneVehicleData`:
+                                                    // each entry is the OneVehicleData message itself
+                                                    // (uid=1,id=2,skin_ids=3), never an extra wrapper.
+                                                    proto::put_bytes_field_always(&mut vd, 1, &veh);
                                                     let mut b = Vec::new();
                                                     proto::put_bytes_field_always(&mut b, 2, &eq);
                                                     proto::put_bytes_field_always(&mut b, 3, &vd);
