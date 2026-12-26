@@ -3165,6 +3165,19 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         let mut frames = engine.on_enter_map(st, map_id);
+                                                        if !frames.is_empty() {
+                                                            // Entering a map can advance onto a server-wait step
+                                                            // (e.g. 11009 step 11009010 type20). Sweep pending
+                                                            // server waits immediately so the next client action is
+                                                            // accepted on the new step.
+                                                            let mut wf = Vec::new();
+                                                            progress_main_with_finalize(
+                                                                engine, st, &mut pstate, &mut items, &mut roster,
+                                                                &mut ach, &cfg.data_dir, &account, map_id,
+                                                                &mut wf, &mut pending_awards, n,
+                                                            );
+                                                            frames.extend(wf);
+                                                        }
 
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);

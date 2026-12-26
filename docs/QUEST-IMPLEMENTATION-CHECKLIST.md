@@ -52,3 +52,10 @@ Checkpoint: `17f1373` on `feature/official-gameplay-systems`.
 
 ## Exact limit
 Hit context limit again. Committed verified changes in follow-up commit. Continue item 1 from the 11009 side-task 11004 finish discrepancy above; items 2-8 unchanged.
+
+## Progress after 1c225c1
+- Root-caused 11009: side task 11004 DOES finish and persist; main 11009 entered its type20 step (11009010) via map transition, but the server did not sweep pending server waits after `on_enter_map` advanced the task. The next client report for step 11009011 was rejected 1202.
+- Server fix in `gateway.rs`: after `on_enter_map` produces frames, immediately run `progress_main_with_finalize` so newly entered server-wait steps complete before the next action. Rust 114 tests pass; deployed preflight PASS.
+- Verified naturally (no seeded fallback): **11007, 11009, 11011, 11014, 11017, 11024, 11036, 21135, 70107, 70108, 111014, 11233802** pass. 11004 and 11009 previously verified.
+- Framework now recursively includes type20 prerequisites of side prerequisite tasks in dependency order and allows type20 in side prerequisite types.
+- Remaining side-chain failures: 11026 (P=11024 has its own type20 wait 1202 after nested prerequisite; side-finish event does not sweep other side tasks' server waits), 11002 (no FINISH), 80712/80715/80717 (prereq uses type54 p3=0 evidence barrier), 70119/21122 (prereq types 20/23/37). Next: sweep all active side tasks for server waits when any side task finishes, then retest 11026 and rerun full sweep.

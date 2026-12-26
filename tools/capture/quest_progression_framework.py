@@ -203,7 +203,7 @@ def main():
      if pprob or not pseq:
       dep_problem=f'type20 prerequisite task {p}: {pprob or "no actions"}'; break
      ptypes=[int(x.get('server_target_type') or 0) for _,x in pseq]
-     allowed_p=(DRIVER_TYPES-{20})|MAP_TYPES
+     allowed_p=DRIVER_TYPES|MAP_TYPES
      badp=[x for x in ptypes if x not in allowed_p]
      if badp:
       dep_problem=f'type20 prerequisite task {p} needs server target types {sorted(set(badp))}'; break
@@ -217,6 +217,25 @@ def main():
   if dep_problem:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":dep_problem})
    counts['not_drivable']+=1; continue
+  # Recursively include type20 prerequisites of prerequisite side tasks so
+  # nested chains are driven in dependency order through real side completions.
+  if side_specs:
+   final=[]; seen_side=set()
+   def collect_side(spec):
+    p,pt,pseq=spec
+    if p in seen_side: return
+    for _,ad in pseq:
+     if int(ad.get('server_target_type') or 0)==20:
+      q=(ad.get('server_param1') or '').strip()
+      if q.isdigit() and q in tasks and int(q) not in seen_side:
+       qtyp=int(tasks[q].get('task_type',1))
+       if qtyp<10:
+        qseq=[(aid,acts[str(aid)]) for sid in tasks[q].get('steps',[]) for aid in steps.get(str(sid),{}).get('actions',[]) if str(aid) in acts]
+        if q not in dep_ids: dep_ids.append(q)
+        collect_side((q,qtyp,qseq))
+    seen_side.add(p); final.append(spec)
+   for sp in side_specs: collect_side(sp)
+   side_specs=final
   as_side_main=any(int(ad.get('server_target_type') or 0)==28 for _,ad in seq)
   if as_side_main and side_specs:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":"type28 dungeon-clear task combined with type20 prerequisites needs combined driver"})
