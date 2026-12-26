@@ -67,9 +67,15 @@ impl Progress {
     }
 
     pub fn save_for(&self, data_dir: &Path, account: &str) {
+        Self::save_path(self, &data_dir.join(Self::file_for(account)));
+    }
+
+    /// Serialize then atomically replace `path` (temp file + rename, `.bak`),
+    /// preserving the existing warn-on-error behavior.
+    fn save_path(&self, path: &Path) {
         match serde_json::to_vec_pretty(self) {
             Ok(bytes) => {
-                if let Err(e) = std::fs::write(data_dir.join(Self::file_for(account)), bytes) {
+                if let Err(e) = crate::progression::write_atomic(path, &bytes) {
                     tracing::warn!("progress save failed: {e}");
                 }
             }
@@ -83,13 +89,198 @@ impl Progress {
     }
 
     pub fn save(&self, data_dir: &Path) {
-        match serde_json::to_vec_pretty(self) {
-            Ok(bytes) => {
-                if let Err(e) = std::fs::write(data_dir.join(FILE), bytes) {
-                    tracing::warn!("progress save failed: {e}");
-                }
-            }
-            Err(e) => tracing::warn!("progress encode failed: {e}"),
+        Self::save_path(self, &data_dir.join(FILE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_progress_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample(role_id: u64) -> Progress {
+        Progress {
+            role_id,
+            gender: 1,
+            role_name: format!("role{role_id}"),
+            second_role_name: format!("alt{role_id}"),
+            named: true,
+            map_id: role_id * 10,
+            task: Some(SavedTask {
+                task_id: 1000 + role_id as u32,
+                task_type: 2,
+                step_idx: 3,
+                progress: vec![(11, 22)],
+                finished: vec![(33, 44)],
+            }),
+            items: vec![(1001, role_id as u32)],
         }
+    }
+
+    fn json(v: &Progress) -> serde_json::Value {
+        serde_json::to_value(v).unwrap()
+    }
+
+    fn leftover_temps(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn save_for_overwrite_reads_back_latest_and_keeps_previous_backup() {
+        let dir = temp_dir("save_for");
+        let first = sample(1);
+        let second = sample(2);
+        first.save_for(&dir, "acct");
+        second.save_for(&dir, "acct");
+
+        let path = dir.join(Progress::file_for("acct"));
+        let raw = std::fs::read(&path).unwrap();
+        let current: Progress = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(json(&current), json(&second));
+        assert_eq!(json(&Progress::load_for(&dir, "acct").unwrap()), json(&second));
+
+        let bak = std::fs::read(path.with_extension("json.bak")).unwrap();
+        let previous: Progress = serde_json::from_slice(&bak).unwrap();
+        assert_eq!(json(&previous), json(&first));
+
+        let leftovers = leftover_temps(&dir);
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_overwrite_reads_back_latest_and_keeps_previous_backup() {
+        let dir = temp_dir("save");
+        let first = sample(11);
+        let second = sample(12);
+        first.save(&dir);
+        second.save(&dir);
+
+        let path = dir.join(FILE);
+        let raw = std::fs::read(&path).unwrap();
+        let current: Progress = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(json(&current), json(&second));
+        assert_eq!(json(&Progress::load(&dir).unwrap()), json(&second));
+
+        let bak = std::fs::read(path.with_extension("json.bak")).unwrap();
+        let previous: Progress = serde_json::from_slice(&bak).unwrap();
+        assert_eq!(json(&previous), json(&first));
+
+        let leftovers = leftover_temps(&dir);
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_save_for_leaves_whole_parseable_json() {
+        let dir = temp_dir("concurrent");
+        let expected: Vec<serde_json::Value> = (0..8).map(|i| json(&sample(i as u64 + 1))).collect();
+        let dir_arc = Arc::new(dir.clone());
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let dir = Arc::clone(&dir_arc);
+                std::thread::spawn(move || {
+                    let value = sample(i as u64 + 1);
+                    for _ in 0..40 {
+                        value.save_for(&dir, "shared");
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let path = dir.join(Progress::file_for("shared"));
+        let raw = std::fs::read(&path).unwrap();
+        let parsed: Progress = serde_json::from_slice(&raw).expect("whole JSON after concurrent saves");
+        assert!(expected.contains(&json(&parsed)));
+        assert!(Progress::load_for(&dir, "shared").is_some());
+
+        // A concurrent backup copy need not be ordered, but it must never be
+        // partial JSON.
+        if let Ok(bak) = std::fs::read(path.with_extension("json.bak")) {
+            let _: Progress = serde_json::from_slice(&bak).expect("whole JSON in backup");
+        }
+
+        let leftovers = leftover_temps(&dir);
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_reader_never_observes_partial_json() {
+        let dir = temp_dir("reader");
+        let first = sample(21);
+        let second = sample(22);
+        first.save_for(&dir, "acct");
+        let path = dir.join(Progress::file_for("acct"));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reader = {
+            let stop = Arc::clone(&stop);
+            let reads = Arc::clone(&reads);
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut errors = Vec::new();
+                while !stop.load(Ordering::Relaxed) {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            reads.fetch_add(1, Ordering::Relaxed);
+                            if let Err(e) = serde_json::from_slice::<Progress>(&bytes) {
+                                errors.push(format!("partial JSON: {e}"));
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            errors.push(format!("read failed: {e}"));
+                            break;
+                        }
+                    }
+                }
+                errors
+            })
+        };
+
+        for i in 0..200u64 {
+            if i % 2 == 0 {
+                second.save_for(&dir, "acct");
+            } else {
+                first.save_for(&dir, "acct");
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let errors = reader.join().unwrap();
+        assert!(errors.is_empty(), "reader errors: {errors:?}");
+        assert!(reads.load(Ordering::Relaxed) > 0, "reader never ran");
+
+        let raw = std::fs::read(&path).unwrap();
+        let parsed: Progress = serde_json::from_slice(&raw).expect("whole JSON after saves");
+        assert!(json(&parsed) == json(&first) || json(&parsed) == json(&second));
+        let leftovers = leftover_temps(&dir);
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
