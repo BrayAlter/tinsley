@@ -10,6 +10,14 @@ and legitimate gameplay events. Current reusable drivers:
     active side task with its authored task_type and finished through its own
     authored actions, which fires the real side-task finish event and lets the
     server advance the main task's type-20 wait. No completed_tasks forcing.
+  * natural affinity chain for 41012: starts at task 11002 step 0 and traverses
+    11002 -> 11003 -> 41005 -> 41012 through authored actions, a real 10402
+    shop purchase, a real 23005 letter reply, type53 quota preparation at step
+    41012003, the pre-gift type42 block, and a real 22306 gift. No completed
+    tasks, roster, items, letters or affinity are seeded; the only fixture state
+    is the start cursor, the two type20 referenced side tasks (91001, 91003)
+    activated as side tasks and driven through their authored actions, and
+    11003's authored case stage used by the framework's case driver.
 
 Quests whose authored actions need other subsystems (map transitions, case
 stages, affinity, timers, ownership, shop/letter, dungeon-clear) are classified
@@ -143,6 +151,573 @@ def task_finished(pr, prg, tid):
    if isinstance(x,int) and x==int(tid): return True
  return False
 
+SIDE_AUTO_TYPES = {3, 6, 18, 20, 31, 36, 41, 44, 52, 54}
+AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 52, 54}
+CHAIN_41012 = ['11002', '11003', '41005', '41012']
+OWNED_BASE = 7_362_406_472_674_000_000
+SHOP_GOODS_11003 = {'202': 20100001}
+
+
+def _chain_seq(tid, tasks, steps, acts):
+    seq, problem = chosen_actions(tid, tasks, steps, acts)
+    if problem or not seq:
+        raise ValueError(f'chain task {tid}: {problem or "no actions"}')
+    return seq
+
+
+def _newcomer_10107_ids(rows):
+    ids = []
+    for row in rows:
+        for b in base.replies_of(row, 10107):
+            inner = base.parse_fields(base.get_bytes_from(base.parse_fields(b), 1))
+            cid = base.get_var_from(inner, 2)
+            if cid is not None:
+                ids.append(int(cid))
+    return ids
+
+
+def _letter_23002_ids(rows):
+    ids = []
+    for row in rows:
+        for b in base.replies_of(row, 23002):
+            ld = base.get_bytes_from(base.parse_fields(b), 1)
+            if ld:
+                v = base.get_var_from(base.parse_fields(ld), 1)
+                if v is not None:
+                    ids.append(int(v))
+    return ids
+
+
+def _side_requests(side_specs, rid, npc_maps):
+    reqs = []
+    meta = []
+    for p, pt, pseq in side_specs:
+        smi = 0
+        for aid, ad in pseq:
+            st = int(ad.get('server_target_type') or 0)
+            if st in SIDE_AUTO_TYPES and ((st == 20) or (st == 44 and smi > 0) or (st != 44 and smi > 0)):
+                smi += 1
+                continue
+            if st in MAP_TYPES or st == 31:
+                target = (ad.get('server_param1') or '').strip()
+                if st == 31 and not (target.isdigit() and int(target) != 0):
+                    p2 = (ad.get('server_param2') or '').strip()
+                    target = str(npc_maps.get(int(p2), '')) if p2.isdigit() else ''
+                if st == 31 and int(ad.get('map_id') or 0) > 100:
+                    target = ''
+                for req in map_requests(rid, target):
+                    reqs.append(req)
+                    meta.append(('map', p, aid))
+                if st == 31:
+                    reqs.append((10303, fv(1, int(aid)) + fv(2, pt) + fv(3, 1)))
+                    meta.append(('side', p, aid))
+                smi += 1
+                continue
+            reqs.append((10303, fv(1, int(aid)) + fv(2, pt) + fv(3, 1)))
+            meta.append(('side', p, aid))
+            smi += 1
+    return reqs, meta
+
+
+def _chain_requests(tid, qtype, seq, rid, npc_maps, shop_goods=None):
+    reqs = []
+    meta = []
+    for mi, (aid, ad) in enumerate(seq):
+        st = int(ad.get('server_target_type') or 0)
+        if st in AUTO_WAIT_TYPES:
+            if st == 52 and shop_goods:
+                shop = (ad.get('server_param1') or '').strip()
+                good = shop_goods.get(shop)
+                if good is not None:
+                    reqs.append((10402, fv(1, int(shop)) + fb(2, fv(1, int(good)) + fv(2, 1))))
+                    meta.append(('shop', tid, aid))
+            continue
+        if st == 44 and mi > 0:
+            continue
+        if st == 26:
+            reqs.append((20012, fv(1, int((ad.get('server_param1') or '0').strip() or 0))))
+            meta.append(('time', tid, aid))
+            continue
+        if st in MAP_TYPES or st == 31:
+            target = (ad.get('server_param1') or '').strip()
+            if st == 31 and not (target.isdigit() and int(target) != 0):
+                p2 = (ad.get('server_param2') or '').strip()
+                target = str(npc_maps.get(int(p2), '')) if p2.isdigit() else ''
+            if st == 31 and int(ad.get('map_id') or 0) > 100:
+                target = ''
+            for req in map_requests(rid, target):
+                reqs.append(req)
+                meta.append(('map', tid, aid))
+            if st == 31:
+                reqs.append((10303, fv(1, int(aid)) + fv(2, qtype) + fv(3, 1)))
+                meta.append(('main', tid, aid))
+            continue
+        reqs.append((10303, fv(1, int(aid)) + fv(2, qtype) + fv(3, 1)))
+        meta.append(('main', tid, aid))
+    return reqs, meta
+
+
+def _check_meta_replies(rows, L, meta, errors, bad_reply):
+    for j, (kind, owner, aid) in enumerate(meta):
+        row = rows[L + j] if L + j < len(rows) else None
+        if row is None:
+            errors.append(f'{kind} {owner} action {aid}: no row')
+            continue
+        if kind == 'map':
+            continue
+        if kind == 'time':
+            if not base.replies_of(row, 20013):
+                errors.append(f'time {owner} action {aid}: missing 20013')
+            continue
+        if kind == 'shop':
+            reps = base.replies_of(row, 10403)
+            if not reps:
+                errors.append(f'shop {owner} action {aid}: missing 10403')
+                continue
+            res = base.get_var(reps[0], 1)
+            if res not in (None, 0):
+                bad_reply.append((owner, aid, res))
+            continue
+        if kind == 'reply':
+            reps = base.replies_of(row, 23006)
+            if not reps:
+                errors.append(f'reply {owner} request {aid}: missing 23006')
+                continue
+            for b in reps:
+                res = base.get_var(b, 1)
+                if res not in (None, 0):
+                    bad_reply.append((owner, aid, res))
+            continue
+        reps = base.replies_of(row, 10304)
+        if not reps:
+            errors.append(f'{kind} {owner} action {aid}: missing 10304')
+        else:
+            for b in reps:
+                res = base.get_var(b, 1)
+                if res not in (None, 0, 1203):
+                    bad_reply.append((owner, aid, res))
+
+
+def _read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return None
+
+
+def _state_snapshot(data_dir, acct):
+    prog = _read_json(data_dir / f'prog_{acct}.json') or {}
+    stable = {k: v for k, v in prog.items() if k not in ('world_time', 'world_time_anchor_ms')}
+    return {
+        'progress': _read_json(data_dir / f'progress_{acct}.json'),
+        'prog_stable': stable,
+        'affinity': _read_json(data_dir / f'affinity_quest_{acct}.json'),
+        'chars': _read_json(data_dir / f'progress_{acct}_chars.json'),
+        'letters': _read_json(data_dir / f'story_letters_{acct}.json'),
+    }
+
+
+def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, npc_maps):
+    """Natural type53/type42 affinity chain for 41012 (11002 -> 11003 -> 41005 -> 41012).
+
+    Only the start cursor (11002 step 0), the two type20 referenced side tasks
+    (91001, 91003) as active side tasks driven through authored actions, and
+    11003's authored case stage (framework case driver) are seeded. Never seeds
+    completed tasks, roster, items, letters_replied or affinity.
+    """
+    data_dir = Path(data_dir)
+    errors = []
+    detail = {}
+    rid = base.role_id_for(acct)
+    seqs = {tid: _chain_seq(tid, tasks, steps, acts) for tid in CHAIN_41012}
+    side_ids = []
+    for aid, ad in seqs['11002']:
+        if int(ad.get('server_target_type') or 0) == 20:
+            p = (ad.get('server_param1') or '').strip()
+            if p not in side_ids:
+                side_ids.append(p)
+    side_specs = []
+    for p in side_ids:
+        if p not in tasks:
+            errors.append(f'type20 prerequisite task {p} missing')
+            continue
+        side_specs.append((p, int(tasks[p].get('task_type', 1)), _chain_seq(p, tasks, steps, acts)))
+
+    progress = {
+        'role_id': rid, 'gender': 1, 'role_name': 'Tester', 'second_role_name': 'Partner',
+        'named': True, 'map_id': 100001001001,
+        'task': {'task_id': 11002, 'task_type': 1, 'step_idx': 0, 'progress': [], 'finished': []},
+        'items': [],
+    }
+    (data_dir / f'progress_{acct}.json').write_text(json.dumps(progress))
+    case_state = {
+        'evidence': {}, 'stages': {}, 'played_videos': [], 'unlocked_cases': [1001, 1002],
+        'hidden_cases': [], 'finished_cases': [], 'clue_owned': {}, 'clue_on_slot': {},
+        'clue_deduced': [], 'current_stage': {}, 'finished_stages': [], 'published_phases': {},
+        'ending_phases': {}, 'reward_claimed': [],
+    }
+    case_stages_seeded = []
+    stages = (catalog or {}).get('server_stages', {})
+    acts_11003 = [acts[str(aid)] for sid in tasks['11003'].get('steps', [])
+                  for aid in steps.get(str(sid), {}).get('actions', []) if str(aid) in acts]
+    for ad in acts_11003:
+        st = int(ad.get('server_target_type') or 0)
+        p1 = (ad.get('server_param1') or '').strip()
+        if st == 18 and p1.isdigit():
+            if p1 in stages:
+                sc = int(stages[p1]['case_id'])
+                if sc not in case_state['unlocked_cases']:
+                    case_state['unlocked_cases'].append(sc)
+            if int(p1) not in case_state['finished_stages']:
+                case_state['finished_stages'].append(int(p1))
+                case_stages_seeded.append(int(p1))
+    prog = {
+        'migrated': 2, 'case': case_state,
+        'side_tasks': {p: {'task_id': int(p), 'task_type': pt, 'step_idx': 0, 'progress': [],
+                            'finished': [], 'subquest': False} for p, pt, _ in side_specs},
+        'completed_tasks': [], 'task_finish_claimed': [], 'team_level': 15, 'team_exp': 0,
+        'letters_replied': [], 'shop_purchases': {}, 'world_time': 0, 'accepted_tasks': [],
+    }
+    (data_dir / f'prog_{acct}.json').write_text(json.dumps(prog))
+    detail['seed'] = {
+        'start_task': 11002, 'start_step_idx': 0,
+        'completed_tasks': [], 'items': [], 'roster_seeded': False,
+        'letters_replied': [], 'affinity_seeded': False,
+        'side_tasks': side_ids, 'case_stages_seeded': case_stages_seeded,
+    }
+
+    all_rows = []
+    side_req_total = 0
+
+    # Session A: 11002 with type20 side tasks 91001/91003.
+    side_reqs, side_meta = _side_requests(side_specs, rid, npc_maps)
+    a_reqs, a_meta = _chain_requests('11002', 1, seqs['11002'], rid, npc_maps)
+    rows = rp.run(acct, base.login(acct) + side_reqs + a_reqs)
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    bad_reply = []
+    _check_meta_replies(rows, L, side_meta + a_meta, errors, bad_reply)
+    if bad_reply:
+        errors.append(f'11002 1202/error replies: {bad_reply[:3]}')
+    upds = [u for r in rows for u in base.task_updates(r)]
+    finish_11002 = any(t == 11002 and u == 2 for t, s, u in upds)
+    if not finish_11002:
+        errors.append('11002 did not emit 10302 FINISH')
+    p_a = _read_json(data_dir / f'progress_{acct}.json') or {}
+    prg_a = _read_json(data_dir / f'prog_{acct}.json') or {}
+    task_a = p_a.get('task') or {}
+    traversed_11003 = task_a.get('task_id') == 11003 and task_a.get('step_idx') == 0
+    if not traversed_11003:
+        errors.append(f'11002 finish did not start 11003 naturally: {task_a}')
+    roster_a = _read_json(data_dir / f'progress_{acct}_chars.json') or []
+    if 1004 not in roster_a:
+        errors.append(f'character 1004 was not granted by 11002: {roster_a}')
+    for p in side_ids:
+        if int(p) not in (prg_a.get('completed_tasks') or []):
+            errors.append(f'type20 prerequisite {p} did not finish')
+    detail['finish_11002'] = finish_11002
+    detail['started_11003_naturally'] = traversed_11003
+    detail['character_1004_owned'] = 1004 in roster_a
+    detail['side_task_completions'] = sorted(int(x) for x in (prg_a.get('completed_tasks') or []))
+    side_req_total += len(side_reqs)
+
+    # Session B: 11003 natural (real 10402 shop purchase).
+    b_reqs, b_meta = _chain_requests('11003', 1, seqs['11003'], rid, npc_maps, shop_goods=SHOP_GOODS_11003)
+    rows = rp.run(acct, base.login(acct) + b_reqs)
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    bad_reply = []
+    _check_meta_replies(rows, L, b_meta, errors, bad_reply)
+    if bad_reply:
+        errors.append(f'11003 1202/error replies: {bad_reply[:3]}')
+    upds = [u for r in rows for u in base.task_updates(r)]
+    finish_11003 = any(t == 11003 and u == 2 for t, s, u in upds)
+    if not finish_11003:
+        errors.append('11003 did not emit 10302 FINISH')
+    p_b = _read_json(data_dir / f'progress_{acct}.json') or {}
+    prg_b = _read_json(data_dir / f'prog_{acct}.json') or {}
+    task_b = p_b.get('task') or {}
+    started_41005 = task_b.get('task_id') == 41005 and task_b.get('step_idx') == 0
+    if not started_41005:
+        errors.append(f'11003 finish did not start 41005 naturally: {task_b}')
+    shop_ok = (prg_b.get('shop_purchases') or {}).get('202') == 1
+    if not shop_ok:
+        errors.append(f'shop purchase 10402 did not persist shop_purchases[202]: {prg_b.get("shop_purchases")}')
+    letters_seen = _letter_23002_ids(rows)
+    letter_store = _read_json(data_dir / f'story_letters_{acct}.json') or {}
+    delivered_ids = list(letter_store.get('delivered') or [])
+    letter_delivered = 31150007 in letters_seen or 31150007 in delivered_ids
+    if not letter_delivered:
+        errors.append('story letter 31150007 was not delivered when 41005 activated')
+    detail['finish_11003'] = finish_11003
+    detail['started_41005_naturally'] = started_41005
+    detail['shop_purchase_202'] = shop_ok
+    detail['letter_31150007_delivered'] = letter_delivered
+    detail['letter_23002_seen'] = letters_seen
+
+    # Session C: 41005 letter reply + authored actions.
+    rows = rp.run(acct, base.login(acct))
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    redelivered = _letter_23002_ids(rows)
+    if redelivered:
+        errors.append(f'story letter re-delivered on reconnect: {redelivered}')
+    detail['letter_redelivered_on_login'] = redelivered
+    c_reqs, c_meta = [], []
+    c_reqs.append((23005, fv(1, 31150007) + fv(2, 5001)))
+    c_meta.append(('reply', '41005', 31150007))
+    mreqs, mmeta = _chain_requests('41005', 1, seqs['41005'], rid, npc_maps)
+    c_reqs += mreqs
+    c_meta += mmeta
+    rows = rp.run(acct, base.login(acct) + c_reqs)
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    bad_reply = []
+    _check_meta_replies(rows, L, c_meta, errors, bad_reply)
+    if bad_reply:
+        errors.append(f'41005 1202/error replies: {bad_reply[:3]}')
+    upds = [u for r in rows for u in base.task_updates(r)]
+    finish_41005 = any(t == 41005 and u == 2 for t, s, u in upds)
+    if not finish_41005:
+        errors.append('41005 did not emit 10302 FINISH')
+    p_c = _read_json(data_dir / f'progress_{acct}.json') or {}
+    prg_c = _read_json(data_dir / f'prog_{acct}.json') or {}
+    task_c = p_c.get('task') or {}
+    started_41012 = task_c.get('task_id') == 41012 and task_c.get('step_idx') == 0
+    if not started_41012:
+        errors.append(f'41005 finish did not start 41012 naturally: {task_c}')
+    replied = any(list(x) == [31150007, 5001] for x in (prg_c.get('letters_replied') or []))
+    if not replied:
+        errors.append(f'letter 31150007 reply not persisted: {prg_c.get("letters_replied")}')
+    bag_c = {int(i): int(n) for i, n in (p_c.get('items') or [])}
+    gift_before = bag_c.get(21900006, 0)
+    if gift_before < 1:
+        errors.append(f'gift item 21900006 not granted by 41005: {bag_c}')
+    detail['finish_41005'] = finish_41005
+    detail['started_41012_naturally'] = started_41012
+    detail['letter_replied'] = replied
+    detail['gift_item_before_gift'] = gift_before
+
+    # Session D1: 41012 steps 1-2 enter 41012003, type53 quota prepared once.
+    step_41012_3 = tasks['41012']['steps'].index('41012003')
+    step_41012_4 = tasks['41012']['steps'].index('41012004')
+    d1_map_reqs = map_requests(rid, '100001001001')
+    d1_reqs = d1_map_reqs + [
+        (10303, fv(1, 4101200100) + fv(2, 1) + fv(3, 1)),
+        (10303, fv(1, 4101200200) + fv(2, 1) + fv(3, 1)),
+    ]
+    d1_meta = [('map', '41012', f'map{i}') for i in range(len(d1_map_reqs))] + [
+        ('main', '41012', 4101200100), ('main', '41012', 4101200200)]
+    rows = rp.run(acct, base.login(acct) + d1_reqs)
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    bad_reply = []
+    _check_meta_replies(rows, L, d1_meta, errors, bad_reply)
+    if bad_reply:
+        errors.append(f'41012 step1-2 1202/error replies: {bad_reply[:3]}')
+    d1_echoes = []
+    for r in rows[L + len(d1_map_reqs):]:
+        d1_echoes.extend(base.get_var(b, 2) for b in base.replies_of(r, 10304))
+    if 4101200300 not in d1_echoes:
+        errors.append(f'server did not mark type53 action 4101200300 prepared on step 41012003 entry: {d1_echoes}')
+    p_d1 = _read_json(data_dir / f'progress_{acct}.json') or {}
+    q_d1 = _read_json(data_dir / f'affinity_quest_{acct}.json') or {}
+    task_d1 = p_d1.get('task') or {}
+    qe1 = (q_d1.get('quotas') or {}).get('4101200300') or {}
+    quota_prepared = (qe1.get('prepared') is True and qe1.get('remaining') == 1
+                      and qe1.get('original_count') == 1 and qe1.get('consumed') == 0
+                      and qe1.get('recipient') == 1004 and qe1.get('task_id') == 41012
+                      and qe1.get('step_idx') == step_41012_3)
+    if not quota_prepared:
+        errors.append(f'type53 quota not prepared once at step 41012003: {qe1}')
+    task_at_41012003 = task_d1.get('task_id') == 41012 and task_d1.get('step_idx') == step_41012_3
+    if not task_at_41012003:
+        errors.append(f'41012 not parked at step 41012003 after steps 1-2: {task_d1}')
+    prog_list = {int(a): int(c) for a, c in (task_d1.get('progress') or [])}
+    if prog_list.get(4101200300) != 1:
+        errors.append(f'type53 action 4101200300 not marked progress 1: {task_d1.get("progress")}')
+    detail['quota_prepared'] = qe1
+    detail['task_at_41012003'] = task_at_41012003
+
+    # Session D2: pre-gift type42 report is blocked; duplicate type53 report is inert.
+    d2_reqs = [
+        (10303, fv(1, 4101200301) + fv(2, 1) + fv(3, 1)),
+        (10303, fv(1, 4101200300) + fv(2, 1) + fv(3, 1)),
+    ]
+    rows = rp.run(acct, base.login(acct) + d2_reqs)
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    pre_row = rows[L] if L < len(rows) else None
+    pre_reps = base.replies_of(pre_row, 10304) if pre_row else []
+    pregift_result = base.get_var(pre_reps[0], 1) if pre_reps else None
+    pregift_blocked = bool(pre_reps) and pregift_result not in (None, 0, 1203)
+    if not pregift_blocked:
+        errors.append(f'pre-gift type42 report 4101200301 was not blocked: {[b.hex() for b in pre_reps]}')
+    dup_row = rows[L + 1] if L + 1 < len(rows) else None
+    dup_reps = base.replies_of(dup_row, 10304) if dup_row else []
+    upds_d2 = [u for r in rows for u in base.task_updates(r)]
+    if upds_d2:
+        errors.append(f'pre-gift reports emitted task updates: {upds_d2}')
+    p_d2 = _read_json(data_dir / f'progress_{acct}.json') or {}
+    q_d2 = _read_json(data_dir / f'affinity_quest_{acct}.json') or {}
+    pregift_task_unchanged = (p_d2.get('task') or {}) == task_d1
+    if not pregift_task_unchanged:
+        errors.append(f'pre-gift reports changed task state: {task_d1} -> {p_d2.get("task")}')
+    if q_d2 != q_d1:
+        errors.append('pre-gift reports changed quota store')
+    detail['pregift_blocked'] = pregift_blocked
+    detail['pregift_result'] = pregift_result
+    detail['pregift_duplicate_type53_result'] = base.get_var(dup_reps[0], 1) if dup_reps else None
+    detail['pregift_task_unchanged'] = pregift_task_unchanged
+
+    # Session D3: real 22306 gift consumes quota and clears type42.
+    before_gift = _state_snapshot(data_dir, acct)
+    before_bag = {int(i): int(n) for i, n in ((before_gift.get('progress') or {}).get('items') or [])}
+    gift_req = (22306, fv(1, OWNED_BASE + 1004) + fb(2, fv(1, 21900006) + fv(2, 1)))
+    rows = rp.run(acct, base.login(acct) + [gift_req])
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    gift_row = rows[L] if L < len(rows) else None
+    gift_reps = base.replies_of(gift_row, 22307) if gift_row else []
+    gift_result = base.get_var(gift_reps[0], 1) if gift_reps else None
+    gift_accepted = bool(gift_reps) and gift_result in (None, 0)
+    if not gift_accepted:
+        errors.append(f'gift 22306 failed: {[b.hex() for b in gift_reps]}')
+    gift_upds = base.task_updates(gift_row) if gift_row else []
+    gift_advanced = any(t == 41012 and s == 41012004 for t, s, u in gift_upds)
+    if not gift_advanced:
+        errors.append(f'gift did not advance 41012 to step 41012004: {gift_upds}')
+    p_d3 = _read_json(data_dir / f'progress_{acct}.json') or {}
+    prg_d3 = _read_json(data_dir / f'prog_{acct}.json') or {}
+    q_d3 = _read_json(data_dir / f'affinity_quest_{acct}.json') or {}
+    task_d3 = p_d3.get('task') or {}
+    if not (task_d3.get('task_id') == 41012 and task_d3.get('step_idx') == step_41012_4):
+        errors.append(f'41012 not persisted at step 41012004 after gift: {task_d3}')
+    qe3 = (q_d3.get('quotas') or {}).get('4101200300') or {}
+    quota_consumed = (qe3.get('remaining') == 0 and qe3.get('consumed') == 1
+                      and qe3.get('prepared') is True and qe3.get('original_count') == 1)
+    if not quota_consumed:
+        errors.append(f'gift did not consume the prepared quota: {qe3}')
+    bag_d3 = {int(i): int(n) for i, n in (p_d3.get('items') or [])}
+    gift_consumed = bag_d3.get(21900006, 0) == max(0, before_bag.get(21900006, 0) - 1)
+    if not gift_consumed:
+        errors.append(f'gift item 21900006 not consumed: before={before_bag.get(21900006)} after={bag_d3.get(21900006)}')
+    detail['gift_accepted'] = gift_accepted
+    detail['gift_result'] = 0 if gift_result in (None, 0) else gift_result
+    detail['gift_advanced_to_41012004'] = gift_advanced
+    detail['gift_item_before_gift'] = before_bag.get(21900006, 0)
+    detail['gift_item_after_gift'] = bag_d3.get(21900006, 0)
+    detail['quota_consumed'] = qe3
+    detail['gift_item_consumed'] = gift_consumed
+    detail['affinity_gifts_1004'] = ((prg_d3.get('affinity') or {}).get('total_gifts') or {}).get('1004', 0)
+
+    # Session D4: remaining authored 41012 actions finish the task.
+    rem = [(aid, ad) for aid, ad in seqs['41012']
+           if int(ad.get('server_target_type') or 0) not in (53, 42)
+           and int(aid) not in (4101200100, 4101200200)]
+    rem_reqs = [(10303, fv(1, int(aid)) + fv(2, 1) + fv(3, 1)) for aid, ad in rem]
+    rem_meta = [('main', '41012', aid) for aid, ad in rem]
+    rows = rp.run(acct, base.login(acct) + rem_reqs)
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    bad_reply = []
+    _check_meta_replies(rows, L, rem_meta, errors, bad_reply)
+    if bad_reply:
+        errors.append(f'41012 remaining 1202/error replies: {bad_reply[:3]}')
+    upds = [u for r in rows for u in base.task_updates(r)]
+    finish_41012 = any(t == 41012 and u == 2 for t, s, u in upds)
+    if not finish_41012:
+        errors.append('41012 did not emit 10302 FINISH')
+    p_d4 = _read_json(data_dir / f'progress_{acct}.json') or {}
+    prg_d4 = _read_json(data_dir / f'prog_{acct}.json') or {}
+    done_state = task_finished(p_d4, prg_d4, 41012)
+    if not done_state:
+        errors.append('41012 not finished in persisted state')
+    all_upds = [u for r in all_rows for u in base.task_updates(r)]
+    step_updates = sum(1 for t, s, u in all_upds if t == 41012 and u in (0, 3))
+    reward_frames = sum(1 for r in all_rows for c, _ in r.get('decoded', []) if c in (10212, 10217, 10404))
+    all_newcomers = _newcomer_10107_ids(all_rows)
+    detail['finish_41012'] = finish_41012
+    detail['persisted_finish'] = done_state
+    detail['finish_claimed_41012'] = 41012 in (prg_d4.get('task_finish_claimed') or [])
+
+    # Session D5: reconnect must not duplicate FINISH or mutate persisted state.
+    snap_before = _state_snapshot(data_dir, acct)
+    rows = rp.run(acct, base.login(acct))
+    all_rows.extend(rows)
+    reconnect_updates = [u for r in rows for u in base.task_updates(r)]
+    dup_finish = any(t == 41012 and u == 2 for t, s, u in reconnect_updates)
+    if reconnect_updates:
+        errors.append(f'reconnect emitted task updates: {reconnect_updates}')
+    if dup_finish:
+        errors.append('reconnect duplicated 41012 FINISH')
+    snap_after = _state_snapshot(data_dir, acct)
+    reconnect_unchanged = snap_after == snap_before
+    if not reconnect_unchanged:
+        changed = [k for k in snap_before if snap_before.get(k) != snap_after.get(k)]
+        errors.append(f'reconnect changed persisted state keys: {changed}')
+    detail['reconnect_updates'] = reconnect_updates
+    detail['reconnect_no_duplicate_finish'] = not dup_finish
+    detail['reconnect_state_unchanged'] = reconnect_unchanged
+
+    # Session D6: post-finish duplicate events are inert; absent-item gift rejected.
+    snap_before = _state_snapshot(data_dir, acct)
+    d6_reqs = [
+        (10303, fv(1, 4101200301) + fv(2, 1) + fv(3, 1)),
+        (10303, fv(1, 4101200600) + fv(2, 1) + fv(3, 1)),
+        (23005, fv(1, 31150007) + fv(2, 5001)),
+        (22306, fv(1, OWNED_BASE + 1004) + fb(2, fv(1, 21900001) + fv(2, 1))),
+    ]
+    rows = rp.run(acct, base.login(acct) + d6_reqs)
+    L = len(base.login(acct))
+    all_rows.extend(rows)
+    post_updates = [u for r in rows for u in base.task_updates(r)]
+    if post_updates:
+        errors.append(f'post-finish duplicate events emitted task updates: {post_updates}')
+    snap_after = _state_snapshot(data_dir, acct)
+    post_unchanged = snap_after == snap_before
+    if not post_unchanged:
+        changed = [k for k in snap_before if snap_before.get(k) != snap_after.get(k)]
+        errors.append(f'post-finish duplicate events changed persisted state keys: {changed}')
+    rej_row = rows[L + 3] if L + 3 < len(rows) else None
+    rej_reps = base.replies_of(rej_row, 22307) if rej_row else []
+    absent_gift_code = base.get_var(rej_reps[0], 1) if rej_reps else None
+    absent_gift_rejected = bool(rej_reps) and absent_gift_code not in (None, 0)
+    if not absent_gift_rejected:
+        errors.append(f'gift of absent item 21900001 was not rejected: {[b.hex() for b in rej_reps]}')
+    detail['post_finish_duplicate_updates'] = post_updates
+    detail['post_finish_duplicates_unchanged'] = post_unchanged
+    detail['post_finish_absent_gift_rejected'] = absent_gift_rejected
+    detail['post_finish_absent_gift_code'] = absent_gift_code
+
+    status = 'passed' if not errors else 'failed'
+    return {
+        'task_id': '41012',
+        'task_type': 1,
+        'status': status,
+        'actions': len(seqs['41012']),
+        'side_actions': side_req_total,
+        'type20_deps': side_ids,
+        'verification_category': 'natural_driver',
+        'pointer_handoff': False,
+        'fixture_assisted': False,
+        'chain': list(CHAIN_41012),
+        'chain_actions': sum(len(seqs[t]) for t in CHAIN_41012),
+        'seeded_prerequisites': [],
+        'fixture_notes': ('start cursor 11002 step 0; type20 prerequisites 91001/91003 active side tasks '
+                          'driven through authored actions; 11003 authored case stage seeded per framework '
+                          'driver; no completed tasks, roster, items, letters or affinity seeded'),
+        'finish': bool(finish_41012),
+        'step_updates': step_updates,
+        'persisted_finish': bool(done_state),
+        'reward_frames': reward_frames,
+        'newcomer_chars': sorted(set(all_newcomers)),
+        'newcomer_events': len(all_newcomers),
+        'details': detail,
+        'errors': errors,
+    }
+
+
 def main():
  ap=argparse.ArgumentParser()
  ap.add_argument('--port',type=int,default=41000)
@@ -173,6 +748,17 @@ def main():
    results.append({"task_id":tid,"status":"not_eligible_for_client_driver",
     "reason":"unsupported server target types: "+','.join(str(x) for x in q.get('unsupported_server_target_types',[])) if q else 'not in scanner'})
    counts['not_eligible']+=1; continue
+  if tid=='41012':
+   acct=f'qaud{stamp}{os.getpid()%100000}{idx}'
+   cleanup_account(data,acct)
+   try:
+    res=run_affinity_41012_chain(data,rp,acct,tasks,steps,acts,catalog,npc_maps)
+   except Exception as e:
+    res={"task_id":tid,"task_type":qtype,"status":"error","actions":0,"chain":list(CHAIN_41012),
+     "verification_category":"natural_driver","pointer_handoff":False,"fixture_assisted":False,"errors":[repr(e)]}
+   finally:
+    cleanup_account(data,acct)
+   results.append(res); counts[res.get('status','error')]+=1; continue
   seq,problem=chosen_actions(tid,tasks,steps,acts)
   if problem or not seq:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":problem or 'no actions'})
@@ -252,7 +838,6 @@ def main():
     results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict})
     counts['not_drivable']+=1; cleanup_account(data,acct); continue
    reqs=[]; meta=[]
-   SIDE_AUTO_TYPES={3,6,18,20,31,36,41,44,52,54}
    rid=base.role_id_for(acct)
    for p,pt,pseq in side_specs:
     smi=0
@@ -278,7 +863,6 @@ def main():
    # task already finished (see 99988 gate). Keep the first action report when
    # the task starts directly on an auto wait; skip later auto waits and all
    # type20 waits (completed by the side task finish event).
-   AUTO_WAIT_TYPES={3,6,18,20,41,52,54}
    main_seq=[]
    for mi,(aid,ad) in enumerate(seq):
     st=int(ad.get('server_target_type') or 0)
@@ -374,7 +958,7 @@ def main():
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",
   f"Generated {time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())} against port {a.port} using isolated seeded accounts (protocol-level simulation; not real-client verification).","",
-  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), and referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task. Quests needing map/scene transitions, case stages, timers, affinity, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
+  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, and the natural 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005). Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
   "| Status | Quests |","|---|---:|"]
  for k,v in sorted(by_status.items()): lines.append(f"| {k} | {v} |")
  fails=[r for r in results if r['status'] in ('failed','error')]

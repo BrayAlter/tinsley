@@ -1,0 +1,1335 @@
+#!/usr/bin/env python3
+"""Standalone quest verification / fixture audit utility.
+
+This tool verifies the executable quest report produced by
+``tools/capture/quest_progression_framework.py`` without importing or editing
+the driver (which imports server/protocol test helpers).  It has two jobs:
+
+1. ``--fixture-audit`` prints the exact state writes performed by the
+   framework's ``seed()`` path, separated into baseline defaults, action-derived
+   fixtures, and optional fallbacks.
+2. Default mode verifies a results report and accounts for every quest in
+   exactly one of five categories:
+
+   ``real_client_verified``
+       A separate real-client ledger names the quest as verified and supplies
+       an evidence reference.  This is never inferred from protocol results.
+   ``evidence_blocked``
+       The report blocked the quest (not_eligible / not_drivable) because of an
+       evidence-gated server mechanism or the multi-ending case-back blocker.
+   ``protocol_natural_pass``
+       Report status is passed, provenance metadata is complete, the report
+       declares a natural driver with no seeded prerequisites, and an independent
+       replication of the framework seed path finds no completion-affecting
+       fixture writes.  Baseline harness setup and setup-only fixtures (side
+       task activation, map position) are still reported separately.
+   ``protocol_fixture_assisted``
+       Passed with seeded prerequisites declared, OR the report claims natural
+       but the independent fixture audit finds completion-affecting fixture
+       writes.  The result is a protocol-level pass with fixture state, not a
+       natural progression pass.
+   ``protocol_unknown_unverified``
+       Anything that cannot be counted as a verified protocol pass: incomplete
+       provenance metadata (kept unknown, never upgraded to natural), unknown
+       verification_category, failed/error results, driver-gap not_drivable,
+       missing results, or real-client failures.
+
+The five counts sum to the number of quests in the accounting universe
+(report results plus compatibility-report quests, deduplicated).  The tool also
+checks duplicate ids, missing results, and declared-vs-actual status counts.
+
+Real-client ledger schema (all optional):
+  {"schema_version": 1, "source": "...", "quests": [
+      {"task_id": "11002", "status": "verified",
+       "evidence": "docs/... or capture reference", "verified_at": "..."}
+  ]}
+A bare list or a mapping {task_id: {...}} is also accepted.  An entry only
+counts as real_client_verified when status is verified/passed AND a non-empty
+evidence/source/capture reference is present; incomplete entries stay
+unverified and are reported as warnings.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+DEFAULT_RESULTS = ROOT / "docs/reports/quest-executable-results.json"
+DEFAULT_COMPAT = ROOT / "docs/reports/quest-compatibility-report.json"
+DEFAULT_TASKS = ROOT / "data/tasks.json"
+DEFAULT_CATALOG = ROOT / "data/case_catalog.json"
+DEFAULT_NPCS = ROOT / "data/npcs.json"
+
+SCHEMA_VERSION = 1
+
+CATEGORY_ORDER = [
+    "real_client_verified",
+    "evidence_blocked",
+    "protocol_natural_pass",
+    "protocol_fixture_assisted",
+    "protocol_unknown_unverified",
+]
+
+CATEGORY_DEFINITIONS = {
+    "real_client_verified": "Explicit real-client ledger entry with evidence reference.",
+    "evidence_blocked": "Blocked on documented evidence-gated mechanism (not protocol-tested).",
+    "protocol_natural_pass": "Protocol pass, complete metadata, declared natural, no completion-affecting fixture writes found by audit.",
+    "protocol_fixture_assisted": "Protocol pass with declared or audit-detected completion-affecting fixture writes.",
+    "protocol_unknown_unverified": "Incomplete metadata, unknown/failed/driver-gap/missing result, or real-client failure; never counted natural.",
+}
+
+# Mirrors quest_progression_framework.py constants (driver file is not imported).
+DRIVER_TYPES = {0, 1, 2, 3, 6, 7, 8, 15, 17, 18, 20, 26, 28, 31, 34, 35, 36, 41, 52, 54}
+MAP_TYPES = {4, 44, 46}
+AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 52, 54}
+NATURAL_CATEGORIES = {"natural_driver", "natural", "natural_sequential", "sequential_natural"}
+FIXTURE_CATEGORIES = {"seeded_prerequisite", "seeded_fixture", "fixture_assisted"}
+
+PROVISIONAL_TASKS = {
+    "11002": "step-entry scripted character unlock is provisional compatibility behavior; official tutorial gacha not conformance-verified",
+}
+
+# Fixture kinds produced by the seed-path replication.
+COMPLETION_FIXTURE_KINDS = {
+    "pre_seeded_completed_task_type54",
+    "pre_owned_clue_type17",
+    "pre_finished_case_stage_type18",
+    "pre_finished_case_stage_type36",
+    "pre_current_case_stage_type34",
+    "auto_granted_stage_clue_type34",
+    "pre_seeded_inventory_type2_3",
+    "pre_seeded_team_level_type6",
+    "pre_seeded_letter_reply_type41",
+    "pre_seeded_shop_purchase_type52",
+    "pre_seeded_world_time_type26",
+}
+SETUP_FIXTURE_KINDS = {
+    "map_position_override_type31",
+    "active_side_task_activation",
+    "main_task_as_side",
+}
+
+# Static inventory of the framework seed path (quest_progression_framework.py
+# at baseline commit 9f02384; reviewed lines 30-160 and 239-360).
+FRAMEWORK_FIXTURE_AUDIT = {
+    "framework": "tools/capture/quest_progression_framework.py",
+    "reviewed_baseline": "9f02384",
+    "isolation": {
+        "account": "fresh per-task account qaud<stamp><pid%100000><idx>; cleanup_account called before seed and in finally",
+        "files_overwritten": [
+            "data/progress_{acct}.json (seed lines 105-107)",
+            "data/prog_{acct}.json (seed lines 111-113)",
+        ],
+        "merge_behavior": "state files are replaced, not merged with prior account state",
+    },
+    "baseline_defaults": {
+        "progress_file": [
+            "role_id = base.role_id_for(acct)",
+            "gender = 1; role_name = 'Tester'; second_role_name = 'Partner'; named = True",
+            "map_id = 101001001001 unless a type31 seed override applies",
+            "task = {task_id, task_type, step_idx: 0, progress: [], finished: []} (null when main_as_side)",
+            "items = [] unless types 2/3 seed inventory",
+        ],
+        "prog_file": [
+            "migrated = 2",
+            "case = empty investigation state with unlocked_cases [1001, 1002]; all clue/stage/ending/phase/reward fields empty",
+            "side_tasks = direct/recursive type20 prerequisite specs active at step_idx 0 (plus main task when main_as_side)",
+            "completed_tasks = sorted(done) from type54 p3=1 actions (duplicate dict key at source lines 111-112; same value wins)",
+            "task_finish_claimed = []; team_exp = 0",
+            "team_level = max(15, type6 p1 values)",
+            "letters_replied = []; shop_purchases = {}; world_time = 0 unless action-derived writes apply",
+        ],
+        "task_start": "Every driven task starts at authored step index 0; side prerequisite tasks are injected active at step 0.",
+    },
+    "action_derived_fixtures": [
+        {
+            "kind": "pre_seeded_completed_task_type54",
+            "trigger": "server_target_type 54 with p2=1 and p3=1",
+            "write": "adds server_param1 to prog.completed_tasks before any request",
+            "completion_affecting": True,
+            "source": "seed lines 76, 111-112",
+        },
+        {
+            "kind": "pre_owned_clue_type17",
+            "trigger": "server_target_type 17 with p2 != 2 (mode 0)",
+            "write": "clue_owned[cid]=1 and clue_deduced.append(cid) for every digit in p1 split on '#', ',', '|'",
+            "completion_affecting": True,
+            "source": "seed lines 87-89; own_clue 70-72",
+        },
+        {
+            "kind": "pre_finished_case_stage_type18",
+            "trigger": "server_target_type 18 with numeric p1",
+            "write": "unlocks stage's case_id when catalog has the stage; appends p1 to finished_stages",
+            "completion_affecting": True,
+            "source": "seed lines 90-93",
+        },
+        {
+            "kind": "pre_finished_case_stage_type36",
+            "trigger": "server_target_type 36 with numeric p1,p2",
+            "write": "unlocks case p1; appends stage p2 to finished_stages",
+            "completion_affecting": True,
+            "source": "seed lines 94-96",
+        },
+        {
+            "kind": "pre_current_case_stage_type34",
+            "trigger": "server_target_type 34 with numeric p1,p2",
+            "write": "sets current_stage[p1]=p2, unlocks p1, and owns+deduces stage p2 clue_ids from catalog; conflicting repeat is a not_drivable error",
+            "completion_affecting": True,
+            "source": "seed lines 97-104; conflict return 114; handled 251-253",
+        },
+        {
+            "kind": "auto_granted_stage_clue_type34",
+            "trigger": "type34 stage definition clue_ids in catalog",
+            "write": "every clue_id of the seeded current stage is marked owned and deduced",
+            "completion_affecting": True,
+            "source": "seed lines 101-102",
+        },
+        {
+            "kind": "pre_seeded_inventory_type2_3",
+            "trigger": "server_target_type 2 or 3 with p1",
+            "write": "appends [item_id, count] to progress.items for each 'id#count' or bare 'id' token split on '|'",
+            "completion_affecting": True,
+            "source": "seed lines 78-83, 106",
+        },
+        {
+            "kind": "pre_seeded_team_level_type6",
+            "trigger": "server_target_type 6 with numeric p1",
+            "write": "team_level = max(default 15, p1)",
+            "completion_affecting": True,
+            "source": "seed lines 63, 77, 112",
+        },
+        {
+            "kind": "pre_seeded_letter_reply_type41",
+            "trigger": "server_target_type 41 with numeric p1,p2",
+            "write": "appends [p1,p2] to prog.letters_replied",
+            "completion_affecting": True,
+            "source": "seed lines 84, 112",
+        },
+        {
+            "kind": "pre_seeded_shop_purchase_type52",
+            "trigger": "server_target_type 52 with p1",
+            "write": "sets prog.shop_purchases[p1]=1",
+            "completion_affecting": True,
+            "source": "seed lines 85, 112",
+        },
+        {
+            "kind": "pre_seeded_world_time_type26",
+            "trigger": "server_target_type 26 with numeric p1",
+            "write": "sets prog.world_time=p1",
+            "completion_affecting": True,
+            "source": "seed lines 86, 112",
+        },
+        {
+            "kind": "map_position_override_type31",
+            "trigger": "type31 in seeded actions when no map transition type (4/44/46) is present",
+            "write": "map_id becomes p1 when numeric/nonzero, otherwise npcs.json lookup of p2; first resolved target wins",
+            "completion_affecting": False,
+            "source": "seed lines 57-62",
+        },
+        {
+            "kind": "active_side_task_activation",
+            "trigger": "type20 waits resolved to prerequisite tasks",
+            "write": "prerequisite tasks injected active at step 0, subquest False; direct deps use chosen actions, recursive nested deps use all authored actions",
+            "completion_affecting": False,
+            "source": "seed 108-113; main 195-238, 247-250",
+        },
+        {
+            "kind": "main_task_as_side",
+            "trigger": "any type28 dungeon-clear action in chosen main sequence",
+            "write": "main task is stored under side_tasks and progress.task is null; combined with type20 side specs is not_drivable",
+            "completion_affecting": False,
+            "source": "seed 106, 109-110; main 239-242",
+        },
+    ],
+    "not_seeded_in_seed_path": [
+        "types 0, 1, 7, 8, 15, 35 and map types 4, 44, 46 are applied as protocol requests or server-side case effects, not seed writes",
+        "type20 prerequisites are NOT pre-completed in current baseline (completed_tasks fallback removed); they are active side tasks driven through actions",
+        "no seed write for type37/23/etc. unsupported waits; those quests fail eligibility/drivability checks before seed",
+    ],
+    "optional_fallbacks": [
+        {
+            "path": "data/npcs.json",
+            "behavior": "load wrapped in try/except pass; missing or malformed file yields empty npc map",
+            "effect": "type31 with nonnumeric/zero p1 and unresolved p2 leaves map_id at default/previous value; driver map request target also becomes empty so no map transition is sent",
+            "source": "seed 51-56, 61; load_npc_maps 116-124; driver 265-266, 298-299",
+        },
+        {
+            "path": "data/case_catalog.json",
+            "behavior": "loaded only if exists else {}",
+            "effect": "type18 still records finished_stage but cannot unlock case_id; type34 still sets current_stage/unlocks case but grants no stage clues",
+            "source": "main line 160; seed 90-102",
+        },
+        {
+            "path": "chosen_actions",
+            "behavior": "necessary actions win if any exist in a step; otherwise all actions; missing step/action is not_drivable",
+            "effect": "optional actions are skipped whenever a necessary action exists",
+            "source": "30-44, 176-179",
+        },
+        {
+            "path": "seed_actions map transition check",
+            "behavior": "has_map_transition is computed over all main authored actions plus side chosen actions",
+            "effect": "any type4/44/46 disables the type31 map_id seed override even if the transition appears later",
+            "source": "57, 246-250",
+        },
+        {
+            "path": "type31 instance-local authored NPC",
+            "behavior": "when action map_id > 100, driver suppresses map requests and interacts in current instance",
+            "effect": "no map transition is sent for that action; seed map_id still uses the type31-derived target",
+            "source": "267-268, 300-301",
+        },
+        {
+            "path": "seed exception handling",
+            "behavior": "broad try/except around action processing only propagates strings beginning 'case34 stage conflict'; all other conversion errors are silently ignored",
+            "effect": "malformed action params are skipped without a report warning",
+            "source": "73-104",
+        },
+        {
+            "path": "nested type20 recursion",
+            "behavior": "nested prerequisites only collected when referenced id is a digit, exists in tasks, and task_type < 10; direct dep failures mark not_drivable",
+            "effect": "unresolvable nested ids are skipped silently; recursive cycle guard compares int to str set",
+            "source": "195-238",
+        },
+        {
+            "path": "map_requests city/scene split",
+            "behavior": "map ids starting '100001001' or equal to '101001001001' use city type 0 requests; others use scene type 2 with extra field 6=1",
+            "effect": "hardcoded city-detection heuristic",
+            "source": "126-134",
+        },
+    ],
+    "provenance_gaps": [
+        "seeded_deps is initialized to set() at main line 195 and never populated; verification_category at line 356 is therefore always 'natural_driver' and seeded_prerequisites is always [] even when seed() wrote completed_tasks/clues/stages/items/replies/shop/world_time/team level from action params.",
+        "seed() writes no per-result fixture metadata; all field writes above are invisible in the report except indirectly through actions/type20_deps.",
+        "baseline defaults (task step_idx 0, side tasks activated at step 0, team_level 15, unlocked_cases [1001,1002], map default) are never listed per result.",
+        "case catalog/npc optional fallbacks silently degrade behavior without recording a warning in results.",
+        "only type34 stage conflicts are surfaced; other seed conversion errors are swallowed.",
+        "11002 passes using a provisional step-entry scripted character unlock in server code; framework metadata does not mark it provisional.",
+    ],
+}
+
+
+def load_json_file(path, errors, label, required=True):
+    path = Path(path)
+    if not path.exists():
+        if required:
+            errors.append(f"missing {label}: {path}")
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 - report parser should not crash
+        errors.append(f"cannot parse {label} {path}: {exc}")
+        return None
+
+
+def _int_or_none(value):
+    try:
+        if isinstance(value, bool):
+            return None
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def load_npc_maps(data_dir):
+    out = {}
+    try:
+        nd = json.loads((Path(data_dir) / "npcs.json").read_text(encoding="utf-8"))
+        rows = nd.get("npcs", nd) if isinstance(nd, dict) else nd
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        for r in rows:
+            if isinstance(r, dict) and r.get("id") is not None:
+                out[int(r["id"])] = int(r.get("map_id") or 0)
+    except Exception:  # noqa: BLE001 - mirrors framework optional loader
+        pass
+    return out
+
+
+def chosen_actions(tid, tasks, steps, acts):
+    seq = []
+    problem = None
+    task = tasks.get(str(tid))
+    if not isinstance(task, dict):
+        return seq, f"missing task {tid}"
+    for sid in task.get("steps", []):
+        st = steps.get(str(sid))
+        if not st:
+            problem = f"missing step {sid}"
+            break
+        aids = st.get("actions", [])
+        if not aids:
+            problem = f"step {sid} has no actions"
+            break
+        nec = [x for x in aids if acts.get(str(x), {}).get("necessary")]
+        chosen = nec if nec else list(aids)
+        for aid in chosen:
+            ad = acts.get(str(aid))
+            if not ad:
+                problem = f"missing action {aid}"
+                break
+            seq.append((str(aid), ad))
+        if problem:
+            break
+    return seq, problem
+
+
+def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps):
+    """Replicate chosen_actions + seed() setup writes for one task.
+
+    Returns a dict with fixture writes; does not perform network/protocol work.
+    """
+    tid = str(tid)
+    out = {
+        "task_id": tid,
+        "available": False,
+        "problem": None,
+        "chosen_count": 0,
+        "side_dep_ids": [],
+        "recursive_side_dep_ids": [],
+        "main_as_side": False,
+        "seed_action_count": 0,
+        "has_map_transition": False,
+        "map_id_seeded": None,
+        "fixtures": [],
+        "completion_fixture_kinds": [],
+        "setup_fixture_kinds": [],
+        "seed_warnings": [],
+        "conflict": None,
+    }
+    if not isinstance(tasks, dict) or tid not in tasks:
+        return out
+    out["available"] = True
+    seq, problem = chosen_actions(tid, tasks, steps, acts)
+    if problem or not seq:
+        out["problem"] = problem or "no actions"
+        return out
+    out["chosen_count"] = len(seq)
+    for aid, ad in seq:
+        st = _int_or_none(ad.get("server_target_type")) or 0
+        if st not in DRIVER_TYPES | MAP_TYPES:
+            out["problem"] = f"action {aid} server target {st} needs dedicated driver"
+            return out
+        if st == 17 and str(ad.get("server_param2") or "").strip() == "2":
+            out["problem"] = f"action {aid} server target 17_mode2 needs dedicated driver"
+            return out
+        if st == 54 and str(ad.get("server_param3") or "").strip() != "1":
+            out["problem"] = f"action {aid} server target 54_p3_0 needs dedicated driver"
+            return out
+        if st == 41 and str(ad.get("server_param2") or "").strip() in ("", "0"):
+            out["problem"] = f"action {aid} server target 41_p2_0 needs dedicated driver"
+            return out
+
+    # Direct type20 prerequisites exactly as framework resolves them.
+    dep_ids = []
+    side_specs = []
+    for aid, ad in seq:
+        if (_int_or_none(ad.get("server_target_type")) or 0) != 20:
+            continue
+        p = str(ad.get("server_param1") or "").strip()
+        if not p.isdigit() or p not in tasks:
+            out["problem"] = f"action {aid} type20 referenced task {p or '?'} missing"
+            return out
+        if p not in dep_ids:
+            pseq, pprob = chosen_actions(p, tasks, steps, acts)
+            if pprob or not pseq:
+                out["problem"] = f"type20 prerequisite task {p}: {pprob or 'no actions'}"
+                return out
+            ptypes = [(_int_or_none(x.get("server_target_type")) or 0) for _, x in pseq]
+            badp = [x for x in ptypes if x not in DRIVER_TYPES | MAP_TYPES]
+            if badp:
+                out["problem"] = f"type20 prerequisite task {p} needs server target types {sorted(set(badp))}"
+                return out
+            if any((_int_or_none(x.get("server_target_type")) or 0) == 17 and str(x.get("server_param2") or "").strip() == "2" for _, x in pseq):
+                out["problem"] = f"type20 prerequisite task {p} uses type17 mode2 (evidence barrier)"
+                return out
+            if any((_int_or_none(x.get("server_target_type")) or 0) == 41 and str(x.get("server_param2") or "").strip() in ("", "0") for _, x in pseq):
+                out["problem"] = f"type20 prerequisite task {p} uses type41 p2=0 (evidence barrier)"
+                return out
+            if any((_int_or_none(x.get("server_target_type")) or 0) == 54 and str(x.get("server_param3") or "").strip() != "1" for _, x in pseq):
+                out["problem"] = f"type20 prerequisite task {p} uses type54 p3=0 (evidence barrier)"
+                return out
+            dep_ids.append(p)
+            side_specs.append((p, int(tasks[p].get("task_type", 1)), pseq))
+    out["side_dep_ids"] = list(dep_ids)
+
+    if side_specs:
+        final = []
+        seen_side = set()
+        extra_dep_ids = []
+
+        def collect_side(spec):
+            p, pt, pseq = spec
+            if p in seen_side:
+                return
+            for _, ad in pseq:
+                if (_int_or_none(ad.get("server_target_type")) or 0) != 20:
+                    continue
+                q = str(ad.get("server_param1") or "").strip()
+                if q.isdigit() and q in tasks and q not in seen_side:
+                    qtyp = int(tasks[q].get("task_type", 1))
+                    if qtyp < 10:
+                        qseq = [
+                            (str(aid), acts[str(aid)])
+                            for sid in tasks[q].get("steps", [])
+                            for aid in steps.get(str(sid), {}).get("actions", [])
+                            if str(aid) in acts
+                        ]
+                        if q not in dep_ids and q not in extra_dep_ids:
+                            extra_dep_ids.append(q)
+                        collect_side((q, qtyp, qseq))
+            seen_side.add(p)
+            final.append(spec)
+
+        for sp in side_specs:
+            collect_side(sp)
+        side_specs = final
+        out["recursive_side_dep_ids"] = extra_dep_ids
+
+    main_as_side = any((_int_or_none(ad.get("server_target_type")) or 0) == 28 for _, ad in seq)
+    out["main_as_side"] = main_as_side
+    if main_as_side and side_specs:
+        out["problem"] = "type28 dungeon-clear task combined with type20 prerequisites needs combined driver"
+        return out
+
+    # seed_actions: all authored main-task actions + side driven actions.
+    alltask = [
+        (str(aid), acts[str(aid)])
+        for sid in tasks[tid].get("steps", [])
+        for aid in steps.get(str(sid), {}).get("actions", [])
+        if str(aid) in acts
+    ]
+    seed_actions = list(alltask)
+    for _, _, pseq in side_specs:
+        seed_actions.extend(pseq)
+    out["seed_action_count"] = len(seed_actions)
+
+    fixtures = out["fixtures"]
+
+    def add_fixture(kind, action_id=None, detail=None):
+        fixtures.append({"kind": kind, "action_id": action_id, "detail": detail})
+
+    for p, pt, _ in side_specs:
+        add_fixture("active_side_task_activation", None, {"task_id": p, "task_type": pt, "step_idx": 0})
+    if main_as_side:
+        add_fixture("main_task_as_side", None, {"task_id": tid})
+
+    has_map_transition = any(
+        (_int_or_none(a.get("server_target_type")) or 0) in MAP_TYPES for _, a in seed_actions
+    )
+    out["has_map_transition"] = has_map_transition
+
+    # Map seed override (first resolved type31, only without map transitions).
+    map_id = 101001001001
+    if not has_map_transition:
+        for aid, a in seed_actions:
+            if (_int_or_none(a.get("server_target_type")) or 0) != 31:
+                continue
+            p1 = str(a.get("server_param1") or "").strip()
+            p2 = str(a.get("server_param2") or "").strip()
+            tgt = int(p1) if p1.isdigit() and int(p1) != 0 else (npc_maps.get(int(p2)) if p2.isdigit() else 0)
+            if tgt:
+                map_id = tgt
+                add_fixture("map_position_override_type31", aid, {"map_id": tgt})
+                break
+            if not p1.isdigit() or int(p1) == 0:
+                out["seed_warnings"].append(
+                    f"type31 action {aid} map target unresolved (p1={p1!r}, p2={p2!r}); default/previous map kept"
+                )
+    out["map_id_seeded"] = map_id
+
+    # State seed writes in action order.
+    cli_stages = catalog.get("server_stages", {}) if isinstance(catalog, dict) else {}
+    team_level = 15
+    current_stage = {}
+    finished_stages = []
+    done = set()
+    deduced = []
+
+    def own_clue(cid, aid):
+        if cid not in deduced:
+            deduced.append(cid)
+        add_fixture("pre_owned_clue_type17", aid, {"clue_id": cid, "deduced": True})
+
+    for aid, a in seed_actions:
+        try:
+            st = int(a.get("server_target_type") or 0)
+            p1 = str(a.get("server_param1") or "").strip()
+            p2 = str(a.get("server_param2") or "").strip()
+            p3 = str(a.get("server_param3") or "").strip()
+            if st == 54 and p3 == "1" and p2 == "1" and int(p1):
+                done.add(int(p1))
+                add_fixture("pre_seeded_completed_task_type54", aid, {"task_id": int(p1)})
+            elif st == 6 and int(p1):
+                if int(p1) > team_level:
+                    team_level = int(p1)
+                    add_fixture("pre_seeded_team_level_type6", aid, {"team_level": team_level})
+            elif st in (2, 3) and p1:
+                for part in p1.split("|"):
+                    if "#" in part:
+                        iid, cnt = part.split("#", 1)
+                        add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(iid), "count": int(cnt)})
+                    elif part.strip().isdigit():
+                        add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(part.strip()), "count": 1})
+            elif st == 41 and int(p1) and int(p2):
+                add_fixture("pre_seeded_letter_reply_type41", aid, {"letter_id": int(p1), "option_id": int(p2)})
+            elif st == 52 and p1:
+                add_fixture("pre_seeded_shop_purchase_type52", aid, {"shop_id": p1})
+            elif st == 26 and int(p1):
+                add_fixture("pre_seeded_world_time_type26", aid, {"world_time": int(p1)})
+            elif st == 17 and p2 != "2":
+                for part in p1.replace("#", "|").replace(",", "|").split("|"):
+                    if part.strip().isdigit():
+                        own_clue(int(part.strip()), aid)
+            elif st == 18 and int(p1):
+                sid = str(int(p1))
+                unlocked = None
+                if sid in cli_stages:
+                    sc = int(cli_stages[sid]["case_id"])
+                    unlocked = sc
+                    add_fixture("pre_finished_case_stage_type18", aid, {"stage_id": int(p1), "unlocked_case": sc})
+                else:
+                    add_fixture("pre_finished_case_stage_type18", aid, {"stage_id": int(p1), "unlocked_case": None})
+                if int(p1) not in finished_stages:
+                    finished_stages.append(int(p1))
+            elif st == 36 and int(p1) and int(p2):
+                add_fixture("pre_finished_case_stage_type36", aid, {"unlocked_case": int(p1), "stage_id": int(p2)})
+                if int(p2) not in finished_stages:
+                    finished_stages.append(int(p2))
+            elif st == 34 and int(p1) and int(p2):
+                ck = str(int(p1))
+                prev = current_stage.get(ck)
+                if prev is not None and int(prev) != int(p2):
+                    out["conflict"] = f"case34 stage conflict case {ck}: {prev} vs {p2}"
+                    break
+                current_stage[ck] = int(p2)
+                sdef = cli_stages.get(str(int(p2))) or {}
+                clues = []
+                for cid in sdef.get("clue_ids", []):
+                    clues.append(int(cid))
+                    add_fixture("auto_granted_stage_clue_type34", aid, {"case_id": int(p1), "stage_id": int(p2), "clue_id": int(cid)})
+                add_fixture("pre_current_case_stage_type34", aid, {"case_id": int(p1), "stage_id": int(p2), "clues": clues})
+        except Exception as exc:  # noqa: BLE001 - mirror framework's swallowed errors
+            out["seed_warnings"].append(f"action {aid} seed conversion ignored: {exc}")
+
+    out["completion_fixture_kinds"] = sorted(
+        {f["kind"] for f in fixtures if f["kind"] in COMPLETION_FIXTURE_KINDS}
+    )
+    out["setup_fixture_kinds"] = sorted(
+        {f["kind"] for f in fixtures if f["kind"] in SETUP_FIXTURE_KINDS}
+    )
+    return out
+
+
+def _evidence_type_name(t):
+    return {
+        17: "type17_mode2",
+        54: "type54_p3_0",
+        41: "type41_p2_0",
+        23: "type23_map_wait",
+        27: "type27_collection",
+        33: "type33_scene_wait",
+        37: "type37_map_wait",
+        43: "type43_scene_wait",
+        47: "type47_outside_buff",
+        48: "type48_outside_buff",
+        49: "type49_task_state",
+        50: "type50_letter",
+        51: "type51_collection",
+    }.get(t, f"type{t}_evidence_gated")
+
+
+def derive_evidence_types(compat):
+    """Union of server target types the scanner marks unsupported/partial."""
+    out = set()
+    if not isinstance(compat, dict):
+        return {17, 23, 27, 33, 37, 41, 43, 47, 48, 49, 50, 51, 54}
+    for q in compat.get("quests", []):
+        for t in q.get("unsupported_server_target_types", []) or []:
+            tv = _int_or_none(t)
+            if tv is not None:
+                out.add(tv)
+        for m in q.get("unsupported_action_modes", []) or []:
+            if isinstance(m, dict):
+                tv = _int_or_none(m.get("server_target_type"))
+                if tv is not None:
+                    out.add(tv)
+    return out or {17, 23, 27, 33, 37, 41, 43, 47, 48, 49, 50, 51, 54}
+
+
+def classify_blocked_reason(status, reason, evidence_types):
+    """Return (is_evidence_blocked, subcategory) for blocked statuses."""
+    reason = str(reason or "")
+    low = reason.lower()
+    if status == "not_eligible_for_client_driver":
+        m = re.search(r"unsupported server target types:\s*([0-9,\s]+)", reason)
+        if m:
+            types = [int(x) for x in re.findall(r"\d+", m.group(1))]
+            if types:
+                return True, "+".join(_evidence_type_name(t) for t in sorted(types))
+        return True, "not_eligible_other"
+
+    if status == "not_drivable":
+        if "case34 stage conflict" in low:
+            return True, "case34_case_back"
+        if "evidence barrier" in low:
+            if "type54 p3=0" in low:
+                return True, "type54_p3_0"
+            if "type17 mode2" in low:
+                return True, "type17_mode2"
+            if "type41 p2=0" in low:
+                return True, "type41_p2_0"
+            return True, "evidence_barrier_other"
+        if "41_p2_0" in low:
+            return True, "type41_p2_0"
+        if "54_p3_0" in low:
+            return True, "type54_p3_0"
+        if "17_mode2" in low:
+            return True, "type17_mode2"
+        m = re.search(r"needs server target types\s*\[([0-9,\s]+)\]", reason)
+        if m:
+            types = [int(x) for x in re.findall(r"\d+", m.group(1))]
+            evidence_hits = [t for t in types if t in evidence_types]
+            names = "+".join(_evidence_type_name(t) for t in sorted(types))
+            if evidence_hits and len(evidence_hits) == len(types):
+                return True, names
+            if evidence_hits:
+                return True, "mixed_prereq_types:" + names
+            return False, "prereq_driver_gap_types:" + names
+        if "needs dedicated driver" in low or "needs combined driver" in low:
+            return False, "driver_gap"
+        if "case34" in low:
+            return True, "case34_case_back"
+        return False, "not_drivable_other"
+    return False, "unclassified"
+
+
+def normalize_real_client_ledger(data, errors, warnings):
+    """Parse real-client ledger; return (verified_map, failed_map, verified_notes)."""
+    verified = {}
+    failed = {}
+    notes = {}
+    entries = []
+    if data is None:
+        return verified, failed, notes
+    if isinstance(data, list):
+        entries = [(None, e) for e in data]
+    elif isinstance(data, dict):
+        if isinstance(data.get("quests"), list):
+            entries = [(None, e) for e in data["quests"]]
+        elif isinstance(data.get("quests"), dict):
+            entries = list(data["quests"].items())
+        else:
+            # mapping task_id -> entry (ignore top-level metadata keys)
+            meta_keys = {"schema_version", "source", "generated", "notes", "description"}
+            for k, v in data.items():
+                if k in meta_keys:
+                    continue
+                if isinstance(v, dict):
+                    entries.append((k, v))
+    else:
+        errors.append("real-client ledger is not a list or object")
+        return verified, failed, notes
+
+    for key, e in entries:
+        if not isinstance(e, dict):
+            warnings.append(f"real-client ledger entry {key!r} is not an object; ignored")
+            continue
+        tid_raw = e.get("task_id", key)
+        if tid_raw is None:
+            warnings.append(f"real-client ledger entry without task_id ignored: {e!r}")
+            continue
+        tid = str(tid_raw)
+        status = str(e.get("status") or "").strip().lower()
+        evidence = (
+            e.get("evidence")
+            or e.get("evidence_ref")
+            or e.get("source")
+            or e.get("capture")
+            or ""
+        )
+        if isinstance(evidence, list):
+            evidence = "; ".join(str(x) for x in evidence)
+        evidence = str(evidence).strip()
+        if tid in verified or tid in failed:
+            errors.append(f"duplicate real-client ledger entry for task {tid}")
+            continue
+        if status in {"verified", "passed", "pass", "real_client_verified", "real-client-verified"}:
+            if not evidence:
+                warnings.append(f"real-client ledger task {tid} marked {status} but has no evidence reference; kept unverified")
+                continue
+            verified[tid] = {
+                "task_id": tid,
+                "status": "verified",
+                "evidence": evidence,
+                "verified_at": e.get("verified_at") or e.get("date") or "",
+                "scope": e.get("scope") or "",
+            }
+        elif status in {"failed", "fail", "error", "real_client_failed"}:
+            failed[tid] = {"task_id": tid, "status": "failed", "evidence": evidence, "note": e.get("note") or ""}
+        else:
+            warnings.append(f"real-client ledger task {tid} has unrecognized status {status!r}; ignored")
+    return verified, failed, notes
+
+
+def verify_report(
+    results_doc,
+    compat_doc=None,
+    tasks_doc=None,
+    catalog_doc=None,
+    npcs_doc=None,
+    real_client_doc=None,
+    results_label="quest-executable-results.json",
+):
+    """Verify a quest results report and return accounting + integrity details."""
+    errors = []
+    warnings = []
+    if not isinstance(results_doc, dict):
+        errors.append("results report is not a JSON object")
+        results_doc = {}
+    results = results_doc.get("results")
+    if not isinstance(results, list):
+        errors.append("results report has no results list")
+        results = []
+
+    # Index report rows, flagging duplicates/malformed rows.
+    result_by_id = {}
+    duplicate_result_ids = []
+    for idx, row in enumerate(results):
+        if not isinstance(row, dict) or row.get("task_id") is None:
+            errors.append(f"results row {idx} missing task_id/object; ignored")
+            continue
+        tid = str(row["task_id"])
+        if tid in result_by_id:
+            duplicate_result_ids.append(tid)
+            errors.append(f"duplicate results row for task {tid}")
+            continue
+        result_by_id[tid] = row
+
+    compat_by_id = {}
+    if isinstance(compat_doc, dict):
+        for q in compat_doc.get("quests", []) or []:
+            if isinstance(q, dict) and q.get("task_id") is not None:
+                compat_by_id[str(q["task_id"])] = q
+    elif compat_doc is not None:
+        errors.append("compatibility report is not a JSON object")
+
+    tasks = tasks_doc.get("tasks", {}) if isinstance(tasks_doc, dict) else {}
+    steps = tasks_doc.get("steps", {}) if isinstance(tasks_doc, dict) else {}
+    acts = tasks_doc.get("actions", {}) if isinstance(tasks_doc, dict) else {}
+
+    if tasks_doc is not None and not isinstance(tasks_doc, dict):
+        errors.append("tasks data is not a JSON object")
+    if catalog_doc is not None and not isinstance(catalog_doc, dict):
+        warnings.append("case catalog is not a JSON object; treated as absent")
+        catalog_doc = None
+
+    npc_maps = {}
+    if isinstance(npcs_doc, dict):
+        rows = npcs_doc.get("npcs", npcs_doc)
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        if isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, dict) and r.get("id") is not None:
+                    try:
+                        npc_maps[int(r["id"])] = int(r.get("map_id") or 0)
+                    except (TypeError, ValueError):
+                        pass
+
+    evidence_types = derive_evidence_types(compat_doc)
+    verified_rc, failed_rc, _ = normalize_real_client_ledger(real_client_doc, errors, warnings)
+
+    universe = set(result_by_id) | set(compat_by_id)
+    if not compat_by_id and not result_by_id and isinstance(tasks, dict):
+        universe |= set(tasks)
+    for tid in sorted(verified_rc):
+        if tid not in universe:
+            errors.append(f"real-client ledger references unknown task {tid}")
+    for tid in sorted(failed_rc):
+        if tid not in universe:
+            errors.append(f"real-client ledger references unknown task {tid}")
+
+    # Cross-report integrity.
+    if compat_by_id:
+        missing_results = sorted(set(compat_by_id) - set(result_by_id))
+        extra_results = sorted(set(result_by_id) - set(compat_by_id))
+        if missing_results and not results_doc.get("partial"):
+            errors.append(
+                f"{len(missing_results)} compatibility-report quests missing from results: {missing_results[:20]}"
+            )
+        elif missing_results:
+            warnings.append(f"partial report: {len(missing_results)} quests have no result row")
+        if extra_results:
+            warnings.append(f"{len(extra_results)} result task ids not present in compatibility report: {extra_results[:20]}")
+    if isinstance(tasks, dict) and tasks and compat_by_id:
+        # data/tasks.json is the authored inventory; mismatch is informational.
+        if set(tasks) != set(compat_by_id):
+            warnings.append(
+                f"tasks.json has {len(tasks)} tasks vs compatibility report {len(compat_by_id)} quests"
+            )
+
+    declared_counts = results_doc.get("counts")
+    actual_status_counts = collections.Counter(str(r.get("status")) for r in result_by_id.values())
+    if isinstance(declared_counts, dict):
+        normalized_declared = {str(k): int(v) for k, v in declared_counts.items() if isinstance(v, (int, float))}
+        if normalized_declared != dict(actual_status_counts):
+            errors.append(
+                f"declared counts {normalized_declared} != actual status counts {dict(actual_status_counts)}"
+            )
+    else:
+        warnings.append("results report has no counts object")
+    if "generated" not in results_doc:
+        warnings.append("results report missing generated timestamp")
+    if "tested_commit" not in results_doc:
+        warnings.append("results report missing tested_commit; build provenance unknown")
+    if results_doc.get("partial"):
+        warnings.append("results report is marked partial")
+
+    categories = {c: 0 for c in CATEGORY_ORDER}
+    subcategories = collections.Counter()
+    fixture_kind_quests = collections.Counter()
+    setup_kind_quests = collections.Counter()
+    evidence_breakdown = collections.Counter()
+    per_quest = []
+
+    passed_total = 0
+    meta = {
+        "passed_total": 0,
+        "passed_missing_verification_category": 0,
+        "passed_missing_seeded_prerequisites": 0,
+        "declared_natural_driver": 0,
+        "declared_seeded_prerequisite": 0,
+        "declared_unknown_category": 0,
+        "audit_available_passed": 0,
+        "audit_unavailable_passed": 0,
+        "audit_clean_natural": 0,
+        "audit_fixture_assisted": 0,
+        "mislabeled_natural": 0,
+        "natural_claims_missing_audited_seeded_completion": 0,
+        "type20_side_activation_quests": 0,
+    }
+    mislabeled_ids = []
+    missing_audit_ids = []
+    provisional_hits = []
+
+    def audit_for(tid):
+        if not isinstance(tasks_doc, dict) or not tasks:
+            return None
+        return audit_task_setup(tid, tasks, steps, acts, catalog_doc or {}, npc_maps)
+
+    for tid in sorted(universe, key=lambda x: (len(x), x)):
+        row = result_by_id.get(tid)
+        status = str(row.get("status") if row else "missing_result")
+        reason = str(row.get("reason") or "") if row else "no result row"
+        audit = audit_for(tid) if row and status == "passed" else None
+        category = "protocol_unknown_unverified"
+        subcategory = ""
+        detail = None
+        fixture_kinds = []
+        setup_kinds = []
+        declared_vc = row.get("verification_category") if row else None
+        declared_seeded = row.get("seeded_prerequisites") if row else None
+
+        if tid in verified_rc:
+            category = "real_client_verified"
+            subcategory = "verified_ledger"
+            detail = verified_rc[tid]
+        elif tid in failed_rc:
+            category = "protocol_unknown_unverified"
+            subcategory = "real_client_failed"
+            detail = failed_rc[tid]
+        elif row is None:
+            category = "protocol_unknown_unverified"
+            subcategory = "missing_result"
+            detail = "no results row for compatibility-report quest"
+        elif status == "passed":
+            passed_total += 1
+            if (
+                not isinstance(declared_vc, str)
+                or declared_vc.strip() == ""
+                or not isinstance(declared_seeded, list)
+                or "seeded_prerequisites" not in row
+            ):
+                if not isinstance(declared_vc, str) or declared_vc.strip() == "":
+                    meta["passed_missing_verification_category"] += 1
+                if "seeded_prerequisites" not in row or not isinstance(declared_seeded, list):
+                    meta["passed_missing_seeded_prerequisites"] += 1
+                category = "protocol_unknown_unverified"
+                subcategory = "incomplete_metadata"
+                detail = "passed row lacks verification_category or seeded_prerequisites list"
+            elif declared_vc in NATURAL_CATEGORIES and declared_seeded:
+                category = "protocol_fixture_assisted"
+                subcategory = "contradictory_metadata"
+                detail = "declared natural but seeded_prerequisites is non-empty"
+            elif declared_vc in FIXTURE_CATEGORIES or declared_seeded:
+                category = "protocol_fixture_assisted"
+                subcategory = "declared_fixture"
+                if declared_vc in NATURAL_CATEGORIES:
+                    subcategory = "contradictory_metadata"
+            elif declared_vc in NATURAL_CATEGORIES:
+                if audit is None:
+                    meta["audit_unavailable_passed"] += 1
+                    missing_audit_ids.append(tid)
+                    category = "protocol_unknown_unverified"
+                    subcategory = "fixture_audit_unavailable"
+                    detail = "no tasks data to independently verify natural driver claim"
+                elif not audit.get("available"):
+                    meta["audit_unavailable_passed"] += 1
+                    missing_audit_ids.append(tid)
+                    category = "protocol_unknown_unverified"
+                    subcategory = "fixture_audit_unavailable"
+                    detail = "task not found in tasks data"
+                elif audit.get("problem"):
+                    meta["audit_unavailable_passed"] += 1
+                    missing_audit_ids.append(tid)
+                    category = "protocol_unknown_unverified"
+                    subcategory = "fixture_audit_problem"
+                    detail = audit["problem"]
+                elif audit.get("conflict"):
+                    meta["audit_unavailable_passed"] += 1
+                    missing_audit_ids.append(tid)
+                    category = "protocol_unknown_unverified"
+                    subcategory = "fixture_audit_conflict"
+                    detail = audit["conflict"]
+                else:
+                    meta["audit_available_passed"] += 1
+                    fixture_kinds = audit["completion_fixture_kinds"]
+                    setup_kinds = audit["setup_fixture_kinds"]
+                    if fixture_kinds:
+                        meta["audit_fixture_assisted"] += 1
+                        category = "protocol_fixture_assisted"
+                        subcategory = "undeclared_fixture_audit"
+                        detail = "seed path pre-writes: " + ",".join(fixture_kinds)
+                        mislabeled_ids.append(tid)
+                    else:
+                        meta["audit_clean_natural"] += 1
+                        category = "protocol_natural_pass"
+                        subcategory = "clean_natural" if not setup_kinds else "setup_fixtures_reported"
+            else:
+                category = "protocol_unknown_unverified"
+                subcategory = "unknown_verification_category"
+                detail = f"unrecognized verification_category {declared_vc!r}"
+        elif status in ("not_eligible_for_client_driver", "not_drivable"):
+            is_evidence, sub = classify_blocked_reason(status, reason, evidence_types)
+            if is_evidence:
+                category = "evidence_blocked"
+                subcategory = sub
+                evidence_breakdown[sub] += 1
+            else:
+                category = "protocol_unknown_unverified"
+                subcategory = sub
+        elif status in ("failed", "error"):
+            category = "protocol_unknown_unverified"
+            subcategory = status
+        else:
+            category = "protocol_unknown_unverified"
+            subcategory = "unrecognized_status"
+
+        # Declared metadata stats independent of category.
+        if row and status == "passed":
+            if declared_vc in NATURAL_CATEGORIES:
+                meta["declared_natural_driver"] += 1
+            elif declared_vc in FIXTURE_CATEGORIES:
+                meta["declared_seeded_prerequisite"] += 1
+            elif not isinstance(declared_vc, str) or not declared_vc.strip():
+                pass
+            else:
+                meta["declared_unknown_category"] += 1
+            if audit and audit.get("available") and audit.get("problem") is None:
+                audited_completed = sorted(
+                    {str(f["detail"]["task_id"]) for f in audit["fixtures"] if f["kind"] == "pre_seeded_completed_task_type54"}
+                )
+                declared_ids = sorted({str(x) for x in (declared_seeded or [])}) if isinstance(declared_seeded, list) else []
+                if declared_vc in NATURAL_CATEGORIES and not declared_ids:
+                    missing = [x for x in audited_completed if x not in declared_ids]
+                    if missing:
+                        meta["natural_claims_missing_audited_seeded_completion"] += 1
+                if audit["setup_fixture_kinds"] and "active_side_task_activation" in audit["setup_fixture_kinds"]:
+                    meta["type20_side_activation_quests"] += 1
+
+        if fixture_kinds:
+            for k in fixture_kinds:
+                fixture_kind_quests[k] += 1
+        if setup_kinds:
+            for k in setup_kinds:
+                setup_kind_quests[k] += 1
+
+        categories[category] += 1
+        subcategories[subcategory] += 1
+        if tid in PROVISIONAL_TASKS:
+            provisional_hits.append({"task_id": tid, "note": PROVISIONAL_TASKS[tid]})
+
+        entry = {
+            "task_id": tid,
+            "report_status": status,
+            "category": category,
+            "subcategory": subcategory,
+            "declared_verification_category": declared_vc if isinstance(declared_vc, str) else None,
+            "declared_seeded_prerequisites": declared_seeded if isinstance(declared_seeded, list) else None,
+            "audit_completion_fixture_kinds": fixture_kinds,
+            "audit_setup_fixture_kinds": setup_kinds,
+        }
+        if detail is not None:
+            entry["detail"] = detail
+        if row and row.get("reason"):
+            entry["reason"] = row["reason"]
+        per_quest.append(entry)
+
+    meta["mislabeled_natural"] = len(mislabeled_ids)
+    meta["passed_total"] = passed_total
+    if mislabeled_ids:
+        warnings.append(
+            f"{len(mislabeled_ids)} passed rows declare natural_driver but independent seed audit finds completion-affecting fixture writes"
+        )
+    if meta["passed_missing_verification_category"] or meta["passed_missing_seeded_prerequisites"]:
+        warnings.append(
+            "passed rows with incomplete provenance metadata: "
+            f"{meta['passed_missing_verification_category']} missing verification_category, "
+            f"{meta['passed_missing_seeded_prerequisites']} missing seeded_prerequisites"
+        )
+    if meta["audit_unavailable_passed"]:
+        warnings.append(
+            f"{meta['audit_unavailable_passed']} passed rows could not be independently audited (kept unknown, not natural)"
+        )
+    if duplicate_result_ids:
+        warnings.append(f"duplicate result task ids: {sorted(set(duplicate_result_ids))[:20]}")
+    if provisional_hits:
+        warnings.append(
+            "provisional-behavior tasks present in report: "
+            + ", ".join(x["task_id"] for x in provisional_hits)
+        )
+
+    total = len(universe)
+    if sum(categories.values()) != total:
+        errors.append(f"category accounting mismatch: {sum(categories.values())} != {total}")
+
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "inputs": {
+            "results": results_label,
+            "generated": results_doc.get("generated"),
+            "tested_commit": results_doc.get("tested_commit"),
+            "partial": bool(results_doc.get("partial")),
+            "compat_quests": len(compat_by_id),
+            "tasks_available": bool(tasks),
+            "catalog_available": isinstance(catalog_doc, dict),
+            "npcs_maps_loaded": len(npc_maps),
+            "real_client_ledger_entries": len(verified_rc) + len(failed_rc),
+        },
+        "total": total,
+        "categories": categories,
+        "category_order": list(CATEGORY_ORDER),
+        "category_definitions": dict(CATEGORY_DEFINITIONS),
+        "subcategories": dict(sorted(subcategories.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "status_counts": dict(sorted(actual_status_counts.items())),
+        "declared_counts": declared_counts if isinstance(declared_counts, dict) else None,
+        "metadata": meta,
+        "fixture_kind_quests": dict(sorted(fixture_kind_quests.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "setup_fixture_kind_quests": dict(sorted(setup_kind_quests.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "evidence_blocked_breakdown": dict(sorted(evidence_breakdown.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "mislabeled_natural_ids": sorted(mislabeled_ids, key=lambda x: (len(x), x)),
+        "audit_unavailable_ids": sorted(missing_audit_ids, key=lambda x: (len(x), x)),
+        "provisional_tasks": provisional_hits,
+        "integrity": {
+            "ok": not errors,
+            "errors": errors,
+            "warnings": warnings,
+        },
+        "quests": per_quest,
+    }
+    return report
+
+
+def format_fixture_audit_text():
+    a = FRAMEWORK_FIXTURE_AUDIT
+    lines = [
+        "Quest harness fixture-path audit",
+        "================================",
+        f"Framework: {a['framework']} (baseline {a['reviewed_baseline']})",
+        "",
+        "Isolation",
+        f"  account: {a['isolation']['account']}",
+        "  files overwritten:",
+    ]
+    for x in a["isolation"]["files_overwritten"]:
+        lines.append(f"    - {x}")
+    lines.append(f"  merge behavior: {a['isolation']['merge_behavior']}")
+    lines.append("")
+    lines.append("Baseline defaults (always written, even with empty action list)")
+    for x in a["baseline_defaults"]["progress_file"]:
+        lines.append(f"  progress: {x}")
+    for x in a["baseline_defaults"]["prog_file"]:
+        lines.append(f"  prog:     {x}")
+    lines.append(f"  task start: {a['baseline_defaults']['task_start']}")
+    lines.append("")
+    lines.append("Action-derived fixture writes")
+    for item in a["action_derived_fixtures"]:
+        flag = "COMPLETION-AFFECTING" if item["completion_affecting"] else "setup-only"
+        lines.append(f"  [{flag}] {item['kind']}")
+        lines.append(f"    trigger: {item['trigger']}")
+        lines.append(f"    write:   {item['write']}")
+        lines.append(f"    source:  {item['source']}")
+    lines.append("")
+    lines.append("Not seeded in seed()")
+    for x in a["not_seeded_in_seed_path"]:
+        lines.append(f"  - {x}")
+    lines.append("")
+    lines.append("Optional fallbacks / silent degradations")
+    for item in a["optional_fallbacks"]:
+        lines.append(f"  {item['path']}")
+        lines.append(f"    behavior: {item['behavior']}")
+        lines.append(f"    effect:   {item['effect']}")
+        lines.append(f"    source:   {item['source']}")
+    lines.append("")
+    lines.append("Provenance gaps in emitted results")
+    for x in a["provenance_gaps"]:
+        lines.append(f"  - {x}")
+    return "\n".join(lines)
+
+
+def format_report_text(report):
+    c = report["categories"]
+    m = report["metadata"]
+    inp = report["inputs"]
+    lines = [
+        "Quest verification report audit",
+        "===============================",
+        f"Results: {inp['results']}",
+        f"Generated: {inp['generated']}  Tested commit: {inp['tested_commit']}  Partial: {inp['partial']}",
+        f"Universe: {report['total']} quests (compat rows: {inp['compat_quests']}, "
+        f"tasks data: {inp['tasks_available']}, catalog: {inp['catalog_available']}, "
+        f"npc maps: {inp['npcs_maps_loaded']})",
+        "",
+        "Five-category accounting",
+        "------------------------",
+    ]
+    for cat in CATEGORY_ORDER:
+        lines.append(f"  {cat:<30} {c[cat]:>5}")
+        lines.append(f"    {CATEGORY_DEFINITIONS[cat]}")
+    lines.append(f"  {'TOTAL':<30} {sum(c.values()):>5}")
+    lines.append("")
+    lines.append("Subcategories")
+    for k, v in report["subcategories"].items():
+        lines.append(f"  {k:<42} {v:>5}")
+    lines.append("")
+    lines.append("Metadata / fixture audit of passed rows")
+    for k in (
+        "passed_total",
+        "declared_natural_driver",
+        "declared_seeded_prerequisite",
+        "declared_unknown_category",
+        "passed_missing_verification_category",
+        "passed_missing_seeded_prerequisites",
+        "audit_available_passed",
+        "audit_unavailable_passed",
+        "audit_clean_natural",
+        "audit_fixture_assisted",
+        "mislabeled_natural",
+        "natural_claims_missing_audited_seeded_completion",
+        "type20_side_activation_quests",
+    ):
+        lines.append(f"  {k:<42} {m.get(k, 0):>5}")
+    if report["fixture_kind_quests"]:
+        lines.append("  completion-affecting fixture kinds (quests affected):")
+        for k, v in report["fixture_kind_quests"].items():
+            lines.append(f"    {k:<40} {v:>5}")
+    if report["setup_fixture_kind_quests"]:
+        lines.append("  setup-only fixture kinds (quests affected):")
+        for k, v in report["setup_fixture_kind_quests"].items():
+            lines.append(f"    {k:<40} {v:>5}")
+    if report["evidence_blocked_breakdown"]:
+        lines.append("")
+        lines.append("Evidence-blocked breakdown")
+        for k, v in report["evidence_blocked_breakdown"].items():
+            lines.append(f"  {k:<42} {v:>5}")
+    if report["provisional_tasks"]:
+        lines.append("")
+        lines.append("Provisional behavior referenced by passed rows")
+        for x in report["provisional_tasks"]:
+            lines.append(f"  {x['task_id']}: {x['note']}")
+    lines.append("")
+    integ = report["integrity"]
+    lines.append(f"Integrity: {'PASS (no errors)' if integ['ok'] else 'FAIL'} — "
+                 f"{len(integ['errors'])} errors, {len(integ['warnings'])} warnings")
+    for e in integ["errors"]:
+        lines.append(f"  ERROR: {e}")
+    for w in integ["warnings"]:
+        lines.append(f"  WARN:  {w}")
+    return "\n".join(lines)
+
+
+def build_arg_parser():
+    ap = argparse.ArgumentParser(description="Standalone quest fixture auditor and five-category report verifier")
+    ap.add_argument("--results", default=str(DEFAULT_RESULTS), help="quest-executable-results.json path")
+    ap.add_argument("--compat", default=str(DEFAULT_COMPAT), help="quest-compatibility-report.json path")
+    ap.add_argument("--tasks", default=str(DEFAULT_TASKS), help="data/tasks.json path")
+    ap.add_argument("--case-catalog", default=str(DEFAULT_CATALOG), help="data/case_catalog.json path")
+    ap.add_argument("--npcs", default=str(DEFAULT_NPCS), help="data/npcs.json path")
+    ap.add_argument("--real-client", default="", help="optional real-client verification ledger JSON")
+    ap.add_argument("--json-out", default="", help="write full audit JSON to this path")
+    ap.add_argument("--md-out", default="", help="write summary text/markdown to this path")
+    ap.add_argument("--fixture-audit", action="store_true", help="print framework fixture path audit and exit")
+    ap.add_argument("--include-quests-in-json", action="store_true", help="keep per-quest rows in --json-out (default keeps them too)")
+    ap.add_argument("--strict", action="store_true", help="exit 1 on warnings as well as errors")
+    return ap
+
+
+def main(argv=None):
+    args = build_arg_parser().parse_args(argv)
+    if args.fixture_audit:
+        text = format_fixture_audit_text()
+        print(text)
+        if args.json_out:
+            Path(args.json_out).write_text(json.dumps(FRAMEWORK_FIXTURE_AUDIT, indent=1), encoding="utf-8")
+        return 0
+
+    errors = []
+    results_doc = load_json_file(args.results, errors, "results report", required=True)
+    compat_doc = load_json_file(args.compat, errors, "compatibility report", required=False)
+    tasks_doc = load_json_file(args.tasks, errors, "tasks data", required=False)
+    catalog_doc = load_json_file(args.case_catalog, errors, "case catalog", required=False)
+    npcs_doc = load_json_file(args.npcs, errors, "npcs data", required=False)
+    real_client_doc = None
+    if args.real_client:
+        real_client_doc = load_json_file(args.real_client, errors, "real-client ledger", required=True)
+
+    report = verify_report(
+        results_doc or {},
+        compat_doc=compat_doc,
+        tasks_doc=tasks_doc,
+        catalog_doc=catalog_doc,
+        npcs_doc=npcs_doc,
+        real_client_doc=real_client_doc,
+        results_label=str(args.results),
+    )
+    if errors:
+        report["integrity"]["errors"] = errors + report["integrity"]["errors"]
+        report["integrity"]["ok"] = False
+    if not args.include_quests_in_json:
+        # Per-quest rows stay in JSON output: downstream tooling needs them.
+        pass
+
+    text = format_report_text(report)
+    print(text)
+    if args.json_out:
+        out = Path(args.json_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    if args.md_out:
+        out = Path(args.md_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n", encoding="utf-8")
+
+    if report["integrity"]["errors"]:
+        return 2
+    if args.strict and report["integrity"]["warnings"]:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
