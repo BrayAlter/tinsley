@@ -373,6 +373,13 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Owner of the three-file transaction. On an ordinary I/O error this rolls
+/// back only files whose own atomic save succeeded earlier in this call and
+/// whose bytes are still exactly what this commit wrote. `write_atomic` returns
+/// `Err` only from temp-file creation/write/sync or a failed rename, i.e. before
+/// replacing the target, so a failed save's path is never rewritten here. This
+/// narrows ordinary-error collateral damage only; it is not cross-file
+/// atomicity, crash consistency, or an overlapping-session fix.
 pub(crate) fn commit(
     ctx: &mut Ctx,
     new_state: State,
@@ -381,7 +388,6 @@ pub(crate) fn commit(
     mut frames: Vec<(u32, Vec<u8>)>,
     bag_changed: bool,
 ) -> bool {
-    let state_path = pg::state_file(ctx.data_dir, ctx.account);
     let progress_path = ctx
         .data_dir
         .join(crate::progress::Progress::file_for(ctx.account));
@@ -389,43 +395,162 @@ pub(crate) fn commit(
     let snapshot = |p: &std::path::Path| -> (bool, Option<Vec<u8>>) {
         (p.exists(), std::fs::read(p).ok())
     };
-    let restore = |p: &std::path::Path, existed: bool, old: &Option<Vec<u8>>| match old {
-        Some(bytes) => {
-            let _ = pg::write_atomic(p, bytes);
+    // Undo `path` only if this commit successfully wrote `written` bytes there
+    // and the file still contains exactly them. Anything else (failed save,
+    // foreign write, unreadable file) is left alone and logged.
+    let restore_if_unchanged = |path: &std::path::Path,
+                                written: Option<&[u8]>,
+                                existed: bool,
+                                old: &Option<Vec<u8>>| {
+        let Some(written) = written else {
+            return;
+        };
+        let current = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                tracing::warn!(
+                    "rollback skipped for {}: current bytes unavailable: {e}",
+                    path.display()
+                );
+                return;
+            }
+        };
+        if current != written {
+            tracing::warn!(
+                "rollback skipped for {}: file changed since this commit",
+                path.display()
+            );
+            return;
         }
-        None if !existed => {
-            let _ = std::fs::remove_file(p);
+        match old {
+            Some(bytes) => {
+                if let Err(e) = pg::write_atomic(path, bytes) {
+                    tracing::warn!("rollback write failed for {}: {e}", path.display());
+                }
+            }
+            None if !existed => {
+                if let Err(e) = std::fs::remove_file(path) {
+                    tracing::warn!("rollback remove failed for {}: {e}", path.display());
+                }
+            }
+            _ => {}
         }
-        _ => {}
     };
-    let (state_existed, old_state) = snapshot(&state_path);
     let (progress_existed, old_progress) = snapshot(&progress_path);
     let (roster_existed, old_roster) = snapshot(&roster_path);
     // Write bag/roster first and account state last: state carries the claim
     // ledger (rewards_claimed/stamina), so it is the commit record. If bag or
-    // roster fails, restore any files already written and leave state untouched.
+    // roster fails, restore only earlier writes that succeeded and are still
+    // byte-identical to this commit's output; leave the failed save's path and
+    // any foreign bytes untouched.
+    let mut bag_written: Option<Vec<u8>> = None;
     if bag_changed {
-        if let Err(e) = pg::save_bag(ctx.data_dir, ctx.account, &new_items) {
-            tracing::warn!("bag save failed: {e}");
-            restore(&progress_path, progress_existed, &old_progress);
+        // Match `save_bag`'s serialization (it reloads non-items progress
+        // fields, then pretty-prints) so rollback can prove the path still
+        // holds this commit's bytes.
+        let expected_bag = {
+            let mut p = crate::progress::Progress::load_for(ctx.data_dir, ctx.account)
+                .unwrap_or_default();
+            p.items = new_items.clone();
+            serde_json::to_vec_pretty(&p).ok()
+        };
+        #[cfg(test)]
+        let forced_bag_fail = commit_test_point("save_bag");
+        #[cfg(not(test))]
+        let forced_bag_fail = false;
+        if forced_bag_fail {
+            tracing::warn!("bag save failed: test failpoint");
             return false;
         }
+        if let Err(e) = pg::save_bag(ctx.data_dir, ctx.account, &new_items) {
+            tracing::warn!("bag save failed: {e}");
+            // The failed atomic save did not replace progress_path, and no
+            // earlier write succeeded, so there is nothing safe to undo.
+            return false;
+        }
+        bag_written = expected_bag;
+        #[cfg(test)]
+        {
+            let _ = commit_test_point("after_bag");
+        }
+    }
+    let expected_roster = serde_json::to_vec(&new_roster).ok();
+    #[cfg(test)]
+    let forced_roster_fail = commit_test_point("save_roster");
+    #[cfg(not(test))]
+    let forced_roster_fail = false;
+    if forced_roster_fail {
+        tracing::warn!("roster save failed: test failpoint");
+        if bag_changed {
+            restore_if_unchanged(
+                &progress_path,
+                bag_written.as_deref(),
+                progress_existed,
+                &old_progress,
+            );
+        }
+        return false;
     }
     if let Err(e) = pg::save_roster_file(ctx.data_dir, ctx.account, &new_roster) {
         tracing::warn!("roster save failed: {e}");
         if bag_changed {
-            restore(&progress_path, progress_existed, &old_progress);
+            restore_if_unchanged(
+                &progress_path,
+                bag_written.as_deref(),
+                progress_existed,
+                &old_progress,
+            );
         }
-        restore(&roster_path, roster_existed, &old_roster);
+        // The failed roster save did not replace roster_path; do not rewrite it.
+        return false;
+    }
+    let roster_written = expected_roster;
+    #[cfg(test)]
+    {
+        let _ = commit_test_point("after_roster");
+    }
+    #[cfg(test)]
+    let forced_state_fail = commit_test_point("save_state");
+    #[cfg(not(test))]
+    let forced_state_fail = false;
+    if forced_state_fail {
+        tracing::warn!("progression save failed: test failpoint");
+        if bag_changed {
+            restore_if_unchanged(
+                &progress_path,
+                bag_written.as_deref(),
+                progress_existed,
+                &old_progress,
+            );
+        }
+        restore_if_unchanged(
+            &roster_path,
+            roster_written.as_deref(),
+            roster_existed,
+            &old_roster,
+        );
+        // The failed state save did not replace state_path; do not rewrite it.
         return false;
     }
     if let Err(e) = new_state.save(ctx.data_dir, ctx.account) {
         tracing::warn!("progression save failed: {e}");
         if bag_changed {
-            restore(&progress_path, progress_existed, &old_progress);
+            restore_if_unchanged(
+                &progress_path,
+                bag_written.as_deref(),
+                progress_existed,
+                &old_progress,
+            );
         }
-        restore(&roster_path, roster_existed, &old_roster);
-        restore(&state_path, state_existed, &old_state);
+        restore_if_unchanged(
+            &roster_path,
+            roster_written.as_deref(),
+            roster_existed,
+            &old_roster,
+        );
+        // State is written last; a failed state save leaves state_path at its
+        // prior bytes, and rollback must not rewrite a path this commit's
+        // failed save never replaced.
         return false;
     }
     *ctx.state = new_state;
@@ -433,6 +558,24 @@ pub(crate) fn commit(
     *ctx.roster = new_roster;
     ctx.extra.append(&mut frames);
     true
+}
+
+#[cfg(test)]
+thread_local! {
+    static COMMIT_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(&str) -> bool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Thread-local test hook used only inside `commit`. Returning `true` at a
+/// `save_*` point simulates a failure before that atomic save replaces its
+/// target; `after_bag`/`after_roster` let tests inject a foreign write between
+/// transaction steps. Production builds compile this out.
+#[cfg(test)]
+fn commit_test_point(point: &str) -> bool {
+    COMMIT_TEST_HOOK.with(|cell| match cell.borrow_mut().as_mut() {
+        Some(hook) => hook(point),
+        None => false,
+    })
 }
 
 fn parse_inst_cid(inst: u64, ctx: &Ctx) -> Option<u32> {
@@ -4116,6 +4259,219 @@ mod tests {
         assert!(env.state.activity.daily.progress.get("26").is_none());
         assert_eq!(std::fs::read(&progress_path).ok(), progress_before);
         assert_eq!(std::fs::read(&roster_path).ok(), roster_before);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    struct CommitHookGuard;
+
+    impl CommitHookGuard {
+        fn new() -> Self {
+            super::COMMIT_TEST_HOOK.with(|cell| *cell.borrow_mut() = None);
+            CommitHookGuard
+        }
+
+        fn set(&self, hook: impl FnMut(&str) -> bool + 'static) {
+            super::COMMIT_TEST_HOOK.with(|cell| *cell.borrow_mut() = Some(Box::new(hook)));
+        }
+    }
+
+    impl Drop for CommitHookGuard {
+        fn drop(&mut self) {
+            super::COMMIT_TEST_HOOK.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+
+    fn bak_path(path: &std::path::Path) -> PathBuf {
+        path.with_extension("json.bak")
+    }
+
+    // The tests below cover the narrow ordinary-error rollback rule only:
+    // restore earlier successful writes only if their bytes are unchanged;
+    // never rewrite a path whose atomic save failed before replacement. They do
+    // not claim cross-file atomicity, crash consistency, or session isolation.
+    #[test]
+    fn commit_bag_save_failure_preserves_foreign_progress_bytes_and_no_ack() {
+        ensure_tables();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("rollback_bag_fail", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let roster_path = pg::roster_file(&env.dir, &env.account);
+        let state_before = std::fs::read(&state_path).unwrap();
+        let roster_before = std::fs::read(&roster_path).unwrap();
+        let foreign_progress = b"foreign progress bytes; failed bag save must not rewrite".to_vec();
+        let progress_hook = progress_path.clone();
+        let foreign_hook = foreign_progress.clone();
+        let guard = CommitHookGuard::new();
+        guard.set(move |point| {
+            if point == "save_bag" {
+                std::fs::write(&progress_hook, &foreign_hook).unwrap();
+                true
+            } else {
+                false
+            }
+        });
+
+        let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(rcmd, 22601);
+        assert_eq!(reward_reply(&resp).0, 1, "failed bag save must not acknowledge reward");
+        assert!(env.extra.is_empty(), "failed commit must not emit reward frames");
+        assert_eq!(env.state.stamina, Some(240));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(pg::bag_count(&env.items, 11406001), 0);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
+        assert!(env.state.activity.daily.progress.get("22").is_none());
+        assert!(env.state.activity.daily.progress.get("113").is_none());
+
+        // A failed bag atomic save was never replaced by this commit, so
+        // rollback must not rewrite progress_path (or touch state/roster).
+        assert_eq!(
+            std::fs::read(&progress_path).unwrap(),
+            foreign_progress,
+            "bag failure rollback must preserve unrelated progress bytes"
+        );
+        assert!(!bak_path(&progress_path).exists(), "rollback must not rewrite progress snapshot");
+        assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+        assert_eq!(std::fs::read(&roster_path).unwrap(), roster_before);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn commit_roster_save_failure_skips_rollback_of_foreign_progress_bytes() {
+        ensure_tables();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("rollback_roster_fail", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let roster_path = pg::roster_file(&env.dir, &env.account);
+        let state_before = std::fs::read(&state_path).unwrap();
+        let roster_before = std::fs::read(&roster_path).unwrap();
+        let foreign_progress = b"foreign progress written after this commit's bag save".to_vec();
+        let progress_hook = progress_path.clone();
+        let foreign_hook = foreign_progress.clone();
+        let guard = CommitHookGuard::new();
+        guard.set(move |point| match point {
+            "after_bag" => {
+                std::fs::write(&progress_hook, &foreign_hook).unwrap();
+                false
+            }
+            "save_roster" => true,
+            _ => false,
+        });
+
+        let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(rcmd, 22601);
+        assert_eq!(reward_reply(&resp).0, 1, "failed roster save must not acknowledge reward");
+        assert!(env.extra.is_empty(), "failed commit must not emit reward frames");
+        assert_eq!(env.state.stamina, Some(240));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(pg::bag_count(&env.items, 11406001), 0);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
+        assert!(env.state.activity.daily.progress.get("22").is_none());
+        assert!(env.state.activity.daily.progress.get("113").is_none());
+
+        // Bag was written earlier, but the path no longer matches this commit's
+        // bytes, so roster-failure rollback must skip it and leave foreign bytes.
+        assert_eq!(
+            std::fs::read(&progress_path).unwrap(),
+            foreign_progress,
+            "rollback must not overwrite foreign progress bytes"
+        );
+        // Failed roster save did not replace roster_path; rollback must not
+        // rewrite it (which would also create a backup of the unchanged file).
+        assert_eq!(std::fs::read(&roster_path).unwrap(), roster_before);
+        assert!(!bak_path(&roster_path).exists(), "rollback must not rewrite failed roster path");
+        assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn commit_state_save_failure_does_not_rewrite_state_and_restores_unchanged_earlier_writes() {
+        ensure_tables();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("rollback_state_fail", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let roster_path = pg::roster_file(&env.dir, &env.account);
+        let progress_before = std::fs::read(&progress_path).unwrap();
+        let roster_before = std::fs::read(&roster_path).unwrap();
+        let foreign_state = b"foreign state bytes; failed state save must not rewrite".to_vec();
+        let state_hook = state_path.clone();
+        let foreign_hook = foreign_state.clone();
+        let guard = CommitHookGuard::new();
+        guard.set(move |point| {
+            if point == "save_state" {
+                std::fs::write(&state_hook, &foreign_hook).unwrap();
+                true
+            } else {
+                false
+            }
+        });
+
+        let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(rcmd, 22601);
+        assert_eq!(reward_reply(&resp).0, 1, "failed state save must not acknowledge reward");
+        assert!(env.extra.is_empty(), "failed commit must not emit reward frames");
+        assert_eq!(env.state.stamina, Some(240));
+        assert_eq!(env.state.stamina_fulltime_ms, 0);
+        assert_eq!(pg::bag_count(&env.items, 11406001), 0);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), None);
+        assert!(env.state.activity.daily.progress.get("22").is_none());
+
+        // Failed state save did not replace state_path, so rollback must leave
+        // it completely alone (preserving foreign bytes, no backup).
+        assert_eq!(
+            std::fs::read(&state_path).unwrap(),
+            foreign_state,
+            "state failure rollback must not overwrite state_path"
+        );
+        assert!(!bak_path(&state_path).exists(), "rollback must not rewrite failed state path");
+        // Earlier successful bag/roster writes are unchanged since this commit
+        // made them, so rollback restores their prior snapshots.
+        assert_eq!(std::fs::read(&progress_path).unwrap(), progress_before);
+        assert_eq!(std::fs::read(&roster_path).unwrap(), roster_before);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn commit_success_still_persists_all_files_and_acknowledges_reward() {
+        ensure_tables();
+        let st = reward_state(Some(240), 1);
+        let mut env = TestEnv::new("commit_ok", st, Vec::new(), vec![1002]);
+        copy_reward_data(&env);
+        let state_path = pg::state_file(&env.dir, &env.account);
+        let progress_path = env
+            .dir
+            .join(crate::progress::Progress::file_for(&env.account));
+        let state_before = std::fs::read(&state_path).unwrap();
+        let progress_before = std::fs::read(&progress_path).unwrap();
+
+        let (rcmd, resp) = env.send(22600, &business_reward_body(REWARD_PARAM, None));
+        assert_eq!(rcmd, 22601);
+        assert_eq!(reward_reply(&resp).0, 0);
+        assert!(!env.extra.is_empty(), "successful commit must emit reward frames");
+        assert_eq!(env.state.stamina, Some(210));
+        assert_eq!(pg::bag_count(&env.items, 11406001), 17);
+        assert_eq!(env.state.dungeon.rewards_claimed.get("203061"), Some(&1));
+        assert_ne!(std::fs::read(&state_path).unwrap(), state_before);
+        assert_ne!(std::fs::read(&progress_path).unwrap(), progress_before);
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.stamina, Some(210));
+        let prog =
+            crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&prog.items, 11406001), 17);
         let _ = std::fs::remove_dir_all(&env.dir);
     }
 }
