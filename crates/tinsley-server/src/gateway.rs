@@ -2058,21 +2058,57 @@ fn ach_on_steps(
     ach.save(data_dir, account);
 }
 
-fn ach_reconcile(
+/// Whether a definition's args are empty or only contain `allowed`
+/// (comma-separated tokens are split like `Def::matches_key`).
+fn ach_args_allow_only(d: &crate::achievements::Def, allowed: &str) -> bool {
+    d.args.iter().all(|a| {
+        a.split(',')
+            .map(|t| t.trim())
+            .all(|t| t.is_empty() || t == allowed)
+    })
+}
+
+/// World-skill tree level row ids currently attained from `pstate`.
+fn world_skill_attained_rows(pstate: &crate::progression::State) -> Vec<u32> {
+    let mut rows = Vec::new();
+    if let Some(gp) = crate::systems::tables() {
+        for (_, row) in gp.rows("p_worldskilltreenodeleveltable") {
+            let nid = row.get("NodeID").and_then(|x| x.as_u64()).unwrap_or(0);
+            let lv = row.get("Level").and_then(|x| x.as_u64()).unwrap_or(0);
+            let id = row.get("ID").and_then(|x| x.as_u64()).unwrap_or(0);
+            let cur = pstate
+                .world_skill
+                .node_levels
+                .get(&nid.to_string())
+                .copied()
+                .unwrap_or(0) as u64;
+            if nid != 0 && id != 0 && cur >= lv && lv > 0 {
+                rows.push(id as u32);
+            }
+        }
+    }
+    rows
+}
+
+/// Core state-based achievement reconciliation, independent of the global
+/// `ACH_ENGINE` so tests can drive it with a synthetic engine.
+fn reconcile_with(
+    ae: &crate::achievements::Engine,
     ach: &mut crate::achievements::State,
     char_state: &HashMap<u64, (u32, u32)>,
-    task_state: &Option<TaskState>,
-    team_level: u32,
-    world_level: u32,
+    pstate: &crate::progression::State,
 ) -> Vec<u32> {
-    let _ = task_state;
     let mut done = Vec::new();
-    let Some(ae) = ACH_ENGINE.get() else { return done };
     let chars: Vec<u32> = char_state.values().map(|x| x.0).collect();
+    let ws_rows = if ae.defs.iter().any(|d| d.subtype == 129) {
+        world_skill_attained_rows(pstate)
+    } else {
+        Vec::new()
+    };
     for d in ae.defs.iter() {
         let target: Option<u32> = match d.subtype {
-            3 => Some(team_level),
-            2 => Some(world_level),
+            3 => Some(pstate.team_level),
+            2 => Some(pstate.world_level_max),
             1 => {
                 let lvl = d
                     .args
@@ -2086,6 +2122,43 @@ fn ach_reconcile(
                     Some(chars.iter().filter(|l| **l >= lvl).count() as u32)
                 }
             }
+            68 => {
+                if ach_args_allow_only(d, "1001") {
+                    Some(pstate.urban_memory_level)
+                } else {
+                    None
+                }
+            }
+            129 => {
+                let attained = d.args.iter().any(|a| {
+                    a.split(',')
+                        .map(|t| t.trim())
+                        .filter(|t| !t.is_empty())
+                        .filter_map(|t| t.parse::<u32>().ok())
+                        .any(|row_id| ws_rows.contains(&row_id))
+                });
+                Some(if attained { 1 } else { 0 })
+            }
+            154 => Some(
+                pstate
+                    .constellation
+                    .activated
+                    .values()
+                    .map(|pts| {
+                        let mut dedup = pts.clone();
+                        dedup.sort_unstable();
+                        dedup.dedup();
+                        dedup.len() as u32
+                    })
+                    .sum(),
+            ),
+            137 => {
+                if ach_args_allow_only(d, "0") {
+                    Some(pstate.house.owned.len() as u32)
+                } else {
+                    None
+                }
+            }
             _ => None,
         };
         if let Some(t) = target {
@@ -2095,6 +2168,17 @@ fn ach_reconcile(
         }
     }
     done
+}
+
+fn ach_reconcile(
+    ach: &mut crate::achievements::State,
+    char_state: &HashMap<u64, (u32, u32)>,
+    task_state: &Option<TaskState>,
+    pstate: &crate::progression::State,
+) -> Vec<u32> {
+    let _ = task_state;
+    let Some(ae) = ACH_ENGINE.get() else { return Vec::new() };
+    reconcile_with(ae, ach, char_state, pstate)
 }
 
 fn ach_item_frames(ach: &mut crate::achievements::State, item_id: u32, cnt: u32) -> Vec<(u32, Vec<u8>)> {
@@ -3974,7 +4058,7 @@ async fn session(
                                                 }
                                                 // state-based achievement events follow team level and roster changes
                                                 {
-                                                    let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
+                                                    let done = ach_reconcile(&mut ach, &char_state, &task_state, &pstate);
                                                     if !done.is_empty() {
                                                         let now_ms = std::time::SystemTime::now()
                                                             .duration_since(std::time::UNIX_EPOCH)
@@ -4787,7 +4871,7 @@ async fn session(
                                                         }
                                                     }
                                                 }
-                                                let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
+                                                let done = ach_reconcile(&mut ach, &char_state, &task_state, &pstate);
                                                 if !done.is_empty() {
                                                     let now_ms = std::time::SystemTime::now()
                                                         .duration_since(std::time::UNIX_EPOCH)
@@ -5254,7 +5338,7 @@ async fn session(
                                                     known_features = kf;
 
                         {
-                            let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
+                            let done = ach_reconcile(&mut ach, &char_state, &task_state, &pstate);
                             if !done.is_empty() {
                                 let now_ms = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
@@ -5698,7 +5782,7 @@ async fn session(
                                                     st.1 = exp;
                                                     save_chars(&cfg.data_dir, &account, &char_state);
                                                     {
-                                                        let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
+                                                        let done = ach_reconcile(&mut ach, &char_state, &task_state, &pstate);
                                                         if !done.is_empty() {
                                                             let now_ms = std::time::SystemTime::now()
                                                                 .duration_since(std::time::UNIX_EPOCH)
@@ -9272,21 +9356,8 @@ fn build_unlock_facts(
         pstate.world_level_max.max(1),
     );
     facts.extend_parallel(&engine.tables, pstate);
-    if let Some(gp) = crate::systems::tables() {
-        for (_, row) in gp.rows("p_worldskilltreenodeleveltable") {
-            let nid = row.get("NodeID").and_then(|x| x.as_u64()).unwrap_or(0);
-            let lv = row.get("Level").and_then(|x| x.as_u64()).unwrap_or(0);
-            let id = row.get("ID").and_then(|x| x.as_u64()).unwrap_or(0);
-            let cur = pstate
-                .world_skill
-                .node_levels
-                .get(&nid.to_string())
-                .copied()
-                .unwrap_or(0) as u64;
-            if nid != 0 && id != 0 && cur >= lv && lv > 0 {
-                facts.attained_rows.insert(id as u32);
-            }
-        }
+    for id in world_skill_attained_rows(pstate) {
+        facts.attained_rows.insert(id);
     }
     facts
 }
@@ -10047,5 +10118,113 @@ mod expose_daily_tests {
         assert_eq!(record_expose_victory(&mut pstate, 4242), 3);
         assert_eq!(pstate.activity.daily.day_key, crate::systems::day_key());
         assert_eq!(subtype_progress(&pstate, 33), 1);
+    }
+}
+
+#[cfg(test)]
+mod achievement_reconcile_tests {
+    use super::*;
+    use crate::achievements::{Def, Engine, State};
+    use std::sync::Once;
+
+    static TABLES: Once = Once::new();
+
+    fn ensure_gameplay_tables() {
+        TABLES.call_once(|| {
+            if crate::systems::tables().is_none() {
+                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+                assert!(crate::systems::init(&root), "gameplay tables failed to load");
+            }
+        });
+    }
+
+    fn def(id: u32, subtype: u32, need: u32, args: &[&str]) -> Def {
+        Def {
+            id,
+            group: 0,
+            subtype,
+            need,
+            args: args.iter().map(|s| s.to_string()).collect(),
+            vis: 1,
+            rewards: vec![],
+        }
+    }
+
+    fn engine() -> Engine {
+        Engine {
+            defs: vec![
+                def(20104, 68, 10, &["1001"]),
+                def(20105, 68, 5, &["1002"]),
+                def(50115, 129, 1, &["10011"]),
+                def(50116, 129, 1, &["10021"]),
+                def(50113, 154, 1, &["0"]),
+                def(50114, 154, 6, &["0"]),
+                def(30306, 137, 1, &["0"]),
+                def(30307, 137, 3, &["0"]),
+                def(30308, 137, 1, &["9"]),
+            ],
+        }
+    }
+
+    fn progress(ach: &State, id: u32) -> u32 {
+        ach.progress.get(&id).copied().unwrap_or(0)
+    }
+
+    #[test]
+    fn reconciles_68_129_154_137_with_caps_and_done_ids() {
+        ensure_gameplay_tables();
+        let ae = engine();
+        let chars: HashMap<u64, (u32, u32)> = HashMap::new();
+        let mut ach = State {
+            progress: HashMap::new(),
+            completed: std::collections::HashSet::new(),
+            claimed: std::collections::HashSet::new(),
+            claimed_groups: std::collections::HashSet::new(),
+            finish_time: HashMap::new(),
+        };
+        let mut pstate = crate::progression::State::default();
+        pstate.urban_memory_level = 4;
+        pstate.house.owned = vec![1001, 1002];
+        // Duplicate constellation points count once per constellation.
+        pstate.constellation.activated.insert("c1".to_string(), vec![100, 100, 200]);
+        // Node 1001 level 1 attains world-skill row 10011.
+        pstate.world_skill.node_levels.insert("1001".to_string(), 1);
+
+        let done = reconcile_with(&ae, &mut ach, &chars, &pstate);
+        let mut sorted = done.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, vec![30306, 50113, 50115]);
+        assert_eq!(progress(&ach, 20104), 4);
+        assert_eq!(progress(&ach, 50114), 2);
+        assert_eq!(progress(&ach, 30307), 2);
+        // Non-attained world-skill row, unmatched args and legacy no-show stay untouched.
+        assert_eq!(progress(&ach, 50116), 0);
+        assert!(!ach.completed.contains(&50116));
+        assert!(!ach.progress.contains_key(&20105));
+        assert!(!ach.progress.contains_key(&30308));
+
+        // Re-running with unchanged state is idempotent.
+        assert!(reconcile_with(&ae, &mut ach, &chars, &pstate).is_empty());
+        assert_eq!(progress(&ach, 50114), 2);
+
+        // Raise all four sources above their targets; progress caps at need.
+        pstate.urban_memory_level = 12;
+        pstate.house.owned = vec![1001, 1002, 1003, 1004, 1005];
+        pstate
+            .constellation
+            .activated
+            .insert("c2".to_string(), vec![300, 400, 400, 500, 600]);
+        pstate.world_skill.node_levels.insert("1002".to_string(), 1);
+
+        let done = reconcile_with(&ae, &mut ach, &chars, &pstate);
+        let mut sorted = done.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, vec![20104, 30307, 50114, 50116]);
+        assert_eq!(progress(&ach, 20104), 10);
+        assert_eq!(progress(&ach, 50114), 6);
+        assert_eq!(progress(&ach, 30307), 3);
+        for id in [20104, 30307, 50114, 50116] {
+            assert!(ach.completed.contains(&id), "achievement {id} should complete");
+        }
     }
 }
