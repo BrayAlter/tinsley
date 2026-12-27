@@ -299,7 +299,8 @@ Local-only screenshots (gitignored; restricted artwork never committed):
   tinsley-policy 12; tinsley-server 257; tinsley-tools 0.
 - `cargo test --workspace --release`: exit 0 — same **312 passed, 0 failed**.
 - `cargo build --workspace --release --bins`: exit 0. Release binaries:
-  `tinsley-blueprint.exe` SHA-256 `ab4c2ec3…`, `tinsley-server.exe`
+  `tinsley-blueprint.exe` SHA-256
+  `6fe58d7afe56a78eb0b37868de12984b790e01c757d641cc96a3fe77b3ec2e34`, `tinsley-server.exe`
   SHA-256 `2466bf72485a9903a2ee355b78a042ce4f32294cd1f9c9649008e28a77b4340b`,
   `tinsley-tools.exe` (3 binaries present).
 - `npx tsc --noEmit` in `crates/tinsley-blueprint/web`: exit 0.
@@ -444,7 +445,7 @@ after verification.
 1. Owner acceptance of commit `04a837b` and this report.
 2. Stop the live game services only at an agreed window; record a pre-deploy checkpoint.
 3. Build release binaries from the accepted commit; verify SHA-256 against the tested
-   build (`tinsley-blueprint.exe ab4c2ec3…`, `tinsley-server.exe 2466bf72…`).
+   build (`tinsley-blueprint.exe 6fe58d7a…`, `tinsley-server.exe 2466bf72…`).
 4. Place `data/blueprint/metadata.json` (and existing `catalog_enrichment.json`) in the
    target data directory if absent; keep local artwork/provenance local-only.
 5. Start Blueprint on a loopback port with the shared data directory; verify `/api/auth/status`,

@@ -251,7 +251,7 @@ The final pass is documented in full in `FINAL-HARDENING-AND-ACCEPTANCE.md`. Key
 results:
 
 - Rust workspace debug and release: **312 passed, 0 failed** in both profiles; release
-  bins rebuilt (`tinsley-blueprint.exe` sha `ab4c2ec3…`, `tinsley-server.exe` sha
+  bins rebuilt (`tinsley-blueprint.exe` sha `6fe58d7a…`, `tinsley-server.exe` sha
   `2466bf72…`).
 - Frontend: `npx tsc --noEmit` exit 0; `npm run build` exit 0, dist assets
   `index-CbxMRNn0.css` (546,350 B) and `index-S7XSI1Qq.js` (745,332 B); only the Vite
