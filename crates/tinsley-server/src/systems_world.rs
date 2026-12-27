@@ -1977,6 +1977,48 @@ fn talent_level_up(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 // c_urbanmemorytable currently carries the single authored memory 1001.
 const URBAN_MEMORY_ID: u32 = 1001;
 
+/// Authored level thresholds for the urban memory from
+/// p_urbanmemorylevelgrouptable (client P_UrbanMemoryLevelGroupTable).
+/// Rows are keyed by UrbanMemoryLevel, and LevelExp is the EXP needed to
+/// advance from the previous level into that level (the client's submit UI
+/// shows `CurExp / LevelConfig[CurLevel + 1].LevelExp` and the wire field is
+/// "current level experience"). The unrelated p_urbanmemorylevelegrouptable
+/// only carries rows for UrbanMemoryID 100001, not this memory.
+fn urban_memory_level_table(g: &gp::Gameplay) -> BTreeMap<u32, u32> {
+    let mut levels = BTreeMap::new();
+    for row in g.rows_where("p_urbanmemorylevelgrouptable", "UrbanMemoryID", URBAN_MEMORY_ID) {
+        let level = u32v(row, "UrbanMemoryLevel");
+        let need = u32v(row, "LevelExp");
+        if level > 0 && need > 0 {
+            levels.insert(level, need);
+        }
+    }
+    levels
+}
+
+/// Consume current-level EXP against the authored per-level thresholds.
+/// Never advances past the highest authored level; at that level EXP is
+/// capped to the authored final bar so it cannot grow past the table.
+fn urban_memory_apply_exp(level: u32, exp: u32, levels: &BTreeMap<u32, u32>) -> (u32, u32) {
+    let Some((&max_level, &max_need)) = levels.iter().next_back() else {
+        return (level.max(1), exp);
+    };
+    let mut lv = level.max(1).min(max_level);
+    let mut xp = exp;
+    while lv < max_level {
+        let need = levels.get(&(lv + 1)).copied().unwrap_or(0);
+        if need == 0 || xp < need {
+            break;
+        }
+        xp -= need;
+        lv += 1;
+    }
+    if lv == max_level {
+        xp = xp.min(max_need.max(1));
+    }
+    (lv, xp)
+}
+
 /// Persisted Urban Recollections progress shared by the 10810 query reply and
 /// the 10812 observation push so re-entry renders the same frozen snapshot.
 struct UrbanMemoryProgress {
@@ -2048,25 +2090,34 @@ fn urban_memory_observe(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let Some(row) = g.row("p_observecollectiontable", cfg_id).cloned() else {
         return build(1, 0, 0, 0);
     };
+    let levels = urban_memory_level_table(g);
     if ctx.state.observe_collection.get(&cfg_id).copied().unwrap_or(0) == 2 {
-        return build(0, 2, ctx.state.urban_memory_level.max(1), ctx.state.urban_memory_exp);
+        let (level, exp) = urban_memory_apply_exp(
+            ctx.state.urban_memory_level,
+            ctx.state.urban_memory_exp,
+            &levels,
+        );
+        return build(0, 2, level, exp);
     }
     let mut st = ctx.state.clone();
     st.observe_collection.insert(cfg_id, 2);
     let observe_exp: u32 = {
+        // Client reads ObserveExp as [urban_memory_id, exp]. The authored
+        // p_observecollectiontable rows leave it unset, so fall back to the
+        // memory's p_urbanmemorytable.ItemExp (authored 1) instead of an
+        // invented 100 that would overshoot the 10-level table in one observe.
         let vals = gp::listv(&row, "ObserveExp");
-        if vals.is_empty() { 100 } else { vals.iter().sum() }
+        vals.get(1).copied().filter(|v| *v > 0).unwrap_or_else(|| {
+            g.row("p_urbanmemorytable", URBAN_MEMORY_ID)
+                .map(|r| u32v(r, "ItemExp"))
+                .filter(|v| *v > 0)
+                .unwrap_or(1)
+        })
     };
     st.urban_memory_exp = st.urban_memory_exp.saturating_add(observe_exp);
-    let mut thresholds: Vec<u32> = g
-        .rows("p_urbanmemorylevelegrouptable")
-        .into_iter()
-        .map(|(_, r)| u32v(r, "LevelExp"))
-        .filter(|v| *v > 0)
-        .collect();
-    thresholds.sort_unstable();
-    let level = 1 + thresholds.iter().filter(|t| **t <= st.urban_memory_exp).count() as u32;
-    st.urban_memory_level = st.urban_memory_level.max(level);
+    let (level, exp) = urban_memory_apply_exp(st.urban_memory_level, st.urban_memory_exp, &levels);
+    st.urban_memory_level = level;
+    st.urban_memory_exp = exp;
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -3958,6 +4009,129 @@ mod tests {
     }
 
     #[test]
+    fn urban_memory_thresholds_come_from_authored_level_group_table() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let g = gp::tables().expect("gameplay tables");
+        let levels = urban_memory_level_table(g);
+        assert_eq!(
+            levels,
+            BTreeMap::from([
+                (1, 1),
+                (2, 5),
+                (3, 7),
+                (4, 9),
+                (5, 12),
+                (6, 16),
+                (7, 19),
+                (8, 23),
+                (9, 26),
+                (10, 29),
+            ]),
+            "must use p_urbanmemorylevelgrouptable rows for UrbanMemoryID 1001, not p_urbanmemorylevelegrouptable"
+        );
+        // LevelExp is the EXP needed to enter that level (client shows
+        // CurExp / LevelConfig[CurLevel + 1].LevelExp).
+        assert_eq!(urban_memory_apply_exp(1, 0, &levels), (1, 0));
+        assert_eq!(urban_memory_apply_exp(1, 4, &levels), (1, 4));
+        assert_eq!(urban_memory_apply_exp(1, 5, &levels), (2, 0));
+        assert_eq!(urban_memory_apply_exp(1, 117, &levels), (9, 0));
+        assert_eq!(urban_memory_apply_exp(1, 146, &levels), (10, 0));
+        assert_eq!(urban_memory_apply_exp(1, 150, &levels), (10, 4));
+        // Legacy/corrupt progress cannot exceed the authored max level.
+        assert_eq!(urban_memory_apply_exp(12, 500, &levels), (10, 29));
+        assert_eq!(urban_memory_apply_exp(99, 999, &levels), (10, 29));
+    }
+
+    #[test]
+    fn urban_memory_observe_advances_one_level_at_a_time_and_caps_at_max() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let g = gp::tables().expect("gameplay tables");
+        let mut ids: Vec<u32> = g
+            .rows("p_observecollectiontable")
+            .into_iter()
+            .map(|(_, r)| u32v(r, "ID"))
+            .filter(|id| *id != 0)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert!(ids.len() >= 150, "expected 150 authored observe rows");
+
+        let dir = temp_dir("urban_thresholds");
+        let acct = "u_urban_thresholds";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Authored ItemExp is 1 per observation; level 2 needs 5 EXP total.
+        let mut last = (0u64, 0u32);
+        for (i, &id) in ids.iter().take(5).enumerate() {
+            let (_, resp, _) = world_cmd_frames(
+                &dir,
+                acct,
+                10812,
+                &field_u32(id),
+                &mut state,
+                &mut items,
+                &mut roster,
+            );
+            let rf = parse_fields(&resp);
+            assert_eq!(field_varint(&rf, 1).unwrap_or(0), 0);
+            last = (field_varint(&rf, 4).unwrap_or(0), field_varint(&rf, 5).unwrap_or(0) as u32);
+            if i < 4 {
+                assert_eq!(last, (1, (i + 1) as u32));
+            }
+        }
+        assert_eq!(last, (2, 0), "fifth observation reaches level 2 with 0 current EXP");
+        assert_eq!((state.urban_memory_level, state.urban_memory_exp), (2, 0));
+
+        // All 150 authored observations: 146 EXP unlocks level 10, leaving 4.
+        for &id in ids.iter().skip(5) {
+            let (_, resp, _) = world_cmd_frames(
+                &dir,
+                acct,
+                10812,
+                &field_u32(id),
+                &mut state,
+                &mut items,
+                &mut roster,
+            );
+            assert_eq!(result_code(&resp), 0);
+        }
+        assert_eq!((state.urban_memory_level, state.urban_memory_exp), (10, 4));
+        let info = urban_memory_info_payload(&state);
+        let (_, memories, _) = decode_urban_memory_body(&info);
+        assert_eq!(memories, vec![(1001u32, Some(10), Some(4), 0)]);
+
+        // A forged legacy state above the authored max is clamped on observe.
+        let dir2 = temp_dir("urban_cap");
+        let mut forged = State::default();
+        forged.urban_memory_level = 99;
+        forged.urban_memory_exp = 999;
+        let (_, resp, _) = world_cmd_frames(
+            &dir2,
+            "u_urban_cap",
+            10812,
+            &field_u32(1010077),
+            &mut forged,
+            &mut items,
+            &mut roster,
+        );
+        let rf = parse_fields(&resp);
+        assert_eq!(field_varint(&rf, 4), Some(10));
+        assert_eq!(field_varint(&rf, 5), Some(29));
+        assert_eq!((forged.urban_memory_level, forged.urban_memory_exp), (10, 29));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
     fn urban_memory_reentry_reports_persisted_progress_without_duplicate_award() {
         if !init_tables() {
             eprintln!("skip: no gameplay/progression data");
@@ -3996,12 +4170,12 @@ mod tests {
         assert_eq!(field_varint(&rf, 2), Some(1010077));
         assert_eq!(field_varint(&rf, 3), Some(2));
         let new_level = field_varint(&rf, 4).expect("10813 carries new_level");
-        let new_exp = field_varint(&rf, 5).expect("10813 carries new_experience");
-        assert_eq!(new_level, 2);
-        assert_eq!(new_exp, 100);
+        let new_exp = field_varint(&rf, 5).unwrap_or(0);
+        assert_eq!(new_level, 1);
+        assert_eq!(new_exp, 1);
         assert_eq!(state.observe_collection.get(&1010077), Some(&2));
-        assert_eq!(state.urban_memory_level, 2);
-        assert_eq!(state.urban_memory_exp, 100);
+        assert_eq!(state.urban_memory_level, 1);
+        assert_eq!(state.urban_memory_exp, 1);
         // RewardItem 21100008=1000 routes to wallet/money type 17.
         assert_eq!(state.wallet(17), 1000);
 
@@ -4060,7 +4234,7 @@ mod tests {
         assert_eq!(field_varint(&df, 2), Some(1010077));
         assert_eq!(field_varint(&df, 3), Some(2));
         assert_eq!(field_varint(&df, 4), Some(new_level));
-        assert_eq!(field_varint(&df, 5), Some(new_exp));
+        assert_eq!(field_varint(&df, 5).unwrap_or(0), new_exp);
         assert!(dup_frames.is_empty(), "duplicate observe must not push frames");
         assert_eq!(loaded.wallet(17), 1000, "reward must not be granted twice");
         assert_eq!(

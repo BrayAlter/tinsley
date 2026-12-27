@@ -135,14 +135,14 @@ def main():
     if ob:
         f = parse_fields(ob[0])
         check((get_var_from(f, 1) or 0) == 0, "urban observe result nonzero")
-        check((get_var_from(f, 2), get_var_from(f, 3), get_var_from(f, 4), get_var_from(f, 5)) == (1010077, 2, 2, 100),
+        check((get_var_from(f, 2), get_var_from(f, 3), get_var_from(f, 4), get_var_from(f, 5)) == (1010077, 2, 1, 1),
               f"urban observe fields wrong {(get_var_from(f,2),get_var_from(f,3),get_var_from(f,4),get_var_from(f,5))}")
     check(any(c == 10811 for c, _ in reps), "urban observe did not push updated 10811")
     rewards = [parse_fields(b) for c, b in reps if c == 10217]
     check(any((get_var_from(r, 3) or 0) == 67 for r in rewards), "urban observe reward source 67 missing")
     prog = w.read_prog(data, acct)
     check(prog.get("observe_collection", {}).get("1010077") == 2, "urban observe not persisted")
-    check(prog.get("urban_memory_exp") == 100 and prog.get("urban_memory_level") == 2, "urban memory exp/level wrong")
+    check(prog.get("urban_memory_exp") == 1 and prog.get("urban_memory_level") == 1, "urban memory exp/level wrong")
     rows = run(acct, [(10812, fv(1, 1010077))])
     reps = [(c, b) for r in rows for c, b in r["decoded"]]
     check(not any(c == 10217 for c, _ in reps), "duplicate urban observe granted second reward")
