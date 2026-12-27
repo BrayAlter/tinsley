@@ -156,3 +156,28 @@ outside a commit.
 | 28 | GES_WantedPosterFinish (Hilbert) | unsupported: Args/semantics not evidenced |
 | 167 | GES_BattleCastSkillDaily (Ultimate, Args 0,8) | unsupported: missing Args filtering |
 | 33 / 10 | GES_ExposeSucc / GES_DungeonCount (Expose) | Expose success mapping uncertain; do not wire guessed producer |
+
+## Phase II Blueprint additions (branch `feature/phase-ii-blueprint`)
+
+- `crates/tinsley-policy/`: pure shared reward-policy model/evaluator and Vitality economy
+  override validation (12 tests). Used by both Blueprint and the server.
+- `crates/tinsley-blueprint/`: independent Axum admin backend. Main files:
+  `lib.rs` (router, static SPA serving, security headers), `config.rs` (env/config),
+  `auth.rs` (sessions, CSRF, RBAC, password hashing), `store.rs` (admins, atomic writes,
+  audit), `catalog.rs` (3,511-entry catalog merge from progression/items/enrichment),
+  `data.rs` (save discovery, mail state, session registry reader), `services.rs`
+  (netstat/port probes, cached metrics, owned-process control), `api_*.rs` handlers
+  (auth, players, catalog, mail, rewards, economy, quests, monitor, archive, foundry,
+  services, misc). Frontend source and committed build under
+  `crates/tinsley-blueprint/web/` with `dist/index.html` and hashed assets.
+- `crates/tinsley-server/`: `reward_policy.rs` (read-only policy loader cached by
+  mtime+size; applied in `gateway.rs` `reward_task_server_action`, `finalize_finished_tasks`,
+  `collection_grant_list`); `gateway.rs` admin mail reader/claim pipeline (Blueprint
+  `mail.json`, string or numeric attachment item ids) and `sessions.json` writer;
+  `progression.rs` `stamina_config()` Vitality override loader from
+  `blueprint/economy_active.json`.
+- `tools/blueprint/`: `extract_catalog.py` (deterministic catalog enrichment generator),
+  `test_blueprint_integration.py` (isolated cross-process Blueprint + server check).
+- Docs: `docs/blueprint/{README,SECURITY-MODEL,REWARD-POLICY-AND-ECONOMY,ASSET-PROVENANCE,VERIFICATION,API-CONTRACT,PHASE-II-CHECKLIST}.md`,
+  `docs/architecture/{PHASE-II-AUDIT,ARCHITECTURE-DECISIONS}.md`. Note `docs/ROADMAP.md`
+  is historical (describes the older Python/SQLite prototype).

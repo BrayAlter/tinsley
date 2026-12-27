@@ -1,0 +1,236 @@
+# Asset Provenance — Blueprint Catalog Enrichment
+
+Provenance for `data/blueprint/catalog_enrichment.json`, produced by
+`tools/blueprint/extract_catalog.py` (Python stdlib only, no network, no client
+launch). The script reads table dumps and repo data that were recorded earlier
+from the private client's packages, and never invents names, categories,
+rarities or icons.
+
+- Output: `data/blueprint/catalog_enrichment.json`
+  (`{"items": {...}, "assets_dir": "assets", "generated_at_ms": <ms>, "notes": [...]}`)
+- Assets directory: `data/blueprint/assets/` (gitignored; currently empty)
+- Single writer: `tools/blueprint/extract_catalog.py`
+- Reproduce: `python3 tools/blueprint/extract_catalog.py` (reruns are
+  deterministic except for `generated_at_ms`)
+
+## 1. Sources
+
+| Source | Location | Size | Use |
+| --- | --- | --- | --- |
+| ItemUI table (newest capture) | `data/blueprint/cache/c_itemuitable_10117.data` | 3,177 rows | names, descriptions, rarity, icon paths |
+| ItemUI table (earlier capture) | `data/blueprint/cache/c_itemuitable.data` | 3,176 rows | union fallback (older fills gaps) |
+| Other captured tables | `data/blueprint/cache/` (`c_itemtypedesctable.data`, `p_bagtable.data`, `c_equipmenttypetable.data`, `p_equipmenttable.data`, `c_mainequipmenttable.data`, `p_charactertable.data`) | — | retained for cross-reference; not needed by this script |
+| Localization table | `recon/tables/c_en.data` | 28,431 rows (`id -> text`) | resolve name/description loc ids |
+| Item table (fallback show_type) | `recon/tables8/p_itemtable.data` | 3,485 rows | fallback `show_type` per item id |
+| Item type table | `recon/tables7/p_itemtypetable.data` | 47 rows | authored `show_type` evidence for categories |
+| Progression data | `data/progression.json` | 3,486 items, 30 characters, 72 motives | catalog union, `show_type`, character ids |
+| Item summary | `data/items.json` | 3,485 entries | catalog union (strict subset of `progression.items`) |
+
+All table bytes originate from the private client's packages and were captured
+into `data/blueprint/cache/` and `recon/tables*/` earlier; the capture tooling and
+its records in this repository are the authoritative provenance for those
+packages. Textures were **not** extracted (see §7).
+
+## 2. Table format and extraction method
+
+Each `.data` dump is a proto2 envelope:
+
+- field 1: schema text (UTF-8, proto2 message definitions);
+- field 2: a wrapper message whose repeated field-1 entries are the table rows.
+
+The script decodes the envelope and rows with a generic protobuf wire decoder
+(varint fields 0, length-delimited fields 2, fixed32/64 fields 5/1). No generated
+schema code is required.
+
+`C_ItemUITable` fields used (from the recorded schema text):
+
+| Field | Name | Meaning | Use |
+| --- | --- | --- | --- |
+| 1 | `ID` | item id | join key |
+| 2 | `Rare` | rarity | emitted as `rarity` when 1–5 |
+| 3 | `Name` | localization id | resolved through `c_en` |
+| 4 | `Desc` | localization id | resolved through `c_en` |
+| 5 | `DescParams` | repeated description parameters | recorded only; **not** substituted |
+| 6 | `BackgroundDesc` | packing description loc id | not used |
+| 7 | `Icon` | object path to large icon texture | safe-basename PNG check only |
+| 8 | `HudIcon` | object path to HUD icon texture | not used |
+
+`c_en.data` rows are `field 1 = id`, `field 2 = text bytes`. Rows without an id
+or without text are treated as missing.
+
+**Union map.** ItemUI rows are merged oldest-first so the newest dump wins on
+every field it carries, while the older dump fills fields the newest row omits.
+The newest capture adds id `60200012`; the union contains 3,177 rows.
+
+**Scope.** Catalog items are the union of `data/items.json` + `progression.items`
+(3,486 ids). `data/items.json` covers 3,485 of them; the remaining id exists only
+in `progression.items`. In addition, 25 character-only ids from
+`progression.characters` (ids not already in the item union) are emitted with
+category `characters`, so the backend can merge their names when it appends
+character entries. Total emitted entries: 3,511.
+
+## 3. Counts (current run)
+
+| Metric | Count |
+| --- | --- |
+| Catalog union ids / emitted item entries | 3,486 / 3,486 |
+| Character-only ids appended / total entries | 25 / 3,511 |
+| ItemUI rows: newest / older / union | 3,177 / 3,176 / 3,177 |
+| Items with an ItemUI row | 3,127 (89.7%) |
+| Items without an ItemUI row (category only) | 359 |
+| Names resolved | 3,026 |
+| Names skipped (markup / `None` / placeholder, loc id present) | 101 |
+| Descriptions resolved | 2,706 (of which 1,667 keep raw `DescParams` tokens) |
+| Descriptions skipped (markup / `None` / placeholder) | 338 |
+| Items with an ItemUI row but no description loc id | 83 (3,127 − 2,706 − 338) |
+| Rarity taken from ItemUI (all within 1–5) | 3,127 |
+| Rarity omitted (no ItemUI row, backend uses table rare) | 359 |
+| Rows with an icon path in ItemUI | 3,005 |
+| Icons emitted / PNG files in `data/blueprint/assets/` | 0 / 0 |
+| `show_type` from `progression.items` | 3,486 (fallback `p_itemtable`: 0, missing: 0) |
+| Character collision items (ids 101–105) | 5 |
+
+## 4. Categories
+
+Categories are authored evidence: `p_itemtypetable` maps `show_type` to an item
+type, and the mapping below was recorded from that table (not inferred from
+item ids or names). `show_type` is read from `progression.items` (fallback:
+`p_itemtable.ShowType`; neither was needed for any id in this run).
+
+| show_type | Category |
+| --- | --- |
+| 1, 15 | `currencies` |
+| 2, 8, 9, 16, 17, 25 | `consumables` |
+| 4, 5 | `materials` |
+| 6 | `characters` |
+| 7, 33 | `motives` |
+| 13 | `catalysts` |
+| 14 | `quest_items` |
+| 20, 30 | `implements` |
+| 26, 36 | `epiphanies` |
+| 11, 12, 18, 19, 21, 22, 23, 24, 28, 29, 31, 32, 34, 35, 37–45, 47 | `other` |
+| any other value, or no value | `other` (fallback) |
+| ids 101–105 (any `show_type`) | `characters` (collision override, see §5) |
+
+Resulting distribution over the 3,511 emitted entries:
+
+| Category | Items |
+| --- | --- |
+| `implements` | 1,442 |
+| `other` | 837 |
+| `consumables` | 631 |
+| `materials` | 199 |
+| `epiphanies` | 180 |
+| `motives` | 74 |
+| `catalysts` | 50 |
+| `currencies` | 29 |
+| `characters` | 51 (21 `show_type` 6 items + 5 collision items 101–105 + 25 character-only ids) |
+| `quest_items` | 18 |
+| `equipment` | 0 |
+| **Total** | **3,511** |
+
+`equipment` is a backend category with no authored `show_type` mapping in the
+recorded table, so it stays empty.
+
+## 5. Collision policy (items vs. characters)
+
+- Ids **101–105** exist in both `progression.items` and `progression.characters`.
+  They are emitted in the enrichment as catalog items, forced to category
+  `characters`, with rarity from ItemUI (1–5). Their ItemUI name/description loc
+  id (`1100000000`) is absent from `c_en`, so no name or description is emitted.
+- Ids **106–108** are character-only and emitted with category `characters` and no
+  name (their localization ids are not in the recorded `c_en` table).
+- Character-only ids (`1001–1011`, `1013`, `1014`, `1016`, `1501–1505`, `1507`,
+  `1509`, `15011`) are emitted with category `characters`. The 21 ids in the
+  1001–1509 formula range carry their resolved name; `15011` omits the name
+  because the formula is unverified for 5-digit ids.
+- The backend (`crates/tinsley-blueprint/src/catalog.rs`) appends ids from
+  `progression.characters` that are not already item rows and merges enrichment
+  by id, so the resolved names appear in the catalog with provenance
+  `progression.characters+catalog_enrichment.json`. Unresolved ids fall back to
+  the explicit `Character <id>` placeholder, never an invented name.
+- Ids 101–105 keep their item-union row (category `characters`) and any future
+  enrichment for them would be merged through the same lookup.
+
+## 6. Character name formula
+
+Localization id = `1601000000 + (cid - 1000) * 1000 + 1`, for
+`1001 <= cid <= 1509`. Verified on the recorded `c_en` dump:
+
+- `1001 -> 1601001001` = `Munin`
+- `1016 -> 1601016001` = `Gucia`
+- `1509 -> 1601509001` (resolves to a plain name)
+
+If the primary entry is rejected (e.g. it is a rich-text mask), the script falls
+back to `loc + 3`:
+
+- `1501 -> 1601501001` is a `<TextMask ...>` markup fragment, rejected;
+- fallback `1501 -> 1601501004` = `Ashley | Cinderella`.
+
+Ids `101–108` and `15011` have no formula entry and resolve to no name; they are
+omitted rather than guessed.
+
+## 7. Icons — investigation outcome
+
+- The ItemUI table carries an icon object path for **3,005** rows (e.g.
+  `/Game/UI/Common/Atlas/Icon/Item_L/...`, `/Game/UI/Common/Atlas/Icon/Item_S/...`).
+  These are UE object references inside the private client's packages, not image
+  data.
+- **Textures were not extracted.** A bounded extraction attempt failed: `retoc
+  to-legacy` fails on UE5 Zen assets, so the icon textures remain inside the
+  private client's packages. The original asset/package provenance is kept in
+  the capture records in this repository; no private absolute paths or
+  client-specific archive locations are repeated here. Do not retry the same
+  `retoc to-legacy` path; it needs a different tool/approach.
+- Consequently no icon bytes exist in the repo, `data/blueprint/assets/` is
+  empty (and gitignored), and **no `icon` field is written** in
+  `catalog_enrichment.json`.
+- The script's icon rule is deterministic and conservative: take the icon
+  object path leaf (segment after the last `/`), take the part before the first
+  `.`, accept it only if it matches `^[A-Za-z0-9_-]{1,64}$`, and emit
+  `"icon": "<stem>.png"` only when `data/blueprint/assets/<stem>.png` is a real
+  file. Nothing is downloaded or generated.
+- Backend behavior: `assets_dir: "assets"` resolves to `data/blueprint/assets`
+  (candidates: `<data>/assets`, `<repo>/assets`, `<data>/blueprint/assets`). The
+  backend also looks up `<item_id>.png` by convention. With no PNGs present,
+  `assets_extracted` is false, `icon_url` is null, and the UI must render an
+  explicit fallback tile — never an invented or internet-sourced image.
+
+## 8. Localization filter and description limitations
+
+Names (ItemUI field 3) and descriptions (field 4) are resolved as loc id ->
+`c_en` text. A value is omitted when it is:
+
+- absent from `c_en` (missing row or empty text);
+- not valid UTF-8, empty, or contains NUL;
+- containing `<` or `>` (rich-text markup such as `<TextMask>`, `<Text>`,
+  `<Highlight>`, `<img .../>`), or the literal `None`;
+- a standalone pending-style placeholder (`pending`, `missing`, `todo`, `tbd`,
+  `null`, `n/a`, `none`).
+
+Markup-bearing values are skipped whole; they are not stripped or partially
+rendered. In this run 101 names and 338 descriptions were skipped for those
+reasons.
+
+`DescParams` (ItemUI field 5) are **not** substituted. Descriptions are the raw
+authored text after the filter above, so `{0}`, `{1}` and constructs such as
+`{1}|plural(one=stack,other=stacks)` remain verbatim (1,667 of 2,706 descriptions
+carry such tokens). Rendering placeholder values is left to the client/UI or a
+future enrichment pass; the backend stores the string as-is.
+
+## 9. Fallback policy
+
+Nothing is fabricated. When evidence is missing the field is simply absent and
+the backend falls back:
+
+| Field | Emitted when | Fallback when absent |
+| --- | --- | --- |
+| `name` | resolvable via `c_en` (or character formula for a union character id) | backend shows `Item <id>` placeholder |
+| `description` | resolvable via `c_en` and passes filter | no description |
+| `category` | always (mapped `show_type`, default `other`, collision override) | — (`other` in file; backend would infer if absent) |
+| `rarity` | ItemUI `Rare` present and 1–5 | backend uses table `rare` (`progression.items`/`items.json`) |
+| `icon` | matching PNG exists in `data/blueprint/assets/` | UI renders explicit fallback tile |
+
+`generated_at_ms` and `notes` are informational metadata for humans and the UI;
+the backend's enrichment struct reads only `items` and `assets_dir` and ignores
+unknown top-level keys.

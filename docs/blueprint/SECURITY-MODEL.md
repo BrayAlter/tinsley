@@ -1,0 +1,105 @@
+# Blueprint security model
+
+This document records the security properties implemented in `crates/tinsley-blueprint`
+and the server-side integration points. It describes actual behavior, not aspirations.
+
+## Authentication and sessions
+
+- Accounts are stored in `<bp_dir>/admins.json` with per-account random salt and a password
+  hash (no plaintext passwords). Password minimum length is 8.
+- Roles: `owner`, `admin`, `gm`, `readonly`. Endpoint handlers call `AuthUser::require_*`
+  helpers so authorization is enforced server-side, independent of UI hiding.
+- Login creates a random session token stored in the session map; the browser receives an
+  `HttpOnly` cookie with `SameSite=Strict` and path scope. Cookie `Secure` is not forced
+  because Blueprint is designed for loopback HTTP; terminate TLS in front if exposed.
+- All state-changing requests require the `X-CSRF-Token` header matching the session's
+  random CSRF token. Missing or mismatched tokens are rejected before handlers run.
+- Login attempts are rate-limited per client key. Failed and successful logins are audited.
+- Usernames are restricted to `[A-Za-z0-9_-]{1,64}`. Demoting, deleting or changing the last
+  owner is rejected with HTTP 409.
+- First-run bootstrap: `TINSLEY_BLUEPRINT_OWNER_PASSWORD` if present, otherwise a random
+  24-character password written to `<bp_dir>/bootstrap-owner-password.txt`. The operator
+  must change it and remove the bootstrap file.
+
+Authorization matrix (summary):
+
+| Capability | Minimum role |
+|---|---|
+| Overview, catalog, players read, quest inspect, archive list/inspect/verify, monitoring read, foundry read | `readonly` |
+| Audit log, Sparrow Post preview/send/history, Developer Mode | `gm` (Developer Mode also owner/admin per API checks) |
+| Reward policy edit, economy profiles, admins list, services status | `admin` |
+| Admin management, archive clone/restore/create, services start/stop/restart, reward reset, economy activation | `admin` / `owner` as enforced by handler |
+| Dev item/wallet edits | `owner` or `admin` (and Developer Mode enabled) |
+
+Unavailable moderation capabilities (account creation, password reset, kick, ban, unban)
+are reported in `/api/capabilities` with `status: "unavailable"` and have no routes.
+
+## CSRF, headers, static serving
+
+- `X-CSRF-Token` is required for all non-GET route handlers after authentication.
+- All JSON responses are `Cache-Control: no-store`; API error bodies have the uniform shape
+  `{"error":{"code","message"}}`.
+- Static SPA responses include `Content-Security-Policy` (`default-src 'self'`,
+  `script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data:`,
+  `connect-src 'self'`, `frame-ancestors 'none'`, `base-uri 'self'`, `form-action 'self'`),
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, and `Permissions-Policy` restrictions.
+- SPA fallback serves `index.html` only for non-`/api` routes. Unknown `/api/*` paths
+  return JSON 404.
+- The frontend uses no external runtime resources; icons are inline SVG and catalog images
+  are limited to same-origin `/api/catalog/assets/...` or `data:image/` URLs.
+
+## Safe administrative mutations
+
+- **Owner/admin destructive state operations are offline-gated.** Developer Mode item/wallet
+  edits, archive clone/restore/create, which rewrite account saves, require the game
+  gateway and recorder gateway to be stopped. The backend verifies this itself, not only
+  the UI.
+- **Auto-checkpoint:** destructive state operations create a checkpoint under
+  `data/checkpoints/blueprint-auto-*/` before writing, and audit the action.
+- **Atomic writes:** Blueprint state JSON files are written to a temp file in the same
+  directory and atomically renamed; the previous file is preserved as a `.bak` copy.
+  This is per-file atomic replacement, not a multi-file ACID transaction; the server's
+  existing commit/journal mechanisms remain the authority for gameplay saves.
+- **Typed confirmations:** privileged operations require explicit tokens
+  (`EDIT PLAYER`, `SEND`, `APPLY POLICY`, `RESET POLICY`, `ACTIVATE PROFILE`, `CLONE`,
+  `RESTORE`, `START`/`STOP`/`RESTART`). Rejected requests do not mutate state.
+- **Archive restore** always snapshots current state before overwriting and verifies
+  checkpoint manifest/SHA-256 hashes before restore. Clone targets are validated account
+  names without path separators.
+- **Developer Mode** is a per-admin persisted flag, off by default, toggled through an
+  authenticated, CSRF-protected, audited endpoint.
+
+## Service control safeguards
+
+- Service health probes only configured ports on loopback host defaults. Process PIDs are
+  read from `netstat -ano` for the listening port; start/stop/restart verifies the PID owns
+  the expected executable path before terminating it. No arbitrary process killing.
+- Status collection uses `netstat` and a cached PowerShell process sample (5 second TTL).
+  No shell interpolation of user-supplied data.
+- Service mutations require admin/owner role, CSRF token and typed confirmation, are
+  audited, and only apply to the four configured repository services (`game_gateway`,
+  `game_directory`, `recorder_gateway`, `recorder_http`).
+
+## Secrets, paths, and logs
+
+- Log tails and diagnostic exports redact likely secret values (password/token/secret keys)
+  before returning; audit entries exclude secrets and password material.
+- The API does not return absolute local filesystem paths in overview/catalog responses;
+  dataset/catalog sources are reported as relative labels (`data`, `data/progression.json`,
+  etc.). Foundry/archive views report checkpoint names and repository-relative artifacts.
+- Backend logs never print passwords, session tokens, CSRF tokens, or policy file content.
+  The bootstrap password file is runtime state under `data/` (gitignored).
+- Exports and diagnostic bundles are generated on demand; nothing is uploaded externally.
+
+## Known constraints
+
+- Blueprint binds loopback by default and uses HTTP. Exposing it to a network requires a
+  TLS reverse proxy and enabling `Secure` cookies; this build does not implement TLS.
+- The session map is in-process; restarting Blueprint logs administrators out.
+- File-store auditing is append-only JSONL with no tamper-evidence chain.
+- Server persistence outside the core commit path remains as audited in
+  `docs/architecture/PHASE-II-AUDIT.md`; Blueprint does not claim multi-file ACID
+  transactions across game save files.
+- Capability gaps are explicit: no account creation/password reset/kick/ban/unban routes,
+  no build deployment/rollback automation, no economy scheduler.
