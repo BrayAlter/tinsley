@@ -28,7 +28,8 @@ rarities or icons.
 All table bytes originate from the private client's packages and were captured
 into `data/blueprint/cache/` and `recon/tables*/` earlier; the capture tooling and
 its records in this repository are the authoritative provenance for those
-packages. Textures were **not** extracted (see §7).
+packages. Local textures are extracted from the unpacked dump (see §7) and
+missing atlas paths can be filled from an optional private local cache (§7.1).
 
 ## 2. Table format and extraction method
 
@@ -88,8 +89,12 @@ character entries. Total emitted entries: 3,511.
 | Extracted item icon PNGs / ItemUI rows covered | 804 / 2,272 |
 | Extracted character portrait PNGs | 20 of 30 character ids |
 | Total PNG files / bytes in `data/blueprint/assets/` | 824 / 119.2 MiB |
-| Catalog entries emitted with a real `icon` | 2,278 (2,258 item union + 20 character-only) |
-| Unresolved ItemUI rows (missing unpacked asset) | 783 rows across 236 distinct paths |
+| Catalog entries emitted with a real `icon`, local extraction only | 2,278 (2,258 item union + 20 character-only) |
+| Unresolved ItemUI rows (missing unpacked asset, all ItemUI rows) | 783 rows across 236 distinct paths |
+| Unresolved rows inside the current catalog union | 747 rows across 232 distinct paths |
+| Exact-path external fill from private local atlas mirrors (allowed by owner) | 224 unique WebP files covering 739 rows, 739 entries added; 2 character portraits converted from exact CharacterBust paths (1001, 1505) |
+| Catalog entries with a real local `icon` after exact-path fill | 3,019 (86.0% of 3,511) |
+| Remaining unmatched rows after exact-path fill | 8 rows (with an unresolved path) + 484 entries with no path = 492 fallback entries |
 | `show_type` from `progression.items` | 3,486 (fallback `p_itemtable`: 0, missing: 0) |
 | Character collision items (ids 101–105) | 5 |
 
@@ -206,17 +211,56 @@ omitted rather than guessed.
 - Unresolved: 783 ItemUI rows (236 distinct paths, such as `Item_L/icon_item_1`
   for item `1` Ounce) reference textures not present in the unpacked dump. They
   emit no `icon` field; the UI renders an explicit fallback tile. No asset is
-  guessed, substituted, or downloaded.
+  guessed or substituted; the optional private exact-path fill in §7.1 is the
+  only external path and runs only when explicitly invoked with a local source
+  configuration.
 - `extract_icons.py --max-size 272` can produce a smaller set (824 PNGs, about
   58 MiB) when deployment size matters; default output keeps native dimensions.
+
+### 7.1 Exact-path external atlas fill (private local cache)
+
+- The owner approved, in principle, a private local-only exact-path fill for
+  missing catalog icons. This fill is optional and lives outside tracked source:
+  the downloader is `tools/blueprint/import_external_icons.py`, and its source
+  configuration, local files, and provenance manifest are all under the
+  gitignored `data/` directory. The tool contains no third-party names or URLs.
+- Matching rule: only rows with an explicit unresolved ItemUI icon path under
+  the atlas icon prefix are eligible. The path is matched exactly to a mirrored
+  atlas path. No fuzzy item-name match, ID guess, or skin-variant substitution is
+  used. A shared icon path is stored once and linked to every verified variant.
+- Verification: every download must return HTTP 200 with an image content type,
+  decode through Pillow, have plausible dimensions, and be stored under a
+  content-addressed unique name. File SHA-256, dimensions, format, source URL,
+  retrieval time, canonical atlas path, verification method, and usage note are
+  recorded in `data/blueprint/assets/external_provenance.json`.
+- Result (current private cache): 224 WebP files covering 739 of 747 unresolved
+  catalog-union rows across 232 unique paths (224 unique paths resolved), plus
+  two character-only portraits (character ids 1001 and 1505) converted from
+  their exact `CharacterBust` atlas paths and re-encoded to the local
+  `character_<id>.png` convention (256x256 PNG; hashes recorded under
+  `character_portraits` in `external_provenance.json`). Catalog coverage rises
+  from 2,278/3,511 (64.9%) to 3,019/3,511 (86.0%).
+- Remaining 8 rows with an unresolved path (Phase EXP plus seven
+  social/avatar/title/box/skin entries) and 484 entries with no authored atlas
+  icon path stay on the explicit fallback tile (492 total). They are not filled
+  by guesswork.
+- Brand artwork for the login hero is cached privately under
+  `data/blueprint/brand/`. The local extracted character portrait is kept as the
+  fallback. The public `/api/brand/login-art` route serves only a fixed
+  allowlist from that directory and never serves catalog assets unauthenticated.
+- Usage restriction: external artwork remains the property of its rights holders.
+  The cache is private, local, non-redistributable, excluded from commits and
+  public distribution, and never loaded from a third-party host at runtime. If a
+  local extracted asset exists for an entry, it is never replaced.
 - Backend behavior: `assets_dir: "assets"` resolves to `data/blueprint/assets`
   (candidates: `<data>/assets`, `<repo>/assets`, `<data>/blueprint/assets`). The
   backend serves only files that actually exist under `/api/catalog/assets/<name>`
   and also checks `<item_id>.png` by convention; missing or failed images always
   fall back to the explicit fallback tile, never an internet-sourced image.
 - Asset bytes are local generated runtime data and are gitignored. The
-  extraction script, provenance record and regenerated enrichment JSON are
-  committed so the asset set can be reproduced from the recorded unpacked dump.
+  extraction/import scripts, provenance schema and regenerated enrichment JSON
+  are committed so the local set can be reproduced from the recorded unpacked
+  dump and, where permitted, the private cache.
 
 ## 8. Localization filter and description limitations
 

@@ -7,6 +7,15 @@ import './styles-catalog.css';
 import './styles-workflows.css';
 import './styles-ops.css';
 import './styles-records.css';
+import './styles-workshop.css';
+import './styles-workshop-catalog.css';
+import './styles-workshop-players.css';
+import './styles-workshop-sparrow.css';
+import './styles-workshop-rewards.css';
+import './styles-workshop-quests.css';
+import './styles-workshop-ops.css';
+import './styles-workshop-records.css';
+import './styles-workshop-admin.css';
 
 const container = document.getElementById('root');
 if (!container) {

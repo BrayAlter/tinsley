@@ -1,19 +1,9 @@
-import { NAV_GROUPS } from './nav';
+import { BrandEmblem, BrandLogo } from './Brand';
 import { Icon } from './Icons';
+import { NAV_GROUPS } from './nav';
 import { cx } from '../format';
 import { routeHref } from '../router';
 import type { Route } from '../router';
-
-export function BrandMark({ size = 36 }: { size?: number }) {
-  return (
-    <svg className="brand-mark" viewBox="0 0 48 48" width={size} height={size} aria-hidden="true" focusable="false">
-      <rect x="1" y="1" width="46" height="46" rx="11" className="brand-mark-bg" />
-      <rect x="4.5" y="4.5" width="39" height="39" rx="8" className="brand-mark-frame" />
-      <path d="M10 36h28M10 14h28M16 14v22M32 14v22" className="brand-mark-grid" />
-      <path d="M19 34V14h7.4a4.8 4.8 0 0 1 0 9.6H19 M19 23.6h8.2a5.2 5.2 0 0 1 0 10.4H19" className="brand-mark-letter" />
-    </svg>
-  );
-}
 
 export function Sidebar({
   route,
@@ -29,11 +19,7 @@ export function Sidebar({
   return (
     <aside id="app-sidebar" className={cx('sidebar', collapsed && 'is-collapsed', mobileOpen && 'is-open')} aria-label="Sidebar">
       <a className="brand" href={routeHref('overview')} onClick={onNavigate} aria-label="BLUEPRINT — Tinsley Administration Suite, go to Overview">
-        <BrandMark />
-        <span className="brand-text">
-          <span className="brand-name">BLUEPRINT</span>
-          <span className="brand-sub">Tinsley Administration Suite</span>
-        </span>
+        <BrandLogo size={42} />
       </a>
 
       <nav className="nav" aria-label="Modules">
@@ -72,12 +58,15 @@ export function Sidebar({
         <div className="sidebar-foot-tag">Engineer your own world.</div>
         <div className="sidebar-foot-meta">
           <span>Phase II</span>
-          <span className="dot-sep" aria-hidden="true">
-            ·
-          </span>
-          <span>Control plane</span>
+          <span className="dot-sep" aria-hidden="true">·</span>
+          <span>Local control plane</span>
         </div>
       </div>
     </aside>
   );
+}
+
+/** Kept as a compatibility alias for callers that only need the mark. */
+export function BrandMark({ size = 40 }: { size?: number }) {
+  return <BrandEmblem size={size} title="BLUEPRINT emblem" />;
 }

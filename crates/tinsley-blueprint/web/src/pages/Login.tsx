@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError, toApiError } from '../api';
-import { BrandMark } from '../components/Sidebar';
+import { BrandEmblem, BrandLogo } from '../components/Brand';
 import { Icon } from '../components/Icons';
 import { EnvironmentBadge, Field, InlineAlert } from '../components/ui';
 import { normalizeEnvironment } from '../normalize';
@@ -11,12 +11,10 @@ const PRODUCT = 'BLUEPRINT';
 const TAGLINE = 'Engineer your own world.';
 
 const MODULES = [
-  ['Players & Saves', 'Progression, roster, wallet, inventory and mail claims from real saves'],
-  ['Game Catalog', 'Authored item data with local asset enrichment and provenance'],
+  ['Players & saves', 'Progression, roster, wallet, inventory and mail claims from real saves'],
+  ['Game catalog', 'Authored item data with local asset enrichment and provenance'],
   ['Sparrow Post', 'In-game mail delivery with live preview and claim tracking'],
-  ['Quest Inspector', 'Condition status, blockers and dependencies per account'],
-  ['Rewards & Economy', 'Versioned reward policy with deterministic preview'],
-  ['Operations', 'Clockwork logs, Archive checkpoints, Foundry diagnostics and service control'],
+  ['Operations', 'Telemetry, service topology, checkpoints, diagnostics and audit'],
 ];
 
 export function LoginPage({
@@ -34,6 +32,7 @@ export function LoginPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rateLimited, setRateLimited] = useState(false);
+  const [artFailed, setArtFailed] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
 
   const product = authStatus?.product || PRODUCT;
@@ -66,57 +65,68 @@ export function LoginPage({
 
   return (
     <div className="login-page">
-      <section className="login-hero" aria-label={`${product} — ${tagline}`}>
-        <div className="login-hero-top">
-          <div className="login-brand">
-            <BrandMark size={44} />
-            <div>
-              <div className="login-brand-name">{product}</div>
-              <div className="login-brand-sub">Tinsley Administration Suite</div>
-            </div>
+      <section className="login-stage" aria-label={`${product} — ${tagline}`}>
+        <div className="login-orbit" aria-hidden="true" />
+        {!artFailed ? (
+          <img
+            className="login-art"
+            src="/api/brand/login-art"
+            alt="Tinsley"
+            draggable={false}
+            onError={() => setArtFailed(true)}
+          />
+        ) : (
+          <div className="login-stage-fallback" aria-hidden="true">
+            <BrandEmblem size={190} />
           </div>
-          <div className="login-hero-env">
+        )}
+        <div className="login-art-vignette" aria-hidden="true" />
+
+        <div className="login-stage-top">
+          <div className="login-stage-brand">
+            <BrandLogo size={46} />
+          </div>
+          <div className="login-stage-env">
             <EnvironmentBadge environment={environment} />
-            {environment.description ? <p className="login-env-desc">{environment.description}</p> : null}
+            {environment.description ? <p>{environment.description}</p> : null}
           </div>
         </div>
 
-        <div className="login-hero-mid">
-          <h1 className="login-headline">
+        <div className="login-stage-copy">
+          <h1>
             Engineer your <em>own world.</em>
           </h1>
-          <p className="login-lede">
-            One control plane for the Tinsley private server — players and saves, the item catalog, Sparrow Post deliveries, reward policy, quest diagnostics
-            and the services that keep it running.
+          <p className="login-stage-lede">
+            One private control plane for the Tinsley world: players and saves, the game catalog, Sparrow Post deliveries, reward policy, quest diagnostics and
+            the services that keep it running.
           </p>
-          <ul className="login-modules">
+          <ul className="login-stage-modules" aria-label="Blueprint modules">
             {MODULES.map(([title, text]) => (
-              <li key={title}>
-                <span className="login-module-mark" aria-hidden="true" />
-                <span>
-                  <strong>{title}</strong>
-                  <span className="login-module-text">{text}</span>
-                </span>
+              <li key={title} title={text}>
+                {title}
               </li>
             ))}
           </ul>
         </div>
 
-        <div className="login-hero-foot">
+        <div className="login-stage-foot">
           <span>Local control plane</span>
           <span className="dot-sep" aria-hidden="true">
             ·
           </span>
-          <span>No external assets</span>
+          <span>Every action audited</span>
           <span className="dot-sep" aria-hidden="true">
             ·
           </span>
-          <span>Every action audited</span>
+          <span>Private workshop build</span>
         </div>
       </section>
 
       <section className="login-side" aria-label="Sign in">
         <div className="login-panel">
+          <div className="login-panel-brand">
+            <BrandLogo size={38} />
+          </div>
           <div className="login-panel-head">
             <h2 className="login-title">Sign in</h2>
             <p className="login-sub">Use your Blueprint administrator credentials.</p>
@@ -196,8 +206,7 @@ export function LoginPage({
           <div className="login-secure">
             <Icon name="shield" size={15} />
             <span>
-              Sessions live in an HttpOnly cookie and every change is CSRF-protected. Using a bootstrap or temporary password? Change it in Settings &amp;
-              Admins as soon as you sign in.
+              Sessions live in an HttpOnly cookie and every change is CSRF-protected. Using a bootstrap or temporary password? Change it in Settings&nbsp;&amp;&nbsp;Admins as soon as you sign in.
             </span>
           </div>
 

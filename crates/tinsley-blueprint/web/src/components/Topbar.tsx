@@ -1,17 +1,21 @@
 import { Icon } from './Icons';
 import { EnvironmentBadge, RolePill } from './ui';
+import { navItem } from './nav';
 import { cx, initials } from '../format';
 import { isAdminRole, useSession } from '../session';
+import type { Route } from '../router';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
 
 export function Topbar({
+  route,
   collapsed,
   onToggleCollapse,
   sidebarOpen,
   onOpenMenu,
   onOpenPalette,
 }: {
+  route: Route;
   collapsed: boolean;
   onToggleCollapse: () => void;
   sidebarOpen: boolean;
@@ -21,6 +25,7 @@ export function Topbar({
   const { user, environment, logout, logoutPending, openDevMode } = useSession();
   const admin = isAdminRole(user.role);
   const devOn = user.developer_mode;
+  const current = navItem(route.page);
 
   return (
     <header className="topbar">
@@ -45,6 +50,11 @@ export function Topbar({
         >
           <Icon name={collapsed ? 'chevronRight' : 'chevronLeft'} size={18} />
         </button>
+        <span className="topbar-crumb" aria-label={`Current module: ${current.label}`}>
+          <span>Workshop</span>
+          <span className="topbar-crumb-sep" aria-hidden="true" />
+          <strong>{current.label}</strong>
+        </span>
         <button type="button" className="search-trigger" onClick={onOpenPalette} aria-label="Open global search and command palette">
           <Icon name="search" size={16} />
           <span className="search-trigger-text">Search players, items, pages…</span>

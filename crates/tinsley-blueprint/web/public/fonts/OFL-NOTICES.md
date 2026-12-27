@@ -5,6 +5,7 @@ distributed under the SIL Open Font License, Version 1.1 (OFL-1.1):
 
 - Manrope (Mikhail Sharanda / Google Fonts) - Manrope
 - Cormorant Garamond (Christian Thalmann / Google Fonts) - Cormorant Garamond
+- Barlow Condensed (Jeremy Tribby / Google Fonts) - Barlow Condensed
 - IBM Plex Mono (IBM Corp.) - IBM Plex Mono
 
 License text: https://openfontlicense.org / https://scripts.sil.org/OFL

@@ -16,6 +16,7 @@ import {
   toNum,
 } from '../format';
 import type { Tone } from '../format';
+import { BrandEmblem } from '../components/Brand';
 import { Icon } from '../components/Icons';
 import type { IconName } from '../components/Icons';
 import { useToast } from '../components/Toast';
@@ -161,7 +162,7 @@ function MetricChart({
 }) {
   if (!stats || stats.count < 2) {
     return (
-      <div className="ops-chart-empty">
+      <div className="cw-chart-empty">
         <Icon name="activity" size={18} />
         <strong>Collecting samples…</strong>
         <span>
@@ -215,15 +216,15 @@ function MetricChart({
 
   return (
     <>
-      <div className="ops-chart-body">
-        <div className="ops-chart-plot">
-          <div className="ops-chart-scale" aria-hidden="true">
+      <div className="cw-chart-body">
+        <div className="cw-chart-plot">
+          <div className="cw-chart-scale" aria-hidden="true">
             <span className="mono">{spec.format(maxV)}</span>
             <span className="mono">{spec.format(maxV / 2)}</span>
             <span className="mono">{spec.format(0)}</span>
           </div>
           <svg
-            className="ops-chart"
+            className="cw-chart"
             viewBox={`0 0 ${CHART_W} ${CHART_H}`}
             preserveAspectRatio="none"
             role="img"
@@ -235,7 +236,7 @@ function MetricChart({
                 return (
                   <line
                     key={f}
-                    className={cx('ops-chart-grid-line', f === 0 && 'is-baseline')}
+                    className={cx('cw-grid-line', f === 0 && 'is-baseline')}
                     x1={0}
                     x2={CHART_W}
                     y1={gy}
@@ -244,13 +245,24 @@ function MetricChart({
                   />
                 );
               })}
+              {[0.25, 0.5, 0.75].map((f) => (
+                <line
+                  key={`v-${f}`}
+                  className="cw-grid-v"
+                  x1={CHART_W * f}
+                  x2={CHART_W * f}
+                  y1={CHART_PAD_TOP}
+                  y2={CHART_H - CHART_PAD_BOTTOM}
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
             </g>
             {segments.map((pts, i) =>
               pts.length >= 2 ? (
                 <g key={i}>
-                  <path className="ops-chart-area" d={areaPath(pts)} />
+                  <path className="cw-area" d={areaPath(pts)} />
                   <path
-                    className={cx('ops-chart-line', flat && 'is-flat')}
+                    className={cx('cw-line', flat && 'is-flat')}
                     d={linePath(pts)}
                     vectorEffect="non-scaling-stroke"
                   />
@@ -258,7 +270,7 @@ function MetricChart({
               ) : (
                 <line
                   key={i}
-                  className={cx('ops-chart-line', flat && 'is-flat')}
+                  className={cx('cw-line', flat && 'is-flat')}
                   x1={Math.max(0, pts[0].x - 1.5)}
                   x2={Math.min(CHART_W, pts[0].x + 1.5)}
                   y1={pts[0].y}
@@ -269,21 +281,21 @@ function MetricChart({
             )}
           </svg>
         </div>
-        <div className="ops-chart-axis" aria-hidden="true">
+        <div className="cw-chart-axis" aria-hidden="true">
           <span className="mono">{clockHms(t0)}</span>
           <span>{flat ? `${samples.length} samples · flat at ${spec.format(stats.latest)}` : `${samples.length} samples in window`}</span>
           <span className="mono">{clockHms(t1)}</span>
         </div>
       </div>
-      <div className="ops-metric-foot">
+      <div className="cw-metric-foot">
         <span>
-          Min <b className="mono">{spec.format(stats.min)}</b>
+          Min <b>{spec.format(stats.min)}</b>
         </span>
         <span>
-          Avg <b className="mono">{spec.format(stats.avg)}</b>
+          Avg <b>{spec.format(stats.avg)}</b>
         </span>
         <span>
-          Max <b className="mono">{spec.format(stats.max)}</b>
+          Max <b>{spec.format(stats.max)}</b>
         </span>
       </div>
     </>
@@ -293,17 +305,15 @@ function MetricChart({
 function MetricPanel({ samples, spec, intervalSeconds }: { samples: HistorySample[]; spec: MetricSpec; intervalSeconds: number | null }) {
   const stats = computeStats(samples, spec.key);
   return (
-    <article className={cx('ops-metric-panel', `tone-${spec.tone}`)}>
-      <header className="ops-metric-head">
-        <div className="ops-metric-title">
-          <span className="ops-metric-icon" aria-hidden="true">
-            <Icon name={spec.icon} size={15} />
-          </span>
+    <article className={cx('cw-metric', `tone-${spec.tone}`)}>
+      <header className="cw-metric-head">
+        <div className="cw-metric-title">
+          <Icon name={spec.icon} size={14} />
           <h3>{spec.label}</h3>
         </div>
-        <div className="ops-metric-now">
-          <span className="ops-metric-value mono">{stats ? spec.format(stats.latest) : '—'}</span>
-          <span className="ops-metric-sub">{stats ? 'latest sample' : 'no sample yet'}</span>
+        <div className="cw-metric-now">
+          <span className="cw-metric-value">{stats ? spec.format(stats.latest) : '—'}</span>
+          <span className="cw-metric-cap">{stats ? 'Latest sample' : 'No sample yet'}</span>
         </div>
       </header>
       <MetricChart samples={samples} spec={spec} stats={stats} intervalSeconds={intervalSeconds} />
@@ -428,6 +438,7 @@ const LogRow = memo(
     const content = stripAnsi(entry.line) || ' ';
     const collapsible = isLongLogLine(entry.line);
     const parsed = parseLogTime(entry.ts, entry.line);
+    const tone = severityTone(entry.severity);
     const onCopy = async () => {
       const ok = await copyText(content);
       if (!ok) return;
@@ -436,20 +447,20 @@ const LogRow = memo(
       copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
     };
     return (
-      <div className={cx('ops-log-line', collapsible && !expanded && 'is-collapsed')}>
-        <span className="ops-log-time" title={parsed.full ?? undefined}>
+      <div className={cx('cw-log-line', `sev-${tone}`, collapsible && !expanded && 'is-collapsed')}>
+        <span className="cw-log-time" title={parsed.full ?? undefined}>
           {parsed.time}
         </span>
-        <span className={cx('ops-log-svc', `is-${entry.service.toLowerCase()}`)}>{entry.service || '—'}</span>
-        <span className={cx('ops-log-sev', `is-${severityTone(entry.severity)}`)}>{entry.severity || '—'}</span>
-        <span className="ops-log-msg">
-          <span className={cx('ops-log-text', collapsible && !expanded && 'is-clamped')}>{content}</span>
+        <span className={cx('cw-log-svc', `is-${entry.service.toLowerCase()}`)}>{entry.service || '—'}</span>
+        <span className={cx('cw-log-sev', `is-${tone}`)}>{entry.severity || '—'}</span>
+        <span className="cw-log-msg">
+          <span className={cx('cw-log-text', collapsible && !expanded && 'is-clamped')}>{content}</span>
           {collapsible ? (
-            <span className="ops-log-actions">
-              <button type="button" className="ops-log-act" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
+            <span className="cw-log-actions">
+              <button type="button" className="cw-log-act" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
                 {expanded ? 'Collapse' : `Expand (${fmtNumber(content.length)} chars)`}
               </button>
-              <button type="button" className="ops-log-act" onClick={() => void onCopy()} title="Copy full message">
+              <button type="button" className="cw-log-act" onClick={() => void onCopy()} title="Copy full message">
                 <Icon name={copied ? 'check' : 'copy'} size={12} />
                 {copied ? 'Copied' : 'Copy'}
               </button>
@@ -608,6 +619,22 @@ export function ClockworkPage() {
         ? 'Supervisor reported no services'
         : `${healthyCount} of ${services.length} services healthy`;
 
+  const uptimeValue = st
+    ? system?.process_uptime_s !== null && system?.process_uptime_s !== undefined
+      ? fmtDuration(system.process_uptime_s)
+      : '—'
+    : '…';
+  const sampleValue = historyData ? fmtNumber(historySamples.length, true) : '…';
+  const sampleSub = historyData
+    ? historySamples.length >= 2
+      ? `${formatCoverage(sampleSpanMs)} covered${intervalSeconds !== null ? ` · ${fmtNumber(intervalSeconds)} s interval` : ''}`
+      : 'Collecting samples'
+    : 'Loading samples';
+  const retentionValue =
+    historyData?.retention_minutes !== null && historyData?.retention_minutes !== undefined
+      ? `${fmtNumber(historyData.retention_minutes)} min`
+      : '—';
+
   return (
     <div className="clockwork-page">
       <PageHeader
@@ -658,57 +685,63 @@ export function ClockworkPage() {
         </InlineAlert>
       ) : null}
 
-      <section className="ops-band" aria-label="Control plane summary">
-        <span className="ops-band-corner is-tr mono">{st ? `STATUS ${clockHms(st.updated_at_ms)}` : 'STATUS —'}</span>
-        <div className="ops-band-main">
-          <span className={cx('ops-band-dot', bandTone)} aria-hidden="true" />
-          <div className="ops-band-text">
-            <div className="ops-band-title">{bandTitle}</div>
-            <div className="ops-band-sub">
+      <section className={cx('wops-console', bandTone)} aria-label="Control plane summary">
+        <div className="wops-console-main">
+          <span className="wops-console-mark" aria-hidden="true">
+            <BrandEmblem size={40} />
+          </span>
+          <div className="wops-console-text">
+            <div className="wops-console-kicker">
+              <span className={cx('wops-lamp', bandTone)} aria-hidden="true" />
+              <span>Monitor status</span>
+              <span className="wops-console-stamp">{st ? `STATUS ${clockHms(st.updated_at_ms)}` : 'STATUS —'}</span>
+            </div>
+            <h2 className="wops-console-title">{bandTitle}</h2>
+            <p className="wops-console-sub">
               {monitoringBlocked
                 ? monitorFeature?.note || 'Monitoring is disabled by the backend capability report.'
                 : st
                   ? `Blueprint control plane · status refreshed ${fmtRelative(st.updated_at_ms)}`
                   : 'Loading the supervisor snapshot.'}
-            </div>
+            </p>
           </div>
         </div>
-        <div className="ops-band-chips">
-          <span className="ops-chip" title="Uptime of the supervised game server process">
-            <span className="ops-chip-label">Uptime</span>
-            <span className="ops-chip-value mono">
-              {st ? (system?.process_uptime_s !== null && system?.process_uptime_s !== undefined ? fmtDuration(system.process_uptime_s) : '—') : '…'}
-            </span>
-          </span>
-          <span className="ops-chip" title="Monitor history samples currently available in the requested window">
-            <span className="ops-chip-label">Samples</span>
-            <span className="ops-chip-value mono">
-              {historyData
-                ? historySamples.length >= 2
-                  ? `${fmtNumber(historySamples.length, true)} · ${formatCoverage(sampleSpanMs)}`
-                  : fmtNumber(historySamples.length, true)
-                : '…'}
-            </span>
-          </span>
-          {historyData?.retention_minutes !== null && historyData?.retention_minutes !== undefined ? (
-            <span className="ops-chip" title="Backend history retention window">
-              <span className="ops-chip-label">Retention</span>
-              <span className="ops-chip-value mono">{fmtNumber(historyData.retention_minutes)} min</span>
-            </span>
-          ) : null}
-          {paused ? (
-            <span className="ops-chip is-warn">
-              <span className="ops-chip-label">Polling</span>
-              <span className="ops-chip-value">Paused</span>
-            </span>
-          ) : null}
+        <div className="wops-readouts">
+          <div className="wops-readout">
+            <span className="wops-readout-label">Uptime</span>
+            <span className="wops-readout-value">{uptimeValue}</span>
+            <span className="wops-readout-sub">Game server process</span>
+          </div>
+          <div className="wops-readout">
+            <span className="wops-readout-label">Samples</span>
+            <span className="wops-readout-value">{sampleValue}</span>
+            <span className="wops-readout-sub">{sampleSub}</span>
+          </div>
+          <div className="wops-readout">
+            <span className="wops-readout-label">Retention</span>
+            <span className="wops-readout-value">{retentionValue}</span>
+            <span className="wops-readout-sub">History window kept by the backend</span>
+          </div>
+          <div className={cx('wops-readout', paused && 'is-warn')}>
+            <span className="wops-readout-label">Polling</span>
+            <span className="wops-readout-value">{paused ? 'Paused' : 'Active'}</span>
+            <span className="wops-readout-sub">{paused ? 'Auto-refresh paused' : 'Status 5 s · History 15 s · Logs 3 s'}</span>
+          </div>
         </div>
       </section>
 
-      <section className="ops-section" aria-labelledby="clockwork-services-heading">
-        <div className="ops-section-head">
-          <h2 id="clockwork-services-heading">Service status</h2>
-          <div className="ops-section-meta">{st ? <span>Updated {fmtRelative(st.updated_at_ms)}</span> : null}</div>
+      <section className="wops-section" aria-labelledby="clockwork-services-heading">
+        <div className="wops-section-head">
+          <div className="wops-section-title">
+            <span className="wops-section-index mono">01</span>
+            <h2 id="clockwork-services-heading">Service status</h2>
+          </div>
+          <div className="wops-section-meta">
+            {st ? <span>Updated {fmtRelative(st.updated_at_ms)}</span> : <span>Awaiting snapshot</span>}
+            <span>
+              <span className="mono">{fmtNumber(healthyCount, true)}</span> / <span className="mono">{fmtNumber(services.length, true)}</span> healthy
+            </span>
+          </div>
         </div>
         {status.loading && !st ? (
           <SkeletonRows rows={2} />
@@ -723,30 +756,44 @@ export function ClockworkPage() {
                 Status refresh failed — showing the last snapshot: {status.error.message}
               </InlineAlert>
             ) : null}
-            <ul className="ops-svc-list">
-              {st.services.map((s) => (
-                <li className={cx('ops-svc-row', s.healthy ? 'is-ok' : 'is-bad')} key={s.id}>
-                  <span className={cx('ops-dot', s.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
-                  <span className="ops-svc-main">
-                    <span className="ops-svc-name">{s.label}</span>
-                    <span className="ops-svc-meta mono">
-                      {s.id}
-                      {s.port !== null ? ` · :${s.port}` : ''}
-                      {s.pid !== null ? ` · pid ${s.pid}` : ''}
+            <div className="cw-rack">
+              <div className="cw-rack-head" aria-hidden="true">
+                <span>Ch</span>
+                <span>Service</span>
+                <span>Endpoint</span>
+                <span>State</span>
+              </div>
+              <ul className="cw-rack-list">
+                {st.services.map((s, i) => (
+                  <li className={cx('cw-rack-row', s.healthy ? 'is-ok' : 'is-bad')} key={s.id}>
+                    <span className="cw-rack-ch mono">{String(i + 1).padStart(2, '0')}</span>
+                    <span className="cw-rack-main">
+                      <span className="cw-rack-name">{s.label}</span>
+                      <span className="cw-rack-id mono">{s.id}</span>
                     </span>
-                  </span>
-                  <span className={cx('ops-ribbon', s.healthy ? 'is-ok' : 'is-bad')}>{s.healthy ? 'Healthy' : 'Unhealthy'}</span>
-                </li>
-              ))}
-            </ul>
+                    <span className="cw-rack-endpoint mono">
+                      {s.port !== null ? `:${s.port}` : 'port —'}
+                      {s.pid !== null ? ` · pid ${s.pid}` : ' · pid —'}
+                    </span>
+                    <span className="cw-rack-state">
+                      <span className={cx('wops-lamp', s.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+                      {s.healthy ? 'Healthy' : 'Unhealthy'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </>
         ) : null}
       </section>
 
-      <section className="ops-section" aria-labelledby="clockwork-telemetry-heading">
-        <div className="ops-section-head">
-          <h2 id="clockwork-telemetry-heading">Telemetry</h2>
-          <div className="ops-section-meta">
+      <section className="wops-section" aria-labelledby="clockwork-telemetry-heading">
+        <div className="wops-section-head">
+          <div className="wops-section-title">
+            <span className="wops-section-index mono">02</span>
+            <h2 id="clockwork-telemetry-heading">Telemetry</h2>
+          </div>
+          <div className="wops-section-meta">
             <span>
               Last {HISTORY_MINUTES} min requested ·{' '}
               {historyData
@@ -758,7 +805,7 @@ export function ClockworkPage() {
             {intervalSeconds !== null ? <span>{fmtNumber(intervalSeconds)} s interval</span> : null}
             {historyData?.generated_at_ms ? <span>Generated {clockHms(historyData.generated_at_ms)}</span> : null}
             {historyNotes.length > 0 ? (
-              <details className="ops-details ops-notes">
+              <details className="wops-details cw-notes">
                 <summary>Sampling notes</summary>
                 <ul>
                   {historyNotes.map((n, i) => (
@@ -779,7 +826,7 @@ export function ClockworkPage() {
         {history.loading && !historyData ? (
           <SkeletonRows rows={4} />
         ) : history.error && !historyData ? (
-          <div className="ops-chart-empty ops-chart-empty-wide">
+          <div className="cw-chart-empty cw-chart-empty-wide">
             <Icon name="activity" size={20} />
             <strong>Collecting samples…</strong>
             <span>Historical telemetry could not be loaded: {history.error.message}</span>
@@ -789,7 +836,7 @@ export function ClockworkPage() {
             </button>
           </div>
         ) : historySamples.length < 2 ? (
-          <div className="ops-chart-empty ops-chart-empty-wide">
+          <div className="cw-chart-empty cw-chart-empty-wide">
             <Icon name="activity" size={20} />
             <strong>Collecting samples…</strong>
             <span>
@@ -800,22 +847,26 @@ export function ClockworkPage() {
           </div>
         ) : (
           <>
-            <div className="ops-chart-grid">
+            <div className="cw-chart-grid">
               {METRICS.map((spec) => (
                 <MetricPanel key={spec.key} spec={spec} samples={historySamples} intervalSeconds={intervalSeconds} />
               ))}
             </div>
-            <p className="ops-fine-note">
-              <Icon name="info" size={13} /> Null measurements and missing sample periods appear as gaps; points are only plotted from samples returned by the backend.
+            <p className="wops-fine-note">
+              <Icon name="info" size={13} />
+              Null measurements and missing sample periods appear as gaps; points are only plotted from samples returned by the backend.
             </p>
           </>
         )}
       </section>
 
-      <section className="ops-section" aria-labelledby="clockwork-logs-heading">
-        <div className="ops-section-head">
-          <h2 id="clockwork-logs-heading">Log tail</h2>
-          <div className="ops-section-meta">
+      <section className="wops-section" aria-labelledby="clockwork-logs-heading">
+        <div className="wops-section-head">
+          <div className="wops-section-title">
+            <span className="wops-section-index mono">03</span>
+            <h2 id="clockwork-logs-heading">Log tail</h2>
+          </div>
+          <div className="wops-section-meta">
             {logs.loading ? (
               <span>
                 <span className="spinner spinner-inline" aria-hidden="true" /> loading…
@@ -827,10 +878,10 @@ export function ClockworkPage() {
           </div>
         </div>
 
-        <div className="ops-log-shell">
-          <div className="ops-log-toolbar">
-            <label className="ops-field" htmlFor="clockwork-log-service">
-              <span className="ops-field-label">Service</span>
+        <div className="cw-log-shell">
+          <div className="cw-log-filters">
+            <label className="cw-field" htmlFor="clockwork-log-service">
+              <span className="cw-field-label">Service</span>
               <select
                 id="clockwork-log-service"
                 className="select select-sm"
@@ -845,8 +896,8 @@ export function ClockworkPage() {
                 ))}
               </select>
             </label>
-            <label className="ops-field" htmlFor="clockwork-log-severity">
-              <span className="ops-field-label">Severity</span>
+            <label className="cw-field" htmlFor="clockwork-log-severity">
+              <span className="cw-field-label">Severity</span>
               <select
                 id="clockwork-log-severity"
                 className="select select-sm"
@@ -861,8 +912,8 @@ export function ClockworkPage() {
                 ))}
               </select>
             </label>
-            <div className="ops-field ops-field-grow">
-              <label className="ops-field-label" htmlFor="clockwork-log-search">
+            <div className="cw-field cw-field-grow">
+              <label className="cw-field-label" htmlFor="clockwork-log-search">
                 Search
               </label>
               <div className="search-input">
@@ -885,8 +936,8 @@ export function ClockworkPage() {
                 ) : null}
               </div>
             </div>
-            <label className="ops-field" htmlFor="clockwork-log-limit">
-              <span className="ops-field-label">Tail</span>
+            <label className="cw-field" htmlFor="clockwork-log-limit">
+              <span className="cw-field-label">Tail</span>
               <select id="clockwork-log-limit" className="select select-sm" value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
                 <option value={100}>Last 100 lines</option>
                 <option value={200}>Last 200 lines</option>
@@ -895,14 +946,14 @@ export function ClockworkPage() {
               </select>
             </label>
             {filtersActive ? (
-              <button type="button" className="link-btn ops-clear-filters" onClick={clearFilters}>
+              <button type="button" className="link-btn cw-clear-btn" onClick={clearFilters}>
                 Clear filters
               </button>
             ) : null}
           </div>
 
-          <div className="ops-log-meta">
-            <div className="ops-log-counts">
+          <div className="cw-log-strip">
+            <div className="cw-log-counts">
               <span>
                 <strong className="mono">{fmtNumber(logs.entries.length, true)}</strong> lines shown
               </span>
@@ -916,12 +967,12 @@ export function ClockworkPage() {
                 </Pill>
               ) : null}
             </div>
-            <div className="ops-log-meta-right">
-              <span className="ops-log-redact">Secrets redacted by the backend before logs leave the server.</span>
+            <div className="cw-log-strip-right">
+              <span className="cw-log-redact">Secrets redacted by the backend before logs leave the server.</span>
               {st && Object.keys(st.logs).length > 0 ? (
-                <details className="ops-details ops-logfiles">
+                <details className="wops-details cw-logfiles">
                   <summary>Log files</summary>
-                  <ul className="ops-logfiles-list">
+                  <ul className="cw-logfiles-list">
                     {Object.entries(st.logs).map(([name, size]) => (
                       <li key={name}>
                         <span>{titleCase(name)}</span>
@@ -935,15 +986,15 @@ export function ClockworkPage() {
           </div>
 
           {logs.error && logs.entries.length === 0 ? (
-            <div className="ops-pad">
+            <div className="cw-pad">
               <ErrorState error={logs.error} onRetry={() => void fetchLogs(false)} title="Could not load logs" />
             </div>
           ) : logs.loading && logs.entries.length === 0 ? (
-            <div className="ops-pad">
+            <div className="cw-pad">
               <SkeletonRows rows={8} />
             </div>
           ) : logs.entries.length === 0 ? (
-            <div className="ops-pad">
+            <div className="cw-pad">
               <EmptyState
                 icon="terminal"
                 title="No log entries match the current filters"
@@ -964,14 +1015,14 @@ export function ClockworkPage() {
           ) : (
             <>
               {logs.error ? (
-                <div className="ops-pad-x">
+                <div className="cw-pad-x">
                   <InlineAlert tone="warn" compact>
                     Log refresh failed — showing the last buffer: {logs.error.message}
                   </InlineAlert>
                 </div>
               ) : null}
-              <div className="ops-log-console" role="log" aria-label="Log tail" aria-live="off" tabIndex={0}>
-                <div className="ops-log-header" aria-hidden="true">
+              <div className="cw-log-console" role="log" aria-label="Log tail" aria-live="off" tabIndex={0}>
+                <div className="cw-log-header" aria-hidden="true">
                   <span>Time</span>
                   <span>Service</span>
                   <span>Severity</span>

@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { ApiError } from '../api';
-import { cx } from '../format';
+import { cx, initials } from '../format';
 import { Icon } from './Icons';
 
 export interface AccountPickerProps {
@@ -134,6 +134,9 @@ export function AccountPicker({
         <div className="selected-chips" aria-label="Selected accounts">
           {selected.map((acc) => (
             <span key={acc} className="chip chip-account">
+              <span className="ap-chip-mark" aria-hidden="true">
+                {initials(acc)}
+              </span>
               <span className="mono">{acc}</span>
               <button type="button" className="chip-remove" onClick={() => remove(acc)} aria-label={`Remove ${acc}`}>
                 <Icon name="close" size={12} />
@@ -216,10 +219,13 @@ export function AccountPicker({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => toggle(acc)}
                 >
+                  <span className="ap-option-avatar" aria-hidden="true">
+                    {initials(acc)}
+                  </span>
+                  <span className="picker-option-name mono">{acc}</span>
                   <span className={cx('account-mark', isSelected && 'is-on')} aria-hidden="true">
                     {isSelected ? <Icon name={multiple ? 'check' : 'diamond'} size={12} /> : null}
                   </span>
-                  <span className="picker-option-name mono">{acc}</span>
                 </button>
               );
             })

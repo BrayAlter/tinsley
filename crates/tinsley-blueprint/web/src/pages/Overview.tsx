@@ -5,6 +5,7 @@ import { useAsync, useInterval } from '../hooks';
 import { normalizeMonitorHistory, normalizeOverview } from '../normalize';
 import type { AuditEntry, MonitorHistory, MonitorHistorySample, Overview, ServiceStatus } from '../types';
 import { cx, fmtDuration, fmtRelative, heuristicTone, shortSha, text, toNum } from '../format';
+import { BrandEmblem } from '../components/Brand';
 import { Icon } from '../components/Icons';
 import type { IconName } from '../components/Icons';
 import { isAdminRole, useSession } from '../session';
@@ -33,7 +34,6 @@ function fmtInt(value: unknown): string {
 }
 
 function fmtPct(value: number): string {
-  // Keep sub-1% values readable so the chart's plotted variation matches its range label.
   const digits = Math.abs(value) > 0 && Math.abs(value) < 1 ? 2 : 1;
   return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: digits }).format(value)}%`;
 }
@@ -87,9 +87,9 @@ function friendlyBackupName(raw: string): string {
 
 const QUICK_LINKS: { href: string; label: string; icon: IconName }[] = [
   { href: '#/players', label: 'Players', icon: 'users' },
+  { href: '#/catalog', label: 'Catalog', icon: 'book' },
   { href: '#/sparrow', label: 'Sparrow Post', icon: 'send' },
-  { href: '#/catalog', label: 'Game Catalog', icon: 'book' },
-  { href: '#/rewards', label: 'Rewards & Economy', icon: 'sliders' },
+  { href: '#/rewards', label: 'Rewards', icon: 'sliders' },
   { href: '#/clockwork', label: 'Clockwork', icon: 'activity' },
   { href: '#/archive', label: 'Archive', icon: 'archive' },
   { href: '#/services', label: 'Services', icon: 'server' },
@@ -143,8 +143,10 @@ export function OverviewPage() {
 
   const maintenance = data.maintenance;
   const healthy = healthyCount(data.services);
+  const total = data.services.length;
   const overall = overallPosture(data);
   const backupUnavailable = data.last_backup === null;
+  const ratio = total > 0 ? healthy / total : 0;
 
   return (
     <>
@@ -176,115 +178,155 @@ export function OverviewPage() {
         </div>
       ) : null}
 
-      {/* Hero band: overall posture + key metrics. The persistent environment chip lives in the top bar. */}
-      <section className={cx('ov-hero', `is-${overall.tone}`)} aria-label="Control plane posture">
-        <div className="ov-hero-head">
-          <div className="ov-hero-id">
-            <span className={cx('ov-status', `is-${overall.tone}`)}>
-              <span className="ov-status-dot" aria-hidden="true" />
-              {overall.headline}
-            </span>
-            <p className="ov-hero-detail">{overall.detail}</p>
-          </div>
-          {maintenance.enabled ? (
-            <div className="ov-hero-tags">
+      <section className={cx('ws-command', `is-${overall.tone}`)} aria-label="Workshop posture">
+        <div className="ws-command-main">
+          <span className="ws-command-status">
+            <span className="ws-signal" aria-hidden="true" />
+            Workshop posture
+          </span>
+          <h2 className="ws-command-title">{overall.headline}</h2>
+          <p className="ws-command-detail">{overall.detail}</p>
+
+          <div className="ws-command-actions">
+            <a className="btn btn-primary btn-sm" href="#/services">
+              <Icon name="server" size={14} />
+              Open services
+            </a>
+            <a className="btn btn-sm" href="#/clockwork">
+              <Icon name="activity" size={14} />
+              Live diagnostics
+            </a>
+            {maintenance.enabled ? (
               <Pill tone="warn" dot>
                 Maintenance on
               </Pill>
-            </div>
-          ) : null}
+            ) : null}
+            {loadedAt ? <span className="meta-stamp">Snapshot {fmtDateTime24(loadedAt)}</span> : null}
+          </div>
+
+          <div className="ws-quick" role="navigation" aria-label="Quick links">
+            <span className="ws-quick-label">Jump to</span>
+            {QUICK_LINKS.map((l) => (
+              <a href={l.href} key={l.href}>
+                <Icon name={l.icon} size={13} />
+                <span>{l.label}</span>
+              </a>
+            ))}
+          </div>
         </div>
 
-        <div className="ov-metrics">
-          <Metric
+        <div className="ws-dial-wrap">
+          <div className="ws-dial">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <g className="ws-dial-ticks">
+                {Array.from({ length: 24 }, (_, i) => {
+                  const angle = (i * 15 * Math.PI) / 180;
+                  const outer = i % 2 === 0 ? 57 : 54;
+                  return (
+                    <line
+                      key={i}
+                      x1={60 + Math.cos(angle) * 50}
+                      y1={60 + Math.sin(angle) * 50}
+                      x2={60 + Math.cos(angle) * outer}
+                      y2={60 + Math.sin(angle) * outer}
+                    />
+                  );
+                })}
+              </g>
+              <circle className="ws-dial-ring" cx="60" cy="60" r="42" />
+              <circle className="ws-dial-track" cx="60" cy="60" r="42" transform="rotate(-90 60 60)" />
+              {total > 0 ? (
+                <circle
+                  className="ws-dial-value"
+                  cx="60"
+                  cy="60"
+                  r="42"
+                  strokeDasharray={2 * Math.PI * 42}
+                  strokeDashoffset={2 * Math.PI * 42 * (1 - ratio)}
+                  transform="rotate(-90 60 60)"
+                />
+              ) : null}
+            </svg>
+            <div className="ws-dial-center">
+              <span className="ws-dial-number">{total === 0 ? '—' : `${healthy}/${total}`}</span>
+              <span className="ws-dial-label">services healthy</span>
+              <span className="ws-dial-caption">{total > 0 ? `${Math.round(ratio * 100)}%` : 'no endpoints'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="ws-instruments">
+          <Instrument
             icon="users"
             label="Online players"
-            value={fmtInt(data.online_players)}
             unavailable={data.online_players === null}
-            sub={
-              <>
-                Source: <span className="mono">{data.online_source || 'unknown'}</span>
-              </>
-            }
+            value={fmtInt(data.online_players)}
+            sub={<>Source: <span className="mono">{data.online_source || 'unknown'}</span></>}
           />
-          <Metric icon="user" label="Registered accounts" value={fmtInt(data.registered_accounts)} sub="Accounts in the local save registry" />
-          <Metric
+          <Instrument icon="user" label="Registered accounts" value={fmtInt(data.registered_accounts)} sub="Accounts in the local save registry" />
+          <Instrument
             icon="server"
             label="Services healthy"
             value={
-              data.services.length === 0 ? (
+              total === 0 ? (
                 '—'
               ) : (
                 <>
                   {healthy}
-                  <span className="ov-metric-of"> / {data.services.length}</span>
+                  <small> / {total}</small>
                 </>
               )
             }
             sub={
-              data.services.length === 0
+              total === 0
                 ? 'No services reported'
-                : healthy === data.services.length
+                : healthy === total
                   ? 'All supervised processes healthy'
-                  : `${data.services.length - healthy} need${data.services.length - healthy === 1 ? 's' : ''} attention`
+                  : `${total - healthy} need${total - healthy === 1 ? 's' : ''} attention`
             }
           />
-          <Metric
+          <Instrument
             icon="clock"
-            label="Blueprint control plane"
+            label="Blueprint uptime"
             value={fmtDuration(data.uptime.blueprint_seconds)}
             sub={
               data.uptime.gateway_seconds === null || data.uptime.gateway_seconds === undefined ? (
-                <>
-                  Game gateway process: <span className="unavailable-inline">Unavailable</span>
-                </>
+                <>Gateway process: <span className="unavailable-inline">Unavailable</span></>
               ) : (
-                <>Game gateway process: {fmtDuration(data.uptime.gateway_seconds)}</>
+                <>Gateway process: {fmtDuration(data.uptime.gateway_seconds)}</>
               )
             }
           />
-          <Metric
+          <Instrument
             icon="cpu"
             label="Blueprint process"
             value={
-              <span className="ov-dual">
-                <span className="ov-dual-item">
-                  <span className="ov-dual-label">CPU</span>
-                  {data.cpu_percent === null ? <span className="stat-unavailable sm">Unavailable</span> : <span>{fmtPct(data.cpu_percent)}</span>}
+              <span className="ws-dual">
+                <span>
+                  {data.cpu_percent === null ? <span className="stat-unavailable sm">Unavailable</span> : fmtPct(data.cpu_percent)}
+                  <small> CPU</small>
                 </span>
-                <span className="ov-dual-item">
-                  <span className="ov-dual-label">Memory</span>
-                  {data.memory_mb === null ? <span className="stat-unavailable sm">Unavailable</span> : <span>{fmtMem(data.memory_mb)}</span>}
+                <span>
+                  {data.memory_mb === null ? <span className="stat-unavailable sm">Unavailable</span> : fmtMem(data.memory_mb)}
+                  <small> RAM</small>
                 </span>
               </span>
             }
             sub={data.availability.cpu_memory ? 'Sampled from the host by Blueprint' : 'Host metrics not exposed — never estimated'}
           />
         </div>
-
-        <div className="ov-quick" role="navigation" aria-label="Quick links">
-          <span className="ov-quick-label">Jump to</span>
-          <div className="ov-quick-links">
-            {QUICK_LINKS.map((l) => (
-              <a className="ov-quick-link" href={l.href} key={l.href}>
-                <Icon name={l.icon} size={14} />
-                <span>{l.label}</span>
-              </a>
-            ))}
-          </div>
-        </div>
       </section>
 
       <TelemetrySection />
 
-      <div className="grid grid-overview">
-        <div className="stack">
+      <div className="ws-ov-grid">
+        <div className="ws-stack">
           <Card
-            title="Service health"
+            title="Service topology"
             actions={
               <>
                 <span className="meta-stamp">
-                  {healthy} of {data.services.length} healthy
+                  {healthy} of {total} healthy
                 </span>
                 <a className="btn btn-sm btn-ghost" href="#/services">
                   Manage services <Icon name="arrowRight" size={14} />
@@ -295,18 +337,32 @@ export function OverviewPage() {
             {data.services.length === 0 ? (
               <EmptyState compact icon="server" title="No services reported" hint="The backend returned an empty service list." />
             ) : (
-              <ul className="svc-list">
+              <Topology services={data.services} />
+            )}
+          </Card>
+
+          <Card
+            title="Service ledger"
+            actions={<span className="meta-stamp">Local loopback endpoints</span>}
+            flush
+          >
+            {data.services.length === 0 ? (
+              <div className="pad-x">
+                <EmptyState compact icon="server" title="No services reported" hint="The backend returned an empty service list." />
+              </div>
+            ) : (
+              <ul className="ws-service-ledger ws-service-ledger-pad">
                 {data.services.map((svc) => (
-                  <ServiceRow key={svc.id} svc={svc} />
+                  <ServiceLedgerRow key={svc.id} svc={svc} />
                 ))}
               </ul>
             )}
           </Card>
         </div>
 
-        <div className="stack">
+        <div className="ws-stack">
           <Card title="System status">
-            <div className="sys-list">
+            <div className="ws-status-ledger">
               <StatusRow
                 icon="activity"
                 label="Recorder"
@@ -444,10 +500,10 @@ function overallPosture(data: Overview): { tone: PostureTone; headline: string; 
 }
 
 /* ------------------------------------------------------------------ */
-/* Hero metric                                                         */
+/* Hero instrument                                                     */
 /* ------------------------------------------------------------------ */
 
-function Metric({
+function Instrument({
   icon,
   label,
   value,
@@ -461,42 +517,94 @@ function Metric({
   unavailable?: boolean;
 }) {
   return (
-    <div className={cx('ov-metric', unavailable && 'is-unavailable')}>
-      <div className="ov-metric-head">
-        <span className="ov-metric-label">{label}</span>
-        <span className="ov-metric-icon" aria-hidden="true">
-          <Icon name={icon} size={15} />
-        </span>
+    <div className={cx('ws-instrument', unavailable && 'is-unavailable')}>
+      <div className="ws-instrument-label">
+        <Icon name={icon} size={13} />
+        <span>{label}</span>
       </div>
-      {unavailable ? (
-        <>
-          <div className="stat-unavailable">Unavailable</div>
-          <div className="ov-metric-sub">{sub}</div>
-        </>
-      ) : (
-        <>
-          <div className="ov-metric-value">{value}</div>
-          {sub ? <div className="ov-metric-sub">{sub}</div> : null}
-        </>
-      )}
+      <div className="ws-instrument-value">{unavailable ? 'Unavailable' : value}</div>
+      {sub ? <div className="ws-instrument-sub">{sub}</div> : null}
     </div>
   );
 }
 
 function StatusRow({ icon, label, value, sub }: { icon: IconName; label: string; value: ReactNode; sub?: ReactNode }) {
   return (
-    <div className="sys-row">
-      <span className="sys-icon" aria-hidden="true">
-        <Icon name={icon} size={15} />
-      </span>
-      <div className="sys-main">
-        <div className="sys-top">
-          <span className="sys-label">{label}</span>
-          <span className="sys-value">{value}</span>
+    <div className="ws-status-row">
+      <Icon name={icon} size={15} />
+      <div>
+        <div className="ws-status-row-label">{label}</div>
+        <div className="ws-status-row-value">{value}</div>
+        {sub ? <div className="ws-status-row-sub">{sub}</div> : null}
+      </div>
+      <div className="ws-status-row-end" />
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Service topology and ledger                                         */
+/* ------------------------------------------------------------------ */
+
+function Topology({ services }: { services: ServiceStatus[] }) {
+  return (
+    <div className="ws-topology">
+      <div className="ws-topology-core">
+        <BrandEmblem size={34} />
+        <div>
+          <strong>Blueprint control plane</strong>
+          <span>Observes each local endpoint and reports the live posture above.</span>
         </div>
-        {sub ? <div className="sys-sub">{sub}</div> : null}
+      </div>
+      <div className="ws-topology-links">
+        {services.map((svc) => (
+          <div className="ws-endpoint" key={svc.id}>
+            <div className="ws-endpoint-head">
+              <span className="ws-endpoint-name">
+                <span className={cx('status-dot', svc.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+                {svc.label}
+              </span>
+              <Pill tone={svc.healthy ? 'ok' : 'danger'} dot>
+                {svc.healthy ? 'Healthy' : 'Down'}
+              </Pill>
+            </div>
+            <div className="ws-endpoint-meta">
+              <span>Port <span className="mono">{svc.port ?? '—'}</span></span>
+              <span>PID <span className="mono">{svc.pid ?? '—'}</span></span>
+            </div>
+            {text(svc.detail) ? <div className="ws-endpoint-detail">{text(svc.detail)}</div> : null}
+          </div>
+        ))}
       </div>
     </div>
+  );
+}
+
+function ServiceLedgerRow({ svc }: { svc: ServiceStatus }) {
+  const detail = text(svc.detail);
+  return (
+    <li className="ws-service-row">
+      <span className={cx('status-dot', svc.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+      <div className="ws-service-row-main">
+        <div className="ws-service-row-name">
+          {svc.label} <span className="mono svc-id">{svc.id}</span>
+        </div>
+        <div className="ws-service-row-sub">
+          Port <span className="mono">{svc.port ?? '—'}</span>
+          <span className="sep">·</span>
+          PID <span className="mono">{svc.pid ?? '—'}</span>
+          {detail ? (
+            <>
+              <span className="sep">·</span>
+              {detail}
+            </>
+          ) : null}
+        </div>
+      </div>
+      <Pill tone={svc.healthy ? 'ok' : 'danger'} dot>
+        {svc.healthy ? 'Healthy' : 'Unhealthy'}
+      </Pill>
+    </li>
   );
 }
 
@@ -510,13 +618,14 @@ const CHART_SERIES: {
   key: MetricKey;
   label: string;
   icon: IconName;
-  tone: 'gold' | 'blue' | 'green' | 'violet';
+  tone: 'gold' | 'slate' | 'sage' | 'warm';
   format: (v: number) => string;
+  feature?: boolean;
 }[] = [
-  { key: 'cpu_percent', label: 'CPU', icon: 'cpu', tone: 'gold', format: (v) => fmtPct(v) },
-  { key: 'memory_mb', label: 'Memory', icon: 'database', tone: 'blue', format: (v) => fmtMem(v) },
-  { key: 'online_players', label: 'Online players', icon: 'users', tone: 'green', format: (v) => fmtInt(v) },
-  { key: 'gateway_latency_ms', label: 'Gateway latency', icon: 'activity', tone: 'violet', format: (v) => fmtMs(v) },
+  { key: 'gateway_latency_ms', label: 'Gateway latency', icon: 'activity', tone: 'gold', format: (v) => fmtMs(v), feature: true },
+  { key: 'cpu_percent', label: 'Blueprint CPU', icon: 'cpu', tone: 'slate', format: (v) => fmtPct(v) },
+  { key: 'memory_mb', label: 'Blueprint memory', icon: 'database', tone: 'sage', format: (v) => fmtMem(v) },
+  { key: 'online_players', label: 'Online players', icon: 'users', tone: 'warm', format: (v) => fmtInt(v) },
 ];
 
 function samplingSummary(history: MonitorHistory | null): string {
@@ -543,63 +652,47 @@ function TelemetrySection() {
 
   if (history.loading && !history.data) {
     return (
-      <section className="ov-telemetry-strip" aria-label="Live telemetry" role="status">
-        <div className="ov-telemetry-strip-main">
-          <span className="ov-telemetry-icon" aria-hidden="true">
-            <Icon name="activity" size={16} />
-          </span>
+      <Card className="ws-telemetry" title="Live telemetry" actions={<span className="meta-stamp">Reading recent samples</span>}>
+        <div className="ws-telemetry-state" role="status">
+          <Icon name="activity" size={17} />
           <div>
-            <div className="ov-telemetry-title">
-              Live telemetry <span className="ov-telemetry-state">Loading</span>
-            </div>
-            <p className="ov-telemetry-text">Reading recent samples from Blueprint.</p>
+            <strong>Reading the workshop instruments</strong>
+            Waiting for the first real samples from Blueprint.
           </div>
         </div>
-      </section>
+      </Card>
     );
   }
 
   if (history.error && !history.data) {
     return (
-      <section className="ov-telemetry-strip is-error" aria-label="Live telemetry">
-        <div className="ov-telemetry-strip-main">
-          <span className="ov-telemetry-icon" aria-hidden="true">
-            <Icon name="alertCircle" size={16} />
-          </span>
+      <Card className="ws-telemetry" title="Live telemetry" actions={<span className="meta-stamp">Unavailable</span>}>
+        <div className="ws-telemetry-state" role="status">
+          <Icon name="alertCircle" size={17} />
           <div>
-            <div className="ov-telemetry-title">
-              Live telemetry <span className="ov-telemetry-state">Unavailable</span>
-            </div>
-            <p className="ov-telemetry-text">
-              Blueprint could not read <code className="mono">/api/monitor/history</code> ({history.error.message}). No chart is drawn without real samples.
-            </p>
+            <strong>Telemetry could not be read</strong>
+            Blueprint could not read <code className="mono">/api/monitor/history</code> ({history.error.message}). No chart is drawn without real samples.
           </div>
         </div>
-      </section>
+      </Card>
     );
   }
 
   if (samples.length < 2 || !domain) {
     return (
-      <section className="ov-telemetry-strip" aria-label="Live telemetry">
-        <div className="ov-telemetry-strip-main">
-          <span className="ov-telemetry-icon" aria-hidden="true">
-            <Icon name="activity" size={16} />
-          </span>
+      <Card className="ws-telemetry" title="Live telemetry" actions={<span className="meta-stamp">Collecting history</span>}>
+        <div className="ws-telemetry-state" role="status">
+          <Icon name="activity" size={17} />
           <div>
-            <div className="ov-telemetry-title">
-              Live telemetry <span className="ov-telemetry-state">Collecting history</span>
-            </div>
-            <p className="ov-telemetry-text">
-              Charts appear once Blueprint has at least two real samples for CPU, memory, online players and gateway latency.
-            </p>
+            <strong>Collecting history</strong>
+            Charts appear once Blueprint has at least two real samples for CPU, memory, online players and gateway latency.
           </div>
         </div>
-        <details className="disclosure ov-telemetry-help">
+        <details className="disclosure ws-telemetry-help">
           <summary>How sampling works</summary>
-          <div className="ov-telemetry-help-body">{samplingSummary(history.data)}</div>
+          <div className="ws-telemetry-help-body">{samplingSummary(history.data)}</div>
         </details>
-      </section>
+      </Card>
     );
   }
 
@@ -609,50 +702,63 @@ function TelemetrySection() {
 
   return (
     <Card
-      className="ov-telemetry"
+      className="ws-telemetry"
       title="Live telemetry"
       actions={
         <span className="meta-stamp">
-          {fmtInt(samples.length)} samples · every {interval}s · {fmtWindowMinutes(retention)} retention
+          {fmtInt(samples.length)} samples · every {interval}s · {fmtWindowMinutes(retention)} window
         </span>
       }
     >
-      <div className="ov-charts">
+      <div className="ws-telemetry-grid">
         {CHART_SERIES.map((s) => (
-          <HistoryChart key={s.key} metric={s} samples={samples} domain={domain} maxGapMs={Math.max(interval * 3000, 45000)} />
+          <HistoryChart
+            key={s.key}
+            metric={s}
+            samples={samples}
+            domain={domain}
+            maxGapMs={Math.max(interval * 3000, 45000)}
+            feature={Boolean(s.feature)}
+          />
         ))}
       </div>
-      <details className="disclosure ov-telemetry-help">
-        <summary>About these samples</summary>
-        <div className="ov-telemetry-help-body">
-          <p>{samplingSummary(history.data)}</p>
+      <div className="ws-telemetry-note">
+        <Icon name="info" size={14} />
+        <div>
+          <strong>Real samples only.</strong> {samplingSummary(history.data)}
           {notes.length > 0 ? (
-            <ul className="ov-chart-notes">
-              {notes.map((n, i) => (
-                <li key={i}>{n}</li>
-              ))}
-            </ul>
+            <details className="disclosure ws-telemetry-help">
+              <summary>Sample notes</summary>
+              <ul className="ov-chart-notes">
+                {notes.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ul>
+            </details>
           ) : null}
         </div>
-      </details>
+      </div>
     </Card>
   );
 }
 
-const CHART_W = 300;
-const CHART_H = 90;
-const CHART_PAD = 9;
+const CHART_W = 360;
+const CHART_H = 110;
+const CHART_PAD_X = 6;
+const CHART_PAD_Y = 10;
 
 function HistoryChart({
   metric,
   samples,
   domain,
   maxGapMs,
+  feature,
 }: {
   metric: (typeof CHART_SERIES)[number];
   samples: MonitorHistorySample[];
   domain: [number, number];
   maxGapMs: number;
+  feature?: boolean;
 }) {
   const [t0, t1] = domain;
   const span = t1 - t0 || 1;
@@ -672,9 +778,6 @@ function HistoryChart({
 
   const rawMin = values.length > 0 ? Math.min(...values) : 0;
   const rawMax = values.length > 0 ? Math.max(...values) : 1;
-  // Treat a series as flat when its displayed range is a single value (for
-  // example CPU 0.00%–0.04% shown as 0%): draw a deliberate horizontal line at
-  // that value instead of auto-scaling sub-visible noise into a false slope.
   const flat = values.length > 0 && (rawMax - rawMin === 0 || metric.format(rawMin) === metric.format(rawMax));
   let min = rawMin;
   let max = rawMax;
@@ -684,18 +787,17 @@ function HistoryChart({
     max = rawMax + pad;
     if (min === max) max = min + 1;
   } else {
-    const pad = (rawMax - rawMin) * 0.12;
+    const pad = (rawMax - rawMin) * 0.14;
     min = rawMin - pad;
     max = rawMax + pad;
     if (min < 0 && values.every((v) => v >= 0)) min = 0;
   }
   const range = max - min || 1;
-  const flatY = rawMin === 0 ? CHART_H - CHART_PAD : CHART_H / 2;
+  const flatY = rawMin === 0 ? CHART_H - CHART_PAD_Y : CHART_H / 2;
 
-  const yOf = (v: number): number => (flat ? flatY : CHART_PAD + (1 - (v - min) / range) * (CHART_H - CHART_PAD * 2));
-  const xOf = (ts: number): number => Math.max(0, Math.min(CHART_W, ((ts - t0) / span) * CHART_W));
+  const yOf = (v: number): number => (flat ? flatY : CHART_PAD_Y + (1 - (v - min) / range) * (CHART_H - CHART_PAD_Y * 2));
+  const xOf = (ts: number): number => Math.max(CHART_PAD_X, Math.min(CHART_W - CHART_PAD_X, CHART_PAD_X + ((ts - t0) / span) * (CHART_W - CHART_PAD_X * 2)));
 
-  // Break the line on nulls and on gaps longer than expected sampling.
   const segments: { x: number; y: number }[][] = [];
   let cur: { x: number; y: number }[] = [];
   let prevTs: number | null = null;
@@ -732,46 +834,65 @@ function HistoryChart({
   }
 
   const enough = values.length >= 2 && segments.some((s) => s.length >= 2);
+  const fillId = `ws-fill-${metric.key}`;
+  const gradient = metric.tone === 'gold' ? '#C6AE7D' : metric.tone === 'slate' ? '#A7C0D9' : metric.tone === 'sage' ? '#9DC8B4' : '#D4B98A';
 
   return (
-    <div className={cx('ov-chart', `ov-chart-${metric.tone}`)}>
-      <div className="ov-chart-head">
-        <span className="ov-chart-label">
-          <Icon name={metric.icon} size={14} />
+    <div className={cx('ws-chart', `is-${metric.tone}`, feature && 'ws-chart-feature')}>
+      <div className="ws-chart-head">
+        <span className="ws-chart-title">
+          <Icon name={metric.icon} size={13} />
           {metric.label}
         </span>
-        <span className="ov-chart-now" title={latestTs ? fmtDateTime24(latestTs) : undefined}>
+        <span className="ws-chart-now" title={latestTs ? fmtDateTime24(latestTs) : undefined}>
           {latest !== null ? metric.format(latest) : '—'}
         </span>
       </div>
-      {enough ? (
-        <svg
-          className="ov-chart-svg"
-          viewBox={`0 0 ${CHART_W} ${CHART_H}`}
-          preserveAspectRatio="none"
-          role="img"
-          aria-label={`${metric.label} over the collected window: ${fmtInt(values.length)} real samples, latest ${latest !== null ? metric.format(latest) : 'unavailable'}${flat ? ', flat at a constant value' : ''}`}
-        >
-          {flat ? <line className="ov-chart-base" x1={0} y1={flatY} x2={CHART_W} y2={flatY} vectorEffect="non-scaling-stroke" /> : null}
-          {areaPaths.map((d, i) => (
-            <path key={`a-${i}`} d={d} className="ov-chart-area" />
-          ))}
-          {linePaths.map((d, i) => (
-            <path key={`l-${i}`} d={d} className="ov-chart-line" vectorEffect="non-scaling-stroke" />
-          ))}
-          {dots.map((p, i) => (
-            <circle key={`d-${i}`} cx={p.x} cy={p.y} r={1.6} className="ov-chart-dot" />
-          ))}
-        </svg>
-      ) : (
-        <div className="ov-chart-collecting">
-          <span>Collecting history</span>
-          <span className="ov-chart-collecting-sub">Not enough real samples yet.</span>
-        </div>
-      )}
-      <div className="ov-chart-foot">
+      <div className="ws-chart-plot">
+        {enough ? (
+          <svg
+            className="ws-chart-svg"
+            viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={`${metric.label} over the collected window: ${fmtInt(values.length)} real samples, latest ${latest !== null ? metric.format(latest) : 'unavailable'}${flat ? ', flat at a constant value' : ''}`}
+          >
+            <defs>
+              <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={gradient} stopOpacity="0.28" />
+                <stop offset="100%" stopColor={gradient} stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            {[0.25, 0.5, 0.75].map((f) => (
+              <line key={`h-${f}`} className="ws-chart-grid" x1={0} y1={CHART_H * f} x2={CHART_W} y2={CHART_H * f} vectorEffect="non-scaling-stroke" />
+            ))}
+            {[0.25, 0.5, 0.75].map((f) => (
+              <line key={`v-${f}`} className="ws-chart-grid" x1={CHART_W * f} y1={0} x2={CHART_W * f} y2={CHART_H} vectorEffect="non-scaling-stroke" />
+            ))}
+            {flat ? <line className="ws-chart-zero" x1={0} y1={flatY} x2={CHART_W} y2={flatY} vectorEffect="non-scaling-stroke" /> : null}
+            {areaPaths.map((d, i) => (
+              <path key={`a-${i}`} d={d} fill={`url(#${fillId})`} />
+            ))}
+            {linePaths.map((d, i) => (
+              <path key={`l-${i}`} d={d} className="ws-chart-line" vectorEffect="non-scaling-stroke" />
+            ))}
+            {dots.map((p, i) => (
+              <circle key={`d-${i}`} cx={p.x} cy={p.y} r={2} className="ws-chart-dot" />
+            ))}
+            {latestTs !== null ? (
+              <circle cx={xOf(latestTs)} cy={yOf(latest as number)} r={3} className="ws-chart-dot" />
+            ) : null}
+          </svg>
+        ) : (
+          <div className="ws-chart-empty">
+            <strong>Collecting history</strong>
+            <span>Not enough real samples yet.</span>
+          </div>
+        )}
+      </div>
+      <div className="ws-chart-foot">
         <span>{fmtTime(t0)}</span>
-        <span className="ov-chart-range">
+        <span className="ws-chart-range">
           {values.length > 0
             ? flat
               ? `Flat at ${metric.format(rawMin)}`
@@ -863,51 +984,16 @@ function TechnicalDetails({ data }: { data: Overview }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Service rows, audit, skeleton                                       */
+/* Audit and skeleton                                                  */
 /* ------------------------------------------------------------------ */
 
 function healthyCount(services: ServiceStatus[]): number {
   return services.filter((s) => s.healthy).length;
 }
 
-function ServiceRow({ svc }: { svc: ServiceStatus }) {
-  const detail = text(svc.detail);
-  return (
-    <li className="svc-row">
-      <span className={cx('status-dot', svc.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
-      <div className="svc-main">
-        <div className="svc-name">
-          {svc.label} <span className="mono svc-id">{svc.id}</span>
-        </div>
-        <div className="svc-sub">
-          {svc.port !== null ? (
-            <>
-              Port <span className="mono">{svc.port}</span>
-            </>
-          ) : (
-            <>Port —</>
-          )}
-          <span className="sep">·</span>
-          {svc.pid !== null ? (
-            <>
-              PID <span className="mono">{svc.pid}</span>
-            </>
-          ) : (
-            <>PID —</>
-          )}
-        </div>
-        {detail ? <div className="svc-detail">{detail}</div> : null}
-      </div>
-      <Pill tone={svc.healthy ? 'ok' : 'danger'} dot>
-        {svc.healthy ? 'Healthy' : 'Unhealthy'}
-      </Pill>
-    </li>
-  );
-}
-
 function AuditMiniTable({ entries }: { entries: AuditEntry[] }) {
   return (
-    <div className="table-wrap">
+    <div className="table-wrap ws-audit-table">
       <table className="table table-compact">
         <thead>
           <tr>
@@ -941,55 +1027,27 @@ function AuditMiniTable({ entries }: { entries: AuditEntry[] }) {
 function OverviewSkeleton() {
   return (
     <div aria-hidden="true">
-      <div className="ov-hero ov-hero-skeleton">
-        <div className="ov-hero-head">
-          <div className="ov-hero-id">
-            <Skeleton className="sk-w-30 sk-h-16" />
-            <Skeleton className="sk-w-50 sk-h-12 sk-mt-sm" />
-          </div>
-          <Skeleton className="sk-w-20 sk-h-16" />
+      <div className="ws-command">
+        <div className="ws-command-main">
+          <Skeleton className="sk-w-20 sk-h-12" />
+          <Skeleton className="sk-w-50 sk-h-48 sk-mt" />
+          <Skeleton className="sk-w-70 sk-h-12 sk-mt-sm" />
         </div>
-        <div className="ov-metrics">
-          {[0, 1, 2, 3, 4].map((i) => (
-            <div className="ov-metric" key={i}>
-              <Skeleton className="sk-w-50 sk-h-10" />
-              <Skeleton className="sk-w-40 sk-h-32 sk-mt" />
-              <Skeleton className="sk-w-70 sk-mt-sm" />
-            </div>
-          ))}
+        <div className="ws-dial-wrap">
+          <div className="ws-dial">
+            <Skeleton className="sk-w-100 sk-h-100" />
+          </div>
         </div>
       </div>
-      <div className="card">
+      <div className="card ws-telemetry">
         <Skeleton className="sk-w-25 sk-h-16" />
-        <div className="ov-charts sk-mt-lg">
+        <div className="ws-telemetry-grid sk-mt-lg">
           {[0, 1, 2, 3].map((i) => (
-            <div className="ov-chart" key={i}>
-              <Skeleton className="sk-w-30" />
-              <Skeleton className="sk-h-40 sk-mt" />
+            <div className="ws-chart" key={i}>
+              <Skeleton className="sk-w-40" />
+              <Skeleton className="sk-h-48 sk-mt" />
             </div>
           ))}
-        </div>
-      </div>
-      <div className="grid grid-overview">
-        <div className="stack">
-          <div className="card">
-            <Skeleton className="sk-w-25 sk-h-16" />
-            <div className="stack-sm sk-mt-lg">
-              <Skeleton className="sk-h-40" />
-              <Skeleton className="sk-h-40" />
-            </div>
-          </div>
-        </div>
-        <div className="stack">
-          <div className="card">
-            <Skeleton className="sk-w-40 sk-h-16" />
-            <div className="stack-sm sk-mt-lg">
-              <Skeleton className="sk-h-12" />
-              <Skeleton className="sk-h-12" />
-              <Skeleton className="sk-h-12" />
-              <Skeleton className="sk-h-12" />
-            </div>
-          </div>
         </div>
       </div>
     </div>

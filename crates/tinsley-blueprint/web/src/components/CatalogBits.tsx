@@ -101,6 +101,7 @@ export function ItemIcon({
           src={src}
           alt=""
           loading="lazy"
+          decoding="async"
           draggable={false}
           onLoad={(e) => {
             const img = e.currentTarget;
@@ -145,11 +146,10 @@ export function rarityLabel(rarity: number | null | undefined): string {
 
 export function RarityPill({ rarity }: { rarity: number | null | undefined }) {
   const n = toNum(rarity);
-  if (n === null) return <span className="rarity-pill rarity-r0">Rarity —</span>;
   return (
-    <span className={cx('rarity-pill', `rarity-${rarityTone(n)}`)}>
+    <span className={cx('rarity-pill', `rarity-${rarityTone(n)}`)} title="Rarity tier reported by the catalog API">
       <span className="rarity-diamond" aria-hidden="true" />
-      Rarity {n}
+      {rarityLabel(n)}
     </span>
   );
 }

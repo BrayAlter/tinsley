@@ -171,9 +171,12 @@ export function DevGrantDialog({
             </InlineAlert>
           ) : null}
 
-          <div>
-            <div className="field-label">
-              Recipient account <span className="field-req" aria-hidden="true">*</span>
+          <div className="dev-step">
+            <div className="dev-step-head">
+              <span className="dev-step-num" aria-hidden="true">1</span>
+              <span className="field-label">
+                Recipient account <span className="field-req" aria-hidden="true">*</span>
+              </span>
             </div>
             <AccountPicker
               accounts={accounts}
@@ -188,8 +191,14 @@ export function DevGrantDialog({
             />
           </div>
 
-          <div>
-            <div className="field-label">Items to grant</div>
+          <div className="dev-step">
+            <div className="dev-step-head">
+              <span className="dev-step-num" aria-hidden="true">2</span>
+              <span className="field-label">Items to grant</span>
+              <span className="dev-step-meta">
+                {rows.length} {rows.length === 1 ? 'stack' : 'stacks'}
+              </span>
+            </div>
             <ul className="grant-items">
               {rows.map(({ item, key }) => (
                 <li key={key} className="grant-item">
@@ -223,10 +232,13 @@ export function DevGrantDialog({
             </InlineAlert>
           ) : null}
 
-          <div className="confirm-gate">
-            <label className="field-label" htmlFor="grant-confirm">
-              Type <code className="token">EDIT PLAYER</code> to confirm
-            </label>
+          <div className="confirm-gate dev-step-gate">
+            <div className="dev-step-head">
+              <span className="dev-step-num" aria-hidden="true">3</span>
+              <label className="field-label" htmlFor="grant-confirm">
+                Type <code className="token">EDIT PLAYER</code> to confirm
+              </label>
+            </div>
             <input
               id="grant-confirm"
               className="input mono"

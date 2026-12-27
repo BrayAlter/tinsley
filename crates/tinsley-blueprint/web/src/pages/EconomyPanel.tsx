@@ -10,7 +10,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Modal } from '../components/Modal';
 import { DataValue } from '../components/DataValue';
 import { useToast } from '../components/Toast';
-import { CapabilityNotice, Card, EmptyState, ErrorState, Field, InlineAlert, Pill, SkeletonRows } from '../components/ui';
+import { CapabilityNotice, EmptyState, ErrorState, Field, InlineAlert, Pill, SkeletonRows } from '../components/ui';
 
 /* ------------------------------------------------------------------ */
 /* Field value parsing                                                 */
@@ -79,6 +79,7 @@ export function EconomyPanel() {
   const state = useAsync<EconomyProfilesResponse>((signal) => api<unknown>('/api/economy/profiles', { signal }).then(normalizeProfiles), []);
   const profiles = useMemo(() => state.data?.profiles ?? [], [state.data]);
   const activeId = state.data?.active_profile_id ?? null;
+  const activeProfile = profiles.find((p) => p.id === activeId) ?? null;
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   useEffect(() => {
@@ -143,12 +144,14 @@ export function EconomyPanel() {
     }
   };
 
-  const listCard = (
-    <Card
-      title="Economy profiles"
-      className="eco-list-card"
-      actions={
-        <>
+  const listPanel = (
+    <section className="ec-list" aria-label="Economy profiles">
+      <header className="ec-list-head">
+        <div className="ec-list-head-main">
+          <span className="rw-kicker">Profile register</span>
+          <h2 className="ec-list-title">Economy profiles</h2>
+        </div>
+        <div className="ec-list-actions">
           <button type="button" className="btn btn-sm" onClick={() => reload(true)} disabled={state.loading}>
             <Icon name="refresh" size={14} />
             Refresh
@@ -163,82 +166,90 @@ export function EconomyPanel() {
             <Icon name="plus" size={14} />
             New profile
           </button>
-        </>
-      }
-    >
-      {state.loading && !state.data ? (
-        <SkeletonRows rows={4} />
-      ) : state.error && !state.data ? (
-        <ErrorState error={state.error} onRetry={() => reload(false)} title="Could not load economy profiles" />
-      ) : profiles.length === 0 ? (
-        <EmptyState icon="sliders" title="No economy profiles" hint="The server returned no economy profiles. Create one to get started." />
-      ) : (
-        <>
-          {state.error ? (
-            <InlineAlert tone="warn" compact>
-              Refresh failed — showing the last successful list: {state.error.message}
-            </InlineAlert>
-          ) : null}
-          <div className="profile-list">
-            {profiles.map((p) => {
-              const isActive = p.id === activeId;
-              const isSelected = p.id === selectedId;
-              const fieldCount = Object.keys(p.fields).length;
-              return (
-                <button
-                  type="button"
-                  key={p.id}
-                  className={cx('profile-card', isSelected && 'is-selected', isActive && 'is-active')}
-                  aria-pressed={isSelected}
-                  onClick={() => setSelectedId(p.id)}
-                >
-                  <span className="profile-card-head">
-                    <span className="profile-card-name">{p.name}</span>
-                    <span className="pill-row">
-                      {isActive ? (
-                        <Pill tone="ok" dot>
-                          Active
-                        </Pill>
-                      ) : null}
-                      {p.is_default ? <Pill tone="gold">Default</Pill> : null}
-                    </span>
-                  </span>
-                  <span className="profile-card-desc">{p.description || 'No description recorded.'}</span>
-                  <span className="profile-card-meta">
-                    <span className="mono">v{p.version}</span>
-                    <span className="sep">·</span>
-                    <span className="mono profile-card-id" title={p.id}>
-                      {p.id}
-                    </span>
-                    <span className="sep">·</span>
-                    <span>{fmtNumber(fieldCount, true)} field{fieldCount === 1 ? '' : 's'}</span>
-                    <span className="sep">·</span>
-                    <span className="profile-card-status">
-                      {p.unsupported_fields.length > 0
-                        ? `${fmtNumber(p.unsupported_fields.length, true)} stored inert`
-                        : p.applied_fields.length > 0
-                          ? `${fmtNumber(p.applied_fields.length, true)} applied`
-                          : fieldCount > 0
-                            ? 'Not applied'
-                            : 'No fields'}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {!canEdit ? (
-            <p className="fine-print">
-              <Icon name="lock" size={13} /> View only — editing and activation require an owner or admin role.
-            </p>
-          ) : null}
-        </>
-      )}
-    </Card>
+        </div>
+      </header>
+
+      <div className="ec-list-body">
+        {state.loading && !state.data ? (
+          <SkeletonRows rows={4} />
+        ) : state.error && !state.data ? (
+          <ErrorState error={state.error} onRetry={() => reload(false)} title="Could not load economy profiles" />
+        ) : profiles.length === 0 ? (
+          <EmptyState icon="sliders" title="No economy profiles" hint="The server returned no economy profiles. Create one to get started." />
+        ) : (
+          <>
+            {state.error ? (
+              <InlineAlert tone="warn" compact>
+                Refresh failed — showing the last successful list: {state.error.message}
+              </InlineAlert>
+            ) : null}
+            <div className="ec-ledger">
+              <div className="ec-ledger-head" aria-hidden="true">
+                <span>Profile</span>
+                <span>Ver</span>
+                <span>Fields · status</span>
+              </div>
+              <div className="ec-ledger-rows">
+                {profiles.map((p) => {
+                  const isActive = p.id === activeId;
+                  const isSelected = p.id === selectedId;
+                  const fieldCount = Object.keys(p.fields).length;
+                  return (
+                    <button
+                      type="button"
+                      key={p.id}
+                      className={cx('ec-prow', isSelected && 'is-selected', isActive && 'is-active')}
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedId(p.id)}
+                    >
+                      <span className="ec-prow-main">
+                        <span className="ec-prow-title">
+                          <span className="ec-prow-name">{p.name}</span>
+                          {isActive ? (
+                            <Pill tone="ok" dot>
+                              Active
+                            </Pill>
+                          ) : null}
+                          {p.is_default ? <Pill tone="gold">Default</Pill> : null}
+                        </span>
+                        <span className="ec-prow-desc">{p.description || 'No description recorded.'}</span>
+                        <span className="ec-prow-id mono" title={p.id}>
+                          {p.id}
+                        </span>
+                      </span>
+                      <span className="ec-prow-ver mono">v{p.version}</span>
+                      <span className="ec-prow-fields">
+                        <span className="ec-prow-count">
+                          {fmtNumber(fieldCount, true)} field{fieldCount === 1 ? '' : 's'}
+                        </span>
+                        <span className="ec-prow-status">
+                          {p.unsupported_fields.length > 0
+                            ? `${fmtNumber(p.unsupported_fields.length, true)} stored inert`
+                            : p.applied_fields.length > 0
+                              ? `${fmtNumber(p.applied_fields.length, true)} applied`
+                              : fieldCount > 0
+                                ? 'Not applied'
+                                : 'No fields'}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {!canEdit ? (
+              <p className="rw-fine ec-viewonly">
+                <Icon name="lock" size={13} /> View only — editing and activation require an owner or admin role.
+              </p>
+            ) : null}
+          </>
+        )}
+      </div>
+    </section>
   );
 
   return (
-    <div className="economy-panel">
+    <div className="economy-panel ec-panel">
       <CapabilityNotice id="economy_profiles" />
 
       {ecoBlocked ? (
@@ -251,9 +262,33 @@ export function EconomyPanel() {
         </InlineAlert>
       )}
 
-      <div className="grid grid-economy">
-        <div className="stack">{listCard}</div>
-        <div className="stack">
+      {state.data ? (
+        <section className="ec-state" aria-label="Active economy profile">
+          <div className="ec-state-main">
+            <span className="rw-kicker">Active economy profile</span>
+            <span className="ec-state-name">{activeProfile ? activeProfile.name : (activeId ?? 'None reported')}</span>
+            <span className="ec-state-id mono">{activeId ?? '—'}</span>
+          </div>
+          <dl className="ec-state-facts">
+            <div className="rw-fact">
+              <dt>Profiles stored</dt>
+              <dd className="mono">{fmtNumber(profiles.length, true)}</dd>
+            </div>
+            <div className="rw-fact">
+              <dt>Active version</dt>
+              <dd className="mono">{activeProfile ? `v${activeProfile.version}` : '—'}</dd>
+            </div>
+            <div className="rw-fact">
+              <dt>Application</dt>
+              <dd>Stored only · v1</dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
+
+      <div className="ec-grid">
+        <div className="ec-col">{listPanel}</div>
+        <div className="ec-col">
           {selected ? (
             <ProfileDetail
               profile={selected}
@@ -270,9 +305,9 @@ export function EconomyPanel() {
               }}
             />
           ) : (
-            <Card title="Nothing selected">
+            <section className="ec-detail ec-detail-empty" aria-label="Profile detail">
               <EmptyState compact icon="sliders" title="Select a profile" hint="Choose an economy profile on the left to inspect its fields and activation status." />
-            </Card>
+            </section>
           )}
         </div>
       </div>
@@ -393,11 +428,28 @@ function ProfileDetail({
   const appliedCount = profile.applied_fields.length;
 
   return (
-    <Card
-      title={profile.name}
-      className="eco-detail"
-      actions={
-        <>
+    <section className={cx('ec-detail', isActive && 'is-active')} aria-label={`Profile ${profile.name}`}>
+      <header className="ec-detail-head">
+        <div className="ec-detail-id">
+          <span className="rw-kicker">Selected profile</span>
+          <h2 className="ec-detail-name">{profile.name}</h2>
+          <div className="ec-detail-pills">
+            {isActive ? (
+              <Pill tone="ok" dot>
+                Active profile
+              </Pill>
+            ) : (
+              <Pill tone="muted" dot>
+                Inactive
+              </Pill>
+            )}
+            {profile.is_default ? <Pill tone="gold">Default</Pill> : null}
+            <Pill tone="muted" mono>
+              v{profile.version}
+            </Pill>
+          </div>
+        </div>
+        <div className="ec-detail-actions">
           <button
             type="button"
             className="btn btn-sm"
@@ -431,27 +483,13 @@ function ProfileDetail({
               Activate…
             </button>
           ) : null}
-        </>
-      }
-    >
-      <div className="stack-sm">
-        <div className="eco-detail-status">
-          <div className="pill-row">
-            {isActive ? (
-              <Pill tone="ok" dot>
-                Active profile
-              </Pill>
-            ) : (
-              <Pill tone="muted" dot>
-                Inactive
-              </Pill>
-            )}
-            {profile.is_default ? <Pill tone="gold">Default</Pill> : null}
-            <Pill tone="muted" mono>
-              v{profile.version}
-            </Pill>
-          </div>
-          <span className="eco-detail-status-text">
+        </div>
+      </header>
+
+      <div className="ec-detail-body">
+        <div className="ec-dstate">
+          <Icon name={isActive ? 'check' : 'info'} size={14} />
+          <span className="ec-dstate-text">
             {isActive ? (
               <>
                 Recorded in <span className="mono">economy_active.json</span>
@@ -467,45 +505,53 @@ function ProfileDetail({
           </span>
         </div>
 
-        <p className="profile-desc">{profile.description || 'No description recorded for this profile.'}</p>
+        <p className="ec-desc">{profile.description || 'No description recorded for this profile.'}</p>
 
-        <dl className="kv kv-compact eco-facts">
-          <div className="kv-row">
-            <dt>Profile ID</dt>
-            <dd className="mono break-all">{profile.id}</dd>
-          </div>
-          <div className="kv-row">
+        <div className="ec-idstrip">
+          <span className="rw-kicker">Profile ID</span>
+          <span className="mono break-all">{profile.id}</span>
+        </div>
+
+        <dl className="ec-facts">
+          <div className="ec-fact">
             <dt>Created</dt>
             <dd>{profile.created_at_ms ? <>{fmtDateTime(profile.created_at_ms)} <span className="kv-sub">{fmtRelative(profile.created_at_ms)}</span></> : '—'}</dd>
           </div>
-          <div className="kv-row">
+          <div className="ec-fact">
             <dt>Activated</dt>
             <dd>{profile.activated_at_ms ? <>{fmtDateTime(profile.activated_at_ms)} <span className="kv-sub">{fmtRelative(profile.activated_at_ms)}</span></> : 'Never activated'}</dd>
           </div>
         </dl>
 
-        <div className="eco-field-summary">
-          <div className="eco-field-count">
-            <span className="mini-label">Stored fields</span>
-            <span className="eco-count-num">{fmtNumber(fieldEntries.length, true)}</span>
+        <div className="ec-counts">
+          <div className="ec-count">
+            <span className="rw-kicker">Stored fields</span>
+            <span className="ec-count-num">{fmtNumber(fieldEntries.length, true)}</span>
           </div>
-          <div className="eco-field-count">
-            <span className="mini-label">Applied</span>
-            <span className="eco-count-num">{fmtNumber(appliedCount, true)}</span>
+          <div className="ec-count">
+            <span className="rw-kicker">Applied</span>
+            <span className="ec-count-num">{fmtNumber(appliedCount, true)}</span>
           </div>
-          <div className="eco-field-count">
-            <span className="mini-label">Stored inert</span>
-            <span className={cx('eco-count-num', inertCount > 0 && 'is-inert')}>{fmtNumber(inertCount, true)}</span>
+          <div className={cx('ec-count', inertCount > 0 && 'is-inert')}>
+            <span className="rw-kicker">Stored inert</span>
+            <span className="ec-count-num">{fmtNumber(inertCount, true)}</span>
           </div>
         </div>
 
-        <div className="eco-fields">
-          <span className="mini-label">Fields</span>
+        <div className="ec-fields">
+          <div className="ec-fields-head">
+            <span className="rw-kicker">Fields</span>
+            {fieldEntries.length > 0 ? (
+              <span className="ec-fields-count mono">
+                {fmtNumber(fieldEntries.length, true)} defined
+              </span>
+            ) : null}
+          </div>
           {fieldEntries.length === 0 ? (
-            <p className="muted-text small">This profile defines no fields.</p>
+            <p className="rw-fine">This profile defines no fields.</p>
           ) : (
-            <div className="table-wrap">
-              <table className="table table-compact eco-fields-table">
+            <div className="ec-table-wrap">
+              <table className="table table-compact eco-fields-table ec-table">
                 <thead>
                   <tr>
                     <th scope="col">Field</th>
@@ -555,12 +601,12 @@ function ProfileDetail({
         </div>
 
         {appliedCount === 0 && inertCount > 0 ? (
-          <p className="eco-note">
+          <p className="ec-note">
             <Icon name="info" size={13} /> Every stored field is listed as unsupported in v1, so none of them takes effect in-game.
           </p>
         ) : null}
       </div>
-    </Card>
+    </section>
   );
 }
 
@@ -675,6 +721,7 @@ function ProfileEditorDialog({
       size="lg"
       eyebrow="Economy profiles"
       title={mode === 'create' ? 'New economy profile' : `Edit “${profile?.name ?? ''}”`}
+      bodyClassName="ec-editor-modal"
       footer={
         <>
           <span className="drawer-foot-note">Stored only in v1 — fields are saved as JSON but not applied by the server.</span>
@@ -688,7 +735,7 @@ function ProfileEditorDialog({
         </>
       }
     >
-      <div className="form-stack">
+      <div className="ec-editor form-stack">
         <InlineAlert tone="info" compact icon="info" title="Stored only in v1">
           Saved as JSON for the record. The server reports every stored field as unsupported, so none apply to gameplay.
         </InlineAlert>
@@ -699,7 +746,7 @@ function ProfileEditorDialog({
               {profile.unsupported_fields.map((u) => u.field).join(', ')}
             </InlineAlert>
           ) : (
-            <p className="muted-text small">
+            <p className="rw-fine">
               <Icon name="info" size={13} /> No fields are stored on this profile yet.
             </p>
           )
@@ -719,20 +766,21 @@ function ProfileEditorDialog({
           <textarea id={descriptionId} className="textarea" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={400} placeholder="What does this profile change, and why?" />
         </Field>
 
-        <div>
-          <div className="field-label">
-            Fields <span className="field-count">{activeRows.length}</span>
+        <div className="ec-editor-fields">
+          <div className="ec-editor-fields-head">
+            <span className="field-label">Fields</span>
+            <span className="field-count">{activeRows.length}</span>
           </div>
           {rows.length === 0 ? (
-            <p className="muted-text small">No fields yet. A profile with no fields is valid but has no effect.</p>
+            <p className="rw-fine">No fields yet. A profile with no fields is valid but has no effect.</p>
           ) : (
-            <ul className="field-rows">
+            <ul className="ec-frows">
               {rows.map((row) => {
                 const parsed = row.value.trim() === '' ? null : parseFieldValue(row.value);
                 return (
-                  <li className="field-row" key={row.keyId}>
+                  <li className="ec-frow" key={row.keyId}>
                     <input
-                      className="input mono input-sm field-key"
+                      className="input mono input-sm ec-fkey"
                       type="text"
                       value={row.key}
                       onChange={(e) => setRow(row.keyId, { key: e.target.value })}
@@ -742,7 +790,7 @@ function ProfileEditorDialog({
                       spellCheck={false}
                     />
                     <input
-                      className={cx('input mono input-sm field-value', parsed && !parsed.ok && 'is-invalid')}
+                      className={cx('input mono input-sm ec-fvalue', parsed && !parsed.ok && 'is-invalid')}
                       type="text"
                       value={row.value}
                       onChange={(e) => setRow(row.keyId, { value: e.target.value })}
@@ -751,7 +799,7 @@ function ProfileEditorDialog({
                       autoComplete="off"
                       spellCheck={false}
                     />
-                    <span className="field-type" title="Value type as parsed for storage">
+                    <span className={cx('ec-ftype', parsed && !parsed.ok && 'is-invalid')} title="Value type as parsed for storage">
                       {parsed ? (parsed.ok ? parsed.kind : 'invalid') : 'empty'}
                     </span>
                     <button type="button" className="icon-btn" onClick={() => removeRow(row.keyId)} aria-label="Remove field row">
@@ -762,13 +810,16 @@ function ProfileEditorDialog({
               })}
             </ul>
           )}
-          <div className="base-reward-actions">
+          <div className="ec-factions">
             <button type="button" className="btn btn-sm" onClick={addRow}>
               <Icon name="plus" size={14} />
               Add field
             </button>
           </div>
-          <p className="fine-print">Numbers stay numbers, <code className="mono">true</code>/<code className="mono">false</code> become booleans, JSON lists or objects are stored as JSON, everything else is text.</p>
+          <p className="rw-fine">
+            Numbers stay numbers, <code className="mono">true</code>/<code className="mono">false</code> become booleans, JSON lists or objects are stored as
+            JSON, everything else is text.
+          </p>
         </div>
 
         {issues.length > 0 ? (

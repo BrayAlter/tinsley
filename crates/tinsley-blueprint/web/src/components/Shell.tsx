@@ -73,6 +73,7 @@ export function Shell() {
       {mobileOpen ? <div className="sidebar-scrim" onClick={() => setMobileOpen(false)} aria-hidden="true" /> : null}
       <div className="main">
         <Topbar
+          route={route}
           collapsed={collapsed}
           onToggleCollapse={toggleCollapse}
           sidebarOpen={mobileOpen}

@@ -92,6 +92,46 @@ async fn environment_exposed_in_status_and_overview() {
 }
 
 #[tokio::test]
+async fn brand_login_art_is_public_allowlisted_and_falls_back_gracefully() {
+    let fx = Fixture::new();
+    let ctx = fx.start().await;
+
+    // Unauthenticated status advertises no artwork until a local private file exists.
+    let status = ctx
+        .raw_request("GET", "/api/brand/status", None, None, None, None)
+        .await;
+    assert_eq!(status.status, StatusCode::OK);
+    assert!(status.body["login_art_url"].is_null());
+    let missing = ctx
+        .raw_request("GET", "/api/brand/login-art", None, None, None, None)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.error_code().as_deref(), Some("BRAND_ASSET_NOT_FOUND"));
+
+    // A local private file in the fixed brand directory is served publicly for login.
+    let brand_dir = ctx.fixture.bp.join("brand");
+    fs::create_dir_all(&brand_dir).unwrap();
+    fs::write(brand_dir.join("login-art.webp"), b"RIFF\x00\x00\x00\x00WEBP").unwrap();
+
+    let status = ctx
+        .raw_request("GET", "/api/brand/status", None, None, None, None)
+        .await;
+    assert_eq!(status.status, StatusCode::OK);
+    assert!(status.body["login_art_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/brand/login-art"));
+
+    let art = ctx
+        .raw_request("GET", "/api/brand/login-art", None, None, None, None)
+        .await;
+    assert_eq!(art.status, StatusCode::OK);
+    assert_eq!(art.header("content-type").as_deref(), Some("image/webp"));
+    assert_eq!(art.header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert!(art.raw.starts_with("RIFF"));
+}
+
+#[tokio::test]
 async fn environment_live_and_staging_in_endpoints() {
     for (env, id, label, is_live) in [
         (Environment::Live, "live", "Live Tinsley", true),

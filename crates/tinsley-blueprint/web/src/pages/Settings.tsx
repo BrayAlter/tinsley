@@ -5,7 +5,7 @@ import { useAsync } from '../hooks';
 import { normalizeAdmins } from '../normalize';
 import type { AdminSummary, Role } from '../types';
 import { isAdminRole, ROLE_OPTIONS, roleLabel, useSession } from '../session';
-import { cx, fmtDateTime, fmtRelative } from '../format';
+import { cx, fmtRelative } from '../format';
 import { Icon } from '../components/Icons';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Modal } from '../components/Modal';
@@ -27,6 +27,60 @@ import {
   SkeletonRows,
 } from '../components/ui';
 
+/* ------------------------------------------------------------------ */
+/* Register timestamps: visible date, clock and browser timezone       */
+/* ------------------------------------------------------------------ */
+
+const STAMP_FMT = new Intl.DateTimeFormat('en-GB', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZoneName: 'shortOffset',
+});
+
+interface StampParts {
+  date: string;
+  time: string;
+  zone: string;
+  full: string;
+  iso: string;
+}
+
+function stampParts(ms: number): StampParts | null {
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    const parts = STAMP_FMT.formatToParts(d);
+    const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const date = `${pick('day')} ${pick('month')} ${pick('year')}`;
+    const time = `${pick('hour')}:${pick('minute')}:${pick('second')}`;
+    const zone = pick('timeZoneName');
+    return { date, time, zone, full: `${date} · ${time} ${zone}`, iso: d.toISOString() };
+  } catch {
+    return null;
+  }
+}
+
+function Stamp({ ms, empty }: { ms: number | null; empty: string }) {
+  const parts = ms !== null ? stampParts(ms) : null;
+  if (!parts) return <span className="admins-stamp-empty">{empty}</span>;
+  const rel = fmtRelative(ms);
+  const title = [parts.iso, parts.full, rel && rel !== '—' ? rel : ''].filter(Boolean).join(' · ');
+  return (
+    <span className="admins-stamp" title={title}>
+      <span className="admins-stamp-date mono">{parts.date}</span>
+      <span className="admins-stamp-time mono">
+        {parts.time} {parts.zone}
+      </span>
+    </span>
+  );
+}
+
 type AdminDialog = { mode: 'create' } | { mode: 'edit'; admin: AdminSummary } | { mode: 'delete'; admin: AdminSummary } | null;
 
 function roleHint(role: string): string {
@@ -41,16 +95,19 @@ export function SettingsPage() {
   const attention = features.filter((f) => f.status === 'unavailable' || f.status === 'evidence_blocked').length;
 
   return (
-    <>
+    <div className="settings-page">
       <PageHeader
         title="Settings & Admins"
         description="Manage who can operate Blueprint, change your own password, and review the environment and capabilities this build reports."
       />
 
-      <div className="stack-lg">
+      <div className="stack-lg settings-stack">
         <section className="settings-strip" aria-label="Environment and access summary">
           <div className="settings-strip-cell">
-            <div className="settings-strip-label">Environment</div>
+            <div className="settings-strip-label">
+              <span className="settings-strip-mark" aria-hidden="true" />
+              Environment
+            </div>
             <EnvironmentBadge environment={environment} />
             <p className="settings-strip-text">
               {environment.description || (environment.is_live ? 'Live player data. Every change is immediate and audited.' : 'No environment description was reported.')}
@@ -60,7 +117,10 @@ export function SettingsPage() {
             </p>
           </div>
           <div className="settings-strip-cell">
-            <div className="settings-strip-label">Your access</div>
+            <div className="settings-strip-label">
+              <span className="settings-strip-mark" aria-hidden="true" />
+              Your access
+            </div>
             <div className="settings-strip-identity">
               <span className="account-name">
                 <span className="mono">{user.username}</span>
@@ -73,7 +133,10 @@ export function SettingsPage() {
             <p className="settings-strip-text">{roleHint(user.role) || 'Your role determines the pages and actions available in the shell.'}</p>
           </div>
           <div className="settings-strip-cell">
-            <div className="settings-strip-label">Platform capabilities</div>
+            <div className="settings-strip-label">
+              <span className="settings-strip-mark" aria-hidden="true" />
+              Platform capabilities
+            </div>
             {!capabilitiesLoaded ? (
               <span className="settings-strip-loading">
                 <span className="spinner spinner-inline" aria-hidden="true" /> Loading capabilities…
@@ -82,7 +145,7 @@ export function SettingsPage() {
               <span className="muted-text small">No capability list reported.</span>
             ) : (
               <>
-                <div className="pill-row">
+                <div className="pill-row settings-strip-pills">
                   <Pill tone="ok" dot>
                     {implemented} implemented
                   </Pill>
@@ -116,7 +179,7 @@ export function SettingsPage() {
           <CapabilitiesSection />
         </div>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -159,6 +222,11 @@ function AdminsSection() {
         flush
         actions={
           <>
+            {state.data ? (
+              <span className="admins-count mono">
+                {admins.length} account{admins.length === 1 ? '' : 's'} · {ownerCount} owner{ownerCount === 1 ? '' : 's'}
+              </span>
+            ) : null}
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => state.reload(true)} disabled={state.loading}>
               <Icon name="refresh" size={14} />
               Refresh
@@ -185,7 +253,7 @@ function AdminsSection() {
         ) : (
           <>
             {state.error ? (
-              <div className="pad-x">
+              <div className="pad-x admins-inline-error">
                 <InlineAlert tone="warn" compact>
                   Refresh failed — showing the last successful list: {state.error.message}
                 </InlineAlert>
@@ -212,17 +280,13 @@ function AdminsSection() {
                     return (
                       <tr key={a.username}>
                         <td>
-                          <span className="admin-name">
-                            <span className="avatar avatar-sm" aria-hidden="true">
+                          <span className="admin-identity">
+                            <span className="admin-monogram" aria-hidden="true">
                               {a.username.slice(0, 2).toUpperCase()}
                             </span>
-                            <span>
-                              <span className="mono strong admin-username">{a.username}</span>
-                              {isSelf ? (
-                                <Pill tone="info" className="ml-xs">
-                                  You
-                                </Pill>
-                              ) : null}
+                            <span className="admin-identity-text">
+                              <span className="admin-username mono">{a.username}</span>
+                              {isSelf ? <Pill tone="info">You</Pill> : null}
                             </span>
                           </span>
                         </td>
@@ -230,13 +294,11 @@ function AdminsSection() {
                           <RolePill role={a.role} />
                           <div className="cell-sub admin-role-hint">{roleHint(a.role)}</div>
                         </td>
-                        <td title={a.created_at_ms ? fmtDateTime(a.created_at_ms) : undefined} className="nowrap">
-                          {a.created_at_ms ? fmtRelative(a.created_at_ms) : '—'}
-                          {a.created_at_ms ? <div className="cell-sub">{fmtDateTime(a.created_at_ms)}</div> : null}
+                        <td className="admins-stamp-cell">
+                          <Stamp ms={a.created_at_ms} empty="—" />
                         </td>
-                        <td title={a.last_login_ms ? fmtDateTime(a.last_login_ms) : undefined} className="nowrap">
-                          {a.last_login_ms ? fmtRelative(a.last_login_ms) : 'Never'}
-                          {a.last_login_ms ? <div className="cell-sub">{fmtDateTime(a.last_login_ms)}</div> : null}
+                        <td className="admins-stamp-cell">
+                          <Stamp ms={a.last_login_ms} empty="Never" />
                         </td>
                         <td className="col-actions">
                           <div className="row-actions">
@@ -486,29 +548,35 @@ function AdminFormDialog({
           </select>
         </Field>
 
-        <div className="role-matrix" role="group" aria-label="Role permissions">
-          {ROLE_OPTIONS.map((r) => (
-            <button
-              key={r.value}
-              type="button"
-              className={cx('role-option', role === r.value && 'is-active')}
-              aria-pressed={role === r.value}
-              onClick={() => {
-                if (!busy) setRole(r.value);
-              }}
-              disabled={busy}
-            >
-              <span className="role-option-head">
-                <RolePill role={r.value} />
-                {role === r.value ? (
-                  <span className="role-option-check" aria-hidden="true">
-                    <Icon name="check" size={13} />
-                  </span>
-                ) : null}
-              </span>
-              <span className="role-option-hint">{r.hint}</span>
-            </button>
-          ))}
+        <div className="role-register">
+          <div className="role-register-head">
+            <span className="role-register-title">Role-permission matrix</span>
+            <span className="role-register-hint">Built-in roles and the scope each one grants. Selecting a row sets the role.</span>
+          </div>
+          <div className="role-matrix" role="group" aria-label="Role permissions">
+            {ROLE_OPTIONS.map((r) => (
+              <button
+                key={r.value}
+                type="button"
+                className={cx('role-option', role === r.value && 'is-active')}
+                aria-pressed={role === r.value}
+                onClick={() => {
+                  if (!busy) setRole(r.value);
+                }}
+                disabled={busy}
+              >
+                <span className="role-option-head">
+                  <RolePill role={r.value} />
+                  {role === r.value ? (
+                    <span className="role-option-check" aria-hidden="true">
+                      <Icon name="check" size={13} />
+                    </span>
+                  ) : null}
+                </span>
+                <span className="role-option-hint">{r.hint}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
         {mode === 'edit' && admin?.role === 'owner' && (ownerCount ?? 0) <= 1 && role !== 'owner' ? (
@@ -630,10 +698,10 @@ function PasswordSection() {
   };
 
   return (
-    <Card title="Profile & password">
+    <Card title="Profile & password" className="settings-cred-card">
       <div className="stack-sm">
         <div className="account-summary">
-          <span className="avatar" aria-hidden="true">
+          <span className="account-monogram" aria-hidden="true">
             {user.username.slice(0, 2).toUpperCase()}
           </span>
           <div className="grow">
@@ -656,8 +724,8 @@ function PasswordSection() {
           </div>
         </div>
 
-        <form className="form-stack" onSubmit={submit}>
-          <h3 className="form-title">Change your password</h3>
+        <form className="form-stack settings-pw-form" onSubmit={submit}>
+          <h3 className="form-title settings-form-title">Change your password</h3>
           <Field label="Current password" htmlFor="pw-current" required>
             <input
               id="pw-current"
@@ -670,7 +738,7 @@ function PasswordSection() {
               placeholder="Your current password"
             />
           </Field>
-          <div className="grid grid-2">
+          <div className="grid grid-2 settings-pw-grid">
             <Field label="New password" htmlFor="pw-new" required hint="At least 8 characters.">
               <input
                 id="pw-new"
@@ -751,6 +819,7 @@ function CapabilitiesSection() {
   return (
     <Card
       title="Capabilities"
+      className="settings-cap-card"
       actions={
         <button type="button" className="btn btn-sm btn-ghost" onClick={reloadCapabilities}>
           <Icon name="refresh" size={14} />
@@ -788,33 +857,52 @@ function CapabilitiesSection() {
               </Pill>
             </div>
 
-            <Segmented<CapFilter>
-              ariaLabel="Filter capabilities by status"
-              value={filter}
-              onChange={setFilter}
-              options={[
-                { value: 'all', label: `All ${features.length}` },
-                { value: 'implemented', label: 'Implemented' },
-                { value: 'partial', label: 'Partial' },
-                { value: 'attention', label: 'Unavailable' },
-              ]}
-            />
+            <div className="cap-filter">
+              <Segmented<CapFilter>
+                ariaLabel="Filter capabilities by status"
+                value={filter}
+                onChange={setFilter}
+                options={[
+                  { value: 'all', label: `All ${features.length}` },
+                  { value: 'implemented', label: 'Implemented' },
+                  { value: 'partial', label: 'Partial' },
+                  { value: 'attention', label: 'Unavailable / blocked' },
+                ]}
+              />
+              <span className="cap-filter-count mono">
+                {shown.length} of {features.length} shown
+              </span>
+            </div>
 
             {shown.length === 0 ? (
               <EmptyState compact icon="check" title="Nothing in this group" hint="Every reported capability has a different status." />
             ) : (
-              <ul className="cap-list">
-                {shown.map((f) => (
-                  <li className="cap-row" key={f.id}>
-                    <div className="cap-row-head">
-                      <span className="cap-row-label">{f.label || f.id}</span>
-                      <FeaturePill status={f.status} />
-                    </div>
-                    <div className="mono cap-row-id">{f.id}</div>
-                    {f.note ? <div className="cap-row-note">{f.note}</div> : null}
-                  </li>
-                ))}
-              </ul>
+              <div className="table-wrap cap-register-wrap">
+                <table className="table cap-register">
+                  <thead>
+                    <tr>
+                      <th scope="col">Capability</th>
+                      <th scope="col" className="cap-col-status">
+                        Status
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((f) => (
+                      <tr key={f.id}>
+                        <td className="cap-cell">
+                          <span className="cap-row-label">{f.label || f.id}</span>
+                          <span className="mono cap-row-id">{f.id}</span>
+                          {f.note ? <span className="cap-row-note">{f.note}</span> : null}
+                        </td>
+                        <td className="cap-col-status">
+                          <FeaturePill status={f.status} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </>
         )}

@@ -456,24 +456,24 @@ export function FoundryPage() {
 
   if (state.loading && !data) {
     return (
-      <div className="foundry-page">
+      <div className="fnd-page">
         {header}
-        <div className="foundry-posture" aria-hidden="true">
+        <div className="fnd-posture" aria-hidden="true">
           {Array.from({ length: 5 }, (_, i) => (
-            <div className="posture-cell" key={i}>
+            <div className="fnd-posture-cell" key={i}>
               <Skeleton className="sk-w-40" />
               <Skeleton className="sk-w-60 sk-h-14 sk-mt-sm" />
               <Skeleton className="sk-w-40" />
             </div>
           ))}
         </div>
-        <div className="foundry-top-grid">
-          <div className="foundry-col">
+        <div className="fnd-top-grid">
+          <div className="fnd-col">
             <div className="card">
               <SkeletonRows rows={8} />
             </div>
           </div>
-          <div className="foundry-col">
+          <div className="fnd-col">
             <div className="card">
               <SkeletonRows rows={4} />
             </div>
@@ -482,7 +482,7 @@ export function FoundryPage() {
             </div>
           </div>
         </div>
-        <div className="foundry-col">
+        <div className="fnd-col">
           <div className="card">
             <SkeletonRows rows={6} />
           </div>
@@ -496,7 +496,7 @@ export function FoundryPage() {
 
   if (!data) {
     return (
-      <div className="foundry-page">
+      <div className="fnd-page">
         {header}
         <ErrorState error={state.error} onRetry={() => state.reload(false)} title="Could not load Foundry summary" />
       </div>
@@ -533,7 +533,7 @@ export function FoundryPage() {
   const visibleTargets = showAllTargets ? targets : targets.slice(0, 8);
 
   return (
-    <div className="foundry-page">
+    <div className="fnd-page">
       {header}
 
       <CapabilityNotice id="foundry" />
@@ -545,23 +545,23 @@ export function FoundryPage() {
       ) : null}
 
       {/* Build posture */}
-      <section className="foundry-posture" aria-label="Build posture">
-        <div className="posture-cell">
-          <span className="posture-label">Build commit</span>
-          <span className="posture-value is-mono">
+      <section className="fnd-posture" aria-label="Build posture">
+        <div className="fnd-posture-cell fnd-posture-commit">
+          <span className="fnd-posture-label">Build commit</span>
+          <span className="fnd-posture-value is-mono">
             {summary.commit ? (
               <>
                 <span title={summary.commit}>{shortSha(summary.commit, 14)}</span>
                 <CopyButton value={summary.commit} label="commit" />
               </>
             ) : (
-              <span className="posture-missing">Not reported</span>
+              <span className="fnd-posture-missing">Not reported</span>
             )}
           </span>
-          <span className="posture-sub">
+          <span className="fnd-posture-sub">
             {summary.branch ? (
               <>
-                Branch <span className="mono posture-branch">{summary.branch}</span>
+                Branch <span className="mono fnd-posture-branch">{summary.branch}</span>
               </>
             ) : (
               'Branch not reported'
@@ -569,42 +569,42 @@ export function FoundryPage() {
           </span>
         </div>
 
-        <div className="posture-cell">
-          <span className="posture-label">Datasets</span>
-          <span className="posture-value">{fmtNumber(datasetsMeta.count, true)}</span>
-          <span className="posture-sub">
+        <div className="fnd-posture-cell">
+          <span className="fnd-posture-label">Datasets</span>
+          <span className="fnd-posture-value">{fmtNumber(datasetsMeta.count, true)}</span>
+          <span className="fnd-posture-sub">
             {datasetsMeta.count > 0
               ? `${fmtBytes(datasetsMeta.totalBytes)} listed · ${fmtNumber(datasetsMeta.hashed, true)}/${fmtNumber(datasetsMeta.count, true)} hashed`
               : 'No datasets listed'}
           </span>
         </div>
 
-        <div className="posture-cell">
-          <span className="posture-label">Compatibility</span>
-          <span className={cx('posture-value', compatModel && targets.length > 0 ? '' : 'is-text', !compatModel && 'is-muted')}>
+        <div className="fnd-posture-cell">
+          <span className="fnd-posture-label">Compatibility</span>
+          <span className={cx('fnd-posture-value', compatModel && targets.length > 0 ? '' : 'is-text', !compatModel && 'is-muted')}>
             {compatModel && targets.length > 0 ? (
               <>
                 {fmtNumber(targets.length, true)}
-                <span className="posture-unit">types</span>
+                <span className="fnd-posture-unit">types</span>
               </>
             ) : (
               compatStatusText
             )}
           </span>
-          <span className="posture-sub">{compatSummaryText}</span>
+          <span className="fnd-posture-sub">{compatSummaryText}</span>
         </div>
 
-        <div className="posture-cell">
-          <span className="posture-label">Evidence blockers</span>
-          <span className="posture-value">{fmtNumber(blockers.length, true)}</span>
-          <span className="posture-sub">
+        <div className="fnd-posture-cell">
+          <span className="fnd-posture-label">Evidence blockers</span>
+          <span className={cx('fnd-posture-value', hasAnyBlocker && severeCount > 0 && 'is-danger')}>{fmtNumber(blockers.length, true)}</span>
+          <span className="fnd-posture-sub">
             {hasAnyBlocker ? (
-              <span className="posture-breakdown">
+              <span className="fnd-posture-breakdown">
                 {blockerCounts.map(([sev, count], i) => {
                   const tone = severityTone(sev === 'Unspecified' ? '' : sev);
                   return (
                     <Fragment key={sev}>
-                      {i > 0 ? <span className="posture-sep"> · </span> : null}
+                      {i > 0 ? <span className="fnd-posture-sep"> · </span> : null}
                       <span className={cx(tone === 'danger' && 'is-danger', tone === 'warn' && 'is-warn')}>
                         {sev} {fmtNumber(count, true)}
                       </span>
@@ -618,10 +618,10 @@ export function FoundryPage() {
           </span>
         </div>
 
-        <div className="posture-cell">
-          <span className="posture-label">Recordings</span>
-          <span className="posture-value">{fmtNumber(recordingsMeta.total, true)}</span>
-          <span className="posture-sub">
+        <div className="fnd-posture-cell">
+          <span className="fnd-posture-label">Recordings</span>
+          <span className="fnd-posture-value">{fmtNumber(recordingsMeta.total, true)}</span>
+          <span className="fnd-posture-sub">
             {recordingsMeta.total > 0
               ? `${fmtBytes(recordingsMeta.totalBytes)} listed${recordingsMeta.kinds.length > 0 ? ` · ${countLabel(recordingsMeta.kinds.length, 'kind')}` : ''}`
               : 'No recordings listed'}
@@ -629,10 +629,11 @@ export function FoundryPage() {
         </div>
       </section>
 
-      <div className="foundry-top-grid">
-        <div className="foundry-col">
+      <div className="fnd-top-grid">
+        <div className="fnd-col">
           {/* Evidence blockers */}
           <Card
+            className="fnd-card fnd-card-blockers"
             title="Evidence blockers"
             flush
             actions={p0Count > 0 ? <Pill tone="danger" dot mono>{p0Count} P0</Pill> : undefined}
@@ -742,25 +743,30 @@ export function FoundryPage() {
           </Card>
         </div>
 
-        <div className="foundry-col foundry-top-side">
+        <div className="fnd-col fnd-side">
           {/* Diagnostic bundle */}
-          <Card title="Diagnostic bundle">
-            <div className="foundry-bundle">
-              <p className="foundry-bundle-text">
-                One JSON file with overview, capabilities, service posture, recent audit, bounded logs, dataset metadata, compatibility report and blockers.
-              </p>
-              <div className="foundry-bundle-safe">
-                <Icon name="shield" size={15} />
-                <span>Secrets and save files are never included.</span>
+          <Card title="Diagnostic bundle" className="fnd-card fnd-card-bundle">
+            <div className="fnd-bundle">
+              <div className="fnd-bundle-mark" aria-hidden="true">
+                <Icon name="download" size={18} />
               </div>
-              <p className="fine-print">
-                Exported from the page header as <code className="mono">blueprint-diagnostic-bundle-&lt;timestamp&gt;.json</code>.
-              </p>
+              <div className="fnd-bundle-content">
+                <p className="fnd-bundle-text">
+                  One JSON file with overview, capabilities, service posture, recent audit, bounded logs, dataset metadata, compatibility report and blockers.
+                </p>
+                <div className="fnd-bundle-safe">
+                  <Icon name="shield" size={15} />
+                  <span>Secrets and save files are never included.</span>
+                </div>
+                <p className="fnd-bundle-file">
+                  Exported from the page header as <code className="mono">blueprint-diagnostic-bundle-&lt;timestamp&gt;.json</code>.
+                </p>
+              </div>
             </div>
           </Card>
 
           {/* Documentation */}
-          <Card title="Documentation" actions={<span className="meta-stamp mono">{countLabel(summary.docs.length, 'file')}</span>}>
+          <Card title="Documentation" className="fnd-card" actions={<span className="meta-stamp mono">{countLabel(summary.docs.length, 'file')}</span>}>
             {summary.docs.length === 0 ? (
               <p className="muted-text">No documentation files are listed by the Foundry.</p>
             ) : (
@@ -787,9 +793,10 @@ export function FoundryPage() {
         </div>
       </div>
 
-      <div className="foundry-col foundry-wide">
+      <div className="fnd-col fnd-wide">
           {/* Compatibility report */}
           <Card
+            className="fnd-card fnd-card-compat"
             title="Compatibility report"
             actions={
               compat !== null && compat !== undefined && compat !== '' ? (
@@ -1206,6 +1213,7 @@ export function FoundryPage() {
 
           {/* Datasets */}
           <Card
+            className="fnd-card fnd-card-datasets"
             title="Datasets"
             flush
             actions={
@@ -1275,6 +1283,7 @@ export function FoundryPage() {
 
           {/* Recordings */}
           <Card
+            className="fnd-card fnd-card-recordings"
             title="Recordings"
             flush
             actions={

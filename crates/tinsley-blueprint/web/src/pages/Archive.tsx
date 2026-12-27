@@ -128,7 +128,7 @@ export function ArchivePage() {
   const { user } = useSession();
   if (!isStaffRole(user.role)) {
     return (
-      <div className="archive-page">
+      <div className="arc-page">
         <PageHeader
           eyebrow={undefined}
           title="Archive"
@@ -364,7 +364,7 @@ function ArchiveView() {
   ];
 
   return (
-    <div className="archive-page">
+    <div className="arc-page">
       <PageHeader
         eyebrow={undefined}
         title="Archive"
@@ -403,65 +403,81 @@ function ArchiveView() {
         </InlineAlert>
       ) : null}
 
-      <section className="ops-band" aria-label="Archive posture">
-        <span className="ops-band-corner is-tr mono">
-          {listState.data ? `${fmtNumber(checkpoints.length, true)} CHECKPOINTS` : 'CHECKPOINTS —'}
-        </span>
-        <div className="ops-band-main">
-          <span className={cx('ops-band-dot', gateTone)} aria-hidden="true" />
-          <div className="ops-band-text">
-            <div className="ops-band-title">{bandTitle}</div>
-            <div className="ops-band-sub">{bandSub}</div>
+      <section className={cx('arc-band', gateTone)} aria-label="Archive posture">
+        <div className="arc-band-head">
+          <span className="arc-band-kicker">
+            <span className="arc-band-signal" aria-hidden="true" />
+            Offline gateway gate
+          </span>
+          <span className="arc-band-corner mono">
+            {listState.data ? `${fmtNumber(checkpoints.length, true)} checkpoints` : 'Checkpoints —'}
+          </span>
+        </div>
+        <div className="arc-band-body">
+          <div className="arc-band-main">
+            <h2 className="arc-band-title">{bandTitle}</h2>
+            <p className="arc-band-sub">{bandSub}</p>
+          </div>
+          <div className="arc-gates" role="list" aria-label="Gateway state">
+            <div
+              role="listitem"
+              className={cx('arc-gate', gameGateway ? (gameRunning ? 'is-warn' : 'is-ok') : 'is-idle')}
+              title="Game gateway state from the services endpoint. Both gateways must be stopped to clone or restore."
+            >
+              <span className="arc-gate-label">Game gateway</span>
+              <span className="arc-gate-value mono">
+                {!gateway.known ? 'Unknown' : gameGateway ? `${gameRunning ? 'Running' : 'Stopped'}${gameGateway.port != null ? ` :${gameGateway.port}` : ''}` : 'Not reported'}
+              </span>
+            </div>
+            <div
+              role="listitem"
+              className={cx('arc-gate', recorderGateway ? (recorderRunning ? 'is-warn' : 'is-ok') : 'is-idle')}
+              title="Recorder gateway state from the services endpoint. Both gateways must be stopped to clone or restore."
+            >
+              <span className="arc-gate-label">Recorder gateway</span>
+              <span className="arc-gate-value mono">
+                {!gateway.known ? 'Unknown' : recorderGateway ? `${recorderRunning ? 'Running' : 'Stopped'}${recorderGateway.port != null ? ` :${recorderGateway.port}` : ''}` : 'Not reported'}
+              </span>
+            </div>
           </div>
         </div>
-        <div className="ops-band-chips">
-          <span
-            className={cx('ops-chip', gameGateway ? (gameRunning ? 'is-warn' : 'is-ok') : '')}
-            title="Game gateway state from the services endpoint. Both gateways must be stopped to clone or restore."
-          >
-            <span className="ops-chip-label">Game gateway</span>
-            <span className="ops-chip-value mono">
-              {!gateway.known ? 'Unknown' : gameGateway ? `${gameRunning ? 'Running' : 'Stopped'}${gameGateway.port != null ? ` :${gameGateway.port}` : ''}` : 'Not reported'}
-            </span>
-          </span>
-          <span
-            className={cx('ops-chip', recorderGateway ? (recorderRunning ? 'is-warn' : 'is-ok') : '')}
-            title="Recorder gateway state from the services endpoint. Both gateways must be stopped to clone or restore."
-          >
-            <span className="ops-chip-label">Recorder gateway</span>
-            <span className="ops-chip-value mono">
-              {!gateway.known ? 'Unknown' : recorderGateway ? `${recorderRunning ? 'Running' : 'Stopped'}${recorderGateway.port != null ? ` :${recorderGateway.port}` : ''}` : 'Not reported'}
-            </span>
-          </span>
-          <span className="ops-chip">
-            <span className="ops-chip-label">Protected</span>
-            <span className="ops-chip-value mono">{listState.data ? fmtNumber(protectedCount, true) : '…'}</span>
-          </span>
-          <span className="ops-chip">
-            <span className="ops-chip-label">Total size</span>
-            <span className="ops-chip-value mono">{listState.data ? fmtBytes(totalSize) : '…'}</span>
-          </span>
+        <dl className="arc-figures">
+          <div className="arc-figure is-gold">
+            <dt>Protected</dt>
+            <dd className="mono">
+              {listState.data ? fmtNumber(protectedCount, true) : '…'}
+              <span className="arc-figure-sub">immutable baselines</span>
+            </dd>
+          </div>
+          <div className="arc-figure">
+            <dt>Total size</dt>
+            <dd className="mono">
+              {listState.data ? fmtBytes(totalSize) : '…'}
+              <span className="arc-figure-sub">across all checkpoints</span>
+            </dd>
+          </div>
           {anyResults ? (
-            <span className={cx('ops-chip', mismatchCount > 0 ? 'is-danger' : 'is-ok')}>
-              <span className="ops-chip-label">Verified</span>
-              <span className="ops-chip-value mono">
+            <div className={cx('arc-figure', mismatchCount > 0 ? 'is-bad' : 'is-ok')}>
+              <dt>Integrity</dt>
+              <dd className="mono">
                 {verifiedOk} ok{mismatchCount > 0 ? ` · ${mismatchCount} mismatch` : ''}
-              </span>
-            </span>
+                <span className="arc-figure-sub">verified this session</span>
+              </dd>
+            </div>
           ) : null}
-        </div>
+        </dl>
       </section>
 
       {archiveBlocked ? null : listState.error && !listState.data ? (
-        <div className="ops-section">
+        <div className="arc-panel arc-panel-pad">
           <ErrorState error={listState.error} onRetry={() => listState.reload(false)} title="Could not load checkpoints" />
         </div>
       ) : listState.loading && !listState.data ? (
-        <div className="ops-section cp-empty-panel">
+        <div className="arc-panel arc-panel-pad">
           <SkeletonRows rows={6} />
         </div>
       ) : checkpoints.length === 0 ? (
-        <div className="ops-section cp-empty-panel">
+        <div className="arc-panel arc-panel-pad">
           <EmptyState
             icon="archive"
             title="No checkpoints recorded"
@@ -484,17 +500,20 @@ function ArchiveView() {
             </InlineAlert>
           ) : null}
 
-          <div className="grid grid-archive">
-            <section className="cp-list-pane" aria-labelledby="archive-checkpoints-heading">
-              <div className="ops-section-head">
-                <h2 id="archive-checkpoints-heading">Checkpoints</h2>
-                <div className="ops-section-meta">
+          <div className="arc-grid">
+            <section className="arc-ledger" aria-labelledby="archive-checkpoints-heading">
+              <header className="arc-pane-head">
+                <div>
+                  <div className="arc-eyebrow">Checkpoint ledger</div>
+                  <h2 id="archive-checkpoints-heading" className="arc-pane-title">Checkpoints</h2>
+                </div>
+                <div className="arc-pane-meta">
                   {listState.loadedAt ? <span>Updated {fmtRelative(listState.loadedAt)}</span> : null}
                 </div>
-              </div>
+              </header>
 
-              <div className="cp-toolbar">
-                <div className="search-input cp-search">
+              <div className="arc-toolbar">
+                <div className="search-input arc-search">
                   <Icon name="search" size={15} />
                   <input
                     className="input input-sm"
@@ -512,7 +531,7 @@ function ArchiveView() {
                     </button>
                   ) : null}
                 </div>
-                <div className="ops-seg" role="group" aria-label="Filter checkpoints">
+                <div className="arc-seg" role="group" aria-label="Filter checkpoints">
                   {filterOptions.map((opt) => (
                     <button
                       key={opt.value}
@@ -522,22 +541,22 @@ function ArchiveView() {
                       onClick={() => setFilter(opt.value)}
                     >
                       {opt.label}
-                      <span className="ops-seg-count mono">{fmtNumber(opt.count, true)}</span>
+                      <span className="arc-seg-count mono">{fmtNumber(opt.count, true)}</span>
                     </button>
                   ))}
                 </div>
-                <span className="cp-count">
+                <span className="arc-count">
                   {fmtNumber(filtered.length, true)} of {fmtNumber(checkpoints.length, true)}
                 </span>
               </div>
 
-              <p className="cp-list-legend">
+              <p className="arc-legend">
                 <Icon name="lock" size={12} />
                 Protected checkpoints are read-only baseline sources: clone one into a disposable account freely; restoring over a protected checkpoint is blocked.
               </p>
 
               {filtered.length === 0 ? (
-                <div className="cp-list-empty">
+                <div className="arc-list-empty">
                   <EmptyState
                     compact
                     icon="search"
@@ -551,60 +570,54 @@ function ArchiveView() {
                   />
                 </div>
               ) : (
-                <div className="cp-list-scroll">
-                  <ul className="cp-list">
+                <div className="arc-list-scroll">
+                  <ul className="arc-list">
                     {filtered.map((cp) => {
                       const isSelected = cp.name === selectedName;
                       const outcome = verifyResults[cp.name];
                       const empty = cp.files === 0 || cp.size_bytes === 0;
                       return (
                         <li
-                          className={cx('cp-row', isSelected && 'is-selected', cp.protected && 'is-protected', empty && 'is-empty')}
+                          className={cx('arc-row', isSelected && 'is-selected', cp.protected && 'is-protected', empty && 'is-empty')}
                           key={cp.name}
                           aria-current={isSelected ? 'true' : undefined}
                         >
-                          <div className="cp-row-main">
-                            <div className="cp-row-title">
-                              <button
-                                type="button"
-                                className="cp-name-btn"
-                                onClick={() => setSelectedName(cp.name)}
-                                title={cp.name}
-                              >
+                          <div className="arc-row-main">
+                            <div className="arc-row-title">
+                              <button type="button" className="arc-name" onClick={() => setSelectedName(cp.name)} title={cp.name}>
                                 {cp.name}
                               </button>
-                              {cp.protected ? (
-                                <span
-                                  className="ops-ribbon is-gold"
-                                  title="Protected baseline: read-only source. Clone into a disposable account; restore is blocked."
-                                >
-                                  <Icon name="lock" size={11} />
-                                  Protected
-                                </span>
-                              ) : null}
-                              {isSelected ? <span className="ops-ribbon is-info">Inspecting</span> : null}
-                              {empty ? (
-                                <span className="ops-ribbon is-warn" title="Checkpoint lists 0 files or 0 bytes — empty or incomplete">
-                                  <Icon name="alertTriangle" size={11} />
-                                  Empty / incomplete
-                                </span>
-                              ) : null}
-                              {cp.kind ? <span className="cp-kind">{titleCase(cp.kind)}</span> : null}
-                              {outcome ? (
-                                outcome.result.ok ? (
-                                  <span className="ops-ribbon is-ok">
-                                    <Icon name="check" size={11} />
-                                    Verified
+                              <span className="arc-tags">
+                                {cp.protected ? (
+                                  <span className="arc-tag is-gold" title="Protected baseline: read-only source. Clone into a disposable account; restore is blocked.">
+                                    <Icon name="lock" size={11} />
+                                    Protected
                                   </span>
-                                ) : (
-                                  <span className="ops-ribbon is-bad">
+                                ) : null}
+                                {isSelected ? <span className="arc-tag is-info">Inspecting</span> : null}
+                                {empty ? (
+                                  <span className="arc-tag is-warn" title="Checkpoint lists 0 files or 0 bytes — empty or incomplete">
                                     <Icon name="alertTriangle" size={11} />
-                                    Mismatch
+                                    Empty / incomplete
                                   </span>
-                                )
-                              ) : null}
+                                ) : null}
+                                {cp.kind ? <span className="arc-kind">{titleCase(cp.kind)}</span> : null}
+                                {outcome ? (
+                                  outcome.result.ok ? (
+                                    <span className="arc-tag is-ok">
+                                      <Icon name="check" size={11} />
+                                      Verified
+                                    </span>
+                                  ) : (
+                                    <span className="arc-tag is-bad">
+                                      <Icon name="alertTriangle" size={11} />
+                                      Mismatch
+                                    </span>
+                                  )
+                                ) : null}
+                              </span>
                             </div>
-                            <div className="cp-row-meta">
+                            <div className="arc-row-meta">
                               <span>
                                 <b className="mono">{fmtNumber(cp.files, true)}</b> files
                               </span>
@@ -622,7 +635,7 @@ function ArchiveView() {
                               </span>
                             </div>
                           </div>
-                          <div className="cp-row-actions" role="group" aria-label={`${cp.name} actions`}>
+                          <div className="arc-row-actions" role="group" aria-label={`${cp.name} actions`}>
                             <button
                               type="button"
                               className={cx('btn btn-sm', isSelected && 'btn-active')}
@@ -645,10 +658,9 @@ function ArchiveView() {
               )}
             </section>
 
-            <div className="stack">
-              <div className="sticky-wrap cp-inspector-wrap">
+            <div className="arc-inspector-wrap">
                 {!selectedName ? (
-                  <div className="cp-inspector cp-inspector-empty">
+                  <div className="arc-inspector arc-inspector-empty">
                     <EmptyState
                       compact
                       icon="archive"
@@ -657,40 +669,41 @@ function ArchiveView() {
                     />
                   </div>
                 ) : detailState.loading && !detail ? (
-                  <div className="cp-inspector">
+                  <div className="arc-inspector arc-inspector-pad">
                     <SkeletonRows rows={6} />
                   </div>
                 ) : detailState.error && !detail ? (
-                  <div className="cp-inspector">
+                  <div className="arc-inspector arc-inspector-pad">
                     <ErrorState error={detailState.error} onRetry={() => detailState.reload(false)} title={`Could not inspect “${selectedName}”`} />
                   </div>
                 ) : detail ? (
-                  <article className="cp-inspector">
-                    <header className="cp-inspector-head">
-                      <div className="cp-inspector-title">
-                        <h3 className="cp-detail-name mono" title={detail.name || selectedName || undefined}>
+                  <article className="arc-inspector">
+                    <header className="arc-inspector-head">
+                      <div className="arc-inspector-title">
+                        <div className="arc-eyebrow">Checkpoint dossier</div>
+                        <h3 className="arc-detail-name mono" title={detail.name || selectedName || undefined}>
                           {detail.name || selectedName}
                         </h3>
-                        <div className="cp-badges">
+                        <div className="arc-tags">
                           {detail.protected ? (
-                            <span className="ops-ribbon is-gold">
+                            <span className="arc-tag is-gold">
                               <Icon name="lock" size={11} />
                               Protected
                             </span>
                           ) : (
-                            <span className="ops-ribbon is-muted">Unprotected</span>
+                            <span className="arc-tag is-muted">Unprotected</span>
                           )}
                           {detailEmptyOrZero ? (
-                            <span className="ops-ribbon is-warn" title="Checkpoint lists 0 files or 0 bytes — empty or incomplete">
+                            <span className="arc-tag is-warn" title="Checkpoint lists 0 files or 0 bytes — empty or incomplete">
                               <Icon name="alertTriangle" size={11} />
                               Empty / incomplete
                             </span>
                           ) : null}
-                          <span className="ops-ribbon is-muted mono">{fmtNumber(detail.files.length, true)} files</span>
-                          <span className="ops-ribbon is-muted mono">{fmtBytes(detailSize)}</span>
+                          <span className="arc-tag is-muted mono">{fmtNumber(detail.files.length, true)} files</span>
+                          <span className="arc-tag is-muted mono">{fmtBytes(detailSize)}</span>
                         </div>
                       </div>
-                      <div className="cp-inspector-head-actions">
+                      <div className="arc-inspector-head-actions">
                         <button
                           type="button"
                           className="btn btn-sm"
@@ -703,9 +716,9 @@ function ArchiveView() {
                       </div>
                     </header>
 
-                    <div className="cp-inspector-body">
+                    <div className="arc-body">
                       {detail.protected ? (
-                        <p className="cp-source-note">
+                        <p className="arc-source-note">
                           <Icon name="lock" size={13} />
                           <span>
                             Protected baseline — read-only source. Clone it into a disposable account freely; the source is never modified, replaced or deleted, and
@@ -715,9 +728,9 @@ function ArchiveView() {
                       ) : null}
 
                       {detailHasManifest ? (
-                        <section className="cp-detail-section" aria-label="Checkpoint manifest summary">
-                          <h4 className="cp-detail-subhead">Manifest summary</h4>
-                          <dl className="cp-detail-meta">
+                        <section className="arc-section" aria-label="Checkpoint manifest summary">
+                          <h4 className="arc-subhead">Manifest summary</h4>
+                          <dl className="arc-spec">
                             {manifestAccount ? (
                               <div>
                                 <dt>Account</dt>
@@ -779,14 +792,14 @@ function ArchiveView() {
                           </dl>
                         </section>
                       ) : (
-                        <p className="ops-fine-note">
+                        <p className="arc-note">
                           <Icon name="info" size={13} /> This checkpoint has no manifest.json; only file hashes from the directory can be inspected.
                         </p>
                       )}
 
-                      <section className="cp-detail-section" aria-label="Integrity verification">
-                        <div className="cp-detail-subhead-row">
-                          <h4 className="cp-detail-subhead">Integrity</h4>
+                      <section className="arc-section" aria-label="Integrity verification">
+                        <div className="arc-subhead-row">
+                          <h4 className="arc-subhead">Integrity</h4>
                           {anyResults ? (
                             <button type="button" className="btn btn-sm btn-ghost" onClick={clearResults}>
                               Clear results
@@ -810,8 +823,8 @@ function ArchiveView() {
                                 {fmtRelative(selectedOutcome.at)}.
                               </InlineAlert>
                               {mismatchRows ? (
-                                <div className="cp-table-wrap">
-                                  <table className="table table-compact cp-files">
+                                <div className="arc-table-wrap">
+                                  <table className="table table-compact arc-files">
                                     <thead>
                                       <tr>
                                         <th scope="col">File</th>
@@ -840,23 +853,23 @@ function ArchiveView() {
                             </div>
                           )
                         ) : (
-                          <p className="ops-fine-note">
+                          <p className="arc-note">
                             <Icon name="info" size={13} /> No verification result for this checkpoint yet. Verify integrity hashes every file against the manifest.
                           </p>
                         )}
                       </section>
 
-                      <section className="cp-detail-section" aria-label="Checkpoint files">
-                        <h4 className="cp-detail-subhead">
-                          Files <span className="cp-detail-count mono">{detail.files.length}</span>
+                      <section className="arc-section" aria-label="Checkpoint files">
+                        <h4 className="arc-subhead">
+                          Files <span className="arc-count-chip mono">{detail.files.length}</span>
                         </h4>
                         {detail.files.length === 0 ? (
-                          <p className="cp-empty-file-note">
+                          <p className="arc-empty-file-note">
                             <Icon name="alertTriangle" size={13} /> This checkpoint lists no files — it is empty or incomplete, so there is nothing to clone or restore.
                           </p>
                         ) : (
-                          <div className="cp-table-wrap">
-                            <table className="table table-compact cp-files">
+                          <div className="arc-table-wrap">
+                            <table className="table table-compact arc-files">
                               <thead>
                                 <tr>
                                   <th scope="col">File</th>
@@ -892,9 +905,9 @@ function ArchiveView() {
                       </section>
 
                       {checkpoints.length > 1 ? (
-                        <section className="cp-detail-section" aria-label="Compare with another checkpoint">
-                          <h4 className="cp-detail-subhead">Compare</h4>
-                          <div className="cp-compare-controls">
+                        <section className="arc-section" aria-label="Compare with another checkpoint">
+                          <h4 className="arc-subhead">Compare</h4>
+                          <div className="arc-compare-controls">
                             <label className="sr-only" htmlFor="cp-compare-select">
                               Checkpoint to compare against {(detail.name || selectedName) ?? ''}
                             </label>
@@ -927,22 +940,22 @@ function ArchiveView() {
                             </InlineAlert>
                           ) : null}
                           {compareRows ? (
-                            <div className="cp-compare-result">
-                              <div className="cp-badges">
+                            <div className="arc-compare-result">
+                              <div className="arc-tags">
                                 {(() => {
                                   const changed = compareRows.filter((r) => r.status === 'changed').length;
                                   const added = compareRows.filter((r) => r.status === 'added').length;
                                   const removed = compareRows.filter((r) => r.status === 'removed').length;
                                   return (
                                     <>
-                                      <span className={cx('ops-ribbon', changed > 0 ? 'is-warn' : 'is-muted')}>Changed {changed}</span>
-                                      <span className={cx('ops-ribbon', added > 0 ? 'is-info' : 'is-muted')} title={`Files present in ${compareOtherName} but not this checkpoint`}>
+                                      <span className={cx('arc-tag', changed > 0 ? 'is-warn' : 'is-muted')}>Changed {changed}</span>
+                                      <span className={cx('arc-tag', added > 0 ? 'is-info' : 'is-muted')} title={`Files present in ${compareOtherName} but not this checkpoint`}>
                                         Added in other {added}
                                       </span>
-                                      <span className={cx('ops-ribbon', removed > 0 ? 'is-bad' : 'is-muted')} title="Files present in this checkpoint but not the other">
+                                      <span className={cx('arc-tag', removed > 0 ? 'is-bad' : 'is-muted')} title="Files present in this checkpoint but not the other">
                                         Only here {removed}
                                       </span>
-                                      <span className="ops-ribbon is-muted">Unchanged {compareIdenticalCount}</span>
+                                      <span className="arc-tag is-muted">Unchanged {compareIdenticalCount}</span>
                                     </>
                                   );
                                 })()}
@@ -952,8 +965,8 @@ function ArchiveView() {
                                   Every file name, size and SHA-256 matches “{compareOtherName}”.
                                 </InlineAlert>
                               ) : (
-                                <div className="cp-table-wrap">
-                                  <table className="table table-compact cp-files">
+                                <div className="arc-table-wrap">
+                                  <table className="table table-compact arc-files">
                                     <thead>
                                       <tr>
                                         <th scope="col">File</th>
@@ -967,7 +980,7 @@ function ArchiveView() {
                                         <tr key={`${r.name}-${i}`}>
                                           <td className="mono break-all">{r.name}</td>
                                           <td>
-                                            <span className={cx('ops-ribbon', r.status === 'changed' ? 'is-warn' : r.status === 'added' ? 'is-info' : 'is-bad')}>
+                                            <span className={cx('arc-tag', r.status === 'changed' ? 'is-warn' : r.status === 'added' ? 'is-info' : 'is-bad')}>
                                               {r.status === 'changed' ? 'Changed' : r.status === 'added' ? 'Added' : 'Removed'}
                                             </span>
                                           </td>
@@ -988,14 +1001,14 @@ function ArchiveView() {
                         </section>
                       ) : null}
 
-                      <details className="disclosure cp-manifest">
+                      <details className="disclosure arc-manifest">
                         <summary>
                           <Icon name="file" size={14} />
                           Manifest JSON
                         </summary>
                         <div className="manifest-wrap">
                           <div className="manifest-bar">
-                            <span className="cp-manifest-label">checkpoint manifest</span>
+                            <span className="arc-manifest-label">checkpoint manifest</span>
                             <CopyButton value={safeJson(detail.manifest)} label="manifest JSON" />
                           </div>
                           <pre className="json-block" tabIndex={0} aria-label="Checkpoint manifest JSON">
@@ -1004,8 +1017,8 @@ function ArchiveView() {
                         </div>
                       </details>
 
-                      <div className="cp-inspector-actions">
-                        <div className="cp-inspector-action-buttons">
+                      <div className="arc-actions">
+                        <div className="arc-action-buttons">
                           <button
                             type="button"
                             className="btn btn-sm"
@@ -1028,12 +1041,12 @@ function ArchiveView() {
                           </button>
                         </div>
                         {inspectorRestoreReason ? (
-                          <p className="cp-action-reason">
+                          <p className="arc-action-reason">
                             <Icon name="ban" size={12} /> Restore unavailable: {inspectorRestoreReason}
                           </p>
                         ) : null}
                         {inspectorCloneReason ? (
-                          <p className="cp-action-reason">
+                          <p className="arc-action-reason">
                             <Icon name="ban" size={12} /> Clone unavailable: {inspectorCloneReason}
                           </p>
                         ) : null}
@@ -1041,7 +1054,6 @@ function ArchiveView() {
                     </div>
                   </article>
                 ) : null}
-              </div>
             </div>
           </div>
         </>
@@ -1216,8 +1228,8 @@ function CreateSnapshotDialog({ onClose, onDone }: { onClose: () => void; onDone
 
 function GateRow({ gateway, gatewayRunning }: { gateway: GatewayState; gatewayRunning: boolean }) {
   return (
-    <div className="ops-dialog-gate">
-      <span className="ops-dialog-label">Gateways</span>
+    <div className="arc-dialog-gate">
+      <span className="arc-dialog-label">Gateways</span>
       {gateway.known ? (
         <Pill tone={gatewayRunning ? 'warn' : 'ok'} dot>
           {gatewayRunning
@@ -1310,20 +1322,20 @@ function CloneDialog({
           <code className="mono">qa_</code>, <code className="mono">cp_</code> or <code className="mono">auto_</code>; real player accounts are refused by the server.
         </InlineAlert>
 
-        <div className="ops-dialog-summary">
-          <div className="ops-dialog-summary-head">
-            <span className="ops-dialog-label">Source checkpoint</span>
+        <div className="arc-dialog-summary">
+          <div className="arc-dialog-summary-head">
+            <span className="arc-dialog-label">Source checkpoint</span>
             {immutable ? (
-              <span className="ops-ribbon is-gold">
+              <span className="arc-tag is-gold">
                 <Icon name="lock" size={11} />
                 {cp.protected ? 'Protected · immutable source' : 'Immutable source'}
               </span>
             ) : (
-              <span className="ops-ribbon is-muted">Read-only source</span>
+              <span className="arc-tag is-muted">Read-only source</span>
             )}
           </div>
-          <div className="cp-dialog-name mono">{cp.name}</div>
-          <div className="ops-dialog-facts">
+          <div className="arc-dialog-name mono">{cp.name}</div>
+          <div className="arc-dialog-facts">
             <span>
               <b className="mono">{fmtNumber(cp.files, true)}</b> files
             </span>
@@ -1336,14 +1348,14 @@ function CloneDialog({
         </div>
 
         {immutable ? (
-          <p className="cp-source-note">
+          <p className="arc-source-note">
             <Icon name="lock" size={13} />
             <span>
               Blueprint reads this checkpoint as an immutable source. It is never written, replaced or deleted — only the disposable target account changes.
             </span>
           </p>
         ) : (
-          <p className="ops-fine-note">
+          <p className="arc-note">
             <Icon name="info" size={13} /> The source checkpoint is only read during a clone; only the disposable target account is written.
           </p>
         )}
@@ -1455,20 +1467,20 @@ function RestoreDialog({
           entry, but anything written after the checkpoint is lost from the live account.
         </InlineAlert>
 
-        <div className="ops-dialog-summary">
-          <div className="ops-dialog-summary-head">
-            <span className="ops-dialog-label">Source checkpoint</span>
+        <div className="arc-dialog-summary">
+          <div className="arc-dialog-summary-head">
+            <span className="arc-dialog-label">Source checkpoint</span>
             {cp.protected ? (
-              <span className="ops-ribbon is-gold">
+              <span className="arc-tag is-gold">
                 <Icon name="lock" size={11} />
                 Protected · cannot restore
               </span>
             ) : (
-              <span className="ops-ribbon is-muted">Read-only source</span>
+              <span className="arc-tag is-muted">Read-only source</span>
             )}
           </div>
-          <div className="cp-dialog-name mono">{cp.name}</div>
-          <div className="ops-dialog-facts">
+          <div className="arc-dialog-name mono">{cp.name}</div>
+          <div className="arc-dialog-facts">
             <span>
               <b className="mono">{fmtNumber(cp.files, true)}</b> files
             </span>
@@ -1480,7 +1492,7 @@ function RestoreDialog({
           </div>
         </div>
 
-        <p className="ops-fine-note">
+        <p className="arc-note">
           <Icon name="shield" size={13} /> Safeguard: a <span className="mono">pre_restore_&lt;account&gt;_&lt;timestamp&gt;</span> checkpoint is created automatically when
           the target account has existing saves.
         </p>

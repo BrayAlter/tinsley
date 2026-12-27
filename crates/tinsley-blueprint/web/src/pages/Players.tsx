@@ -26,6 +26,7 @@ import {
   text,
 } from '../format';
 import { Icon } from '../components/Icons';
+import { BrandEmblem } from '../components/Brand';
 import { ItemIcon, ItemPicker, rarityLabel, rarityTone } from '../components/CatalogBits';
 import { NumberField } from '../components/NumberField';
 import { Modal } from '../components/Modal';
@@ -295,11 +296,12 @@ function PlayerListView() {
   const aggregated = statusFilter !== 'all' || classFilter !== 'all';
 
   return (
-    <div className="players-page">
+    <div className="players-page pl-index">
       <header className="players-head">
         <div className="players-head-main">
+          <div className="pl-eyebrow">World directory</div>
           <h1 className="players-title">Players</h1>
-          <p className="players-sub">Save data from the world directory — progression, roster and wallet at a glance. Open an account for its dossier.</p>
+          <p className="players-sub">Casefiles from the world save directory — progression, roster and wallet at a glance. Open an account to inspect its dossier.</p>
         </div>
         <div className="players-head-actions">
           {loadedAt ? <span className="meta-stamp">Updated {fmtRelative(loadedAt)}</span> : null}
@@ -573,8 +575,11 @@ function PlayerDetailView({ account }: { account: string }) {
   const catalog = useCatalogItems(allItemIds);
 
   const [tab, setTab] = useState<DossierTab>('overview');
+  const [invQuery, setInvQuery] = useState('');
+  const [invView, setInvView] = useState<'grid' | 'list'>('grid');
   useEffect(() => {
     setTab('overview');
+    setInvQuery('');
   }, [account]);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -586,12 +591,12 @@ function PlayerDetailView({ account }: { account: string }) {
   if (loading && !data) {
     return (
       <div className="players-page players-dossier-page">
-        <header className="dossier-head">
+        <header className="dossier-head dossier-head-loading">
           <div className="dossier-head-main">
             <a className="dossier-back" href={routeHref('players')}>
-              <Icon name="arrowLeft" size={14} /> Players
+              <Icon name="arrowLeft" size={14} /> All players
             </a>
-            <h1 className="dossier-title">{account}</h1>
+            <h1 className="dossier-title dossier-title-inline">{account}</h1>
           </div>
         </header>
         <div className="card">
@@ -605,12 +610,12 @@ function PlayerDetailView({ account }: { account: string }) {
     const notFound = error?.status === 404;
     return (
       <div className="players-page players-dossier-page">
-        <header className="dossier-head">
+        <header className="dossier-head dossier-head-loading">
           <div className="dossier-head-main">
             <a className="dossier-back" href={routeHref('players')}>
-              <Icon name="arrowLeft" size={14} /> Players
+              <Icon name="arrowLeft" size={14} /> All players
             </a>
-            <h1 className="dossier-title">{account}</h1>
+            <h1 className="dossier-title dossier-title-inline">{account}</h1>
           </div>
         </header>
         {notFound ? (
@@ -645,7 +650,6 @@ function PlayerDetailView({ account }: { account: string }) {
   const taskName = strOrNull(data.active_task_name);
   const detailClass = isAccountClass(data.account_class) ? data.account_class : null;
   const classBasis = strOrNull(data.account_class_basis);
-  const classPill = classPillFor(detailClass, classBasis, false);
 
   const primaryCharId: Id | null = roster.length > 0 ? roster[0] : characters.length > 0 ? characters[0].character_id : null;
   const primaryChar = primaryCharId !== null ? catalog[itemKey(primaryCharId)] ?? null : null;
@@ -659,13 +663,21 @@ function PlayerDetailView({ account }: { account: string }) {
     const rarity = info?.rarity ?? null;
     return { inv, i, label, category, rarity, icon_url: info?.icon_url ?? null };
   });
+  const invFilter = invQuery.trim().toLowerCase();
+  const filteredBag = invFilter
+    ? bagRows.filter(({ label, category, inv }) =>
+        label.toLowerCase().includes(invFilter) ||
+        (category ?? '').toLowerCase().includes(invFilter) ||
+        text(inv.item_id).toLowerCase().includes(invFilter),
+      )
+    : bagRows;
 
-  const tabs: { id: DossierTab; label: string; countLabel?: string }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'roster', label: 'Roster & Team', countLabel: `${fmtNumber(characters.length, true)} owned` },
-    { id: 'inventory', label: 'Inventory', countLabel: `${fmtNumber(inventory.length, true)} stacks` },
-    { id: 'mail', label: 'Mail & Progress' },
-    { id: 'technical', label: 'Technical' },
+  const tabs: { id: DossierTab; label: string; countLabel?: string; icon: 'file' | 'users' | 'package' | 'mail' | 'terminal' }[] = [
+    { id: 'overview', label: 'Overview', icon: 'file' },
+    { id: 'roster', label: 'Roster & Team', countLabel: `${fmtNumber(characters.length, true)} owned`, icon: 'users' },
+    { id: 'inventory', label: 'Inventory', countLabel: `${fmtNumber(inventory.length, true)} stacks`, icon: 'package' },
+    { id: 'mail', label: 'Mail & Progress', icon: 'mail' },
+    { id: 'technical', label: 'Technical', icon: 'terminal' },
   ];
 
   const mapLabel = mapName || (data.map_id !== null ? `#${text(data.map_id)}` : '—');
@@ -677,24 +689,13 @@ function PlayerDetailView({ account }: { account: string }) {
           <a className="dossier-back" href={routeHref('players')}>
             <Icon name="arrowLeft" size={14} /> All players
           </a>
-          <div className="dossier-title-row">
-            <h1 className="dossier-title">{data.account}</h1>
-            <div className="pill-row">
-              <Pill tone={data.online ? 'ok' : 'muted'} dot>
-                {data.online ? 'Online' : 'Offline'}
-              </Pill>
-              {classPill ? (
-                <span className={cx('pl-class', 'pl-class-lg', classPill.cls)} title={classPill.title}>
-                  {classPill.label}
-                </span>
-              ) : null}
-            </div>
-          </div>
-          <div className="dossier-head-meta">
-            <span className="meta-stamp">
+          <div className="dossier-crumb">
+            <span className="dossier-crumb-label">Account casefile</span>
+            <span className="dossier-crumb-rule" aria-hidden="true" />
+            <span className="dossier-crumb-meta">
               UID <span className="mono">{data.uid !== null ? text(data.uid) : '—'}</span>
             </span>
-            {loadedAt ? <span className="meta-stamp">Loaded {fmtRelative(loadedAt)}</span> : null}
+            {loadedAt ? <span className="dossier-crumb-meta">Loaded {fmtRelative(loadedAt)}</span> : null}
           </div>
         </div>
         <div className="dossier-head-actions">
@@ -723,65 +724,116 @@ function PlayerDetailView({ account }: { account: string }) {
         </div>
       ) : null}
 
-      <section className="dossier-hero" aria-label="Account summary">
-        <div className={cx('dossier-portrait', `rarity-${rarityTone(primaryChar?.rarity ?? null)}`)}>
-          {primaryCharId !== null ? (
-            <>
-              <ItemIcon
-                item={{
-                  id: primaryCharId,
-                  name: primaryCharName,
-                  category: 'characters',
-                  rarity: primaryChar?.rarity ?? null,
-                  icon_url: primaryChar?.icon_url ?? null,
-                }}
-                size="xl"
-                portrait
-                className="dossier-portrait-icon"
-              />
-              {primaryCharName ? (
-                <span className="dossier-portrait-caption" title={`Lead character portrait: ${primaryCharName}`}>
-                  <span className="dossier-portrait-role">Lead character</span>
-                  <span className="dossier-portrait-name">{primaryCharName}</span>
+      <section className="dossier-file" aria-label="Account summary">
+        <div className="dossier-file-main">
+          <div className={cx('dossier-portrait', `rarity-${rarityTone(primaryChar?.rarity ?? null)}`, primaryCharId === null && 'is-fallback')}>
+            {primaryCharId !== null ? (
+              <>
+                <ItemIcon
+                  item={{
+                    id: primaryCharId,
+                    name: primaryCharName,
+                    category: 'characters',
+                    rarity: primaryChar?.rarity ?? null,
+                    icon_url: primaryChar?.icon_url ?? null,
+                  }}
+                  size="xl"
+                  portrait
+                  className="dossier-portrait-icon"
+                />
+                {primaryCharName ? (
+                  <span className="dossier-portrait-caption" title={`Lead character portrait: ${primaryCharName}`}>
+                    <span className="dossier-portrait-role">Lead character</span>
+                    <span className="dossier-portrait-name">{primaryCharName}</span>
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <span className="dossier-emblem" aria-hidden="true">
+                  <BrandEmblem size={52} />
+                  <span className="dossier-emblem-initials">{initials(data.account)}</span>
                 </span>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <span className="dossier-emblem" aria-hidden="true">
-                {initials(data.account)}
-              </span>
-              <span className="dossier-portrait-caption" title="No character portrait available — account emblem shown">
-                <span className="dossier-portrait-role">No character</span>
-                <span className="dossier-portrait-name">{data.account}</span>
-              </span>
-            </>
-          )}
+                <span className="dossier-portrait-caption" title="No character portrait available — account emblem shown">
+                  <span className="dossier-portrait-role">No character</span>
+                  <span className="dossier-portrait-name">{data.account}</span>
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="dossier-identity">
+            <div className="dossier-title-row">
+              <h1 className="dossier-title">{data.account}</h1>
+              <div className="pill-row">
+                <Pill tone={data.online ? 'ok' : 'muted'} dot>
+                  {data.online ? 'Online' : 'Offline'}
+                </Pill>
+              </div>
+            </div>
+
+            <div className="dossier-idrow">
+              <div className="dossier-idcell">
+                <span className="mini-label">Lead character</span>
+                <span className="dossier-idvalue">{primaryCharName ?? 'No character recorded'}</span>
+              </div>
+              <div className="dossier-idcell">
+                <span className="mini-label">Character ID</span>
+                <span className="dossier-idvalue mono">{primaryCharId !== null ? `#${text(primaryCharId)}` : '—'}</span>
+              </div>
+              <div className="dossier-idcell">
+                <span className="mini-label">Account class</span>
+                <span className="dossier-idvalue">
+                  {detailClass ? (
+                    <>
+                      <span className={cx('pl-class', `pl-class-${detailClass}`)}>{CLASS_LABEL[detailClass]}</span>
+                      <span className="dossier-basis">
+                        {classBasis ? (
+                          <>
+                            basis <span className="mono">{classBasis}</span>
+                          </>
+                        ) : (
+                          'reported by backend'
+                        )}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="dv-empty">Not reported by the backend</span>
+                  )}
+                </span>
+              </div>
+            </div>
+
+            {taskName || quests?.main ? (
+              <div className="dossier-now">
+                <span className="dossier-now-label">Active task</span>
+                <span className="dossier-now-value">{taskName || `Task #${quests?.main ? text(quests.main.task_id) : '—'}`}</span>
+                {quests?.main ? (
+                  <span className="dossier-now-meta mono">
+                    T{text(quests.main.task_id)} / S{quests.main.step_id !== null ? text(quests.main.step_id) : '—'}
+                    {quests.main.step_idx !== null ? ` · step ${fmtNumber(quests.main.step_idx, true)}` : ''}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
 
-        <div className="dossier-hero-main">
-          <div className="dossier-vitals">
-            <Vital label="Level" value={fmtNumber(data.level, true)} />
-            <Vital label="World level" value={fmtNumber(data.world_level, true)} />
-            <Vital label="Team EXP" value={fmtNumber(data.team_exp, true)} />
-            <Vital label="Stamina" value={fmtNumber(data.stamina, true)} />
-            <Vital label="Map" value={mapLabel} mono={!mapName} sub={mapName && data.map_id !== null ? `#${text(data.map_id)}` : undefined} />
-            <Vital label="Active roster" value={fmtNumber(roster.length, true)} />
-            <Vital label="Completed tasks" value={fmtNumber(quests?.completed_count, true)} />
-            <Vital label="Inventory stacks" value={fmtNumber(inventory.length, true)} />
-          </div>
-          {taskName || quests?.main ? (
-            <div className="dossier-now">
-              <span className="dossier-now-label">Active task</span>
-              <span className="dossier-now-value">{taskName || `Task #${quests?.main ? text(quests.main.task_id) : '—'}`}</span>
-              {quests?.main ? (
-                <span className="dossier-now-meta mono">
-                  T{text(quests.main.task_id)} / S{quests.main.step_id !== null ? text(quests.main.step_id) : '—'}
-                  {quests.main.step_idx !== null ? ` · step ${fmtNumber(quests.main.step_idx, true)}` : ''}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
+        <div className="dossier-instruments">
+          <Vital label="Level" value={fmtNumber(data.level, true)} />
+          <Vital label="World level" value={fmtNumber(data.world_level, true)} />
+          <Vital label="Team EXP" value={fmtNumber(data.team_exp, true)} />
+          <Vital label="Stamina" value={fmtNumber(data.stamina, true)} />
+          <Vital
+            label="Map"
+            value={mapLabel}
+            mono={!mapName}
+            text={Boolean(mapName)}
+            sub={mapName && data.map_id !== null ? `#${text(data.map_id)}` : undefined}
+          />
+          <Vital label="Active roster" value={fmtNumber(roster.length, true)} />
+          <Vital label="Completed tasks" value={fmtNumber(quests?.completed_count, true)} />
+          <Vital label="Inventory stacks" value={fmtNumber(inventory.length, true)} />
         </div>
       </section>
 
@@ -814,7 +866,8 @@ function PlayerDetailView({ account }: { account: string }) {
               tabRefs.current[next.id]?.focus();
             }}
           >
-            {t.label}
+            <Icon name={t.icon} size={15} />
+            <span className="dossier-tab-label">{t.label}</span>
             {t.countLabel ? <span className="dossier-tab-count">{t.countLabel}</span> : null}
           </button>
         ))}
@@ -880,14 +933,19 @@ function PlayerDetailView({ account }: { account: string }) {
                   {wallet.length === 0 ? (
                     <EmptyState compact icon="coins" title="No wallet entries" hint={data.wallet === null ? 'The save did not expose a wallet block.' : 'No currency balances are stored on this save.'} />
                   ) : (
-                    <ul className="wallet-list">
+                    <ul className="wallet-grid">
                       {wallet.map((w, i) => (
-                        <li key={`${text(w.money_type)}-${i}`} className="wallet-row">
-                          <span className="wallet-type">
-                            <span className="mini-label">Money type</span>
-                            <span className="mono" title="Money type ID">Type {text(w.money_type)}</span>
+                        <li key={`${text(w.money_type)}-${i}`} className="wallet-tile">
+                          <span className="wallet-tile-icon" aria-hidden="true">
+                            <Icon name="coins" size={16} />
                           </span>
-                          <span className="wallet-amount">{fmtNumber(w.amount, true)}</span>
+                          <span className="wallet-tile-main">
+                            <span className="wallet-tile-label">Money type</span>
+                            <span className="wallet-tile-type mono" title="Money type ID">
+                              Type {text(w.money_type)}
+                            </span>
+                          </span>
+                          <span className="wallet-tile-amount">{fmtNumber(w.amount, true)}</span>
                         </li>
                       ))}
                     </ul>
@@ -1090,37 +1148,118 @@ function PlayerDetailView({ account }: { account: string }) {
             {inventory.length === 0 ? (
               <EmptyState compact icon="package" title="Inventory is empty" hint={data.inventory === null ? 'The save did not expose an inventory block.' : 'No item stacks are stored on this save.'} />
             ) : (
-              <ul className="bag-grid">
-                {bagRows.map(({ inv, i, label, category, rarity, icon_url }) => (
-                  <li key={`${text(inv.item_id)}-${i}`} className={cx('bag-cell', `rarity-${rarityTone(rarity)}`)}>
-                    <a
-                      className="bag-link"
-                      href={routeHref(`catalog/item/${encodePath(text(inv.item_id))}`)}
-                      title={`Open ${label} in the Game Catalog`}
-                    >
-                      <span className={cx('bag-art', `rarity-${rarityTone(rarity)}`)}>
-                        <ItemIcon
-                          item={{ id: inv.item_id, name: label, category, rarity, icon_url }}
-                          size="md"
-                          className="bag-art-icon"
-                        />
-                        <span className="bag-qty mono">×{fmtNumber(inv.count, true)}</span>
-                      </span>
-                      <span className="bag-name">{label}</span>
-                      <span className="bag-meta">
-                        <span className="bag-cat">{category || 'Uncategorized'}</span>
-                        <span className="mono bag-id">#{text(inv.item_id)}</span>
-                      </span>
-                      {rarity !== null ? (
-                        <span className={cx('bag-rarity', `rarity-${rarityTone(rarity)}`)}>
-                          <span className="rarity-diamond" aria-hidden="true" />
-                          {rarityLabel(rarity)}
-                        </span>
-                      ) : null}
-                    </a>
-                  </li>
-                ))}
-              </ul>
+              <div className="stack">
+                <div className="inv-toolbar">
+                  <div className="search-input inv-search">
+                    <Icon name="search" size={15} />
+                    <input
+                      className="input"
+                      type="search"
+                      placeholder="Filter stacks by name, category or item ID…"
+                      value={invQuery}
+                      onChange={(e) => setInvQuery(e.target.value)}
+                      aria-label="Filter inventory stacks"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    {invQuery ? (
+                      <button type="button" className="search-clear" onClick={() => setInvQuery('')} aria-label="Clear inventory filter">
+                        <Icon name="close" size={13} />
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="inv-view">
+                    <Segmented
+                      ariaLabel="Inventory view"
+                      value={invView}
+                      onChange={setInvView}
+                      options={[
+                        { value: 'grid', label: 'Grid', icon: 'grid' },
+                        { value: 'list', label: 'List', icon: 'list' },
+                      ]}
+                    />
+                  </div>
+                  <span className="inv-count meta-stamp">
+                    {fmtNumber(filteredBag.length, true)} of {fmtNumber(bagRows.length, true)} stacks
+                  </span>
+                </div>
+
+                {filteredBag.length === 0 ? (
+                  <EmptyState
+                    compact
+                    icon="package"
+                    title="No stacks match this filter"
+                    hint={`No inventory stack matches “${invQuery.trim()}”. Clear the filter to see every stack.`}
+                    action={
+                      <button type="button" className="btn btn-sm" onClick={() => setInvQuery('')}>
+                        Clear filter
+                      </button>
+                    }
+                  />
+                ) : invView === 'grid' ? (
+                  <ul className="bag-grid">
+                    {filteredBag.map(({ inv, i, label, category, rarity, icon_url }) => (
+                      <li key={`${text(inv.item_id)}-${i}`} className={cx('bag-cell', `rarity-${rarityTone(rarity)}`)}>
+                        <a
+                          className="bag-link"
+                          href={routeHref(`catalog/item/${encodePath(text(inv.item_id))}`)}
+                          title={`Open ${label} in the Game Catalog`}
+                        >
+                          <span className={cx('bag-art', `rarity-${rarityTone(rarity)}`)}>
+                            <ItemIcon
+                              item={{ id: inv.item_id, name: label, category, rarity, icon_url }}
+                              size="md"
+                              className="bag-art-icon"
+                            />
+                            <span className="bag-qty mono">×{fmtNumber(inv.count, true)}</span>
+                          </span>
+                          <span className="bag-name">{label}</span>
+                          <span className="bag-meta">
+                            <span className="bag-cat">{category || 'Uncategorized'}</span>
+                            <span className="mono bag-id">#{text(inv.item_id)}</span>
+                          </span>
+                          {rarity !== null ? (
+                            <span className={cx('bag-rarity', `rarity-${rarityTone(rarity)}`)}>
+                              <span className="rarity-diamond" aria-hidden="true" />
+                              {rarityLabel(rarity)}
+                            </span>
+                          ) : null}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <ul className="inv-list">
+                    {filteredBag.map(({ inv, i, label, category, rarity, icon_url }) => (
+                      <li key={`${text(inv.item_id)}-${i}`}>
+                        <a
+                          className="inv-row"
+                          href={routeHref(`catalog/item/${encodePath(text(inv.item_id))}`)}
+                          title={`Open ${label} in the Game Catalog`}
+                        >
+                          <span className={cx('inv-row-art', `rarity-${rarityTone(rarity)}`)}>
+                            <ItemIcon item={{ id: inv.item_id, name: label, category, rarity, icon_url }} size="sm" />
+                          </span>
+                          <span className="inv-row-main">
+                            <span className="inv-row-name">{label}</span>
+                            <span className="inv-row-meta">
+                              <span>{category || 'Uncategorized'}</span>
+                              <span className="mono">#{text(inv.item_id)}</span>
+                            </span>
+                          </span>
+                          {rarity !== null ? (
+                            <span className={cx('bag-rarity', `rarity-${rarityTone(rarity)}`)}>
+                              <span className="rarity-diamond" aria-hidden="true" />
+                              {rarityLabel(rarity)}
+                            </span>
+                          ) : null}
+                          <span className="inv-row-qty mono">×{fmtNumber(inv.count, true)}</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </Section>
         ) : null}
@@ -1208,12 +1347,22 @@ function PlayerDetailView({ account }: { account: string }) {
                 <div className="stack-sm">
                   <div className="mail-counts">
                     <div className="mail-count">
-                      <span className="mini-label">Claimed IDs</span>
-                      <span className="mail-count-value mono">{fmtNumber(mail.claimed_ids.length, true)}</span>
+                      <span className="mail-count-icon" aria-hidden="true">
+                        <Icon name="check" size={15} />
+                      </span>
+                      <span className="mail-count-body">
+                        <span className="mini-label">Claimed IDs</span>
+                        <span className="mail-count-value mono">{fmtNumber(mail.claimed_ids.length, true)}</span>
+                      </span>
                     </div>
                     <div className="mail-count">
-                      <span className="mini-label">Deleted IDs</span>
-                      <span className="mail-count-value mono">{fmtNumber(mail.deleted_ids.length, true)}</span>
+                      <span className="mail-count-icon" aria-hidden="true">
+                        <Icon name="trash" size={15} />
+                      </span>
+                      <span className="mail-count-body">
+                        <span className="mini-label">Deleted IDs</span>
+                        <span className="mail-count-value mono">{fmtNumber(mail.deleted_ids.length, true)}</span>
+                      </span>
                     </div>
                   </div>
                   {mail.admin_mails.length === 0 ? (
@@ -1329,11 +1478,23 @@ function PlayerDetailView({ account }: { account: string }) {
   );
 }
 
-function Vital({ label, value, mono, sub }: { label: string; value: string; mono?: boolean; sub?: string }) {
+function Vital({
+  label,
+  value,
+  mono,
+  sub,
+  text: longText,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  sub?: string;
+  text?: boolean;
+}) {
   return (
     <div className="vital">
       <span className="vital-label">{label}</span>
-      <span className={cx('vital-value', mono && 'mono')}>{value}</span>
+      <span className={cx('vital-value', mono && 'mono', longText && 'is-text')}>{value}</span>
       {sub ? <span className="vital-sub mono">{sub}</span> : null}
     </div>
   );
@@ -1418,10 +1579,13 @@ function DeveloperActionsSection({
   return (
     <>
       {/* Collapsed by default unless every gate is open, so disabled controls stay secondary. */}
-      <details className={cx('dev-section', 'dev-collapse')} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <details className={cx('dev-section', 'dev-collapse', ready ? 'is-ready' : 'is-locked')} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary className="dev-summary">
           <span className="dev-summary-text">
-            <span className="dev-summary-title">Developer Mode actions</span>
+            <span className="dev-summary-title">
+              <Icon name={ready ? 'key' : 'lock'} size={14} />
+              Developer Mode actions
+            </span>
             <span className="dev-summary-sub">{summaryHint}</span>
           </span>
           <span className="dev-summary-pills">

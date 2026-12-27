@@ -5,6 +5,7 @@ import { normalizeBuilds, normalizeServices } from '../normalize';
 import type { BuildsInfo, ServiceStatus } from '../types';
 import { isAdminRole, useCapability, useSession } from '../session';
 import { cx, fmtRelative, shortSha, toNum } from '../format';
+import { BrandEmblem } from '../components/Brand';
 import { Icon } from '../components/Icons';
 import type { IconName } from '../components/Icons';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -128,64 +129,67 @@ function groupPidLabel(group: ProcessGroup): string {
   return pid !== null ? `PID ${pid}` : 'PID not reported';
 }
 
-function ProcessGroupCard({
+function ProcessNode({
   group,
   lockReason,
   onAction,
+  detached,
 }: {
   group: ProcessGroup;
   lockReason: string | null;
   onAction: (svc: ServiceStatus, action: ServiceAction) => void;
+  detached?: boolean;
 }) {
   const running = group.services.filter((s) => s.healthy).length;
   const dependencyStopped = group.dependency?.met === false && running > 0;
   return (
-    <section className="ops-proc" aria-label={group.title}>
-      <header className="ops-proc-head">
-        <div className="ops-proc-head-main">
-          <div className="ops-proc-title">
-            <span className="ops-proc-icon" aria-hidden="true">
-              <Icon name={group.icon} size={15} />
-            </span>
-            <h3>{group.title}</h3>
-          </div>
-          <p className="ops-proc-sub">{group.subtitle}</p>
+    <section className={cx('sv-node', detached && 'is-detached')} aria-label={group.title}>
+      <header className="sv-node-head">
+        <div className="sv-node-title">
+          <span className="sv-node-icon" aria-hidden="true">
+            <Icon name={group.icon} size={16} />
+          </span>
+          <h3>{group.title}</h3>
+          {group.dependency ? (
+            group.dependency.met === true ? (
+              <span className="wops-state is-ok" title={group.dependency.hint}>
+                Game Gateway up
+              </span>
+            ) : group.dependency.met === false ? (
+              <span className="wops-state is-warn" title={group.dependency.hint}>
+                Game Gateway stopped
+              </span>
+            ) : (
+              <span className="wops-state is-muted" title={group.dependency.hint}>
+                Dependency unknown
+              </span>
+            )
+          ) : null}
         </div>
-        <div className="ops-proc-tags">
+        <p className="sv-node-sub">{group.subtitle}</p>
+        <div className="sv-node-tags">
           <span
-            className="ops-chip"
+            className="sv-node-pid"
             title={
               group.sharedPid !== null
                 ? 'The running services in this group report the same owning PID.'
                 : 'Owning PID reported by the service list; absent when the process is stopped or probing is disabled.'
             }
           >
-            <span className="ops-chip-label">Process</span>
-            <span className="ops-chip-value mono">{groupPidLabel(group)}</span>
+            <span className="sv-node-pid-label">Process</span>
+            <span className="mono">{groupPidLabel(group)}</span>
           </span>
-          {group.dependency ? (
-            group.dependency.met === true ? (
-              <span className="ops-ribbon is-ok" title={group.dependency.hint}>
-                Game Gateway up
-              </span>
-            ) : group.dependency.met === false ? (
-              <span className="ops-ribbon is-warn" title={group.dependency.hint}>
-                Game Gateway stopped
-              </span>
-            ) : (
-              <span className="ops-ribbon is-muted" title={group.dependency.hint}>
-                Dependency unknown
-              </span>
-            )
-          ) : null}
+          <span className="sv-node-tags-state">
+            <span className="mono">{running}</span> / <span className="mono">{group.services.length}</span> running
+          </span>
         </div>
       </header>
       {dependencyStopped ? (
-        <p className="ops-proc-note">
+        <p className="sv-node-note">
           <Icon name="alertTriangle" size={13} /> Recorder service is reported while the Game Gateway is stopped; the recorder proxy depends on the game gateway.
         </p>
       ) : null}
-      <div className="ops-proc-svcs">
+      <div className="sv-node-services">
         {group.services.map((svc) => {
           const controllable = CONTROLLABLE_IDS.has(svc.id);
           const siblingLabels = group.services.filter((o) => o.id !== svc.id).map((o) => o.label);
@@ -197,25 +201,24 @@ function ProcessGroupCard({
               : 'Stop / Restart act on the recorder proxy process incl. Recorder HTTP.'
             : null;
           return (
-            <div className="ops-proc-svc" key={svc.id}>
-              <div className="ops-proc-main">
-                <div className="ops-proc-name-line">
-                  <span className="ops-proc-name">{svc.label}</span>
-                  <span className="ops-proc-id mono">{svc.id}</span>
+            <div className="sv-svc" key={svc.id}>
+              <div className="sv-svc-head">
+                <div className="sv-svc-ident">
+                  <span className={cx('wops-lamp', svc.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+                  <span className="sv-svc-name">{svc.label}</span>
+                  <span className="sv-svc-id mono">{svc.id}</span>
                 </div>
-                <div className="ops-proc-detail">
-                  <DataValue value={svc.detail} empty="—" />
+                <span className={cx('wops-state', svc.healthy ? 'is-ok' : 'is-bad')}>{svc.healthy ? 'Running' : 'Stopped'}</span>
+              </div>
+              <div className="sv-svc-detail">
+                <DataValue value={svc.detail} empty="—" />
+              </div>
+              {sharedWith.length > 0 ? (
+                <div className="sv-svc-shared">
+                  Shares PID {svc.pid} with {sharedWith.join(' and ')}
                 </div>
-                {sharedWith.length > 0 ? (
-                  <div className="ops-proc-shared">
-                    Shares PID {svc.pid} with {sharedWith.join(' and ')}
-                  </div>
-                ) : null}
-              </div>
-              <div className="ops-proc-status">
-                <span className={cx('ops-ribbon', svc.healthy ? 'is-ok' : 'is-bad')}>{svc.healthy ? 'Running' : 'Stopped'}</span>
-              </div>
-              <dl className="ops-proc-facts">
+              ) : null}
+              <dl className="sv-svc-facts">
                 <div>
                   <dt>Port</dt>
                   <dd className="mono">{svc.port !== null ? svc.port : '—'}</dd>
@@ -230,11 +233,11 @@ function ProcessGroupCard({
                 </div>
               </dl>
               {controllable ? (
-                <div className="ops-proc-actions" role="group" aria-label={`${svc.label} controls`}>
-                  <span className="ops-proc-impact" title={impactNote ?? undefined}>
+                <div className="sv-svc-actions" role="group" aria-label={`${svc.label} controls`}>
+                  <span className="sv-svc-impact" title={impactNote ?? undefined}>
                     <Icon name="info" size={12} /> {impactNote}
                   </span>
-                  <span className="ops-proc-buttons">
+                  <span className="sv-svc-buttons">
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -268,8 +271,8 @@ function ProcessGroupCard({
                   </span>
                 </div>
               ) : (
-                <div className="ops-proc-actions">
-                  <span className="ops-status-only" title="Status only — not supervised by Blueprint and cannot be controlled from here.">
+                <div className="sv-svc-actions">
+                  <span className="sv-status-only" title="Status only — not supervised by Blueprint and cannot be controlled from here.">
                     {siblingLabels.length > 0 ? 'Follows shared process' : 'Status only'}
                   </span>
                 </div>
@@ -320,6 +323,8 @@ export function ServicesPage() {
   const controllableCount = services.filter((s) => CONTROLLABLE_IDS.has(s.id)).length;
   const gameGroup = groups.find((g) => g.id === 'game-process') ?? null;
   const recorderGroup = groups.find((g) => g.id === 'recorder-process') ?? null;
+  const branchGroups = groups.filter((g) => g.id !== 'other-services');
+  const otherGroup = groups.find((g) => g.id === 'other-services') ?? null;
   const gameGatewayStatus = services.find((s) => s.id === 'game_gateway') ?? null;
   const recorderGatewayStatus = services.find((s) => s.id === 'recorder_gateway') ?? null;
   const anyGatewayRunning = Boolean((gameGatewayStatus && gameGatewayStatus.healthy) || (recorderGatewayStatus && recorderGatewayStatus.healthy));
@@ -337,6 +342,69 @@ export function ServicesPage() {
   const dialogGroup = dialog ? groupOf.get(dialog.svc.id) ?? null : null;
   const dialogSharedWith = dialog && dialogGroup ? dialogGroup.services.filter((s) => s.id !== dialog.svc.id).map((s) => s.label) : [];
 
+  /* Capability gates — each row states what the session can actually do and why not. */
+  const controlGate = controlBlocked
+    ? { state: 'Unavailable', tone: 'bad', reason: lockReason }
+    : !admin
+      ? { state: 'Locked', tone: 'warn', reason: lockReason }
+      : !devOn
+        ? { state: 'Locked', tone: 'warn', reason: lockReason }
+        : {
+            state: 'Available',
+            tone: 'ok',
+            reason: 'Owner/admin session with Developer Mode — Start / Stop / Restart require typed confirmation and are written to the audit trail.',
+          };
+  const deploymentGate = builds
+    ? {
+        state: builds.deployment_supported ? 'Available' : 'Unavailable',
+        tone: builds.deployment_supported ? 'ok' : 'bad',
+        reason:
+          builds.note ||
+          (builds.deployment_supported
+            ? 'The server reports deployment support. Deployment workflows are still managed outside Blueprint in this phase.'
+            : 'Deploying or rolling back binaries is planned for a later phase. Blueprint reports deployment as unavailable rather than offering controls it cannot honour.'),
+      }
+    : {
+        state: buildsState.error ? 'Unknown' : 'Reading…',
+        tone: 'muted',
+        reason: buildsState.error ? 'Build posture could not be loaded.' : 'Waiting for the build posture snapshot.',
+      };
+  const archiveGate =
+    services.length === 0
+      ? {
+          state: 'Live status needed',
+          tone: 'muted',
+          reason: 'Opening Archive is read-only navigation and always available; mutation controls depend on live gateway status.',
+        }
+      : anyGatewayRunning
+        ? {
+            state: 'Locked',
+            tone: 'warn',
+            reason: 'Archive opens read-only while a gateway is running — clone and restore stay locked until both gateways are stopped.',
+          }
+        : {
+            state: 'Available',
+            tone: 'ok',
+            reason: 'Both gateways stopped — Archive clone and restore are available.',
+          };
+
+  const gateToneClass = (tone: string) =>
+    tone === 'ok' ? 'is-ok' : tone === 'warn' ? 'is-warn' : tone === 'bad' ? 'is-bad' : 'is-muted';
+
+  const gates: { id: string; icon: IconName; label: string; state: string; tone: string; reason: string | null }[] = [
+    { id: 'lifecycle', icon: 'key', label: 'Start / Stop / Restart services', state: controlGate.state, tone: controlGate.tone, reason: controlGate.reason },
+    { id: 'deployment', icon: 'upload', label: 'Binary deployment & rollback', state: deploymentGate.state, tone: deploymentGate.tone, reason: deploymentGate.reason },
+    { id: 'archive', icon: 'archive', label: 'Offline saves · Archive clone / restore', state: archiveGate.state, tone: archiveGate.tone, reason: archiveGate.reason },
+    {
+      id: 'audit',
+      icon: 'shield',
+      label: 'Typed confirmation & audit trail',
+      state: 'Enforced',
+      tone: 'ok',
+      reason: 'Each control action requires a typed confirmation word (START, STOP or RESTART) and is written to the audit log with the acting administrator and the target service.',
+    },
+  ];
+
   return (
     <div className="services-page">
       <PageHeader
@@ -344,10 +412,13 @@ export function ServicesPage() {
         title="Services & Builds"
         description="Process ownership, supervised lifecycle controls and the build baseline Blueprint was verified against."
         actions={
-          <button type="button" className="btn btn-sm" onClick={refresh} disabled={servicesState.loading || buildsState.loading}>
-            <Icon name="refresh" size={15} />
-            {servicesState.loading || buildsState.loading ? 'Refreshing…' : 'Refresh'}
-          </button>
+          <>
+            {servicesState.loadedAt ? <span className="meta-stamp">Snapshot {fmtRelative(servicesState.loadedAt)}</span> : null}
+            <button type="button" className="btn btn-sm" onClick={refresh} disabled={servicesState.loading || buildsState.loading}>
+              <Icon name="refresh" size={15} />
+              {servicesState.loading || buildsState.loading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </>
         }
       />
 
@@ -381,53 +452,65 @@ export function ServicesPage() {
         </InlineAlert>
       )}
 
-      <section className="ops-band" aria-label="Service ownership summary">
-        <span className="ops-band-corner is-tr mono">
-          {servicesState.loadedAt ? `UPDATED ${fmtRelative(servicesState.loadedAt)}` : 'UPDATED —'}
-        </span>
-        <div className="ops-band-main">
-          <span className={cx('ops-band-dot', bandTone)} aria-hidden="true" />
-          <div className="ops-band-text">
-            <div className="ops-band-title">{bandTitle}</div>
-            <div className="ops-band-sub">
-              Blueprint supervises the shared game server process and the recorder proxy; other reported services are status only.
+      <section className={cx('wops-console', bandTone)} aria-label="Service ownership summary">
+        <div className="wops-console-main">
+          <span className="wops-console-mark" aria-hidden="true">
+            <BrandEmblem size={40} />
+          </span>
+          <div className="wops-console-text">
+            <div className="wops-console-kicker">
+              <span className={cx('wops-lamp', bandTone)} aria-hidden="true" />
+              <span>Process supervision</span>
+              <span className="wops-console-stamp">
+                {servicesState.loadedAt ? `UPDATED ${fmtRelative(servicesState.loadedAt)}` : 'UPDATED —'}
+              </span>
             </div>
+            <h2 className="wops-console-title">{bandTitle}</h2>
+            <p className="wops-console-sub">
+              Blueprint supervises the shared game server process and the recorder proxy; other reported services are status only.
+            </p>
           </div>
         </div>
-        <div className="ops-band-chips">
-          <span className="ops-chip">
-            <span className="ops-chip-label">Running</span>
-            <span className="ops-chip-value mono">
-              {servicesState.data ? `${runningCount}/${services.length}` : '…'}
+        <div className="wops-readouts">
+          <div className="wops-readout">
+            <span className="wops-readout-label">Running</span>
+            <span className="wops-readout-value">
+              {servicesState.data ? (
+                <>
+                  {runningCount}
+                  <small> / {services.length}</small>
+                </>
+              ) : (
+                '…'
+              )}
             </span>
-          </span>
-          <span className="ops-chip" title="Owning PID of the game server process shared by Game Gateway and Game Directory HTTP">
-            <span className="ops-chip-label">Game process</span>
-            <span className="ops-chip-value mono">{gameGroup ? groupPidLabel(gameGroup) : '—'}</span>
-          </span>
-          <span className="ops-chip" title="Owning PID of the recorder proxy process">
-            <span className="ops-chip-label">Recorder process</span>
-            <span className="ops-chip-value mono">{recorderGroup ? groupPidLabel(recorderGroup) : '—'}</span>
-          </span>
-          <span className="ops-chip" title="Only services listed here expose Start / Stop / Restart">
-            <span className="ops-chip-label">Controlled</span>
-            <span className="ops-chip-value mono">{servicesState.data ? fmtNumber(controllableCount) : '…'}</span>
-          </span>
-          <span className={cx('ops-chip', lockReason ? 'is-warn' : 'is-ok')}>
-            <span className="ops-chip-label">Controls</span>
-            <span className="ops-chip-value">{lockReason ? 'Locked' : 'Unlocked'}</span>
-          </span>
-          <span className={cx('ops-chip', devOn ? 'is-ok' : 'is-warn')} title="Developer Mode state for this session">
-            <span className="ops-chip-label">Dev Mode</span>
-            <span className="ops-chip-value">{devOn ? 'On' : 'Off'}</span>
-          </span>
+            <span className="wops-readout-sub">Reported services healthy</span>
+          </div>
+          <div className="wops-readout">
+            <span className="wops-readout-label">Controlled</span>
+            <span className="wops-readout-value">{servicesState.data ? fmtNumber(controllableCount) : '…'}</span>
+            <span className="wops-readout-sub">Services exposing lifecycle actions</span>
+          </div>
+          <div className="wops-readout" title="Owning PID of the game server process shared by Game Gateway and Game Directory HTTP">
+            <span className="wops-readout-label">Game process</span>
+            <span className="wops-readout-value">{gameGroup ? groupPidLabel(gameGroup) : '—'}</span>
+            <span className="wops-readout-sub">Game Gateway + Game Directory HTTP</span>
+          </div>
+          <div className="wops-readout" title="Owning PID of the recorder proxy process">
+            <span className="wops-readout-label">Recorder process</span>
+            <span className="wops-readout-value">{recorderGroup ? groupPidLabel(recorderGroup) : '—'}</span>
+            <span className="wops-readout-sub">Recorder Gateway + Recorder HTTP</span>
+          </div>
         </div>
       </section>
 
-      <section className="ops-section" aria-labelledby="services-processes-heading">
-        <div className="ops-section-head">
-          <h2 id="services-processes-heading">Owned processes</h2>
-          <div className="ops-section-meta">
+      <section className="wops-section" aria-labelledby="services-processes-heading">
+        <div className="wops-section-head">
+          <div className="wops-section-title">
+            <span className="wops-section-index mono">01</span>
+            <h2 id="services-processes-heading">Service topology</h2>
+          </div>
+          <div className="wops-section-meta">
             {servicesState.loading ? (
               <span>
                 <span className="spinner spinner-inline" aria-hidden="true" /> refreshing…
@@ -438,14 +521,14 @@ export function ServicesPage() {
           </div>
         </div>
 
-        <div className={cx('ops-control-bar', lockReason ? 'is-locked' : 'is-unlocked')}>
-          <span className="ops-control-state">
+        <div className={cx('sv-control', lockReason ? 'is-locked' : 'is-unlocked')}>
+          <span className="sv-control-state">
             <Icon name={devOn ? 'key' : 'lock'} size={13} />
             Developer Mode: <strong>{devOn ? 'On' : 'Off'}</strong>
             <span aria-hidden="true"> · </span>
             Controls: <strong>{lockReason ? 'Locked' : 'Unlocked'}</strong>
           </span>
-          <span className="ops-control-reason">
+          <span className="sv-control-reason">
             {lockReason ?? 'Owner/admin session with Developer Mode — Start / Stop / Restart require typed confirmation and are audited.'}
           </span>
         </div>
@@ -455,7 +538,7 @@ export function ServicesPage() {
         ) : servicesState.error && !servicesState.data ? (
           <ErrorState error={servicesState.error} onRetry={() => servicesState.reload(false)} title="Could not load service status" />
         ) : services.length === 0 ? (
-          <div className="ops-empty-panel">
+          <div className="sv-empty-panel">
             <EmptyState compact icon="server" title="No services reported" hint="The services endpoint returned an empty list." />
           </div>
         ) : (
@@ -465,22 +548,42 @@ export function ServicesPage() {
                 Status refresh failed — showing the last snapshot: {servicesState.error.message}
               </InlineAlert>
             ) : null}
-            <div className="ops-proc-grid">
-              {groups.map((group) => (
-                <ProcessGroupCard
-                  key={group.id}
-                  group={group}
+            <div className="sv-topology">
+              <div className="sv-core">
+                <span className="sv-core-mark" aria-hidden="true">
+                  <BrandEmblem size={38} />
+                </span>
+                <div className="sv-core-text">
+                  <strong>Blueprint control plane</strong>
+                  <span>Supervises the game server process and the recorder proxy. Only gateways marked Blueprint-managed expose lifecycle controls.</span>
+                </div>
+                <span className={cx('wops-state', lockReason ? 'is-warn' : 'is-ok')}>
+                  <Icon name={lockReason ? 'lock' : 'key'} size={12} />
+                  {lockReason ? 'Lifecycle controls locked' : 'Lifecycle controls unlocked'}
+                </span>
+              </div>
+              {branchGroups.length > 0 ? (
+                <div className={cx('sv-branches', branchGroups.length === 1 && 'is-single')}>
+                  {branchGroups.map((group) => (
+                    <ProcessNode key={group.id} group={group} lockReason={lockReason} onAction={(svc, action) => setDialog({ svc, action })} />
+                  ))}
+                </div>
+              ) : null}
+              {otherGroup ? (
+                <ProcessNode
+                  group={otherGroup}
                   lockReason={lockReason}
                   onAction={(svc, action) => setDialog({ svc, action })}
+                  detached
                 />
-              ))}
+              ) : null}
             </div>
             {lockReason ? (
               <p className="fine-print svc-lock-note">
                 <Icon name="lock" size={13} /> {lockReason}
               </p>
             ) : null}
-            <p className="ops-fine-note">
+            <p className="wops-fine-note">
               <Icon name="shield" size={13} /> Ownership check: before any stop or restart Blueprint inspects the port owner and refuses PIDs whose executable does not match
               its configured repository binary.
             </p>
@@ -488,81 +591,90 @@ export function ServicesPage() {
         )}
       </section>
 
-      <div className="ops-builds-grid">
-        <section className="ops-panel" aria-labelledby="services-build-heading">
-          <header className="ops-panel-head">
-            <div>
+      <div className="sv-build-grid">
+        <section className="sv-panel" aria-labelledby="services-build-heading">
+          <header className="sv-panel-head">
+            <div className="sv-panel-title">
+              <span className="wops-section-index mono">02</span>
               <h2 id="services-build-heading">Build posture</h2>
-              <p className="ops-panel-sub">Binary hashes and the verified baseline this Blueprint build was tested against.</p>
             </div>
+            <p className="sv-panel-sub">Binary hashes and the verified baseline this Blueprint build was tested against.</p>
           </header>
-          <div className="ops-panel-body">
+          <div className="sv-panel-body">
             {buildsState.loading && !builds ? (
               <SkeletonRows rows={5} />
             ) : buildsState.error && !builds ? (
               <ErrorState error={buildsState.error} onRetry={() => buildsState.reload(false)} title="Could not load build information" />
             ) : builds ? (
-              <div className="stack-sm">
+              <>
                 {buildsState.error ? (
                   <InlineAlert tone="warn" compact>
                     Build info refresh failed — showing the last snapshot: {buildsState.error.message}
                   </InlineAlert>
                 ) : null}
 
-                <div className="pill-row">
-                  {builds.verified_tag ? (
-                    <Pill tone="gold" icon="shield">
-                      Verified tag · <span className="mono">{builds.verified_tag}</span>
-                    </Pill>
-                  ) : (
-                    <Pill tone="muted">No verified tag recorded</Pill>
-                  )}
-                  <Pill tone={builds.deployment_supported ? 'info' : 'muted'} icon="info">
-                    Deployment: {builds.deployment_supported ? 'supported' : 'not supported'}
-                  </Pill>
+                <div className={cx('sv-verdict', buildsMatch === true ? 'is-ok' : buildsMatch === false ? 'is-warn' : 'is-muted')}>
+                  <span className="sv-verdict-icon" aria-hidden="true">
+                    <Icon name={buildsMatch === true ? 'shield' : buildsMatch === false ? 'alertTriangle' : 'info'} size={18} />
+                  </span>
+                  <div className="sv-verdict-text">
+                    <span className="sv-verdict-label">Baseline comparison</span>
+                    <strong className="sv-verdict-title">
+                      {buildsMatch === true
+                        ? 'Current binary matches the verified baseline'
+                        : buildsMatch === false
+                          ? 'Current binary differs from the verified baseline'
+                          : 'No verified baseline to compare'}
+                    </strong>
+                    <div className="sv-verdict-meta">
+                      {builds.verified_tag ? (
+                        <Pill tone="gold" icon="shield">
+                          Verified tag · <span className="mono">{builds.verified_tag}</span>
+                        </Pill>
+                      ) : (
+                        <Pill tone="muted">No verified tag recorded</Pill>
+                      )}
+                      <Pill tone={builds.deployment_supported ? 'info' : 'muted'} icon="info">
+                        Deployment: {builds.deployment_supported ? 'supported' : 'not supported'}
+                      </Pill>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="ops-build-compare">
-                  <div className="ops-build-col">
-                    <span className="ops-build-label">Current binary SHA-256</span>
-                    {builds.current_binary_sha256 ? (
-                      <span className="hash-cell">
-                        <span className="mono hash-text" title={builds.current_binary_sha256}>
-                          {shortSha(builds.current_binary_sha256, 24)}
+                <div className="sv-hashes">
+                  <div className="sv-hash-row">
+                    <span className="sv-hash-label">
+                      <span className="sv-hash-key mono">A</span>Current binary SHA-256
+                    </span>
+                    <span className="sv-hash-val">
+                      {builds.current_binary_sha256 ? (
+                        <span className="hash-cell">
+                          <span className="mono hash-text" title={builds.current_binary_sha256}>
+                            {shortSha(builds.current_binary_sha256, 24)}
+                          </span>
+                          <CopyButton value={builds.current_binary_sha256} label="current binary SHA-256" />
                         </span>
-                        <CopyButton value={builds.current_binary_sha256} label="current binary SHA-256" />
-                      </span>
-                    ) : (
-                      <span className="dv-empty">—</span>
-                    )}
+                      ) : (
+                        <span className="dv-empty">—</span>
+                      )}
+                    </span>
                   </div>
-                  <div className="ops-build-match" aria-hidden="true">
-                    {buildsMatch === true ? (
-                      <span className="ops-ribbon is-ok">
-                        <Icon name="check" size={11} />
-                        Match
-                      </span>
-                    ) : buildsMatch === false ? (
-                      <span className="ops-ribbon is-warn">
-                        <Icon name="alertTriangle" size={11} />
-                        Differs
-                      </span>
-                    ) : (
-                      <span className="ops-ribbon is-muted">No baseline</span>
-                    )}
-                  </div>
-                  <div className="ops-build-col">
-                    <span className="ops-build-label">Verified baseline SHA-256</span>
-                    {builds.verified_baseline_binary_sha256 ? (
-                      <span className="hash-cell">
-                        <span className="mono hash-text" title={builds.verified_baseline_binary_sha256}>
-                          {shortSha(builds.verified_baseline_binary_sha256, 24)}
+                  <div className="sv-hash-row">
+                    <span className="sv-hash-label">
+                      <span className="sv-hash-key mono">B</span>Verified baseline SHA-256
+                    </span>
+                    <span className="sv-hash-val">
+                      {builds.verified_baseline_binary_sha256 ? (
+                        <span className="hash-cell">
+                          <span className="mono hash-text" title={builds.verified_baseline_binary_sha256}>
+                            {shortSha(builds.verified_baseline_binary_sha256, 24)}
+                          </span>
+                          <CopyButton value={builds.verified_baseline_binary_sha256} label="verified baseline SHA-256" />
                         </span>
-                        <CopyButton value={builds.verified_baseline_binary_sha256} label="verified baseline SHA-256" />
-                      </span>
-                    ) : (
-                      <span className="dv-empty">—</span>
-                    )}
+                      ) : (
+                        <span className="dv-empty">—</span>
+                      )}
+                    </span>
                   </div>
                 </div>
 
@@ -575,39 +687,40 @@ export function ServicesPage() {
                     {builds.note || 'The server reports deployment support. Deployment workflows are still managed outside Blueprint in this phase.'}
                   </InlineAlert>
                 )}
-              </div>
+              </>
             ) : null}
           </div>
         </section>
 
-        <div className="stack">
-          <section className="ops-panel" aria-labelledby="services-gateway-heading">
-            <header className="ops-panel-head">
-              <div>
+        <div className="sv-side">
+          <section className="sv-panel" aria-labelledby="services-gateway-heading">
+            <header className="sv-panel-head">
+              <div className="sv-panel-title">
+                <span className="wops-section-index mono">03</span>
                 <h2 id="services-gateway-heading">Gateway posture</h2>
-                <p className="ops-panel-sub">Offline save operations need both gateways stopped.</p>
               </div>
+              <p className="sv-panel-sub">Offline save operations need both gateways stopped.</p>
             </header>
-            <div className="ops-panel-body">
+            <div className="sv-panel-body">
               {services.length > 0 ? (
-                <ul className="ops-gw-list">
+                <ul className="sv-gw-list">
                   {services.map((s) => (
-                    <li className="ops-gw-row" key={s.id}>
-                      <span className="ops-gw-name">
-                        <span className={cx('ops-dot', s.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+                    <li className="sv-gw-row" key={s.id}>
+                      <span className="sv-gw-name">
+                        <span className={cx('wops-lamp', s.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
                         <span>{s.label}</span>
                       </span>
-                      <span className={cx('ops-ribbon', s.healthy ? 'is-ok' : 'is-bad')}>{s.healthy ? 'Running' : 'Stopped'}</span>
+                      <span className={cx('wops-state', s.healthy ? 'is-ok' : 'is-bad')}>{s.healthy ? 'Running' : 'Stopped'}</span>
                     </li>
                   ))}
                 </ul>
               ) : (
                 <p className="muted-text small">Service states are not available yet.</p>
               )}
-              <p className="ops-fine-note">
+              <p className="wops-fine-note">
                 <Icon name="info" size={13} /> Direct save edits and Archive clone/restore are refused while either the game gateway or the recorder gateway is running.
               </p>
-              <p className={cx('ops-gw-nav-note', !anyGatewayRunning && services.length > 0 && 'is-ok')}>
+              <p className={cx('sv-gw-note', !anyGatewayRunning && services.length > 0 && 'is-ok')}>
                 {services.length === 0 ? (
                   <>
                     <Icon name="info" size={12} /> Opening Archive is read-only navigation and always available; mutation controls depend on live gateway status.
@@ -622,20 +735,46 @@ export function ServicesPage() {
                   </>
                 )}
               </p>
-              <a className="btn btn-sm ops-nav-link" href="#/archive">
+              <a className="btn btn-sm sv-nav-link" href="#/archive">
                 Open Archive
-                {anyGatewayRunning ? <span className="ops-nav-hint">read-only</span> : null}
+                {anyGatewayRunning ? <span className="sv-nav-hint">read-only</span> : null}
                 <Icon name="arrowRight" size={14} />
               </a>
             </div>
           </section>
 
-          <details className="ops-details ops-safeguards">
+          <section className="sv-panel" aria-labelledby="services-gates-heading">
+            <header className="sv-panel-head">
+              <div className="sv-panel-title">
+                <span className="wops-section-index mono">04</span>
+                <h2 id="services-gates-heading">Capability gates</h2>
+              </div>
+              <p className="sv-panel-sub">What this session and build can honour. Disabled capabilities state the reason instead of offering controls.</p>
+            </header>
+            <div className="sv-panel-body">
+              <ul className="sv-gates">
+                {gates.map((g) => (
+                  <li className={cx('sv-gate', `is-${g.tone}`)} key={g.id}>
+                    <span className="sv-gate-icon" aria-hidden="true">
+                      <Icon name={g.icon} size={14} />
+                    </span>
+                    <div className="sv-gate-main">
+                      <span className="sv-gate-label">{g.label}</span>
+                      <p className="sv-gate-reason">{g.reason}</p>
+                    </div>
+                    <span className={cx('wops-state', gateToneClass(g.tone))}>{g.state}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+
+          <details className="sv-safeguards wops-details">
             <summary>
               <Icon name="shield" size={14} />
               How service control and ownership are enforced
             </summary>
-            <ul className="ops-details-list">
+            <ul className="sv-safeguards-list">
               <li>
                 Only services with IDs <code className="mono">game_gateway</code> and <code className="mono">recorder_gateway</code> expose lifecycle controls.
               </li>
@@ -655,21 +794,24 @@ export function ServicesPage() {
       </div>
 
       {builds ? (
-        <section className="ops-panel ops-binaries-panel" aria-labelledby="services-binaries-heading">
-          <header className="ops-panel-head">
-            <div className="ops-panel-head-row">
+        <section className="sv-panel sv-binaries" aria-labelledby="services-binaries-heading">
+          <header className="sv-panel-head">
+            <div className="sv-panel-head-row">
               <div>
-                <h2 id="services-binaries-heading">Available binaries</h2>
-                <p className="ops-panel-sub">Candidate binaries scanned from the repository build output; hashes are read-only evidence.</p>
+                <div className="sv-panel-title">
+                  <span className="wops-section-index mono">05</span>
+                  <h2 id="services-binaries-heading">Available binaries</h2>
+                </div>
+                <p className="sv-panel-sub">Candidate binaries scanned from the repository build output; hashes are read-only evidence.</p>
               </div>
-              <span className="ops-count">{builds.available_binaries.length}</span>
+              <span className="sv-count">{builds.available_binaries.length}</span>
             </div>
           </header>
-          <div className="ops-panel-body">
+          <div className="sv-panel-body">
             {builds.available_binaries.length === 0 ? (
               <p className="muted-text small">No candidate binaries are listed.</p>
             ) : (
-              <div className="ops-table-wrap ops-binaries-table">
+              <div className="wops-table-wrap">
                 <table className="table table-compact">
                   <thead>
                     <tr>

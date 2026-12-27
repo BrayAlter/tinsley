@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { UNAUTHORIZED_EVENT, api, setCsrfToken } from './api';
 import { DevModeModal } from './components/DevModeModal';
 import { Shell } from './components/Shell';
-import { BrandMark } from './components/Sidebar';
+import { BrandLogo } from './components/Brand';
 import { Spinner } from './components/ui';
 import { ToastProvider, useToast } from './components/Toast';
 import { normalizeAuthStatus, normalizeCapabilities } from './normalize';
@@ -24,9 +24,7 @@ function BootScreen() {
   return (
     <div className="boot-screen" role="status" aria-live="polite">
       <div className="boot-brand">
-        <BrandMark size={52} />
-        <div className="boot-name">BLUEPRINT</div>
-        <div className="boot-sub">Tinsley Administration Suite</div>
+        <BrandLogo size={58} />
       </div>
       <div className="boot-status">
         <Spinner label="Opening the control plane" />

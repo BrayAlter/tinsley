@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { api } from '../api';
 import { useAsync, useDebounced } from '../hooks';
 import { normalizeAuditEntries } from '../normalize';
 import type { AuditEntry } from '../types';
 import { isAdminRole, useSession } from '../session';
-import { cx, fmtDateTime, fmtNumber, fmtRelative, heuristicTone, initials, text } from '../format';
+import { cx, fmtDateTime, fmtNumber, fmtRelative, heuristicTone, text } from '../format';
 import { Icon } from '../components/Icons';
 import { DataValue, JsonBlock } from '../components/DataValue';
 import {
@@ -21,6 +22,80 @@ import {
 } from '../components/ui';
 
 const PAGE_SIZE = 50;
+
+/* ------------------------------------------------------------------ */
+/* Unambiguous ledger timestamps                                       */
+/* Visible: clock with seconds, calendar date and browser timezone.    */
+/* Title:   ISO instant + full local stamp + relative age.             */
+/* ------------------------------------------------------------------ */
+
+const STAMP_FMT = new Intl.DateTimeFormat('en-GB', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZoneName: 'shortOffset',
+});
+
+const DAY_FMT = new Intl.DateTimeFormat('en-GB', {
+  weekday: 'short',
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+});
+
+interface StampParts {
+  time: string;
+  date: string;
+  zone: string;
+  full: string;
+}
+
+function stampParts(ms: unknown): StampParts | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    const parts = STAMP_FMT.formatToParts(d);
+    const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const time = `${pick('hour')}:${pick('minute')}:${pick('second')}`;
+    const date = `${pick('day')} ${pick('month')} ${pick('year')}`;
+    const zone = pick('timeZoneName');
+    return { time, date, zone, full: `${date} · ${time} ${zone}` };
+  } catch {
+    return null;
+  }
+}
+
+function dayKey(ms: unknown): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function dayLabel(ms: unknown): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    return DAY_FMT.format(d);
+  } catch {
+    return '';
+  }
+}
+
+function safeIso(ms: number): string | undefined {
+  if (!Number.isFinite(ms)) return undefined;
+  try {
+    return new Date(ms).toISOString();
+  } catch {
+    return undefined;
+  }
+}
 
 export function AuditPage() {
   const { user } = useSession();
@@ -72,6 +147,11 @@ function AuditView() {
   const offset = currentPage * PAGE_SIZE;
   const pagedEntries = useMemo(() => entries.slice(offset, offset + PAGE_SIZE), [entries, offset]);
 
+  const zoneLabel = useMemo(() => {
+    const newest = entries.find((e) => Number.isFinite(e.ts_ms));
+    return stampParts(newest ? newest.ts_ms : Date.now())?.zone || 'local time';
+  }, [entries]);
+
   const clearFilters = () => {
     setQuery('');
     setActor('');
@@ -88,6 +168,28 @@ function AuditView() {
       return next;
     });
   };
+
+  /* Chronological ledger: entries stay newest-first and are separated by local day. */
+  const rows: ReactNode[] = [];
+  let activeDay = '';
+  pagedEntries.forEach((e, i) => {
+    const key = `${text(e.id)}-${offset + i}`;
+    const dk = dayKey(e.ts_ms);
+    if (dk && dk !== activeDay) {
+      activeDay = dk;
+      rows.push(
+        <tr className="audit-day-row" key={`day-${dk}-${offset + i}`} aria-hidden="true">
+          <td colSpan={6}>
+            <span className="audit-day">
+              <span className="audit-day-label">{dayLabel(e.ts_ms)}</span>
+              <span className="audit-day-rule" />
+            </span>
+          </td>
+        </tr>,
+      );
+    }
+    rows.push(<AuditEntryRow key={key} entry={e} open={expanded.has(key)} onToggle={() => toggle(key)} />);
+  });
 
   return (
     <div className="audit-page">
@@ -119,17 +221,17 @@ function AuditView() {
 
       <CapabilityNotice id="audit_log" />
 
-      <Card flush>
-        <div className="toolbar audit-toolbar">
-          <div className="toolbar-group grow">
-            <label className="sr-only" htmlFor="audit-q">
-              Search audit entries
+      <Card flush className="audit-card">
+        <div className="audit-filterbar" role="search" aria-label="Filter audit entries">
+          <div className="audit-field audit-field-search">
+            <label className="audit-field-label" htmlFor="audit-q">
+              Search
             </label>
-            <div className="search-input search-input-lg">
-              <Icon name="search" size={16} />
+            <div className="search-input">
+              <Icon name="search" size={15} />
               <input
                 id="audit-q"
-                className="input"
+                className="input input-sm"
                 type="search"
                 placeholder="Search action, target or detail…"
                 value={query}
@@ -144,13 +246,13 @@ function AuditView() {
               ) : null}
             </div>
           </div>
-          <div className="toolbar-group">
-            <label className="toolbar-label" htmlFor="audit-actor">
+          <div className="audit-field">
+            <label className="audit-field-label" htmlFor="audit-actor">
               Actor
             </label>
             <input
               id="audit-actor"
-              className="input input-sm toolbar-input"
+              className="input input-sm mono"
               type="text"
               value={actor}
               onChange={(e) => setActor(e.target.value)}
@@ -159,13 +261,13 @@ function AuditView() {
               spellCheck={false}
             />
           </div>
-          <div className="toolbar-group">
-            <label className="toolbar-label" htmlFor="audit-action">
+          <div className="audit-field">
+            <label className="audit-field-label" htmlFor="audit-action">
               Action
             </label>
             <input
               id="audit-action"
-              className="input input-sm toolbar-input"
+              className="input input-sm mono"
               type="text"
               value={action}
               onChange={(e) => setAction(e.target.value)}
@@ -174,8 +276,8 @@ function AuditView() {
               spellCheck={false}
             />
           </div>
-          <div className="toolbar-group">
-            <label className="toolbar-label" htmlFor="audit-limit">
+          <div className="audit-field audit-field-limit">
+            <label className="audit-field-label" htmlFor="audit-limit">
               Limit
             </label>
             <select id="audit-limit" className="select select-sm" value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
@@ -187,11 +289,24 @@ function AuditView() {
             </select>
           </div>
           {filtersActive ? (
-            <button type="button" className="link-btn audit-clear" onClick={clearFilters}>
+            <button type="button" className="link-btn audit-filter-clear" onClick={clearFilters}>
+              <Icon name="close" size={13} />
               Clear filters
             </button>
           ) : null}
         </div>
+
+        {state.data ? (
+          <div className="audit-context">
+            <span className="audit-context-item">
+              <Icon name="clock" size={13} />
+              <span>
+                Timestamps in browser local time (<span className="mono">{zoneLabel}</span>) with seconds
+              </span>
+            </span>
+            <span className="audit-context-item audit-context-end">Newest first</span>
+          </div>
+        ) : null}
 
         {state.error && !state.data ? (
           <div className="pad">
@@ -230,8 +345,16 @@ function AuditView() {
               </div>
             ) : null}
 
-            <div className="table-wrap audit-table-wrap">
-              <table className="table table-hover audit-table">
+            <div className="table-wrap audit-ledger-wrap">
+              <table className="table table-hover audit-ledger">
+                <colgroup>
+                  <col className="audit-w-time" />
+                  <col className="audit-w-actor" />
+                  <col className="audit-w-action" />
+                  <col />
+                  <col className="audit-w-result" />
+                  <col className="audit-w-toggle" />
+                </colgroup>
                 <thead>
                   <tr>
                     <th scope="col">Time</th>
@@ -239,18 +362,12 @@ function AuditView() {
                     <th scope="col">Action</th>
                     <th scope="col">Target</th>
                     <th scope="col">Result</th>
-                    <th scope="col" className="col-expand">
+                    <th scope="col" className="audit-th-toggle">
                       <span className="sr-only">Detail</span>
                     </th>
                   </tr>
                 </thead>
-                <tbody>
-                  {pagedEntries.map((e, i) => {
-                    const key = `${text(e.id)}-${offset + i}`;
-                    const open = expanded.has(key);
-                    return <AuditRowFragment key={key} entry={e} open={open} onToggle={() => toggle(key)} />;
-                  })}
-                </tbody>
+                <tbody>{rows}</tbody>
               </table>
             </div>
 
@@ -300,16 +417,24 @@ function AuditView() {
   );
 }
 
-function safeIso(ms: number): string | undefined {
-  if (!Number.isFinite(ms)) return undefined;
-  try {
-    return new Date(ms).toISOString();
-  } catch {
-    return undefined;
-  }
+function ActionName({ action }: { action: string }) {
+  const value = action || '';
+  if (!value) return <>—</>;
+  const parts = value.split('.');
+  if (parts.length < 2) return <>{value}</>;
+  return (
+    <>
+      {parts.map((part, i) => (
+        <span key={`${part}-${i}`} className={cx('audit-action-seg', i < parts.length - 1 ? 'is-ns' : 'is-name')}>
+          {part}
+          {i < parts.length - 1 ? '.' : ''}
+        </span>
+      ))}
+    </>
+  );
 }
 
-function AuditRowFragment({ entry: e, open, onToggle }: { entry: AuditEntry; open: boolean; onToggle: () => void }) {
+function AuditEntryRow({ entry: e, open, onToggle }: { entry: AuditEntry; open: boolean; onToggle: () => void }) {
   const target = text(e.target);
   const detail = e.detail;
   const entryId = text(e.id);
@@ -317,40 +442,44 @@ function AuditRowFragment({ entry: e, open, onToggle }: { entry: AuditEntry; ope
   const hasDetail = detail !== null && detail !== undefined && detail !== '' && !(typeof detail === 'string' && detail.trim() === '');
   const detailIsString = typeof detail === 'string';
 
+  const iso = safeIso(e.ts_ms);
+  const stamp = stampParts(e.ts_ms);
+  const relative = fmtRelative(e.ts_ms);
+  const stampTitle = [iso, stamp ? stamp.full : fmtDateTime(e.ts_ms), relative && relative !== '—' ? relative : ''].filter(Boolean).join(' · ') || undefined;
+
   return (
     <>
       <tr className={cx('audit-row', open && 'is-expanded')} onClick={onToggle}>
-        <td className="audit-col-time">
-          <time className="audit-time mono" dateTime={safeIso(e.ts_ms)} title={fmtDateTime(e.ts_ms)}>
-            {fmtDateTime(e.ts_ms)}
+        <td className="audit-cell-time">
+          <time className="audit-stamp" dateTime={iso} title={stampTitle}>
+            <span className="audit-stamp-clock mono">{stamp ? stamp.time : '—'}</span>
+            <span className="audit-stamp-date mono">{stamp ? `${stamp.date} · ${stamp.zone}` : 'Time not recorded'}</span>
           </time>
-          <div className="cell-sub">{fmtRelative(e.ts_ms)}</div>
         </td>
-        <td className="audit-col-actor">
-          <div className="audit-actor">
-            <span className="audit-avatar" aria-hidden="true">
-              {initials(e.actor || 'system')}
-            </span>
-            <span className="audit-actor-text">
-              <span className="audit-actor-name">{e.actor || '—'}</span>
-              <span className="audit-role">{e.role || '—'}</span>
-            </span>
-          </div>
+        <td className="audit-cell-actor" data-label="Actor">
+          <span className="audit-actor mono" title={e.actor || undefined}>
+            {e.actor || '—'}
+          </span>
+          <span className="audit-role" title={e.role || undefined}>
+            {e.role || '—'}
+          </span>
         </td>
-        <td className="audit-col-action">
-          <code className="audit-action mono">{e.action || '—'}</code>
+        <td className="audit-cell-action" data-label="Action">
+          <code className="audit-action mono">
+            <ActionName action={e.action || ''} />
+          </code>
         </td>
-        <td className="audit-col-target">
-          <span className="audit-target" title={target || undefined}>
+        <td className="audit-cell-target" data-label="Target">
+          <span className="audit-target mono" title={target || undefined}>
             {target || '—'}
           </span>
         </td>
-        <td className="audit-col-result">
+        <td className="audit-cell-result">
           <Pill tone={heuristicTone(e.result)} dot>
             {e.result || '—'}
           </Pill>
         </td>
-        <td className="col-expand">
+        <td className="audit-cell-toggle">
           <button
             type="button"
             className="icon-btn audit-expand"
@@ -369,16 +498,16 @@ function AuditRowFragment({ entry: e, open, onToggle }: { entry: AuditEntry; ope
       {open ? (
         <tr className="audit-detail-row">
           <td colSpan={6}>
-            <div className="audit-detail">
-              <div className="audit-detail-grid">
-                <div>
+            <div className="audit-folio">
+              <div className="audit-folio-grid">
+                <div className="audit-folio-item">
                   <span className="detail-label">Entry</span>
                   <div className="audit-mono-copy">
                     <span className="mono">{entryId || '—'}</span>
                     {entryId ? <CopyButton value={entryId} label="entry ID" /> : null}
                   </div>
                 </div>
-                <div>
+                <div className="audit-folio-item">
                   <span className="detail-label">Correlation ID</span>
                   <div className="audit-mono-copy break-all">
                     {correlationId ? (
@@ -391,28 +520,28 @@ function AuditRowFragment({ entry: e, open, onToggle }: { entry: AuditEntry; ope
                     )}
                   </div>
                 </div>
-                <div>
+                <div className="audit-folio-item">
+                  <span className="detail-label">Timestamp</span>
+                  <div className="audit-detail-time mono" title={stampTitle}>
+                    {stamp ? stamp.full : fmtDateTime(e.ts_ms)}
+                    <span className="audit-detail-rel"> · {relative}</span>
+                  </div>
+                </div>
+                <div className="audit-folio-item">
                   <span className="detail-label">Actor</span>
                   <div className="audit-detail-actor">
-                    <span>{e.actor || '—'}</span>
+                    <span className="mono">{e.actor || '—'}</span>
                     <span className="audit-role">{e.role || '—'}</span>
                   </div>
                 </div>
-                <div>
-                  <span className="detail-label">Timestamp</span>
-                  <div className="mono audit-detail-time">
-                    {fmtDateTime(e.ts_ms)}
-                    <span className="audit-detail-rel"> · {fmtRelative(e.ts_ms)}</span>
-                  </div>
-                </div>
-                <div className="audit-detail-target-cell">
+                <div className="audit-folio-item">
                   <span className="detail-label">Target</span>
                   <div className="audit-mono-copy break-all">
                     <span className="mono">{target || '—'}</span>
                     {target ? <CopyButton value={target} label="target" /> : null}
                   </div>
                 </div>
-                <div>
+                <div className="audit-folio-item">
                   <span className="detail-label">Result</span>
                   <div>
                     <Pill tone={heuristicTone(e.result)} dot>

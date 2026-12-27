@@ -1,0 +1,1539 @@
+/* ==================================================================
+   BLUEPRINT — The Gilded Workshop
+   Module layer: Admin (Audit Log + Settings). Imported after
+   styles-workshop.css; it restyles the admin surfaces only.
+   Audit is a dense chronological ledger; Settings is a register of
+   environment, administrators, credentials and role/capability scope.
+   ================================================================== */
+
+/* ------------------------------------------------------------------
+   Audit Log — page frame
+   ------------------------------------------------------------------ */
+
+.audit-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.audit-page > .page-head {
+  margin-bottom: 0;
+}
+
+.audit-page .audit-card {
+  overflow: hidden;
+}
+
+.audit-page .audit-card > .card-body-flush {
+  padding: 0;
+}
+
+/* ------------------------------------------------------------------
+   Audit Log — filter bar (ledger header)
+   ------------------------------------------------------------------ */
+
+.audit-page .audit-filterbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) 180px 180px 96px auto;
+  align-items: end;
+  gap: 10px 12px;
+  padding: 14px 22px 16px;
+  border-bottom: 1px solid var(--w-line);
+  background: linear-gradient(180deg, rgba(8, 15, 23, 0.4), rgba(8, 15, 23, 0.14));
+}
+
+.audit-page .audit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.audit-page .audit-field-label {
+  padding-left: 1px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--faint);
+  line-height: 1.2;
+}
+
+.audit-page .audit-field .input,
+.audit-page .audit-field .select {
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.audit-page .audit-field .input.mono {
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+}
+
+.audit-page .audit-field .search-input .input {
+  padding-left: 32px;
+}
+
+.audit-page .audit-field .search-input > .icon {
+  left: 10px;
+  color: var(--slate);
+}
+
+.audit-page .audit-field-limit .select {
+  padding-right: 8px;
+}
+
+.audit-page .audit-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: start;
+  height: 34px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  color: var(--gold-bright);
+  white-space: nowrap;
+}
+
+.audit-page .audit-filter-clear .icon {
+  opacity: 0.8;
+}
+
+/* Timezone / order context line under the filters */
+.audit-page .audit-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 14px;
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--w-line-soft);
+  background: rgba(8, 15, 23, 0.24);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.audit-page .audit-context-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.audit-page .audit-context-item .icon {
+  flex-shrink: 0;
+  color: var(--gold-dim);
+}
+
+.audit-page .audit-context-item .mono {
+  font-size: 10.5px;
+  color: var(--slate);
+}
+
+.audit-page .audit-context-end {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: var(--slate);
+}
+
+.audit-page .audit-inline-error {
+  padding-top: 12px;
+  padding-bottom: 8px;
+}
+
+/* ------------------------------------------------------------------
+   Audit Log — ledger table (desktop)
+   ------------------------------------------------------------------ */
+
+.audit-page .audit-ledger-wrap {
+  --table-gutter: 22px;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.audit-page .audit-ledger {
+  width: 100%;
+  min-width: 840px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.audit-page .audit-ledger col.audit-w-time { width: 164px; }
+.audit-page .audit-ledger col.audit-w-actor { width: 156px; }
+.audit-page .audit-ledger col.audit-w-action { width: 204px; }
+.audit-page .audit-ledger col.audit-w-result { width: 124px; }
+.audit-page .audit-ledger col.audit-w-toggle { width: 44px; }
+
+.audit-page .audit-ledger thead th {
+  padding: 9px 10px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--faint);
+  background: rgba(7, 13, 20, 0.46);
+  border-bottom: 1px solid var(--w-line);
+  white-space: nowrap;
+}
+
+.audit-page .audit-ledger th:first-child,
+.audit-page .audit-ledger td:first-child {
+  padding-left: var(--table-gutter, 22px);
+}
+
+.audit-page .audit-ledger th:last-child,
+.audit-page .audit-ledger td:last-child {
+  padding-right: var(--table-gutter, 22px);
+}
+
+.audit-page .audit-ledger th.audit-th-toggle,
+.audit-page .audit-ledger td.audit-cell-toggle {
+  padding-right: 12px;
+}
+
+.audit-page .audit-ledger td {
+  padding: 9px 10px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--w-line-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.audit-page .audit-ledger tbody tr.audit-row {
+  cursor: pointer;
+}
+
+.audit-page .audit-ledger tbody tr.audit-row:hover td {
+  background: rgba(198, 174, 125, 0.045);
+}
+
+.audit-page .audit-ledger tbody tr.audit-row.is-expanded td {
+  background: rgba(198, 174, 125, 0.06);
+  border-bottom-color: transparent;
+}
+
+.audit-page .audit-ledger tr.audit-row.is-expanded td:first-child {
+  box-shadow: inset 2px 0 0 var(--gold);
+}
+
+/* Day separator */
+.audit-page .audit-ledger tr.audit-day-row td {
+  padding: 15px var(--table-gutter, 22px) 6px;
+  background: rgba(7, 13, 20, 0.3);
+  border-bottom: 1px solid var(--w-line);
+}
+
+.audit-page .audit-ledger tr.audit-day-row:hover td {
+  background: rgba(7, 13, 20, 0.3);
+}
+
+.audit-page .audit-day {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.audit-page .audit-day-label {
+  font-family: var(--font-condensed);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+  white-space: nowrap;
+}
+
+.audit-page .audit-day-rule {
+  flex: 1 1 auto;
+  height: 1px;
+  min-width: 20px;
+  background: linear-gradient(90deg, rgba(198, 174, 125, 0.42), rgba(198, 174, 125, 0));
+}
+
+/* Time cell: clock with seconds + date and browser timezone */
+.audit-page .audit-stamp {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.audit-page .audit-stamp-clock {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--ivory);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.audit-page .audit-stamp-date {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+  letter-spacing: 0.005em;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.audit-page .audit-cell-actor {
+  min-width: 0;
+}
+
+.audit-page .audit-actor {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ivory);
+}
+
+.audit-page .audit-role {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+}
+
+.audit-page .audit-cell-action {
+  min-width: 0;
+}
+
+.audit-page .audit-action {
+  display: inline-block;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: 0.005em;
+  color: var(--text);
+}
+
+.audit-page .audit-action-seg {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.audit-page .audit-action-seg.is-ns {
+  color: var(--faint);
+}
+
+.audit-page .audit-action-seg.is-name {
+  color: var(--ivory);
+  font-weight: 500;
+}
+
+.audit-page .audit-cell-target {
+  min-width: 0;
+}
+
+.audit-page .audit-target {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--slate);
+}
+
+.audit-page .audit-cell-result .pill {
+  max-width: 100%;
+}
+
+.audit-page .audit-expand {
+  width: 28px;
+  height: 28px;
+  margin-top: -2px;
+  border-radius: 8px;
+  color: var(--slate);
+}
+
+.audit-page .audit-row.is-expanded .audit-expand {
+  color: var(--gold-bright);
+}
+
+/* ------------------------------------------------------------------
+   Audit Log — expanded folio
+   ------------------------------------------------------------------ */
+
+.audit-page .audit-ledger tr.audit-detail-row > td {
+  padding: 0 var(--table-gutter, 22px) 14px;
+  background: rgba(7, 13, 20, 0.36);
+  border-bottom: 1px solid var(--w-line);
+}
+
+.audit-page .audit-folio {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--w-line);
+  border-left: 2px solid var(--w-brass);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(15, 26, 39, 0.78), rgba(9, 16, 25, 0.66));
+}
+
+.audit-page .audit-folio-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 20px;
+}
+
+.audit-page .audit-folio-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.audit-page .audit-folio-item .detail-label {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  line-height: 1.45;
+  color: var(--slate);
+}
+
+.audit-page .audit-mono-copy {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.audit-page .audit-mono-copy > .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.audit-page .audit-detail-actor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.audit-page .audit-detail-actor .audit-role {
+  margin-top: 0;
+}
+
+.audit-page .audit-detail-time {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.audit-page .audit-detail-rel {
+  color: var(--muted);
+}
+
+.audit-page .audit-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--w-line-soft);
+}
+
+.audit-page .audit-detail-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.audit-page .audit-detail-block-head .detail-label {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+
+.audit-page .audit-detail-text {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 8px;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.audit-page .audit-json {
+  border-color: var(--w-line-soft);
+  background: rgba(8, 15, 23, 0.4);
+}
+
+.audit-page .audit-json-body {
+  padding: 4px 12px 12px;
+}
+
+.audit-page .audit-pager {
+  padding: 12px 22px;
+  border-top: 1px solid var(--w-line);
+}
+
+.audit-page .audit-pager .pagination-info {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.audit-page .audit-pager .pagination-page {
+  font-size: 12px;
+}
+
+.audit-page .audit-card > .table-note {
+  padding: 11px 22px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--faint);
+}
+
+/* ------------------------------------------------------------------
+   Audit Log — responsive
+   ------------------------------------------------------------------ */
+
+@media (max-width: 1100px) {
+  .audit-page .audit-filterbar {
+    grid-template-columns: minmax(0, 1fr) 150px 150px 92px auto;
+  }
+}
+
+@media (max-width: 980px) {
+  .audit-page .audit-filterbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .audit-page .audit-field-search {
+    grid-column: 1 / -1;
+  }
+
+  .audit-page .audit-filter-clear {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Below this width the ledger becomes stacked entries — no sideways scroll. */
+@media (max-width: 899px) {
+  .audit-page .audit-ledger-wrap {
+    overflow-x: visible;
+  }
+
+  .audit-page .audit-ledger {
+    display: block;
+    min-width: 0;
+    table-layout: auto;
+  }
+
+  .audit-page .audit-ledger colgroup,
+  .audit-page .audit-ledger thead {
+    display: none;
+  }
+
+  .audit-page .audit-ledger tbody {
+    display: block;
+  }
+
+  .audit-page .audit-ledger tr.audit-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'time toggle'
+      'action action'
+      'actor result'
+      'target target';
+    column-gap: 12px;
+    row-gap: 7px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--w-line-soft);
+    cursor: pointer;
+  }
+
+  .audit-page .audit-ledger tr.audit-row:hover {
+    background: rgba(198, 174, 125, 0.045);
+  }
+
+  .audit-page .audit-ledger tr.audit-row.is-expanded {
+    background: rgba(198, 174, 125, 0.06);
+    box-shadow: inset 2px 0 0 var(--gold);
+  }
+
+  .audit-page .audit-ledger tr.audit-row td {
+    display: block;
+    width: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .audit-page .audit-ledger tr.audit-row:hover td,
+  .audit-page .audit-ledger tr.audit-row.is-expanded td {
+    background: none;
+  }
+
+  .audit-page .audit-cell-time {
+    grid-area: time;
+    min-width: 0;
+  }
+
+  .audit-page .audit-stamp {
+    flex-direction: row;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+  }
+
+  .audit-page .audit-stamp-clock {
+    font-size: 13px;
+  }
+
+  .audit-page .audit-cell-toggle {
+    grid-area: toggle;
+    justify-self: end;
+    align-self: start;
+  }
+
+  .audit-page .audit-expand {
+    margin-top: -4px;
+  }
+
+  .audit-page .audit-cell-action {
+    grid-area: action;
+    min-width: 0;
+  }
+
+  .audit-page .audit-action {
+    font-size: 11.5px;
+  }
+
+  .audit-page .audit-cell-actor {
+    grid-area: actor;
+    min-width: 0;
+  }
+
+  .audit-page .audit-cell-actor::before,
+  .audit-page .audit-cell-target::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+
+  .audit-page .audit-cell-result {
+    grid-area: result;
+    justify-self: end;
+    align-self: center;
+    min-width: 0;
+  }
+
+  .audit-page .audit-cell-target {
+    grid-area: target;
+    min-width: 0;
+  }
+
+  .audit-page .audit-target {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 11.5px;
+  }
+
+  .audit-page .audit-ledger tr.audit-day-row {
+    display: block;
+  }
+
+  .audit-page .audit-ledger tr.audit-day-row td {
+    display: block;
+    padding: 16px 16px 7px;
+    background: rgba(7, 13, 20, 0.3);
+    border-bottom: 1px solid var(--w-line);
+  }
+
+  .audit-page .audit-ledger tr.audit-detail-row {
+    display: block;
+  }
+
+  .audit-page .audit-ledger tr.audit-detail-row > td {
+    display: block;
+    padding: 0 16px 14px;
+    background: rgba(7, 13, 20, 0.36);
+    border-bottom: 1px solid var(--w-line);
+  }
+
+  .audit-page .audit-folio-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .audit-page .audit-pager {
+    padding: 12px 16px;
+  }
+
+  .audit-page .audit-card > .table-note {
+    padding: 11px 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .audit-page .audit-filterbar {
+    padding: 12px 16px 14px;
+  }
+
+  .audit-page .audit-context {
+    padding: 8px 16px;
+  }
+
+  .audit-page .audit-folio {
+    padding: 12px 13px;
+  }
+}
+
+@media (max-width: 560px) {
+  .audit-page .audit-filterbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .audit-page .audit-folio-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .audit-page .audit-ledger tr.audit-row {
+    grid-template-areas:
+      'time toggle'
+      'action action'
+      'actor actor'
+      'result result'
+      'target target';
+  }
+
+  .audit-page .audit-cell-result {
+    justify-self: start;
+  }
+}
+
+/* ==================================================================
+   Settings — register surfaces
+   ================================================================== */
+
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.settings-page > .page-head {
+  margin-bottom: 0;
+}
+
+.settings-page .settings-stack {
+  gap: 18px;
+}
+
+/* ------------------------------------------------------------------
+   Environment strip
+   ------------------------------------------------------------------ */
+
+.settings-page .settings-strip {
+  position: relative;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--w-line);
+  border-radius: var(--radius);
+  background:
+    linear-gradient(180deg, rgba(26, 39, 55, 0.78) 0%, rgba(17, 28, 41, 0.92) 100%),
+    var(--w-panel);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.settings-page .settings-strip::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: linear-gradient(90deg, transparent, rgba(198, 174, 125, 0.32) 16%, rgba(198, 174, 125, 0.08) 62%, transparent);
+  pointer-events: none;
+}
+
+.settings-page .settings-strip-cell {
+  padding: 18px 22px 20px;
+}
+
+.settings-page .settings-strip-cell + .settings-strip-cell {
+  border-left: 1px solid var(--w-line-soft);
+}
+
+.settings-page .settings-strip-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--slate);
+  line-height: 1.3;
+}
+
+.settings-page .settings-strip-mark {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  transform: rotate(45deg);
+  background: var(--gold);
+  opacity: 0.85;
+}
+
+.settings-page .settings-strip-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-page .settings-strip-pills {
+  margin-bottom: 2px;
+}
+
+.settings-page .settings-strip-text {
+  margin-top: 10px;
+  max-width: 54ch;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.settings-page .settings-strip-note {
+  margin-top: 8px;
+  max-width: 54ch;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--faint);
+}
+
+.settings-page .settings-strip-note code {
+  color: var(--gold-bright);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.settings-page .settings-strip-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------------
+   Administrators register
+   ------------------------------------------------------------------ */
+
+.settings-page .admins-card {
+  overflow: hidden;
+}
+
+.settings-page .admins-card > .card-body-flush {
+  padding: 0;
+}
+
+.settings-page .admins-card .card-head {
+  align-items: center;
+  padding: 18px 22px 14px;
+}
+
+.settings-page .admins-card .card-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.settings-page .admins-count {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.settings-page .admins-inline-error {
+  padding-top: 10px;
+  padding-bottom: 4px;
+}
+
+.settings-page .admins-table-wrap {
+  --table-gutter: 22px;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-top: 1px solid var(--w-line);
+}
+
+.settings-page .admins-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+}
+
+.settings-page .admins-table thead th {
+  padding: 9px 10px;
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--faint);
+  background: rgba(7, 13, 20, 0.46);
+  border-bottom: 1px solid var(--w-line);
+  white-space: nowrap;
+}
+
+.settings-page .admins-table th:first-child,
+.settings-page .admins-table td:first-child {
+  padding-left: var(--table-gutter, 22px);
+}
+
+.settings-page .admins-table th:last-child,
+.settings-page .admins-table td:last-child {
+  padding-right: var(--table-gutter, 22px);
+}
+
+.settings-page .admins-table td {
+  padding: 12px 10px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--w-line-soft);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.settings-page .admins-table tbody tr:hover td {
+  background: rgba(198, 174, 125, 0.04);
+}
+
+.settings-page .admin-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.settings-page .admin-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border: 1px solid rgba(198, 174, 125, 0.28);
+  border-radius: 8px;
+  background: linear-gradient(160deg, rgba(198, 174, 125, 0.16), rgba(26, 39, 55, 0.9));
+  color: var(--gold-bright);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.settings-page .admin-identity-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.settings-page .admin-username {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.settings-page .admin-role-hint {
+  max-width: 38ch;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.settings-page .admins-stamp-cell {
+  white-space: nowrap;
+}
+
+.settings-page .admins-stamp {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  white-space: nowrap;
+}
+
+.settings-page .admins-stamp-date {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.settings-page .admins-stamp-time {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  letter-spacing: 0.005em;
+  color: var(--faint);
+}
+
+.settings-page .admins-stamp-empty {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.settings-page .admins-table .row-actions {
+  gap: 4px;
+}
+
+.settings-page .admins-table .btn-danger-text:not(:disabled) {
+  color: var(--danger);
+}
+
+.settings-page .admins-table .btn-danger-text:hover:not(:disabled) {
+  color: #FFE1DC;
+  background: rgba(223, 147, 137, 0.1);
+  border-color: var(--danger-line);
+}
+
+.settings-page .admins-card > .table-note {
+  padding: 11px 22px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--faint);
+}
+
+/* ------------------------------------------------------------------
+   Profile & password + capabilities grid
+   ------------------------------------------------------------------ */
+
+.settings-page .grid-settings {
+  gap: 18px;
+}
+
+.settings-page .settings-cred-card .card-head,
+.settings-page .settings-cap-card .card-head {
+  align-items: center;
+  padding: 18px 22px 0;
+}
+
+.settings-page .settings-cred-card .card-body,
+.settings-page .settings-cap-card .card-body {
+  padding: 16px 22px 22px;
+}
+
+.settings-page .account-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 12px;
+  background: rgba(8, 15, 23, 0.32);
+}
+
+.settings-page .account-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(198, 174, 125, 0.32);
+  border-radius: 10px;
+  background: linear-gradient(160deg, rgba(198, 174, 125, 0.2), rgba(26, 39, 55, 0.9));
+  color: var(--ivory);
+  font-family: var(--font-condensed);
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 0.03em;
+}
+
+.settings-page .account-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ivory);
+}
+
+.settings-page .account-name .mono {
+  font-size: 13px;
+}
+
+.settings-page .account-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-page .settings-form-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 4px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--w-line-soft);
+  font-family: var(--font-condensed);
+  font-weight: 700;
+  font-size: 19px;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  color: var(--ivory);
+}
+
+.settings-page .settings-pw-form {
+  gap: 14px;
+}
+
+.settings-page .settings-pw-grid {
+  gap: 12px;
+}
+
+.settings-page .settings-pw-form .check-line {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.settings-page .settings-pw-form .form-actions {
+  align-items: center;
+  gap: 10px 14px;
+  padding-top: 4px;
+}
+
+.settings-page .settings-pw-form .fine-print {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+/* Capability register */
+
+.settings-page .cap-intro {
+  max-width: 72ch;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.settings-page .cap-intro code {
+  font-size: 11px;
+  color: var(--slate);
+}
+
+.settings-page .cap-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-page .cap-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.settings-page .cap-filter .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.settings-page .cap-filter-count {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.settings-page .cap-register-wrap {
+  --table-gutter: 14px;
+  width: 100%;
+  max-width: 100%;
+  max-height: 520px;
+  overflow: auto;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 12px;
+  background: rgba(8, 15, 23, 0.28);
+}
+
+@media (max-width: 760px) {
+  .settings-page .cap-register-wrap {
+    max-height: none;
+    overflow-y: visible;
+    overflow-x: auto;
+  }
+
+  .settings-page .cap-register {
+    min-width: 520px;
+  }
+}
+
+.settings-page .cap-register {
+  width: 100%;
+  min-width: 440px;
+  border-collapse: collapse;
+}
+
+.settings-page .cap-register thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 9px 10px;
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--faint);
+  background: #13202F;
+  border-bottom: 1px solid var(--w-line);
+  white-space: nowrap;
+}
+
+.settings-page .cap-register th:first-child,
+.settings-page .cap-register td:first-child {
+  padding-left: var(--table-gutter, 14px);
+}
+
+.settings-page .cap-register th:last-child,
+.settings-page .cap-register td:last-child {
+  padding-right: var(--table-gutter, 14px);
+}
+
+.settings-page .cap-register td {
+  padding: 11px 10px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--w-line-soft);
+  color: var(--text-2);
+}
+
+.settings-page .cap-register tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.settings-page .cap-register tbody tr:hover td {
+  background: rgba(198, 174, 125, 0.035);
+}
+
+.settings-page .cap-row-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.settings-page .cap-row-id {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+.settings-page .cap-row-note {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.settings-page .cap-register .cap-col-status {
+  width: 126px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.settings-page .cap-register td.cap-col-status {
+  padding-top: 13px;
+}
+
+/* ------------------------------------------------------------------
+   Administrator dialog — role-permission matrix
+   (rendered through a portal, so these are not scoped to .settings-page)
+   ------------------------------------------------------------------ */
+
+.role-register {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.role-register-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.role-register-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text-2);
+}
+
+.role-register-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+.role-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.role-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px 11px 14px;
+  border: 1px solid var(--w-line);
+  border-radius: 10px;
+  background: rgba(8, 15, 23, 0.36);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--t-fast), background var(--t-fast);
+}
+
+.role-option::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+}
+
+.role-option:hover:not(:disabled) {
+  border-color: var(--w-line-strong);
+  background: rgba(16, 26, 39, 0.7);
+}
+
+.role-option.is-active {
+  border-color: var(--w-brass);
+  background: linear-gradient(180deg, rgba(198, 174, 125, 0.13), rgba(198, 174, 125, 0.04));
+}
+
+.role-option.is-active::before {
+  background: var(--gold);
+}
+
+.role-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.role-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.role-option-check {
+  display: inline-flex;
+  color: var(--gold-bright);
+}
+
+.role-option-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.role-option.is-active .role-option-hint {
+  color: var(--text-2);
+}
+
+/* Modal password tools */
+.modal-panel .pw-tools {
+  gap: 8px 10px;
+}
+
+.modal-panel .pw-generated {
+  flex: 1 1 100%;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* ------------------------------------------------------------------
+   Settings — responsive
+   ------------------------------------------------------------------ */
+
+@media (max-width: 1120px) {
+  .settings-page .settings-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-page .settings-strip-cell + .settings-strip-cell {
+    border-left: 0;
+    border-top: 1px solid var(--w-line-soft);
+  }
+}
+
+@media (max-width: 900px) {
+  .settings-page .settings-pw-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-page .admins-table-wrap,
+  .settings-page .cap-register-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media (max-width: 720px) {
+  .settings-page .settings-strip-cell {
+    padding: 16px;
+  }
+
+  .settings-page .admins-card .card-head {
+    padding: 16px 16px 12px;
+  }
+
+  .settings-page .admins-card .card-actions {
+    width: 100%;
+  }
+
+  .settings-page .admins-card .card-actions .admins-count {
+    flex: 1 1 100%;
+  }
+
+  .settings-page .settings-cred-card .card-head,
+  .settings-page .settings-cap-card .card-head {
+    padding: 16px 16px 0;
+  }
+
+  .settings-page .settings-cred-card .card-body,
+  .settings-page .settings-cap-card .card-body {
+    padding: 14px 16px 18px;
+  }
+
+  .settings-page .admins-card > .table-note,
+  .settings-page .admins-table-wrap {
+    --table-gutter: 16px;
+  }
+
+  .settings-page .admins-card > .table-note {
+    padding: 11px 16px;
+  }
+
+  .settings-page .admins-inline-error {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+
+@media (max-width: 560px) {
+  .role-matrix {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-page .cap-filter .segmented {
+    width: 100%;
+  }
+
+  .settings-page .cap-filter .segmented-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .settings-page .account-summary {
+    padding: 11px 12px;
+  }
+
+  .settings-page .account-actions {
+    width: 100%;
+  }
+
+  .settings-page .settings-pw-form .form-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .role-option {
+    transition: none;
+  }
+}

@@ -3,6 +3,7 @@
 
 pub mod api_archive;
 pub mod api_auth;
+pub mod api_brand;
 pub mod api_catalog;
 pub mod api_economy;
 pub mod api_foundry;
@@ -275,6 +276,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/auth/logout", post(api_auth::logout))
         .route("/api/auth/password", post(api_auth::change_password))
         .route("/api/auth/developer-mode", post(api_auth::developer_mode))
+        // Public branding artwork (fixed allowlist, local private files only)
+        .route("/api/brand/status", get(api_brand::status))
+        .route("/api/brand/login-art", get(api_brand::login_art))
         // Admins
         .route("/api/admins", get(api_auth::list_admins).post(api_auth::create_admin))
         .route(

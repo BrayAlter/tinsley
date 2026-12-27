@@ -229,6 +229,10 @@ impl Config {
         self.data_dir.join("blueprint").join("assets")
     }
 
+    pub fn brand_dir(&self) -> PathBuf {
+        self.data_dir.join("blueprint").join("brand")
+    }
+
     pub fn checkpoints_dir(&self) -> PathBuf {
         self.data_dir.join("checkpoints")
     }
