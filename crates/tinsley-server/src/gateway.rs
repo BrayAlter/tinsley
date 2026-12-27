@@ -3297,15 +3297,32 @@ async fn session(
                                                     }
                                                     refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
                                                 }
+                                                // The client does not resend CS_Set_Tmp_Team when
+                                                // resuming inside the map past a step override, so
+                                                // derive the authored map context from the active
+                                                // main task step (step/action key position in the
+                                                // task's authored step list).
+                                                if task_state.is_none() {
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
+                                                    }
+                                                }
+                                                let effective_context = map_entry_effective_context(
+                                                    map_id,
+                                                    MAP_TEAMS.get().and_then(|o| o.as_ref()),
+                                                    TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                    task_state.as_ref(),
+                                                );
                                                 let map_team_res = MAP_TEAMS
                                                     .get()
                                                     .and_then(|o| o.as_ref())
-                                                    .and_then(|t| t.resolve(map_id, 0, role_gender));
+                                                    .and_then(|t| t.resolve(map_id, effective_context, role_gender));
                                                 let role_id_eff = if role_id != 0 { role_id } else { role_id_for(&account) };
-                                                let (tmp_frames, temp_changed) = tts::sync_map_entry(
+                                                let (tmp_frames, temp_changed) = tts::sync_map_entry_ctx(
                                                     &mut pstate,
                                                     role_id_eff,
                                                     map_id,
+                                                    effective_context,
                                                     map_team_res.as_ref(),
                                                     &team,
                                                     team_slot,
@@ -9350,6 +9367,28 @@ fn encode_player_task_data_with_side(
     pd
 }
 
+/// Authored map-entry temp-team context for the active main task step.
+/// Resolves override key positions in the task's authored step order (not
+/// numeric step id order) so a resumed map entry inside an override interval
+/// selects the same team the client's 10132 request would have selected.
+fn map_entry_effective_context(
+    map_id: u64,
+    map_teams: Option<&crate::tmp_teams::MapTmpTeams>,
+    engine: Option<&TaskEngine>,
+    task_state: Option<&TaskState>,
+) -> u64 {
+    let (Some(map_teams), Some(engine), Some(st)) = (map_teams, engine, task_state) else {
+        return 0;
+    };
+    let Some(steps) = engine.tables.task(st.task_id).map(|td| td.steps.as_slice()) else {
+        return 0;
+    };
+    let Some(step) = st.step_id(&engine.tables) else {
+        return 0;
+    };
+    map_teams.effective_context(map_id, st.task_id, step, steps, Some(&engine.tables))
+}
+
 /// Keep team level/exp, world level breakthrough and task-accept unlock state
 /// in sync with story/task progress. Returns the 10117/10315 frames to push.
 fn sync_team_world_frames(
@@ -10425,5 +10464,55 @@ mod task_get_handler_tests {
         ];
         prune_tracked_finished(&mut pstate, 11002);
         assert_eq!(pstate.tracked_tasks, vec![(31017, 1, proto::WORLD_MAP_ID)]);
+    }
+}
+
+#[cfg(test)]
+mod map_entry_context_tests {
+    use super::*;
+
+    #[test]
+    fn map_entry_context_uses_active_task_step_override_positions() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let Some(engine) = TaskEngine::load(&root) else { return };
+        let Some(map) = crate::tmp_teams::MapTmpTeams::load(&root) else { return };
+        let map_id = 213_001_001_001u64;
+        let steps = engine.tables.task(11004).expect("task 11004").steps.clone();
+        let state_at = |step_id: u64| {
+            let mut st = TaskState::start(&engine.tables, 11004).expect("task 11004");
+            st.step_idx = steps
+                .iter()
+                .position(|s| s == &step_id.to_string())
+                .expect("step in task 11004");
+            st
+        };
+        let ctx = |st: &TaskState| {
+            map_entry_effective_context(map_id, Some(&map), Some(&engine), Some(st))
+        };
+        // No task state / no engine falls back to default context 0.
+        assert_eq!(
+            map_entry_effective_context(map_id, Some(&map), Some(&engine), None),
+            0
+        );
+        assert_eq!(map_entry_effective_context(map_id, Some(&map), None, None), 0);
+
+        assert_eq!(ctx(&state_at(11004001)), 0);
+        assert_eq!(ctx(&state_at(11004029)), 11004029);
+        assert_eq!(ctx(&state_at(11004041)), 11004029);
+        assert_eq!(ctx(&state_at(11004047)), 11004029);
+        assert_eq!(ctx(&state_at(11004048)), 11004048);
+        assert_eq!(ctx(&state_at(11004073)), 11004048);
+
+        // The QA-001 resume step resolves to authored team 8 (3 members),
+        // not the default map team 10 (1 member).
+        let resume = state_at(11004041);
+        let context = ctx(&resume);
+        let (team_id, members, slot) = map.resolve(map_id, context, 1).expect("team 8");
+        assert_eq!(team_id, 8);
+        assert_eq!(slot, 1);
+        assert_eq!(
+            members,
+            vec![(1008001, 1002), (1008002, 1004), (1008003, 1006)]
+        );
     }
 }

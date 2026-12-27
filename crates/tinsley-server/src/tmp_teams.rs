@@ -146,6 +146,62 @@ impl MapTmpTeams {
         let slot = if select_main == 0 { 1 } else { select_main };
         Some((team_id, members, slot))
     }
+
+    /// Resolve the authored P_MapTeamTable field-4 override key that applies
+    /// when the player enters this map while the active main task is at
+    /// `current_step` of `steps` (the task's authored step order).
+    ///
+    /// Override keys are step ids (or action ids, mapped to their owning step).
+    /// Step ids are not monotonic, so positions in `steps` are compared rather
+    /// than numeric values. The greatest override position <= the current step
+    /// wins; when no override applies the default map context 0 is returned.
+    pub fn effective_context(
+        &self,
+        map_id: u64,
+        current_task_id: u32,
+        current_step: u64,
+        steps: &[String],
+        tables: Option<&crate::tasks::Tables>,
+    ) -> u64 {
+        let Some(team) = self.maps.get(&map_id) else {
+            return 0;
+        };
+        if team.overrides.is_empty() || current_task_id == 0 || steps.is_empty() {
+            return 0;
+        }
+        let cur_step = current_step.to_string();
+        let Some(cur_pos) = steps.iter().position(|s| s.trim() == cur_step) else {
+            return 0;
+        };
+        let step_pos = |key: u64| -> Option<usize> {
+            let key_s = key.to_string();
+            if let Some(pos) = steps.iter().position(|s| s.trim() == key_s) {
+                return Some(pos);
+            }
+            // Override key may be an action id: map it to its owning step's
+            // position within the active task's authored step list.
+            let action = tables?.action(key)?;
+            steps
+                .iter()
+                .position(|s| s.trim() == action.step_id.trim())
+        };
+        let mut best: Option<(usize, u64)> = None;
+        for key in team.overrides.keys() {
+            let Ok(id) = key.trim().parse::<u64>() else {
+                continue;
+            };
+            let Some(pos) = step_pos(id) else {
+                continue;
+            };
+            if pos > cur_pos {
+                continue;
+            }
+            if best.map(|(bp, bid)| (pos, id) > (bp, bid)).unwrap_or(true) {
+                best = Some((pos, id));
+            }
+        }
+        best.map(|(_, id)| id).unwrap_or(0)
+    }
 }
 
 impl TmpTeams {
@@ -330,5 +386,142 @@ mod tests {
         // Wrong owning task or unconfigured source is not owned.
         assert_eq!(t.source_active_at(100010146, 11002, 1000177, &td.steps), Some(false));
         assert_eq!(t.source_active_at(999999, 10001, 1000177, &td.steps), None);
+    }
+
+    fn custom_map(key: &str, team_id: u32) -> MapTmpTeams {
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            key.to_string(),
+            TmpTeamOverride {
+                team_id,
+                select_main: 1,
+                members: vec![TmpMember {
+                    tmp_char_id: team_id + 1000,
+                    character_id: 1001,
+                    gender_adaptive: 0,
+                }],
+            },
+        );
+        let team = TmpTeam {
+            team_id: 1,
+            select_main: 1,
+            step_start: 0,
+            step_end: 0,
+            task_id: 0,
+            map_id: 999_001_001_001,
+            map_team_id: 0,
+            overrides,
+            members: vec![TmpMember {
+                tmp_char_id: 9001,
+                character_id: 1001,
+                gender_adaptive: 0,
+            }],
+        };
+        MapTmpTeams {
+            maps: HashMap::from([(999_001_001_001u64, team)]),
+        }
+    }
+
+    #[test]
+    fn effective_context_resolves_map_entry_override_from_task_step() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let Some(t) = MapTmpTeams::load(&dir) else { return };
+        let Some(engine) = crate::tasks::TaskEngine::load(&dir) else { return };
+        let steps = engine.tables.task(11004).expect("task 11004").steps.clone();
+        let ctx = |step: u64| {
+            t.effective_context(
+                213_001_001_001,
+                11004,
+                step,
+                &steps,
+                Some(&engine.tables),
+            )
+        };
+        // Before the first authored override the map default team applies.
+        assert_eq!(ctx(11004001), 0);
+        assert_eq!(ctx(11004028), 0);
+        // At and after step 11004029 (resume step 11004041 included) team 8.
+        assert_eq!(ctx(11004029), 11004029);
+        assert_eq!(ctx(11004041), 11004029);
+        assert_eq!(ctx(11004047), 11004029);
+        // From step 11004048 onward the later authored override wins.
+        assert_eq!(ctx(11004048), 11004048);
+        assert_eq!(ctx(11004073), 11004048);
+        // Unknown/current step not in the task has no effective override.
+        assert_eq!(ctx(99999999), 0);
+        // Maps without authored overrides always use default context 0.
+        assert_eq!(
+            t.effective_context(212_001_001_001, 11004, 11004041, &steps, Some(&engine.tables)),
+            0
+        );
+        // Missing task/step list falls back to default context 0.
+        assert_eq!(t.effective_context(213_001_001_001, 0, 11004041, &steps, Some(&engine.tables)), 0);
+        assert_eq!(t.effective_context(213_001_001_001, 11004, 11004041, &[], Some(&engine.tables)), 0);
+    }
+
+    #[test]
+    fn effective_context_maps_action_override_keys_to_step_position() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let Some(engine) = crate::tasks::TaskEngine::load(&dir) else { return };
+        let steps = engine.tables.task(11004).expect("task 11004").steps.clone();
+        // 1100402900 is an authored action of step 11004029.
+        let t = custom_map("1100402900", 8);
+        assert_eq!(
+            t.effective_context(999_001_001_001, 11004, 11004028, &steps, Some(&engine.tables)),
+            0
+        );
+        assert_eq!(
+            t.effective_context(999_001_001_001, 11004, 11004029, &steps, Some(&engine.tables)),
+            1100402900
+        );
+        assert_eq!(
+            t.effective_context(999_001_001_001, 11004, 11004041, &steps, Some(&engine.tables)),
+            1100402900
+        );
+    }
+
+    #[test]
+    fn effective_context_uses_authored_positions_not_numeric_step_ids() {
+        let Some(engine) = crate::tasks::TaskEngine::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        ) else {
+            return;
+        };
+        // Authored order puts step 100 after step 300 so 100 is numerically
+        // smaller but positionally later; the positional winner must be 100.
+        let steps: Vec<String> = vec!["300", "150", "100", "200"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let mut t = custom_map("300", 8);
+        let ov = TmpTeamOverride {
+            team_id: 9,
+            select_main: 1,
+            members: vec![TmpMember {
+                tmp_char_id: 9002,
+                character_id: 1001,
+                gender_adaptive: 0,
+            }],
+        };
+        t.maps
+            .get_mut(&999_001_001_001)
+            .unwrap()
+            .overrides
+            .insert("100".to_string(), ov);
+        let ctx = |step: u64| {
+            t.effective_context(
+                999_001_001_001,
+                11004,
+                step,
+                &steps,
+                Some(&engine.tables),
+            )
+        };
+        assert_eq!(ctx(300), 300);
+        assert_eq!(ctx(150), 300);
+        // Step 100 is at position 2 (> 300's position 0), so it wins despite
+        // 100 < 300 numerically.
+        assert_eq!(ctx(100), 100);
+        assert_eq!(ctx(200), 100);
     }
 }

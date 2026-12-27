@@ -697,7 +697,7 @@ pub fn activate_source(
             let prev_top = state.temp_team.current().cloned();
             let mut existing = state.temp_team.active.remove(pos);
             if !same_tmp_shape(&existing, resolved) {
-                let members = allocate_members(state, role_id, TempSource::new(7, source.src, 0), &resolved.1);
+                let members = allocate_members(state, role_id, source, &resolved.1);
                 existing.members = members;
                 existing.team_id = resolved.0;
                 existing.using_slot = resolved.2;
@@ -968,9 +968,25 @@ pub fn sync_map_entry(
     saved_team: &[(u64, u32)],
     saved_slot: u32,
 ) -> (Vec<(u32, Vec<u8>)>, bool) {
+    sync_map_entry_ctx(state, role_id, map_id, 0, resolved, saved_team, saved_slot)
+}
+
+/// `sync_map_entry` with the effective map context (authored override step /
+/// action id) resolved from the active task step. When non-zero the map source
+/// carries the context as `src_ext`, so per-override allocations stay distinct
+/// from the default map context and from each other.
+pub fn sync_map_entry_ctx(
+    state: &mut crate::progression::State,
+    role_id: u64,
+    map_id: u64,
+    context: u64,
+    resolved: Option<&(u32, Vec<(u32, u32)>, u32)>,
+    saved_team: &[(u64, u32)],
+    saved_slot: u32,
+) -> (Vec<(u32, Vec<u8>)>, bool) {
     match resolved {
         Some(res) => {
-            let map_source = TempSource::new(7, map_id, 0);
+            let map_source = TempSource::new(7, map_id, context);
             if let Some(top) = state.temp_team.current().cloned() {
                 if top.source.is_map() && top.source.src == map_id && same_tmp_shape(&top, res) {
                     return (Vec::new(), false);
@@ -989,7 +1005,9 @@ pub fn sync_map_entry(
             });
             let team = if let Some(pos) = existing_pos {
                 let mut existing = state.temp_team.active.remove(pos);
-                existing.source = map_source;
+                // Preserve the existing same-map source (including its src_ext)
+                // so a persisted override activation keeps its allocation
+                // identity instead of collapsing back to the default context.
                 existing.activation_seq = state.temp_team.next_seq();
                 existing
             } else {
@@ -1732,5 +1750,198 @@ mod tests {
         ];
         assert!(validate_owned_team_edit(&too_many, &roster, &st.temp_team).is_none());
         assert!(validate_owned_team_edit(&[], &roster, &st.temp_team).is_none());
+    }
+
+    fn map_resume_fixture() -> Option<(
+        crate::tmp_teams::MapTmpTeams,
+        crate::tasks::TaskEngine,
+        Vec<String>,
+    )> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let map = crate::tmp_teams::MapTmpTeams::load(&dir)?;
+        let engine = crate::tasks::TaskEngine::load(&dir)?;
+        let steps = engine.tables.task(11004).expect("task 11004").steps.clone();
+        Some((map, engine, steps))
+    }
+
+    #[test]
+    fn map_entry_resume_keeps_override_team8_source_and_ids() {
+        ensure();
+        let Some((map, engine, steps)) = map_resume_fixture() else { return };
+        let map_id = 213_001_001_001u64;
+        let role = 3_648_667_684u64;
+        let (saved, slot) = saved3();
+        // Resumed at step 11004041, past authored override step 11004029.
+        let ctx = map.effective_context(map_id, 11004, 11004041, &steps, Some(&engine.tables));
+        assert_eq!(ctx, 11004029);
+        let res8 = map.resolve(map_id, ctx, 1).expect("override team 8");
+        assert_eq!(res8.0, 8);
+        assert_eq!(
+            res8.1,
+            vec![(1008001, 1002), (1008002, 1004), (1008003, 1006)]
+        );
+
+        let mut st = State::default();
+        let (frames, changed) =
+            sync_map_entry_ctx(&mut st, role, map_id, ctx, Some(&res8), &saved, slot);
+        assert!(changed);
+        let ids8 = frame_ids(&frames, 23302);
+        assert_eq!(ids8.len(), 3);
+        let top = st.temp_team.current().expect("active map team").clone();
+        assert_eq!(top.team_id, 8);
+        assert_eq!(top.source, TempSource::new(7, map_id, ctx));
+        assert_eq!(
+            active_tmp_chars(&st),
+            vec![
+                (ids8[0], 1008001),
+                (ids8[1], 1008002),
+                (ids8[2], 1008003),
+            ]
+        );
+        let key8 = alloc_key(role, TempSource::new(7, map_id, ctx));
+        let alloc8: Vec<u64> = st.temp_team.allocations[&key8]
+            .iter()
+            .map(|a| a.inst_id)
+            .collect();
+        assert_eq!(alloc8, ids8);
+
+        // Reconnect and enter the same map at the same task step: persisted
+        // override source/team/ids are preserved with no wire churn/default reset.
+        let json = serde_json::to_string(&st).unwrap();
+        let mut reconnected: State = serde_json::from_str(&json).unwrap();
+        let (frames2, changed2) = sync_map_entry_ctx(
+            &mut reconnected,
+            role,
+            map_id,
+            ctx,
+            Some(&res8),
+            &saved,
+            slot,
+        );
+        assert!(!changed2, "resume must preserve matching active map team");
+        assert!(frames2.is_empty());
+        let top2 = reconnected.temp_team.current().unwrap();
+        assert_eq!(top2.team_id, 8);
+        assert_eq!(top2.source, TempSource::new(7, map_id, ctx));
+        assert_eq!(frame_ids(&frames2, 23302), Vec::<u64>::new());
+        assert_eq!(
+            top2.members.iter().map(|m| m.inst_id).collect::<Vec<_>>(),
+            ids8
+        );
+    }
+
+    #[test]
+    fn map_entry_preserves_persisted_same_map_override_source_below_story() {
+        ensure();
+        let Some((map, _engine, _steps)) = map_resume_fixture() else { return };
+        let map_id = 213_001_001_001u64;
+        let role = 3_648_667_684u64;
+        let ctx = 11004029u64;
+        let res8 = map.resolve(map_id, ctx, 1).expect("override team 8");
+        let (saved, slot) = saved3();
+        let mut st = State::default();
+        let (mf, _) = sync_map_entry_ctx(&mut st, role, map_id, ctx, Some(&res8), &saved, slot);
+        let ids8 = frame_ids(&mf, 23302);
+        assert_eq!(ids8.len(), 3);
+        // Story source stacked above the persisted override map source.
+        let story = TempSource::new(6, 1100216, 1);
+        let _ = activate_source(&mut st, role, story, &resolve_b(), &saved, slot);
+        assert_eq!(st.temp_team.active.len(), 2);
+        // A same-map sync that resolves the same team must reuse the existing
+        // map entry and keep its override source (src_ext), not reset it to
+        // the default context 0.
+        let (_, changed) = sync_map_entry(&mut st, role, map_id, Some(&res8), &saved, slot);
+        assert!(changed);
+        let top = st.temp_team.current().expect("map entry on top").clone();
+        assert_eq!(top.team_id, 8);
+        assert_eq!(top.source, TempSource::new(7, map_id, ctx));
+        assert_eq!(
+            top.members.iter().map(|m| m.inst_id).collect::<Vec<_>>(),
+            ids8
+        );
+        assert!(st
+            .temp_team
+            .allocations
+            .contains_key(&alloc_key(role, TempSource::new(7, map_id, ctx))));
+        assert!(!st
+            .temp_team
+            .allocations
+            .contains_key(&alloc_key(role, TempSource::new(7, map_id, 0))));
+    }
+
+    #[test]
+    fn map_override_and_default_allocations_distinct_by_src_ext() {
+        ensure();
+        let Some((map, _engine, _steps)) = map_resume_fixture() else { return };
+        let map_id = 213_001_001_001u64;
+        let role = 3_648_667_684u64;
+        let (saved, slot) = saved3();
+        let ctx8 = 11004029u64;
+        let ctx10 = 11004048u64;
+        let res8 = map.resolve(map_id, ctx8, 1).expect("team 8");
+        let res10 = map.resolve(map_id, ctx10, 1).expect("team 10 override");
+        let default10 = map.resolve(map_id, 0, 1).expect("default team 10");
+        assert_eq!(res8.0, 8);
+        assert_eq!(res10.0, 10);
+        assert_eq!(default10.0, 10);
+
+        let mut st = State::default();
+        let (f8, _) = sync_map_entry_ctx(&mut st, role, map_id, ctx8, Some(&res8), &saved, slot);
+        let ids8 = frame_ids(&f8, 23302);
+        assert_eq!(ids8.len(), 3);
+
+        // Client 10132 override transition to step 11004048 team 10 replaces
+        // the active map team while keeping both persisted allocation slots.
+        let src10 = TempSource::new(7, map_id, ctx10);
+        let rsp10 = activate_source(&mut st, role, src10, &res10, &saved, slot);
+        assert_eq!(rsp10.result, 0);
+        assert!(rsp10.changed);
+        let ids10 = frame_ids(&rsp10.before_reply, 23302);
+        assert_eq!(ids10.len(), 1);
+        assert!(ids10.iter().all(|id| !ids8.contains(id)));
+        let top10 = st.temp_team.current().unwrap().clone();
+        assert_eq!(top10.team_id, 10);
+        assert_eq!(top10.source, src10);
+        assert!(st
+            .temp_team
+            .allocations
+            .contains_key(&alloc_key(role, TempSource::new(7, map_id, ctx8))));
+        assert!(st
+            .temp_team
+            .allocations
+            .contains_key(&alloc_key(role, TempSource::new(7, map_id, ctx10))));
+
+        // Default context 0 allocation is separate from both override slots.
+        // (On a fresh state; syncing the same team 10 shape onto the active
+        // 11004048 map entry preserves that override source instead.)
+        let mut st_default = State::default();
+        let (fd, _) =
+            sync_map_entry_ctx(&mut st_default, role, map_id, 0, Some(&default10), &saved, slot);
+        let ids_default = frame_ids(&fd, 23302);
+        assert_eq!(ids_default.len(), 1);
+        assert!(st_default
+            .temp_team
+            .allocations
+            .contains_key(&alloc_key(role, TempSource::new(7, map_id, 0))));
+
+        // Switching back to the 11004029 override reuses the exact team 8 ids.
+        let src8 = TempSource::new(7, map_id, ctx8);
+        let rsp8 = activate_source(&mut st, role, src8, &res8, &saved, slot);
+        assert_eq!(rsp8.result, 0);
+        assert!(rsp8.changed);
+        assert_eq!(frame_ids(&rsp8.before_reply, 23302), ids8);
+        let top8 = st.temp_team.current().unwrap().clone();
+        assert_eq!(top8.team_id, 8);
+        assert_eq!(top8.source, src8);
+        // Both override allocation slots remain persisted.
+        for s in [
+            TempSource::new(7, map_id, ctx8),
+            TempSource::new(7, map_id, ctx10),
+        ] {
+            assert!(st
+                .temp_team
+                .allocations
+                .contains_key(&alloc_key(role, s)));
+        }
     }
 }
