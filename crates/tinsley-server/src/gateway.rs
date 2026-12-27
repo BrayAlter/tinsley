@@ -1160,6 +1160,7 @@ struct EventCtx<'a> {
     world: &'a WorldState,
     login_days: u32,
     house_count: u32,
+    dungeon_finishes: &'a std::collections::BTreeMap<String, u32>,
 }
 
 fn event_task_done(st: &Option<TaskState>, task_id: u32) -> bool {
@@ -1185,6 +1186,45 @@ fn event_step_done(engine: &TaskEngine, st: &Option<TaskState>, step_id: &str) -
         }
     }
     false
+}
+
+/// Limited GES_DungeonCount value for the authored rows: all of them have
+/// NeedCount 1, so report completion when any listed dungeon id has a
+/// persisted finish count, without guessing multi-arg aggregation.
+fn dungeon_count_progress(
+    args: &[String],
+    finishes: &std::collections::BTreeMap<String, u32>,
+) -> Option<u32> {
+    let ids: Vec<&str> = args
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && s.parse::<u64>().is_ok())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    Some(u32::from(
+        ids.iter()
+            .any(|id| finishes.get(*id).copied().unwrap_or(0) > 0),
+    ))
+}
+
+/// Selected metric for newbie rows driven by GES_DungeonCount (subtype 10).
+/// Used to decide whether a committed dungeon finish actually changed the
+/// event's own progress before pushing 10852.
+fn newbie_dungeon_metric(
+    tables: &NewbieTables,
+    finishes: &std::collections::BTreeMap<String, u32>,
+) -> Vec<(u32, u32)> {
+    tables
+        .newbies
+        .iter()
+        .filter(|d| d.sub == 10)
+        .filter_map(|d| {
+            dungeon_count_progress(&d.args, finishes)
+                .map(|v| (d.id, v.min(d.need.max(1))))
+        })
+        .collect()
 }
 
 /// Progress value for the GlobalEventSub types tinsley can derive from state.
@@ -1247,6 +1287,12 @@ fn event_progress(sub: u32, args: &[String], ctx: &EventCtx) -> Option<u32> {
             Some(cnt)
         }
         138 => Some(ctx.login_days),
+        // Phase Plan 104/105/304/405 (GES_DungeonCount): authored Args list the
+        // dungeons that count (105 = Combat Training 201011-201016). Every
+        // authored row has NeedCount 1, so the limited semantics are "any
+        // listed dungeon has a persisted completion"; summing/aggregation for
+        // a hypothetical NeedCount > 1 row is not inferred.
+        10 => dungeon_count_progress(args, ctx.dungeon_finishes),
         // Phase Plan 103 (GES_AddHouseAny): authored NeedCount 2; official
         // 20503 purchases advanced 10852 progress. Count owned houses.
         29 => Some(ctx.house_count),
@@ -3916,6 +3962,7 @@ async fn session(
                                                         world: &ws_now,
                                                         login_days: days_now,
                                                         house_count: pstate.house.owned.len() as u32,
+                                                        dungeon_finishes: &pstate.dungeon.finish_counts,
                                                     };
                                                     if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                                                         frames.push(fr);
@@ -4353,6 +4400,7 @@ async fn session(
                 world: &ws,
                 login_days: days_now,
                 house_count: pstate.house.owned.len() as u32,
+                dungeon_finishes: &pstate.dungeon.finish_counts,
             };
             if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                 replies.push(fr);
@@ -4430,6 +4478,23 @@ async fn session(
                                             let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let mut prog_reply: Option<(u32, Vec<u8>)> = None;
+                                            // Selected GES_DungeonCount newbie metric before a
+                                            // dungeon finish; only an actual pre/post committed
+                                            // change may emit 10852 (20205 result 0 is not proof
+                                            // of victory because defeat also returns 0).
+                                            let pre_dungeon_metric = if env.cmd == 20204 && !account.is_empty() {
+                                                NEWBIE_TABLES
+                                                    .get()
+                                                    .and_then(|o| o.as_ref())
+                                                    .map(|tables| {
+                                                        newbie_dungeon_metric(
+                                                            tables,
+                                                            &pstate.dungeon.finish_counts,
+                                                        )
+                                                    })
+                                            } else {
+                                                None
+                                            };
                                             // Red-dot snapshot before this request; after the
                                             // handler runs, only real state changes produce 10744
                                             // add/remove frames (mail, achievements, levels, tasks,
@@ -4657,6 +4722,31 @@ async fn session(
                                                     .iter()
                                                     .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
                                                     .collect();
+                                                if let (Some(pre), Some(tables)) = (
+                                                    pre_dungeon_metric.as_ref(),
+                                                    NEWBIE_TABLES.get().and_then(|o| o.as_ref()),
+                                                ) {
+                                                    let post = newbie_dungeon_metric(
+                                                        tables,
+                                                        &pstate.dungeon.finish_counts,
+                                                    );
+                                                    if &post != pre {
+                                                        let ws_now = load_world_state(&cfg.data_dir, &account);
+                                                        let days_now = load_login_days(&cfg.data_dir, &account);
+                                                        let ctx = EventCtx {
+                                                            char_state: &char_state,
+                                                            items: items.as_slice(),
+                                                            task_state: &task_state,
+                                                            world: &ws_now,
+                                                            login_days: days_now,
+                                                            house_count: pstate.house.owned.len() as u32,
+                                                            dungeon_finishes: &pstate.dungeon.finish_counts,
+                                                        };
+                                                        if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
+                                                            extra.push(fr);
+                                                        }
+                                                    }
+                                                }
                                                 let done = ach_reconcile(&mut ach, &char_state, &task_state, pstate.team_level, pstate.world_level_max);
                                                 if !done.is_empty() {
                                                     let now_ms = std::time::SystemTime::now()
@@ -5908,7 +5998,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if let Some(tables) = NEWBIE_TABLES.get().and_then(|o| o.as_ref()) {
                                                         let days_now = load_login_days(&cfg.data_dir, &account);
                                                         let ws_now = load_world_state(&cfg.data_dir, &account);
-                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32 };
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32, dungeon_finishes: &pstate.dungeon.finish_counts };
                                                         let mut st = load_newbie_state(&cfg.data_dir, &account);
                                                         newbie_reconcile(tables, &mut st, &ctx);
                                                         save_newbie_state(&cfg.data_dir, &account, &st);
@@ -5964,7 +6054,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if let Some(defs) = ACT_TASKS.get().and_then(|m| m.get(&activity_id)) {
                                                         let days_now = load_login_days(&cfg.data_dir, &account);
                                                         let ws_now = load_world_state(&cfg.data_dir, &account);
-                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32 };
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32, dungeon_finishes: &pstate.dungeon.finish_counts };
                                                         let mut st = load_acttask_state(&cfg.data_dir, &account);
                                                         acttask_reconcile(defs, &mut st, &ctx);
                                                         save_acttask_state(&cfg.data_dir, &account, &st);
@@ -6009,7 +6099,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     if let Some(defs) = ACT_TASKS.get().and_then(|m| m.get(&activity_id)).cloned() {
                                                         let days_now = load_login_days(&cfg.data_dir, &account);
                                                         let ws_now = load_world_state(&cfg.data_dir, &account);
-                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32 };
+                                                        let ctx = EventCtx { char_state: &char_state, items: items.as_slice(), task_state: &task_state, world: &ws_now, login_days: days_now, house_count: pstate.house.owned.len() as u32, dungeon_finishes: &pstate.dungeon.finish_counts };
                                                         let mut st = load_acttask_state(&cfg.data_dir, &account);
                                                         acttask_reconcile(&defs, &mut st, &ctx);
                                                         for d in &defs {
@@ -6376,6 +6466,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 world: &ws_now,
                                                                 login_days: days_now,
                                                                 house_count: pstate.house.owned.len() as u32,
+                                                                dungeon_finishes: &pstate.dungeon.finish_counts,
                                                             };
                                                             if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                                                                 extra.push(fr);
@@ -6422,6 +6513,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             world: &ws_now,
                                                             login_days: days_now,
                                                             house_count: pstate.house.owned.len() as u32,
+                                                            dungeon_finishes: &pstate.dungeon.finish_counts,
                                                         };
                                                         if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
                                                             extra.push(fr);
