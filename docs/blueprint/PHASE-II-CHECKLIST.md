@@ -161,3 +161,19 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 - [x] Shared canonical selector integrated into Game Catalog, Sparrow Post, Welcome Mail, Rewards & Economy, Developer Mode and Implement Set Explorer.
 - [x] Mobile layouts, footer visibility and overflow checked; 321 debug/release tests passing; final sweep results in VISUAL-REGRESSION-AND-UX-RESTORATION.md addendum.
 - [ ] Real game-client verification (not performed; protocol/API/browser only).
+
+
+## Final bugfix, metadata accuracy and UI polish closure
+
+- [x] Epiphany hover/focus/touch overlay lifecycle corrected; modal open/close, category navigation and filtering clear overlay state.
+- [x] Equipment set artwork derived from verified member equipment; 16 showcase-icon corrections retained in technical provenance.
+- [x] Set catalog cards rotate member artwork with crossfade, stagger, hover/focus pause, offscreen pause, timer cleanup and reduced-motion static fallback.
+- [x] Set detail headers show a 2x2 member composition; set rarity labels show Rarity 1-5 and detail header tracks selected rarity.
+- [x] Centralized description resolver validates units/arity, resolves plural localization syntax and rejects incompatible C_MainEquipmentTable fallbacks.
+- [x] Cinderella Lv 60 resolves to sibling-consensus 15s/24% with rejected 80%/100% fallback preserved in provenance.
+- [x] Séance Whispers set bonus resolves consistently at 20.2% from equipped member consensus; 28.8% conflicting set records are explicitly retained.
+- [x] Catalog description audit recorded before/after: 2,784 inspected, 258 malformed -> 0, 219 literal plural -> 0, remaining explicit unresolved 21501011.
+- [x] Unified selector collapses technical provenance and simplifies fixed-rarity character configuration.
+- [x] Welcome Mail uses themed selects and shared Sparrow Post postcard with draft/not-sent semantics; disposable-account lifecycle tests pass.
+- [x] Final Rust debug/release tests, frontend build, Python resolver tests, drift check and 910-quest sweep (see FINAL-BUG-FIX-AND-POLISH.md addendum).
+- [ ] Real game-client verification (not performed; protocol/API/browser only).

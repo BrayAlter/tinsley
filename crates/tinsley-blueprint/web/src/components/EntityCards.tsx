@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { cx, toNum } from '../format';
 import { Icon } from './Icons';
 import { safeIconUrl, rarityLabel, rarityTone } from './CatalogBits';
-import type { EntityRecord, EntityVariant } from './EntitySelector';
+import type { EntityRecord, EntityVariant, MemberArtwork, SetEffectConflict, SetEffectInfo } from './EntitySelector';
 
 /* ------------------------------------------------------------------ */
 /* Shared display helpers                                             */
@@ -17,7 +17,7 @@ export function variantName(e: EntityRecord, v?: EntityVariant | null): string {
 }
 
 export function cleanText(value: string | null | undefined): string {
-  return (value ?? '').replace(/\r/g, '').replace(/%%/g, '%').replace(/\s+/g, ' ').trim();
+  return (value ?? '').replace(/\r/g, '').replace(/\s+/g, ' ').trim();
 }
 
 export function kindLabel(e: EntityRecord): string {
@@ -71,7 +71,8 @@ export function primaryArtwork(e: EntityRecord): { url: string | null; variant: 
     if (bust) return { url: safeIconUrl(bust.icon_url), variant: bust };
   }
   if (e.kind === 'implement_set') {
-    const own = safeIconUrl(e.icon_url);
+    const member = (e.member_artwork ?? []).find((m) => safeIconUrl(m.icon_url));
+    const own = safeIconUrl(member?.icon_url ?? e.icon_url);
     if (own) return { url: own, variant: vs[0] ?? null };
   }
   const own = safeIconUrl(e.icon_url);
@@ -87,9 +88,114 @@ export function rarityRangeText(e: EntityRecord): string {
         .filter((n): n is number => n !== null && n > 0),
     ),
   ).sort((a, b) => a - b);
-  if (nums.length === 0) return rarityLabel(toNum(e.rarity));
+  if (nums.length === 0) {
+    const declared = (e.rarity_range ?? []).map((n) => toNum(n)).filter((n): n is number => n !== null && n > 0).sort((a, b) => a - b);
+    if (declared.length === 1) return `Rarity ${declared[0]}`;
+    if (declared.length > 1) return `Rarity ${declared[0]}–${declared[declared.length - 1]}`;
+    return rarityLabel(toNum(e.rarity));
+  }
   if (nums.length === 1) return `Rarity ${nums[0]}`;
   return `Rarity ${nums[0]}–${nums[nums.length - 1]}`;
+}
+
+export function memberArtwork(e: EntityRecord): MemberArtwork[] {
+  return Array.isArray(e.member_artwork) ? e.member_artwork : [];
+}
+
+export function memberArtworkUrls(e: EntityRecord, pieceArtwork?: Record<string, string | null>): string[] {
+  const direct = memberArtwork(e)
+    .map((m) => safeIconUrl(m.icon_url))
+    .filter((u): u is string => Boolean(u));
+  if (direct.length > 0) return direct;
+  return (e.pieces ?? [])
+    .map((pid) => safeIconUrl(pieceArtwork?.[pid]))
+    .filter((u): u is string => Boolean(u));
+}
+
+export interface VariantEffectInfo {
+  label: string;
+  text: string | null;
+  unresolved: boolean;
+  note: string;
+}
+
+/** Shared authoritative variant effect presentation helper. */
+export function variantEffectInfo(entity: EntityRecord | null | undefined, variant: EntityVariant | null | undefined): VariantEffectInfo {
+  const kind = entity?.kind;
+  const status = variant?.description_status;
+  if (!variant) return { label: 'Effect', text: null, unresolved: false, note: '' };
+  if (status === 'invalid_params' || status === 'unresolved_params') {
+    const why = status === 'invalid_params'
+      ? 'authored parameter values are incompatible with the localized text template'
+      : 'authored effect parameters are missing for this record';
+    return {
+      label: kind === 'epiphany' ? 'Epiphany effect' : 'Effect',
+      text: null,
+      unresolved: true,
+      note: `Effect values unresolved: ${why}. Raw template and parameters remain available in Technical details.`,
+    };
+  }
+  let txt = cleanText(variant.description_resolved || '');
+  if (!txt) {
+    if (status === 'no_text') return { label: 'Effect', text: null, unresolved: false, note: '' };
+    txt = cleanText(variant.description_preview || '');
+    if (!txt) return {
+      label: kind === 'epiphany' ? 'Epiphany effect' : 'Effect',
+      text: null,
+      unresolved: true,
+      note: 'Effect values unresolved: no resolved authored description is available for this variant.',
+    };
+  }
+  if (kind === 'implement_piece') {
+    const stripped = txt.replace(/^.*?\((?:Head|Neck|Secondary Weapon|Accessory)\)\s*/i, '').trim();
+    if (/^Set of 4:/i.test(stripped)) {
+      return { label: 'Conditional 4-piece set bonus', text: stripped, unresolved: false, note: 'Equipment pieces carry the set bonus description; individual base stats are listed separately.' };
+    }
+    return { label: 'Individual equipment effect', text: stripped, unresolved: false, note: '' };
+  }
+  if (kind === 'epiphany') return { label: 'Epiphany effect', text: txt, unresolved: false, note: '' };
+  return { label: 'Effect', text: txt, unresolved: false, note: '' };
+}
+
+export interface SetEffectPresentation {
+  label: string;
+  text: string | null;
+  unresolved: boolean;
+  note: string;
+  conflicts: SetEffectConflict[];
+}
+
+/** One authoritative set-level effect, derived from member equipment variants. */
+export function setEffectInfo(entity: EntityRecord | null | undefined): SetEffectPresentation {
+  if (!entity) return { label: '4-piece set bonus', text: null, unresolved: false, note: '', conflicts: [] };
+  const se: SetEffectInfo | null | undefined = entity.set_effect;
+  const conflicts = se?.conflicts ?? entity.effect_conflicts ?? [];
+  if (se && se.status === 'unresolved') {
+    return {
+      label: '4-piece set bonus',
+      text: null,
+      unresolved: true,
+      note: `Set bonus unresolved: ${(se.issues ?? ['member equipment variants do not agree on one effect definition']).join('; ')}.`,
+      conflicts,
+    };
+  }
+  const text = cleanText(se?.resolved ?? entity.summary ?? '');
+  if (!text) {
+    return {
+      label: '4-piece set bonus',
+      text: null,
+      unresolved: entity.summary_status === 'invalid_params' || entity.summary_status === 'unresolved_params',
+      note: 'No verified authored set bonus is available for this set.',
+      conflicts,
+    };
+  }
+  return {
+    label: '4-piece set bonus',
+    text,
+    unresolved: false,
+    note: se?.source === 'member_equipment_variant_consensus' ? 'Derived from the verified member equipment variants (same effect across all authored rarity/level combinations).' : '',
+    conflicts,
+  };
 }
 
 export function availableRarities(e: EntityRecord): number[] {
@@ -293,6 +399,187 @@ export function EntityArt({
 }
 
 /* ------------------------------------------------------------------ */
+/* Equipment set artwork: verified member equipment composition       */
+/* ------------------------------------------------------------------ */
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setReduced(mq.matches);
+    onChange();
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange);
+      else mq.removeListener(onChange);
+    };
+  }, []);
+  return reduced;
+}
+
+export function SetArtworkComposition({
+  entity,
+  pieceArtwork,
+  className,
+}: {
+  entity: EntityRecord;
+  pieceArtwork?: Record<string, string | null>;
+  className?: string;
+}) {
+  const urls = memberArtworkUrls(entity, pieceArtwork).slice(0, 4);
+  if (urls.length === 0) {
+    return (
+      <span className={cx('set-header-composition', 'is-fallback', className)} aria-hidden="true">
+        <EntityArt url={primaryArtwork(entity).url} name={entityName(entity)} rarity={entity.rarity} />
+      </span>
+    );
+  }
+  const cells: (string | null)[] = [...urls];
+  while (cells.length < 4) cells.push(null);
+  return (
+    <span className={cx('set-header-composition', className)} aria-hidden="true">
+      {cells.map((url, i) => (
+        <span className="set-header-composition-cell" key={i}>
+          {url ? (
+            <EntityArt url={url} name={entityName(entity)} rarity={entity.rarity} />
+          ) : (
+            <span className="canon-art set-header-composition-empty">
+              <Icon name="package" size={18} />
+            </span>
+          )}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** Rotating member artwork for equipment set cards (restrained crossfade). */
+export function RotatingSetArt({
+  entity,
+  urls,
+  compact,
+  className,
+}: {
+  entity: EntityRecord;
+  urls: string[];
+  compact?: boolean;
+  className?: string;
+}) {
+  const reduced = usePrefersReducedMotion();
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [index, setIndex] = useState(0);
+  const animate = !compact && !reduced && urls.length > 1;
+
+  useEffect(() => {
+    if (!animate) return;
+    const node = wrapRef.current;
+    if (!node) {
+      setInView(true);
+      return;
+    }
+    let raf = 0;
+    const measure = () => {
+      const r = node.getBoundingClientRect();
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      setInView(r.bottom > 0 && r.top < vh);
+    };
+    const onScroll = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
+    measure();
+    document.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    let obs: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== 'undefined') {
+      obs = new IntersectionObserver(
+        (entries) => {
+          const e = entries[0];
+          if (e) setInView(e.isIntersecting && e.intersectionRatio > 0.05);
+        },
+        { threshold: [0, 0.05, 0.25] },
+      );
+      obs.observe(node);
+    }
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+      obs?.disconnect();
+    };
+  }, [animate]);
+
+  useEffect(() => {
+    if (!animate || !inView || paused) return;
+    let h = 0;
+    for (let i = 0; i < entity.id.length; i += 1) h = (h * 31 + entity.id.charCodeAt(i)) >>> 0;
+    const initialDelay = 420 + (h % 9) * 170;
+    const period = 3600 + (h % 4) * 110;
+    let interval: number | undefined;
+    const starter = window.setTimeout(() => {
+      setIndex((h + 1) % urls.length);
+      interval = window.setInterval(() => {
+        const node = wrapRef.current;
+        if (node) {
+          const r = node.getBoundingClientRect();
+          const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+          if (r.bottom <= 0 || r.top >= vh) return;
+        }
+        setIndex((i) => (i + 1) % urls.length);
+      }, period);
+    }, initialDelay);
+    return () => {
+      window.clearTimeout(starter);
+      if (interval !== undefined) window.clearInterval(interval);
+    };
+  }, [animate, inView, paused, entity.id, urls.length]);
+
+  useEffect(() => {
+    if (!animate) setIndex(0);
+    else if (index >= urls.length) setIndex(0);
+  }, [animate, index, urls.length]);
+
+  if (!animate || urls.length <= 1) {
+    if (urls.length > 1) return <EntityArt montage={urls} name={entityName(entity)} rarity={entity.rarity} className={cx('ce-set-montage', className)} />;
+    return <EntityArt url={urls[0] ?? primaryArtwork(entity).url} name={entityName(entity)} rarity={entity.rarity} className={className} />;
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      className={cx('ce-set-rotator', paused && 'is-paused', !inView && 'is-offscreen', className)}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+      aria-hidden="true"
+    >
+      {urls.map((u, i) => (
+        <img
+          key={`${u}-${i}`}
+          src={u}
+          alt=""
+          draggable={false}
+          loading="lazy"
+          decoding="async"
+          className={cx('ce-set-rotator-slide', i === index ? 'is-active' : 'is-idle')}
+        />
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Catalog cards                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -337,10 +624,10 @@ export function EntityCard({
   });
   const rep = repRanked.find((v) => cleanText(v.description_resolved)) ?? repRanked[0] ?? entity.variants?.[0] ?? null;
   const stats = useMemo(() => (rep ? humanStats(rep).slice(0, 4) : []), [rep]);
-  const effect = cleanText(rep?.description_resolved || rep?.description_preview || rep?.description || summary);
+  const repEffect = variantEffectInfo(entity, rep);
+  const setEffect = isSet ? setEffectInfo(entity) : null;
+  const setUrls = isSet ? memberArtworkUrls(entity, pieceArtwork) : [];
   const extraCount = gv.length > 1 ? gv.length - 1 : 0;
-  const rawMontage = isSet ? (entity.pieces ?? []).map((pid) => pieceArtwork?.[pid] ?? null) : undefined;
-  const montage = rawMontage && rawMontage.some(Boolean) ? rawMontage : undefined;
 
   const open = () => {
     if (onSelect) onSelect(entity.id);
@@ -364,14 +651,17 @@ export function EntityCard({
     >
       <div className="gw-card-art ce-art">
         <button type="button" className="gw-card-art-btn" onClick={open} aria-label={`${onSelect ? 'Select' : 'Open'} ${name}`}>
-          <EntityArt
-            url={montage ? null : art.url}
-            montage={montage}
-            name={name}
-            rarity={entity.rarity}
-            portrait={kind === 'character'}
-            className="gw-card-icon"
-          />
+          {isSet ? (
+            <RotatingSetArt entity={entity} urls={setUrls} compact={compact} className="gw-card-icon" />
+          ) : (
+            <EntityArt
+              url={art.url}
+              name={name}
+              rarity={entity.rarity}
+              portrait={kind === 'character'}
+              className="gw-card-icon"
+            />
+          )}
         </button>
 
         <span className={cx('gw-card-rarity', 'ce-rarity', `rarity-${tone}`)}>
@@ -385,14 +675,14 @@ export function EntityCard({
             className="ce-info-btn"
             onClick={(e) => {
               e.stopPropagation();
-              onToggleEpiphany?.(epiphanyRevealed ? null : entity.id);
+              onToggleEpiphany(epiphanyRevealed ? null : entity.id);
             }}
             aria-label={epiphanyRevealed ? `Hide ${name} effect details` : `Show ${name} effect details`}
             aria-expanded={Boolean(epiphanyRevealed)}
             title="Show effect and stats"
           >
             <Icon name="info" size={14} />
-            <span>Effect</span>
+            <span className="sr-only">Effect</span>
           </button>
         ) : null}
 
@@ -404,8 +694,12 @@ export function EntityCard({
                 <strong>{name}</strong>
               </div>
               <div className="eph-overlay-block">
-                <span className="eph-overlay-label">Effect</span>
-                <p>{effect || 'No authored effect text is available for this variant.'}</p>
+                <span className="eph-overlay-label">{repEffect.label}</span>
+                {repEffect.text ? (
+                  <p>{repEffect.text}</p>
+                ) : (
+                  <p className="eph-unresolved">{repEffect.note || 'No authored effect text is available for this variant.'}</p>
+                )}
               </div>
               {stats.length > 0 ? (
                 <div className="eph-overlay-block">
@@ -455,7 +749,9 @@ export function EntityCard({
           </>
         ) : isSet ? (
           <>
-            <p className="ce-summary">{summary || 'No authored set effect summary.'}</p>
+            <p className="ce-summary">
+              {setEffect?.text ? setEffect.text : setEffect?.unresolved ? 'Set bonus values unresolved — see details.' : 'No authored set effect summary.'}
+            </p>
             <div className="ce-meta">
               <span className="ce-meta-line">{(entity.pieces ?? []).length} pieces</span>
               <button

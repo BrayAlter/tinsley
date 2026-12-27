@@ -1,0 +1,3663 @@
+{
+  "after": {
+    "counts": {
+      "canonical_entities": 1922,
+      "raw_records": 3511,
+      "raw_with_description": 2784,
+      "variants_with_description": 2784
+    },
+    "malformed_examples": {},
+    "malformed_resolved_raw": {},
+    "malformed_resolved_variants": {},
+    "raw_localization_plural_expressions": 220,
+    "remaining_unresolved_descriptions": [
+      {
+        "fallback_rejected": null,
+        "issues": [
+          "duration_unit_conflict: template supplies seconds, param carries '%': param{2}='11%' next='s'"
+        ],
+        "item_id": "21501011",
+        "name": "Sulfonate",
+        "params": [
+          "16",
+          "000",
+          "11%",
+          "12"
+        ],
+        "raw_template": "For {0}s after the holder triggers Tactical Assault: \n\nGrants the holder {1} ATK for {2}s when they apply a Resonance Effect on the enemy.",
+        "source": "c_itemuitable",
+        "status": "invalid_params"
+      }
+    ],
+    "set_artwork_corrections": [
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201011.png",
+        "before_icon": "icon_equipment_72205015.png",
+        "entity_id": "implement-set:1",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Queen's Divine Right"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201021.png",
+        "before_icon": "icon_equipment_72205025.png",
+        "entity_id": "implement-set:2",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "To Serve and Protect"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201031.png",
+        "before_icon": "icon_equipment_72205035.png",
+        "entity_id": "implement-set:3",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Retainer's Code"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201041.png",
+        "before_icon": "icon_equipment_72205045.png",
+        "entity_id": "implement-set:4",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "The Pre-Argent Light"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201051.png",
+        "before_icon": "icon_equipment_72405055.png",
+        "entity_id": "implement-set:5",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Hippocratic Oath"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201061.png",
+        "before_icon": "icon_equipment_72405065.png",
+        "entity_id": "implement-set:6",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Cogs of the City"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201071.png",
+        "before_icon": "icon_equipment_72405075.png",
+        "entity_id": "implement-set:7",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Illusion of Life"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201081.png",
+        "before_icon": "icon_equipment_72405085.png",
+        "entity_id": "implement-set:8",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Elitism"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201091.png",
+        "before_icon": "icon_equipment_72605095.png",
+        "entity_id": "implement-set:9",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Centuries of Wisdom"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201101.png",
+        "before_icon": "ext_592c5fe20f_icon_equipment_72605105.webp",
+        "entity_id": "implement-set:10",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Hey, Jack"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201111.png",
+        "before_icon": "icon_equipment_72605115.png",
+        "entity_id": "implement-set:11",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "The Hunter and the Hunted"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201121.png",
+        "before_icon": "icon_equipment_72605125.png",
+        "entity_id": "implement-set:12",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Séance Whispers"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201131.png",
+        "before_icon": "icon_equipment_72705135.png",
+        "entity_id": "implement-set:13",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Embers and Flame"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201161.png",
+        "before_icon": "icon_equipment_72705145.png",
+        "entity_id": "implement-set:14",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "City Grime Alliance"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201151.png",
+        "before_icon": "icon_equipment_72705155.png",
+        "entity_id": "implement-set:15",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Born With a Silver Spoon"
+      },
+      {
+        "after_icon": "T_ItemLarge_Equipment_71201141.png",
+        "before_icon": "T_ItemLarge_Equipment_71201164.png",
+        "entity_id": "implement-set:16",
+        "field": "icon",
+        "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+        "set_name": "Flora and Fate"
+      }
+    ],
+    "set_effect_conflicts": [
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:4",
+        "equipment_level": null,
+        "item_id": "72000004",
+        "name": "The Pre-Argent Light",
+        "numeric_tokens": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "params": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s.",
+        "set_name": "The Pre-Argent Light"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:4",
+        "equipment_level": 60,
+        "item_id": "72600004",
+        "name": "The Pre-Argent Light (Lv. 60)",
+        "numeric_tokens": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "params": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "rarity": 4,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s.",
+        "set_name": "The Pre-Argent Light"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:4",
+        "equipment_level": 70,
+        "item_id": "72700004",
+        "name": "The Pre-Argent Light (Lv. 70)",
+        "numeric_tokens": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "params": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s.",
+        "set_name": "The Pre-Argent Light"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:4",
+        "equipment_level": 80,
+        "item_id": "72800004",
+        "name": "The Pre-Argent Light (Lv. 80)",
+        "numeric_tokens": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "params": [
+          "15",
+          "150",
+          "16.8"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s.",
+        "set_name": "The Pre-Argent Light"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "220",
+          "500",
+          "8.4"
+        ],
+        "entity_id": "implement-set:6",
+        "equipment_level": null,
+        "item_id": "72000006",
+        "name": "Cogs of the City",
+        "numeric_tokens": [
+          "300",
+          "500",
+          "12"
+        ],
+        "params": [
+          "300",
+          "500",
+          "12"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%.",
+        "set_name": "Cogs of the City"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "220",
+          "500",
+          "8.4"
+        ],
+        "entity_id": "implement-set:6",
+        "equipment_level": 60,
+        "item_id": "72600006",
+        "name": "Cogs of the City (Lv. 60)",
+        "numeric_tokens": [
+          "300",
+          "500",
+          "12"
+        ],
+        "params": [
+          "300",
+          "500",
+          "12"
+        ],
+        "rarity": 4,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%.",
+        "set_name": "Cogs of the City"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "220",
+          "500",
+          "8.4"
+        ],
+        "entity_id": "implement-set:6",
+        "equipment_level": 70,
+        "item_id": "72700006",
+        "name": "Cogs of the City (Lv. 70)",
+        "numeric_tokens": [
+          "300",
+          "500",
+          "12"
+        ],
+        "params": [
+          "300",
+          "500",
+          "12"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%.",
+        "set_name": "Cogs of the City"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "220",
+          "500",
+          "8.4"
+        ],
+        "entity_id": "implement-set:6",
+        "equipment_level": 80,
+        "item_id": "72800006",
+        "name": "Cogs of the City (Lv. 80)",
+        "numeric_tokens": [
+          "300",
+          "500",
+          "12"
+        ],
+        "params": [
+          "300",
+          "500",
+          "12"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%.",
+        "set_name": "Cogs of the City"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "13.5",
+          "16",
+          "3"
+        ],
+        "entity_id": "implement-set:7",
+        "equipment_level": null,
+        "item_id": "72000007",
+        "name": "Illusion of Life",
+        "numeric_tokens": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "params": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times.",
+        "set_name": "Illusion of Life"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "13.5",
+          "16",
+          "3"
+        ],
+        "entity_id": "implement-set:7",
+        "equipment_level": 60,
+        "item_id": "72600007",
+        "name": "Illusion of Life (Lv. 60)",
+        "numeric_tokens": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "params": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "rarity": 4,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times.",
+        "set_name": "Illusion of Life"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "13.5",
+          "16",
+          "3"
+        ],
+        "entity_id": "implement-set:7",
+        "equipment_level": 70,
+        "item_id": "72700007",
+        "name": "Illusion of Life (Lv. 70)",
+        "numeric_tokens": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "params": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times.",
+        "set_name": "Illusion of Life"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "13.5",
+          "16",
+          "3"
+        ],
+        "entity_id": "implement-set:7",
+        "equipment_level": 80,
+        "item_id": "72800007",
+        "name": "Illusion of Life (Lv. 80)",
+        "numeric_tokens": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "params": [
+          "19.2",
+          "16",
+          "3"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times.",
+        "set_name": "Illusion of Life"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "1",
+          "3",
+          "8",
+          "5",
+          "3"
+        ],
+        "entity_id": "implement-set:10",
+        "equipment_level": null,
+        "item_id": "72000010",
+        "name": "Hey, Jack",
+        "numeric_tokens": [
+          "1",
+          "3",
+          "12",
+          "8",
+          "5"
+        ],
+        "params": [
+          "12",
+          "8",
+          "5",
+          "3"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times.",
+        "set_name": "Hey, Jack"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "1",
+          "3",
+          "8",
+          "5",
+          "3"
+        ],
+        "entity_id": "implement-set:10",
+        "equipment_level": 60,
+        "item_id": "72600010",
+        "name": "Hey, Jack (Lv. 60)",
+        "numeric_tokens": [
+          "1",
+          "3",
+          "12",
+          "8",
+          "5"
+        ],
+        "params": [
+          "12",
+          "8",
+          "5",
+          "3"
+        ],
+        "rarity": 4,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times.",
+        "set_name": "Hey, Jack"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "1",
+          "3",
+          "8",
+          "5",
+          "3"
+        ],
+        "entity_id": "implement-set:10",
+        "equipment_level": 70,
+        "item_id": "72700010",
+        "name": "Hey, Jack (Lv. 70)",
+        "numeric_tokens": [
+          "1",
+          "3",
+          "12",
+          "8",
+          "5"
+        ],
+        "params": [
+          "12",
+          "8",
+          "5",
+          "3"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times.",
+        "set_name": "Hey, Jack"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "1",
+          "3",
+          "8",
+          "5",
+          "3"
+        ],
+        "entity_id": "implement-set:10",
+        "equipment_level": 80,
+        "item_id": "72800010",
+        "name": "Hey, Jack (Lv. 80)",
+        "numeric_tokens": [
+          "1",
+          "3",
+          "12",
+          "8",
+          "5"
+        ],
+        "params": [
+          "12",
+          "8",
+          "5",
+          "3"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times.",
+        "set_name": "Hey, Jack"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:12",
+        "equipment_level": null,
+        "item_id": "72000012",
+        "name": "Séance Whispers",
+        "numeric_tokens": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "params": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s.",
+        "set_name": "Séance Whispers"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:12",
+        "equipment_level": 60,
+        "item_id": "72600012",
+        "name": "Séance Whispers (Lv. 60)",
+        "numeric_tokens": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "params": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "rarity": 4,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s.",
+        "set_name": "Séance Whispers"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:12",
+        "equipment_level": 70,
+        "item_id": "72700012",
+        "name": "Séance Whispers (Lv. 70)",
+        "numeric_tokens": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "params": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s.",
+        "set_name": "Séance Whispers"
+      },
+      {
+        "canonical_numeric_tokens": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "entity_id": "implement-set:12",
+        "equipment_level": 80,
+        "item_id": "72800012",
+        "name": "Séance Whispers (Lv. 80)",
+        "numeric_tokens": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "params": [
+          "125",
+          "28.8",
+          "50"
+        ],
+        "rarity": 5,
+        "reason": "authored set record resolves to different effect values than the equipped member variants",
+        "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s.",
+        "set_name": "Séance Whispers"
+      }
+    ],
+    "set_effect_sources": [
+      {
+        "conflicts": [],
+        "effect": "Using a Tactical Assault increases the holder's Skill DMG by 15%. If the holder's CRIT Rate exceeds 50%, their DMG is also increased by 12% for 16s.",
+        "params": [
+          "15",
+          "50",
+          "12",
+          "16"
+        ],
+        "set_entity_id": "implement-set:1",
+        "set_name": "Queen's Divine Right",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Increases the holder's Resonance CRIT Multiplier by 28.8%. When the holder's Resonance CRIT is 50% or more, they also gain Thunderous Fury, which further increases their Resonance CRIT Multiplier by 28.8%.",
+        "params": [
+          "28.8",
+          "50",
+          "28.8"
+        ],
+        "set_entity_id": "implement-set:2",
+        "set_name": "To Serve and Protect",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Using a Tactical Assault grants Pure Grace to all characters in the team, increasing their Ultimate Charge Efficiency by 10.5% for 50s. If the holder gains a shield while Pure Grace is active, also increases the ATK of all characters in the team by 7% for 50s.",
+        "params": [
+          "10.5",
+          "50",
+          "7",
+          "50"
+        ],
+        "set_entity_id": "implement-set:3",
+        "set_name": "Retainer's Code",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [
+          {
+            "item_id": "72000004",
+            "params": [
+              "15",
+              "150",
+              "16.8"
+            ],
+            "resolved": "If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s."
+          },
+          {
+            "item_id": "72600004",
+            "params": [
+              "15",
+              "150",
+              "16.8"
+            ],
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s."
+          },
+          {
+            "item_id": "72700004",
+            "params": [
+              "15",
+              "150",
+              "16.8"
+            ],
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s."
+          },
+          {
+            "item_id": "72800004",
+            "params": [
+              "15",
+              "150",
+              "16.8"
+            ],
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s."
+          }
+        ],
+        "effect": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 20.2% for 50s.",
+        "params": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "set_entity_id": "implement-set:4",
+        "set_name": "The Pre-Argent Light",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Increases the ATK of all characters in the team by 7% for 50s when the holder restores HP. Also increases the Ultimate Charge Efficiency of all characters in the team by 7% for 50s after an Ultimate is unleashed.",
+        "params": [
+          "7",
+          "50",
+          "7",
+          "50"
+        ],
+        "set_entity_id": "implement-set:5",
+        "set_name": "Hippocratic Oath",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [
+          {
+            "item_id": "72000006",
+            "params": [
+              "300",
+              "500",
+              "12"
+            ],
+            "resolved": "Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%."
+          },
+          {
+            "item_id": "72600006",
+            "params": [
+              "300",
+              "500",
+              "12"
+            ],
+            "resolved": "Set of 4: Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%."
+          },
+          {
+            "item_id": "72700006",
+            "params": [
+              "300",
+              "500",
+              "12"
+            ],
+            "resolved": "Set of 4: Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%."
+          },
+          {
+            "item_id": "72800006",
+            "params": [
+              "300",
+              "500",
+              "12"
+            ],
+            "resolved": "Set of 4: Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%."
+          }
+        ],
+        "effect": "Increases the holder's Break Exploit by 220. When the holder's Break Exploit is 500 or more, their Break DMG increases by 8.4%.",
+        "params": [
+          "220",
+          "500",
+          "8.4"
+        ],
+        "set_entity_id": "implement-set:6",
+        "set_name": "Cogs of the City",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [
+          {
+            "item_id": "72000007",
+            "params": [
+              "19.2",
+              "16",
+              "3"
+            ],
+            "resolved": "Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times."
+          },
+          {
+            "item_id": "72600007",
+            "params": [
+              "19.2",
+              "16",
+              "3"
+            ],
+            "resolved": "Set of 4: Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times."
+          },
+          {
+            "item_id": "72700007",
+            "params": [
+              "19.2",
+              "16",
+              "3"
+            ],
+            "resolved": "Set of 4: Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times."
+          },
+          {
+            "item_id": "72800007",
+            "params": [
+              "19.2",
+              "16",
+              "3"
+            ],
+            "resolved": "Set of 4: Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times."
+          }
+        ],
+        "effect": "Dealing DMG increases the character's Resonance CRIT Multiplier by 13.5% for 16s. Effect stacks up to 3 times.",
+        "params": [
+          "13.5",
+          "16",
+          "3"
+        ],
+        "set_entity_id": "implement-set:7",
+        "set_name": "Illusion of Life",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Grants the holder 1 stack of Lightning whenever they use a Skill. Each stack of Lightning increases the holder's Break DMG by 12% for 20s. Effect stacks up to 2 times.",
+        "params": [
+          "1",
+          "12",
+          "20",
+          "2"
+        ],
+        "set_entity_id": "implement-set:8",
+        "set_name": "Elitism",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Grants the holder 1 stack of Precise Planning for 5s when they deal Alba Skill DMG. Additional stacks refresh the duration. Once the holder has 9 stacks of Precise Planning, all existing stacks are expended, increasing their Break DMG by 24% for 20s.",
+        "params": [
+          "1",
+          "5",
+          "9",
+          "24",
+          "20"
+        ],
+        "set_entity_id": "implement-set:9",
+        "set_name": "Centuries of Wisdom",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [
+          {
+            "item_id": "72000010",
+            "params": [
+              "12",
+              "8",
+              "5",
+              "3"
+            ],
+            "resolved": "Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times."
+          },
+          {
+            "item_id": "72600010",
+            "params": [
+              "12",
+              "8",
+              "5",
+              "3"
+            ],
+            "resolved": "Set of 4: Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times."
+          },
+          {
+            "item_id": "72700010",
+            "params": [
+              "12",
+              "8",
+              "5",
+              "3"
+            ],
+            "resolved": "Set of 4: Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times."
+          },
+          {
+            "item_id": "72800010",
+            "params": [
+              "12",
+              "8",
+              "5",
+              "3"
+            ],
+            "resolved": "Set of 4: Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8s. Effect stacks up to 5 times."
+          }
+        ],
+        "effect": "Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 8% for 5s. Effect stacks up to 3 times.",
+        "params": [
+          "8",
+          "5",
+          "3"
+        ],
+        "set_entity_id": "implement-set:10",
+        "set_name": "Hey, Jack",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Increases the holder's ATK by an additional 12% when their Ultimate Charge Efficiency is 150% or more.",
+        "params": [
+          "150",
+          "12"
+        ],
+        "set_entity_id": "implement-set:11",
+        "set_name": "The Hunter and the Hunted",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [
+          {
+            "item_id": "72000012",
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "resolved": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          },
+          {
+            "item_id": "72600012",
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          },
+          {
+            "item_id": "72700012",
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          },
+          {
+            "item_id": "72800012",
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          }
+        ],
+        "effect": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s.",
+        "params": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "set_entity_id": "implement-set:12",
+        "set_name": "Séance Whispers",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Using an Ultimate increases the holder's CRIT DMG by 48% for 20s.",
+        "params": [
+          "48",
+          "20"
+        ],
+        "set_entity_id": "implement-set:13",
+        "set_name": "Embers and Flame",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "When dealing Glacies DMG, gain 1 Floral Cluster, up to 10. Upon granting a shield to a character in the team, expend all Floral Cluster. Each Floral Cluster increases the target's ATK by 1% and Ultimate Charge Efficiency by 1.5% for 50s.",
+        "params": [
+          "1",
+          "10",
+          "1",
+          "1.5",
+          "50"
+        ],
+        "set_entity_id": "implement-set:14",
+        "set_name": "City Grime Alliance",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "Increases the holder's Ultimate Charge Efficiency by 18%. When the holder unleashes their Ultimate, they increase the ATK of all characters in the team by 12% for 50s.",
+        "params": [
+          "18",
+          "12",
+          "50"
+        ],
+        "set_entity_id": "implement-set:15",
+        "set_name": "Born With a Silver Spoon",
+        "source": "member_equipment_variant_consensus"
+      },
+      {
+        "conflicts": [],
+        "effect": "When the holder deals Ignis DMG, increases the ATK of all other characters in the team who share the same Reactor Attribute by 12% for 50s.",
+        "params": [
+          "12",
+          "50"
+        ],
+        "set_entity_id": "implement-set:16",
+        "set_name": "Flora and Fate",
+        "source": "member_equipment_variant_consensus"
+      }
+    ],
+    "sibling_consensus_resolved": [
+      {
+        "agreeing_variant_ids": [
+          "72100001",
+          "72200001",
+          "72300001",
+          "72400001",
+          "72500001"
+        ],
+        "consensus_params": [
+          "1",
+          "1",
+          "16",
+          "16"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{1}='50%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{0}='15%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{2}='1%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{3}='0.8%' next='s'"
+          ],
+          "params": [
+            "15%",
+            "50%",
+            "1%",
+            "0.8%",
+            "40%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000001
+        },
+        "item_id": "72205015",
+        "name": "White Beast of the Deep",
+        "own_params": [],
+        "resolved": "Using an Ultimate increases the character's ATK by 1% for every 1% CRIT Rate, up to 16%. Effect lasts 16s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100002",
+          "72200002",
+          "72300002",
+          "72400002",
+          "72500002"
+        ],
+        "consensus_params": [
+          "200",
+          "180",
+          "0.12",
+          "9.6"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{3}='0.3%' next='%'"
+          ],
+          "params": [
+            "60",
+            "180",
+            "1",
+            "0.3%",
+            "60%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000002
+        },
+        "item_id": "72205025",
+        "name": "Resurrected Monstrosity",
+        "own_params": [],
+        "resolved": "Increases the holder's Break Exploit by 200. When their Break Exploit exceeds 180, each point of Break Exploit over this threshold increases CRIT Rate by 0.12%, up to 9.6%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100003",
+          "72200003",
+          "72300003",
+          "72400003",
+          "72500003"
+        ],
+        "consensus_params": [
+          "19.2"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='25%' next='%'"
+          ],
+          "params": [
+            "25%",
+            "50%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000003
+        },
+        "item_id": "72205035",
+        "name": "The Priest and the Bread Thief",
+        "own_params": [],
+        "resolved": "Increases CRIT DMG for all characters in the team who share the holder's Reactor Attribute by 19.2%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100004",
+          "72200004",
+          "72300004",
+          "72400004",
+          "72500004"
+        ],
+        "consensus_params": [
+          "140",
+          "19.2",
+          "50"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{1}='140%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{2}='25%' next='s'"
+          ],
+          "params": [
+            "20%",
+            "140%",
+            "25%",
+            "30"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000004
+        },
+        "item_id": "72205045",
+        "name": "The Price of Safe Passage",
+        "own_params": [],
+        "resolved": "When the holder's Ultimate Charge Efficiency is 140% or more, providing healing effects increases CRIT DMG for all characters in the team by 19.2% for 50s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100005",
+          "72200005",
+          "72300005",
+          "72400005",
+          "72500005"
+        ],
+        "consensus_params": [
+          "19.2",
+          "16"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='15%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='50%' next='s'"
+          ],
+          "params": [
+            "15%",
+            "50%",
+            "1%",
+            "0.8%",
+            "40%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000005
+        },
+        "item_id": "72405055",
+        "name": "The Count of the Cavern",
+        "own_params": [],
+        "resolved": "Using a Tactical Assault increases Resonance CRIT by 19.2% for the next 16s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100006",
+          "72200006",
+          "72300006",
+          "72400006",
+          "72500006"
+        ],
+        "consensus_params": [
+          "200",
+          "300",
+          "1",
+          "0.24",
+          "19.2"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{3}='0.2%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{4}='40%' next='%'"
+          ],
+          "params": [
+            "60",
+            "180",
+            "1",
+            "0.2%",
+            "40%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000006
+        },
+        "item_id": "72405065",
+        "name": "Bloodline Feud",
+        "own_params": [],
+        "resolved": "Increases the holder's Break Exploit by 200. When their Break Exploit exceeds 300, every 1 points of Break Exploit over this threshold increase the Resonance CRIT by 0.24%, up to 19.2%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100007",
+          "72200007",
+          "72300007",
+          "72400007",
+          "72500007"
+        ],
+        "consensus_params": [
+          "19.2"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='25%' next='%'"
+          ],
+          "params": [
+            "25%",
+            "50%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000007
+        },
+        "item_id": "72405075",
+        "name": "The Tragedy of Man",
+        "own_params": [],
+        "resolved": "Increases the Resonance CRIT Multiplier of all characters in the team who share the holder's Reactor Attribute by 19.2%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100008",
+          "72200008",
+          "72300008",
+          "72400008",
+          "72500008"
+        ],
+        "consensus_params": [
+          "140",
+          "19.2",
+          "50"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{1}='140%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{2}='25%' next='s'"
+          ],
+          "params": [
+            "20%",
+            "140%",
+            "25%",
+            "30"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000008
+        },
+        "item_id": "72405085",
+        "name": "The Hero's Shoulder Blades",
+        "own_params": [],
+        "resolved": "When the holder's Ultimate Charge Efficiency is 140% or more, providing healing effects increases the Resonance CRIT Multiplier of all characters in the team by 19.2% for the next 50s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100009",
+          "72200009",
+          "72300009",
+          "72400009",
+          "72500009"
+        ],
+        "consensus_params": [
+          "8",
+          "57.6"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{0}='15%' next='s'",
+            "percent_unit_conflict: template already supplies '%': param{1}='50%' next='%'"
+          ],
+          "params": [
+            "15%",
+            "50%",
+            "1%",
+            "2.5%",
+            "125%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000009
+        },
+        "item_id": "72605095",
+        "name": "The Last Leaf",
+        "own_params": [],
+        "resolved": "When a character's Skill hits an enemy, it applies Pessimism to the target for 8s. Increases CRIT DMG dealt to enemies affected by Pessimism by 57.6%. When the holder deals DMG while outside the battlefield, the duration of Pessimism is refreshed."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100010",
+          "72200010",
+          "72300010",
+          "72400010",
+          "72500010"
+        ],
+        "consensus_params": [
+          "2",
+          "50",
+          "6"
+        ],
+        "fallback_rejected": null,
+        "item_id": "72605105",
+        "name": "The Fall of the House of Rot",
+        "own_params": [],
+        "resolved": "Increases the ATK of all characters in the team by 2% ATK for 50s each time Ferrugo DMG is dealt with an Ultimate. Effect stacks up to 6 times."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100011",
+          "72200011",
+          "72300011",
+          "72400011",
+          "72500011"
+        ],
+        "consensus_params": [
+          "100",
+          "1",
+          "12"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{1}='25%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{2}='5%' next='%'"
+          ],
+          "params": [
+            "25%",
+            "25%",
+            "5%",
+            "10%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000011
+        },
+        "item_id": "72605115",
+        "name": "Frustrations of Youth",
+        "own_params": [],
+        "resolved": "Increases Gravitas DMG dealt by all Gravitas characters in the team by 1% with every 100 ATK gained by the holder, up to a maximum of 12%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100012",
+          "72200012",
+          "72300012",
+          "72400012",
+          "72500012"
+        ],
+        "consensus_params": [
+          "10",
+          "50",
+          "10",
+          "50"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='16%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{2}='6%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{3}='16%' next='s'"
+          ],
+          "params": [
+            "16%",
+            "30",
+            "6%",
+            "16%",
+            "42%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000012
+        },
+        "item_id": "72605125",
+        "name": "Diamond Necklace",
+        "own_params": [],
+        "resolved": "Using a Tactical Assault increases the Ultimate Charge Efficiency of all characters in the team by 10% for 50s. When the holder grants a shield to a teammate while on the battlefield, grants all characters in the team an additional 10% ATK for 50s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100013",
+          "72200013",
+          "72300013",
+          "72400013",
+          "72500013"
+        ],
+        "consensus_params": [
+          "24",
+          "16"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='15%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='50%' next='s'"
+          ],
+          "params": [
+            "15%",
+            "50%",
+            "1%",
+            "2.5%",
+            "125%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000013
+        },
+        "item_id": "72705135",
+        "name": "Flattery and Honesty",
+        "own_params": [],
+        "resolved": "Expending Stamina increases the holder's Ignis DMG dealt by 24% for the next 16s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100014",
+          "72200014",
+          "72300014",
+          "72400014",
+          "72500014"
+        ],
+        "consensus_params": [
+          "20",
+          "3",
+          "10",
+          "8"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{0}='25%' next='s'",
+            "percent_unit_conflict: template already supplies '%': param{1}='100%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{2}='1%' next='s'"
+          ],
+          "params": [
+            "25%",
+            "100%",
+            "1%",
+            "0.64%",
+            "36%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000014
+        },
+        "item_id": "72705145",
+        "name": "Song of the Paladin",
+        "own_params": [],
+        "resolved": "Charged Attack hits apply Anticipated Weakness to the target for 20s. Every skill hit landed on a target with Anticipated Weakness increases Alba DMG by 3% for 10s, stacking up to 8 times."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100015",
+          "72200015",
+          "72300015",
+          "72400015",
+          "72500015"
+        ],
+        "consensus_params": [
+          "3"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='25%' next='%'"
+          ],
+          "params": [
+            "25%",
+            "100",
+            "1%",
+            "30%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000015
+        },
+        "item_id": "72705155",
+        "name": "Villainous Crown",
+        "own_params": [],
+        "resolved": "Every Radiatio character present in the team increases Radiatio DMG dealt by Radiatio characters by 3%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100017",
+          "72200017",
+          "72300017",
+          "72400017",
+          "72500017"
+        ],
+        "consensus_params": [
+          "15",
+          "24"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{0}='80%' next='s'",
+            "percent_unit_conflict: template already supplies '%': param{1}='100%' next='%'"
+          ],
+          "params": [
+            "80%",
+            "100%",
+            "1%",
+            "0.8%",
+            "40%",
+            "4"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000017
+        },
+        "item_id": "72805175",
+        "name": "Cinderella",
+        "own_params": [],
+        "resolved": "Ultimate DMG dealt to an enemy applies Miracle Fade to the target for 15s. CRITs landed on enemies affected by Miracle Fade increase Ignis DMG by 24%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100018",
+          "72200018",
+          "72300018",
+          "72400018",
+          "72500018"
+        ],
+        "consensus_params": [
+          "8",
+          "16",
+          "3"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "missing_param:2",
+            "percent_unit_conflict: template already supplies '%': param{0}='10%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='30%' next='s'"
+          ],
+          "params": [
+            "10%",
+            "30%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000018
+        },
+        "item_id": "72805185",
+        "name": "Till Death Do Us Part",
+        "own_params": [],
+        "resolved": "Each Skill use by the holder increases their Ignis DMG by 8% for 16s. Effect stacks up to 3 times."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100019",
+          "72200019",
+          "72300019",
+          "72400019",
+          "72500019"
+        ],
+        "consensus_params": [
+          "10",
+          "16",
+          "3",
+          "1",
+          "7",
+          "16",
+          "2",
+          "5",
+          "15",
+          "5"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "missing_param:9",
+            "percent_unit_conflict: template already supplies '%': param{0}='15%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='13%' next='s'",
+            "percent_unit_conflict: template already supplies '%': param{7}='8%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{8}='24%' next='%'"
+          ],
+          "params": [
+            "15%",
+            "13%",
+            "16",
+            "3",
+            "1",
+            "16",
+            "2",
+            "8%",
+            "24%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000019
+        },
+        "item_id": "72805195",
+        "name": "The Murders in Morgue Street",
+        "own_params": [],
+        "resolved": "Grants the holder Black Cat when they use their Tactical Assault, which increases their Gravitas DMG by 10% for 16s. Every 3 Skill uses grant 1 stack of Crimson Mask, increasing their Skill DMG by 7% for 16s. Effect stacks up to 2 times. When the holder unleashes their Ultimate, each stack of Black Cat and Crimson Mask increases their Ultimate DMG by 5%, up to 15%. Effect lasts 5s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100020",
+          "72200020",
+          "72300020",
+          "72400020",
+          "72500020"
+        ],
+        "consensus_params": [
+          "20",
+          "4",
+          "5",
+          "6"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{0}='10%' next='s'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{2}='25%' next='s'"
+          ],
+          "params": [
+            "10%",
+            "1",
+            "25%",
+            "10",
+            "5"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000020
+        },
+        "item_id": "72805205",
+        "name": "The Castaway's Tale",
+        "own_params": [],
+        "resolved": "Tactical Assault hits landed on targets apply Fatal Shadow for 20s. Each time a Charged Attack hits a target with Fatal Shadow, Radiatio DMG increases by 4% for 5s, stacking up to 6 times."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100021",
+          "72200021",
+          "72300021",
+          "72400021",
+          "72500021"
+        ],
+        "consensus_params": [
+          "12",
+          "10",
+          "0.012",
+          "12",
+          "12"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='24%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{2}='0.022%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{3}='22%' next='%'",
+            "percent_unit_conflict: template already supplies '%': param{4}='22%' next='%'"
+          ],
+          "params": [
+            "24%",
+            "10",
+            "0.022%",
+            "22%",
+            "22%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000021
+        },
+        "item_id": "72805215",
+        "name": "The Cursed Hound",
+        "own_params": [],
+        "resolved": "Increases the holder's ATK by 12% and grants Thunderclap. Thunderclap increases their DMG as follows: for every 10 HP lost, DMG is increased by 0.012% up to 12%; during Thunderous Fury, Thunderclap's DMG increase is calculated based on Max HP, up to 12%."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100022",
+          "72200022",
+          "72300022",
+          "72400022",
+          "72500022"
+        ],
+        "consensus_params": [
+          "1",
+          "5",
+          "24",
+          "8",
+          "5"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{3}='50%' next='s'"
+          ],
+          "params": [
+            "100",
+            "1",
+            "5",
+            "50%",
+            "8",
+            "5"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000022
+        },
+        "item_id": "72805225",
+        "name": "Thunderous Strike",
+        "own_params": [],
+        "resolved": "Basic Attack hits grant 1 stack of Chivalrous Dream. Upon accumulating 5 stacks, triggers Fearless Blade and increases Fulmen DMG by 24% for 8s. A successful Dodge or Parry immediately grants 5 stacks of Chivalrous Dream."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100023",
+          "72200023",
+          "72300023",
+          "72400023",
+          "72500023"
+        ],
+        "consensus_params": [
+          "1",
+          "3",
+          "16",
+          "5",
+          "5",
+          "8",
+          "16"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "non_numeric_plural_count:0='10%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{2}='1.5%' next='s'"
+          ],
+          "params": [
+            "10%",
+            "1",
+            "1.5%",
+            "16",
+            "10",
+            "10",
+            "1",
+            "1",
+            "100"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000023
+        },
+        "item_id": "72805235",
+        "name": "Killing That Which You Love",
+        "own_params": [],
+        "resolved": "Grants 1 stack of Veil Dance whenever the holder unleashes a Basic Attack or Skill. Each stack increases their Glacies DMG dealt by 3% for 16s, stacking up to 5 times. Each time Veil Dance reaches 5 stacks, the holder gains Pomegranate Kiss, increasing their DMG dealt by 8% for 16s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100024",
+          "72200024",
+          "72300024",
+          "72400024",
+          "72500024"
+        ],
+        "consensus_params": [
+          "10",
+          "50",
+          "5"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='20%' next='s'"
+          ],
+          "params": [
+            "20%",
+            "20%",
+            "4"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000024
+        },
+        "item_id": "72805245",
+        "name": "Farewell, Chivalrous Age",
+        "own_params": [],
+        "resolved": "When the holder provides a shield, increases the ATK of all characters in the team by 10% for 50s. Characters who receive the shield also gain the Kite Shield effect. When a character with Kite Shield unleashes an Ultimate, the effect is expended, restoring 5 Ultimate Energy."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100025",
+          "72200025",
+          "72300025",
+          "72400025",
+          "72500025"
+        ],
+        "consensus_params": [
+          "4",
+          "50",
+          "3"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'"
+          ],
+          "params": [
+            "20%",
+            "1",
+            "14%",
+            "40",
+            "3"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000025
+        },
+        "item_id": "72805255",
+        "name": "The Red Shoes",
+        "own_params": [],
+        "resolved": "Grants all characters in the team gain 1 Sanguine Step when the holder deals Ultimate Ignis DMG to an enemy. Each stack of Sanguine Step increases Ignis DMG by 4% for 50s, and stacks up to 3 times."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100026",
+          "72200026",
+          "72300026",
+          "72400026",
+          "72500026"
+        ],
+        "consensus_params": [
+          "12",
+          "50"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='1%' next='s'"
+          ],
+          "params": [
+            "20%",
+            "1%",
+            "0.1%",
+            "40",
+            "10%"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000026
+        },
+        "item_id": "72805265",
+        "name": "The Sword in Silvernia",
+        "own_params": [],
+        "resolved": "Increases Alba DMG dealt by all characters in the team by 12% for 50s when the holder deals Alba DMG to the enemy."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100027",
+          "72200027",
+          "72300027",
+          "72400027",
+          "72500027"
+        ],
+        "consensus_params": [
+          "12",
+          "50"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='10%' next='s'"
+          ],
+          "params": [
+            "20%",
+            "10%",
+            "40"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000027
+        },
+        "item_id": "72805275",
+        "name": "Death of a Clerk",
+        "own_params": [],
+        "resolved": "Increases the ATK of all characters in the team by 12% for the next 50s when the holder deals Ultimate Fulmen DMG."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100028",
+          "72200028",
+          "72300028",
+          "72400028",
+          "72500028"
+        ],
+        "consensus_params": [
+          "15",
+          "50",
+          "1",
+          "2",
+          "50",
+          "5"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{1}='10%' next='s'",
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{4}='2%' next='s'"
+          ],
+          "params": [
+            "20%",
+            "10%",
+            "6",
+            "1",
+            "2%",
+            "36",
+            "6"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000028
+        },
+        "item_id": "72805285",
+        "name": "Return From the Underworld",
+        "own_params": [],
+        "resolved": "Increases the Ultimate Charge Efficiency of all characters in the team by 15% for 50s when the holder uses their Tactical Assault. Also grants the recipient of any healing from the holder 1 stack of Heartfelt Elegy. Each stack increases the recipient's ATK by 2% for 50s, stacking up to 5 times."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100029",
+          "72200029",
+          "72300029",
+          "72400029",
+          "72500029"
+        ],
+        "consensus_params": [
+          "1",
+          "10",
+          "3",
+          "4",
+          "50"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "non_numeric_plural_count:0='20%'",
+            "non_numeric_plural_count:0='20%'",
+            "non_numeric_plural_count:0='20%'"
+          ],
+          "params": [
+            "20%",
+            "1",
+            "40",
+            "3",
+            "1",
+            "41.5%",
+            "16"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000029
+        },
+        "item_id": "72805295",
+        "name": "The Metamorphosis",
+        "own_params": [],
+        "resolved": "Using a Skill, Tactical Assault, or Ultimate grants the holder 1 Testing Records stack which lasts 10s and stacks up to 3 times. Dealing Alba DMG expends all existing stacks of Testing Records, with each stack increasing the ATK of all characters in the team by 4% for 50s."
+      },
+      {
+        "agreeing_variant_ids": [
+          "72100030",
+          "72200030",
+          "72300030",
+          "72400030",
+          "72500030"
+        ],
+        "consensus_params": [
+          "4",
+          "50",
+          "3"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "percent_unit_conflict: template already supplies '%': param{0}='20%' next='%'"
+          ],
+          "params": [
+            "20%",
+            "1",
+            "2%",
+            "40",
+            "5"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000030
+        },
+        "item_id": "72805305",
+        "name": "The Barber of Meadow",
+        "own_params": [],
+        "resolved": "Grants all characters in the team 1 Aria when the holder deals Glacies DMG while outside the battlefield. Each stack of Aria increases ATK by 4% for 50s, and stacks up to 3 times."
+      }
+    ],
+    "source_sha256": "229793986ff1fcbfdf42bf600e2615ecfcba2198836d05ba702daf186f8e0be5",
+    "status_raw": {
+      "invalid_params": 1,
+      "no_text": 727,
+      "resolved": 2783
+    },
+    "status_variants": {
+      "invalid_params": 1,
+      "no_text": 718,
+      "resolved": 2783
+    },
+    "variant_inconsistent_entities": [
+      {
+        "desc_loc_id": "760000004",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010004",
+              "72020004",
+              "72030004",
+              "72040004",
+              "72050004",
+              "72060004"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 20.2% for 50s."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600004",
+              "72700004",
+              "72800004"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s."
+          }
+        ],
+        "entity_id": "implement-set:4",
+        "entity_name": "The Pre-Argent Light"
+      },
+      {
+        "desc_loc_id": "760000006",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010006",
+              "72020006",
+              "72030006",
+              "72040006",
+              "72050006",
+              "72060006"
+            ],
+            "text": "Increases the holder's Break Exploit by 220. When the holder's Break Exploit is 500 or more, their Break DMG increases by 8.4%."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600006",
+              "72700006",
+              "72800006"
+            ],
+            "text": "Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%."
+          }
+        ],
+        "entity_id": "implement-set:6",
+        "entity_name": "Cogs of the City"
+      },
+      {
+        "desc_loc_id": "760000007",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010007",
+              "72020007",
+              "72030007",
+              "72040007",
+              "72050007",
+              "72060007"
+            ],
+            "text": "Dealing DMG increases the character's Resonance CRIT Multiplier by 13.5% for 16s. Effect stacks up to 3 times."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600007",
+              "72700007",
+              "72800007"
+            ],
+            "text": "Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times."
+          }
+        ],
+        "entity_id": "implement-set:7",
+        "entity_name": "Illusion of Life"
+      },
+      {
+        "desc_loc_id": "760000010",
+        "distinct_resolved_texts": [
+          {
+            "count": 3,
+            "item_ids": [
+              "72600010",
+              "72700010",
+              "72800010"
+            ],
+            "text": "Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8"
+          },
+          {
+            "count": 6,
+            "item_ids": [
+              "72010010",
+              "72020010",
+              "72030010",
+              "72040010",
+              "72050010",
+              "72060010"
+            ],
+            "text": "Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 8% for 5s"
+          }
+        ],
+        "entity_id": "implement-set:10",
+        "entity_name": "Hey, Jack"
+      },
+      {
+        "desc_loc_id": "760000012",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010012",
+              "72020012",
+              "72030012",
+              "72040012",
+              "72050012",
+              "72060012"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600012",
+              "72700012",
+              "72800012"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          }
+        ],
+        "entity_id": "implement-set:12",
+        "entity_name": "Séance Whispers"
+      }
+    ]
+  },
+  "before": {
+    "counts": {
+      "canonical_entities": 1922,
+      "raw_records": 3511,
+      "raw_with_description": 2784,
+      "variants_with_description": 2784
+    },
+    "malformed_examples": {
+      "double_percent": [
+        {
+          "item_id": "72205015",
+          "name": "White Beast of the Deep",
+          "resolved": "Using an Ultimate increases the character's ATK by 50%% for every 15%% CRIT Rate, up to 1%%. Effect lasts 0.8%s.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72205025",
+          "name": "Resurrected Monstrosity",
+          "resolved": "Increases the holder's Break Exploit by 60. When their Break Exploit exceeds 180, each point of Break Exploit over this threshold increases CRIT Rate by 1%, up to 0.3%%.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72205035",
+          "name": "The Priest and the Bread Thief",
+          "resolved": "Increases CRIT DMG for all characters in the team who share the holder's Reactor Attribute by 25%%.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72205045",
+          "name": "The Price of Safe Passage",
+          "resolved": "When the holder's Ultimate Charge Efficiency is 20%% or more, providing healing effects increases CRIT DMG for all characters in the team by 140%% for 25%s.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72405055",
+          "name": "The Count of the Cavern",
+          "resolved": "Using a Tactical Assault increases Resonance CRIT by 15%% for the next 50%s.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72405065",
+          "name": "Bloodline Feud",
+          "resolved": "Increases the holder's Break Exploit by 60. When their Break Exploit exceeds 180, every 1 points of Break Exploit over this threshold increase the Resonance CRIT by 0.2%%, up to 40%%.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72405075",
+          "name": "The Tragedy of Man",
+          "resolved": "Increases the Resonance CRIT Multiplier of all characters in the team who share the holder's Reactor Attribute by 25%%.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72405085",
+          "name": "The Hero's Shoulder Blades",
+          "resolved": "When the holder's Ultimate Charge Efficiency is 20%% or more, providing healing effects increases the Resonance CRIT Multiplier of all characters in the team by 140%% for the next 25%s.",
+          "source": "c_mainequipmenttable"
+        }
+      ],
+      "literal_plural": [
+        {
+          "item_id": "21501014",
+          "name": "Antimony",
+          "resolved": "For 12s after the holder triggers Tactical Assault:\nWhenever the holder successfully parries, they gain 3 3|plural(one=stack,other=stacks) of Focus, up to a maximum of 6. While Focus is active, their next attack is guaranteed to critically ",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "21501018",
+          "name": "Tiger's Eye",
+          "resolved": "For 20s after using a Tactical Assault, grants 1 1|plural(one=stack,other=stacks) of Predation on every Skill hit, up to 20 stacks. Each stack of Predation increases Charged Attack CRIT DMG by 0.72%.",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "21501022",
+          "name": "Heavy Black Lead",
+          "resolved": "For 20s after using a Tactical Assault, grants 1 1|plural(one=stack,other=stacks) of Anticipation on a successful Parry. The first time 6 stacks of Anticipation are accumulated during this period, all characters in the team also gain 14.4% ",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "21501024",
+          "name": "Galena",
+          "resolved": "For 20s after using a Tactical Assault, grants 1 1|plural(one=stack,other=stacks) of Anticipation on a successful Dodge. The first time 6 stacks of Anticipation are accumulated during this period, all characters in the team will also see th",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "21501025",
+          "name": "Wolframite",
+          "resolved": "Applies Bleed for 10s after using a Tactical Assault. Bleed: Reduces holder's HP by 1% and applies 1 1|plural(one=stack,other=stacks) of Devotion every second. Upon leaving the battlefield, each stack of Devotion grants all characters in th",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "21501026",
+          "name": "Green Vitriol",
+          "resolved": "When gaining Bleed, converts it to Blood Sacrifice. Blood Sacrifice: All characters on the team lose 2% HP per second. Whenever the holder gains Devotion, they gain 1 additional 1|plural(one=stack,other=stacks).",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "21501027",
+          "name": "Lotus Agate",
+          "resolved": "Triggers after using a Tactical Assault. Grants Baptism to all characters in the team for 50s after using a Tactical Assault. Baptism: Converts HP loss from Bleed/Blood Sacrifice into HP recovery. Gain 1 additional 1|plural(one=stack,other=",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "21501028",
+          "name": "Golden Topaz",
+          "resolved": "Grants the holder Jupiter for 12s after they use a Tactical Assault. Jupiter adds a stack of Stardust every second while active, and expires when the holder is attacked or Stardust reaches 12 12|plural(one=stack,other=stacks). As it expires",
+          "source": "c_itemuitable"
+        }
+      ],
+      "percent_seconds": [
+        {
+          "item_id": "21501011",
+          "name": "Sulfonate",
+          "resolved": "For 16s after the holder triggers Tactical Assault: \n\nGrants the holder 000 ATK for 11%s when they apply a Resonance Effect on the enemy.",
+          "source": "c_itemuitable"
+        },
+        {
+          "item_id": "72205015",
+          "name": "White Beast of the Deep",
+          "resolved": "Using an Ultimate increases the character's ATK by 50%% for every 15%% CRIT Rate, up to 1%%. Effect lasts 0.8%s.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72205045",
+          "name": "The Price of Safe Passage",
+          "resolved": "When the holder's Ultimate Charge Efficiency is 20%% or more, providing healing effects increases CRIT DMG for all characters in the team by 140%% for 25%s.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72405055",
+          "name": "The Count of the Cavern",
+          "resolved": "Using a Tactical Assault increases Resonance CRIT by 15%% for the next 50%s.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72405085",
+          "name": "The Hero's Shoulder Blades",
+          "resolved": "When the holder's Ultimate Charge Efficiency is 20%% or more, providing healing effects increases the Resonance CRIT Multiplier of all characters in the team by 140%% for the next 25%s.",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72605095",
+          "name": "The Last Leaf",
+          "resolved": "When a character's Skill hits an enemy, it applies Pessimism to the target for 15%s. Increases CRIT DMG dealt to enemies affected by Pessimism by 50%%. When the holder deals DMG while outside the battlefield, the duration of Pessimism is re",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72605125",
+          "name": "Diamond Necklace",
+          "resolved": "Using a Tactical Assault increases the Ultimate Charge Efficiency of all characters in the team by 16%% for 30s. When the holder grants a shield to a teammate while on the battlefield, grants all characters in the team an additional 6%% ATK",
+          "source": "c_mainequipmenttable"
+        },
+        {
+          "item_id": "72705135",
+          "name": "Flattery and Honesty",
+          "resolved": "Expending Stamina increases the holder's Ignis DMG dealt by 15%% for the next 50%s.",
+          "source": "c_mainequipmenttable"
+        }
+      ]
+    },
+    "malformed_resolved_raw": {
+      "double_percent": 22,
+      "literal_plural": 219,
+      "percent_seconds": 17
+    },
+    "malformed_resolved_variants": {
+      "double_percent": 22,
+      "literal_plural": 219,
+      "percent_seconds": 17
+    },
+    "raw_localization_plural_expressions": 220,
+    "remaining_unresolved_descriptions": [
+      {
+        "fallback_rejected": null,
+        "issues": [],
+        "item_id": "72805185",
+        "name": "Till Death Do Us Part",
+        "params": [
+          "10%",
+          "30%"
+        ],
+        "raw_template": "Each Skill use by the holder increases their Ignis DMG by {0}% for {1}s. Effect stacks up to {2} times.",
+        "source": "c_mainequipmenttable",
+        "status": "unresolved_params"
+      },
+      {
+        "fallback_rejected": null,
+        "issues": [],
+        "item_id": "72805195",
+        "name": "The Murders in Morgue Street",
+        "params": [
+          "15%",
+          "13%",
+          "16",
+          "3",
+          "1",
+          "16",
+          "2",
+          "8%",
+          "24%"
+        ],
+        "raw_template": "Grants the holder Black Cat when they use their Tactical Assault, which increases their Gravitas DMG by {0}% for {1}s. Every {2} Skill uses grant {3} {3}|plural(one=stack,other=stacks) of Crimson Mask, increasing their Skill DMG by {4}% for {5}s. Effect stacks up to {6} times. When the holder unleashes their Ultimate, each stack of Black Cat and Crimson Mask increases their Ultimate DMG by {7}%, up to {8}%. Effect lasts {9}s.",
+        "source": "c_mainequipmenttable",
+        "status": "unresolved_params"
+      }
+    ],
+    "set_artwork_corrections": [],
+    "set_effect_conflicts": [],
+    "set_effect_sources": [
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:1",
+        "set_name": "Queen's Divine Right",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:2",
+        "set_name": "To Serve and Protect",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:3",
+        "set_name": "Retainer's Code",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:4",
+        "set_name": "The Pre-Argent Light",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:5",
+        "set_name": "Hippocratic Oath",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:6",
+        "set_name": "Cogs of the City",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:7",
+        "set_name": "Illusion of Life",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:8",
+        "set_name": "Elitism",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:9",
+        "set_name": "Centuries of Wisdom",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:10",
+        "set_name": "Hey, Jack",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:11",
+        "set_name": "The Hunter and the Hunted",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:12",
+        "set_name": "Séance Whispers",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:13",
+        "set_name": "Embers and Flame",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:14",
+        "set_name": "City Grime Alliance",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:15",
+        "set_name": "Born With a Silver Spoon",
+        "source": null
+      },
+      {
+        "conflicts": [],
+        "effect": null,
+        "params": null,
+        "set_entity_id": "implement-set:16",
+        "set_name": "Flora and Fate",
+        "source": null
+      }
+    ],
+    "sibling_consensus_resolved": [],
+    "source_sha256": "3f7e4dfe8b8e4777893aa7ca6c4b66a6b6c0e7bf5cd1ff83abf9dd674a250a1b",
+    "status_raw": {
+      "no_text": 727,
+      "resolved": 2782,
+      "unresolved_params": 2
+    },
+    "status_variants": {
+      "no_text": 718,
+      "resolved": 2782,
+      "unresolved_params": 2
+    },
+    "variant_inconsistent_entities": [
+      {
+        "desc_loc_id": "702000001",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100001",
+              "72200001",
+              "72300001",
+              "72400001",
+              "72500001"
+            ],
+            "text": "Using an Ultimate increases the character's ATK by 1% for every 1% CRIT Rate, up to 16%. Effect lasts 16s."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72205015"
+            ],
+            "text": "Using an Ultimate increases the character's ATK by 50%% for every 15%% CRIT Rate, up to 1%%. Effect lasts 0.8%s."
+          }
+        ],
+        "entity_id": "epiphany:722050151",
+        "entity_name": "White Beast of the Deep"
+      },
+      {
+        "desc_loc_id": "702000002",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100002",
+              "72200002",
+              "72300002",
+              "72400002",
+              "72500002"
+            ],
+            "text": "Increases the holder's Break Exploit by 200. When their Break Exploit exceeds 180, each point of Break Exploit over this threshold increases CRIT Rate by 0.12%, up to 9.6%."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72205025"
+            ],
+            "text": "Increases the holder's Break Exploit by 60. When their Break Exploit exceeds 180, each point of Break Exploit over this threshold increases CRIT Rate by 1%, up to 0.3%%."
+          }
+        ],
+        "entity_id": "epiphany:722050251",
+        "entity_name": "Resurrected Monstrosity"
+      },
+      {
+        "desc_loc_id": "702000003",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100003",
+              "72200003",
+              "72300003",
+              "72400003",
+              "72500003"
+            ],
+            "text": "Increases CRIT DMG for all characters in the team who share the holder's Reactor Attribute by 19.2%."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72205035"
+            ],
+            "text": "Increases CRIT DMG for all characters in the team who share the holder's Reactor Attribute by 25%%."
+          }
+        ],
+        "entity_id": "epiphany:722050351",
+        "entity_name": "The Priest and the Bread Thief"
+      },
+      {
+        "desc_loc_id": "702000004",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100004",
+              "72200004",
+              "72300004",
+              "72400004",
+              "72500004"
+            ],
+            "text": "When the holder's Ultimate Charge Efficiency is 140% or more, providing healing effects increases CRIT DMG for all characters in the team by 19.2% for 50s."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72205045"
+            ],
+            "text": "When the holder's Ultimate Charge Efficiency is 20%% or more, providing healing effects increases CRIT DMG for all characters in the team by 140%% for 25%s."
+          }
+        ],
+        "entity_id": "epiphany:722050451",
+        "entity_name": "The Price of Safe Passage"
+      },
+      {
+        "desc_loc_id": "702000005",
+        "distinct_resolved_texts": [
+          {
+            "count": 1,
+            "item_ids": [
+              "72405055"
+            ],
+            "text": "Using a Tactical Assault increases Resonance CRIT by 15%% for the next 50%s."
+          },
+          {
+            "count": 5,
+            "item_ids": [
+              "72100005",
+              "72200005",
+              "72300005",
+              "72400005",
+              "72500005"
+            ],
+            "text": "Using a Tactical Assault increases Resonance CRIT by 19.2% for the next 16s."
+          }
+        ],
+        "entity_id": "epiphany:724050551",
+        "entity_name": "The Count of the Cavern"
+      },
+      {
+        "desc_loc_id": "702000006",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100006",
+              "72200006",
+              "72300006",
+              "72400006",
+              "72500006"
+            ],
+            "text": "Increases the holder's Break Exploit by 200. When their Break Exploit exceeds 300, every 1 points of Break Exploit over this threshold increase the Resonance CRIT by 0.24%, up to 19.2%."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72405065"
+            ],
+            "text": "Increases the holder's Break Exploit by 60. When their Break Exploit exceeds 180, every 1 points of Break Exploit over this threshold increase the Resonance CRIT by 0.2%%, up to 40%%."
+          }
+        ],
+        "entity_id": "epiphany:724050651",
+        "entity_name": "Bloodline Feud"
+      },
+      {
+        "desc_loc_id": "702000007",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100007",
+              "72200007",
+              "72300007",
+              "72400007",
+              "72500007"
+            ],
+            "text": "Increases the Resonance CRIT Multiplier of all characters in the team who share the holder's Reactor Attribute by 19.2%."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72405075"
+            ],
+            "text": "Increases the Resonance CRIT Multiplier of all characters in the team who share the holder's Reactor Attribute by 25%%."
+          }
+        ],
+        "entity_id": "epiphany:724050751",
+        "entity_name": "The Tragedy of Man"
+      },
+      {
+        "desc_loc_id": "702000008",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100008",
+              "72200008",
+              "72300008",
+              "72400008",
+              "72500008"
+            ],
+            "text": "When the holder's Ultimate Charge Efficiency is 140% or more, providing healing effects increases the Resonance CRIT Multiplier of all characters in the team by 19.2% for the next 50s."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72405085"
+            ],
+            "text": "When the holder's Ultimate Charge Efficiency is 20%% or more, providing healing effects increases the Resonance CRIT Multiplier of all characters in the team by 140%% for the next 25%s."
+          }
+        ],
+        "entity_id": "epiphany:724050851",
+        "entity_name": "The Hero's Shoulder Blades"
+      },
+      {
+        "desc_loc_id": "702000009",
+        "distinct_resolved_texts": [
+          {
+            "count": 1,
+            "item_ids": [
+              "72605095"
+            ],
+            "text": "When a character's Skill hits an enemy, it applies Pessimism to the target for 15%s. Increases CRIT DMG dealt to enemies affected by Pessimism by 50%%. When the holder deals DMG while outside the battlefield, the duratio"
+          },
+          {
+            "count": 5,
+            "item_ids": [
+              "72100009",
+              "72200009",
+              "72300009",
+              "72400009",
+              "72500009"
+            ],
+            "text": "When a character's Skill hits an enemy, it applies Pessimism to the target for 8s. Increases CRIT DMG dealt to enemies affected by Pessimism by 57.6%. When the holder deals DMG while outside the battlefield, the duration"
+          }
+        ],
+        "entity_id": "epiphany:726050951",
+        "entity_name": "The Last Leaf"
+      },
+      {
+        "desc_loc_id": "702000010",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100010",
+              "72200010",
+              "72300010",
+              "72400010",
+              "72500010"
+            ],
+            "text": "Increases the ATK of all characters in the team by 2% ATK for 50s each time Ferrugo DMG is dealt with an Ultimate. Effect stacks up to 6 times."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72605105"
+            ],
+            "text": "Increases the ATK of all characters in the team by 60% ATK for 180s each time Ferrugo DMG is dealt with an Ultimate. Effect stacks up to 1 times."
+          }
+        ],
+        "entity_id": "epiphany:726051051",
+        "entity_name": "The Fall of the House of Rot"
+      },
+      {
+        "desc_loc_id": "702000011",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100011",
+              "72200011",
+              "72300011",
+              "72400011",
+              "72500011"
+            ],
+            "text": "Increases Gravitas DMG dealt by all Gravitas characters in the team by 1% with every 100 ATK gained by the holder, up to a maximum of 12%."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72605115"
+            ],
+            "text": "Increases Gravitas DMG dealt by all Gravitas characters in the team by 25%% with every 25% ATK gained by the holder, up to a maximum of 5%%."
+          }
+        ],
+        "entity_id": "epiphany:726051151",
+        "entity_name": "Frustrations of Youth"
+      },
+      {
+        "desc_loc_id": "702000012",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100012",
+              "72200012",
+              "72300012",
+              "72400012",
+              "72500012"
+            ],
+            "text": "Using a Tactical Assault increases the Ultimate Charge Efficiency of all characters in the team by 10% for 50s. When the holder grants a shield to a teammate while on the battlefield, grants all characters in the team an"
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72605125"
+            ],
+            "text": "Using a Tactical Assault increases the Ultimate Charge Efficiency of all characters in the team by 16%% for 30s. When the holder grants a shield to a teammate while on the battlefield, grants all characters in the team a"
+          }
+        ],
+        "entity_id": "epiphany:726051251",
+        "entity_name": "Diamond Necklace"
+      },
+      {
+        "desc_loc_id": "702000013",
+        "distinct_resolved_texts": [
+          {
+            "count": 1,
+            "item_ids": [
+              "72705135"
+            ],
+            "text": "Expending Stamina increases the holder's Ignis DMG dealt by 15%% for the next 50%s."
+          },
+          {
+            "count": 5,
+            "item_ids": [
+              "72100013",
+              "72200013",
+              "72300013",
+              "72400013",
+              "72500013"
+            ],
+            "text": "Expending Stamina increases the holder's Ignis DMG dealt by 24% for the next 16s."
+          }
+        ],
+        "entity_id": "epiphany:727051351",
+        "entity_name": "Flattery and Honesty"
+      },
+      {
+        "desc_loc_id": "702000014",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100014",
+              "72200014",
+              "72300014",
+              "72400014",
+              "72500014"
+            ],
+            "text": "Charged Attack hits apply Anticipated Weakness to the target for 20s. Every skill hit landed on a target with Anticipated Weakness increases Alba DMG by 3% for 10s, stacking up to 8 times."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72705145"
+            ],
+            "text": "Charged Attack hits apply Anticipated Weakness to the target for 25%s. Every skill hit landed on a target with Anticipated Weakness increases Alba DMG by 100%% for 1%s, stacking up to 0.64% times."
+          }
+        ],
+        "entity_id": "epiphany:727051451",
+        "entity_name": "Song of the Paladin"
+      },
+      {
+        "desc_loc_id": "702000015",
+        "distinct_resolved_texts": [
+          {
+            "count": 1,
+            "item_ids": [
+              "72705155"
+            ],
+            "text": "Every Radiatio character present in the team increases Radiatio DMG dealt by Radiatio characters by 25%%."
+          },
+          {
+            "count": 5,
+            "item_ids": [
+              "72100015",
+              "72200015",
+              "72300015",
+              "72400015",
+              "72500015"
+            ],
+            "text": "Every Radiatio character present in the team increases Radiatio DMG dealt by Radiatio characters by 3%."
+          }
+        ],
+        "entity_id": "epiphany:727051551",
+        "entity_name": "Villainous Crown"
+      },
+      {
+        "desc_loc_id": "702000017",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100017",
+              "72200017",
+              "72300017",
+              "72400017",
+              "72500017"
+            ],
+            "text": "Ultimate DMG dealt to an enemy applies Miracle Fade to the target for 15s. CRITs landed on enemies affected by Miracle Fade increase Ignis DMG by 24%."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805175"
+            ],
+            "text": "Ultimate DMG dealt to an enemy applies Miracle Fade to the target for 80%s. CRITs landed on enemies affected by Miracle Fade increase Ignis DMG by 100%%."
+          }
+        ],
+        "entity_id": "epiphany:728051751",
+        "entity_name": "Cinderella"
+      },
+      {
+        "desc_loc_id": "702000020",
+        "distinct_resolved_texts": [
+          {
+            "count": 1,
+            "item_ids": [
+              "72805205"
+            ],
+            "text": "Tactical Assault hits landed on targets apply Fatal Shadow for 10%s. Each time a Charged Attack hits a target with Fatal Shadow, Radiatio DMG increases by 1% for 25%s, stacking up to 10 times."
+          },
+          {
+            "count": 5,
+            "item_ids": [
+              "72100020",
+              "72200020",
+              "72300020",
+              "72400020",
+              "72500020"
+            ],
+            "text": "Tactical Assault hits landed on targets apply Fatal Shadow for 20s. Each time a Charged Attack hits a target with Fatal Shadow, Radiatio DMG increases by 4% for 5s, stacking up to 6 times."
+          }
+        ],
+        "entity_id": "epiphany:728052051",
+        "entity_name": "The Castaway's Tale"
+      },
+      {
+        "desc_loc_id": "702000021",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100021",
+              "72200021",
+              "72300021",
+              "72400021",
+              "72500021"
+            ],
+            "text": "Increases the holder's ATK by 12% and grants Thunderclap. Thunderclap increases their DMG as follows: for every 10 HP lost, DMG is increased by 0.012% up to 12%; during Thunderous Fury, Thunderclap's DMG increase is calc"
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805215"
+            ],
+            "text": "Increases the holder's ATK by 24%% and grants Thunderclap. Thunderclap increases their DMG as follows: for every 10 HP lost, DMG is increased by 0.022%% up to 22%%; during Thunderous Fury, Thunderclap's DMG increase is c"
+          }
+        ],
+        "entity_id": "epiphany:728052151",
+        "entity_name": "The Cursed Hound"
+      },
+      {
+        "desc_loc_id": "702000022",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100022",
+              "72200022",
+              "72300022",
+              "72400022",
+              "72500022"
+            ],
+            "text": "Basic Attack hits grant 1 1|plural(one=stack,other=stacks) of Chivalrous Dream. Upon accumulating 5 stacks, triggers Fearless Blade and increases Fulmen DMG by 24% for 8s. A successful Dodge or Parry immediately grants 5"
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805225"
+            ],
+            "text": "Basic Attack hits grant 100 100|plural(one=stack,other=stacks) of Chivalrous Dream. Upon accumulating 1 stacks, triggers Fearless Blade and increases Fulmen DMG by 5% for 50%s. A successful Dodge or Parry immediately gra"
+          }
+        ],
+        "entity_id": "epiphany:728052251",
+        "entity_name": "Thunderous Strike"
+      },
+      {
+        "desc_loc_id": "702000023",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100023",
+              "72200023",
+              "72300023",
+              "72400023",
+              "72500023"
+            ],
+            "text": "Grants 1 1|plural(one=stack,other=stacks) of Veil Dance whenever the holder unleashes a Basic Attack or Skill. Each stack increases their Glacies DMG dealt by 3% for 16s, stacking up to 5 times. Each time Veil Dance reac"
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805235"
+            ],
+            "text": "Grants 10% 10%|plural(one=stack,other=stacks) of Veil Dance whenever the holder unleashes a Basic Attack or Skill. Each stack increases their Glacies DMG dealt by 1% for 1.5%s, stacking up to 16 times. Each time Veil Dan"
+          }
+        ],
+        "entity_id": "epiphany:728052351",
+        "entity_name": "Killing That Which You Love"
+      },
+      {
+        "desc_loc_id": "702000024",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100024",
+              "72200024",
+              "72300024",
+              "72400024",
+              "72500024"
+            ],
+            "text": "When the holder provides a shield, increases the ATK of all characters in the team by 10% for 50s. Characters who receive the shield also gain the Kite Shield effect. When a character with Kite Shield unleashes an Ultima"
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805245"
+            ],
+            "text": "When the holder provides a shield, increases the ATK of all characters in the team by 20%% for 20%s. Characters who receive the shield also gain the Kite Shield effect. When a character with Kite Shield unleashes an Ulti"
+          }
+        ],
+        "entity_id": "epiphany:728052451",
+        "entity_name": "Farewell, Chivalrous Age"
+      },
+      {
+        "desc_loc_id": "702000025",
+        "distinct_resolved_texts": [
+          {
+            "count": 1,
+            "item_ids": [
+              "72805255"
+            ],
+            "text": "Grants all characters in the team gain 1 Sanguine Step when the holder deals Ultimate Ignis DMG to an enemy. Each stack of Sanguine Step increases Ignis DMG by 20%% for 1s, and stacks up to 14% times."
+          },
+          {
+            "count": 5,
+            "item_ids": [
+              "72100025",
+              "72200025",
+              "72300025",
+              "72400025",
+              "72500025"
+            ],
+            "text": "Grants all characters in the team gain 1 Sanguine Step when the holder deals Ultimate Ignis DMG to an enemy. Each stack of Sanguine Step increases Ignis DMG by 4% for 50s, and stacks up to 3 times."
+          }
+        ],
+        "entity_id": "epiphany:728052551",
+        "entity_name": "The Red Shoes"
+      },
+      {
+        "desc_loc_id": "702000026",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100026",
+              "72200026",
+              "72300026",
+              "72400026",
+              "72500026"
+            ],
+            "text": "Increases Alba DMG dealt by all characters in the team by 12% for 50s when the holder deals Alba DMG to the enemy."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805265"
+            ],
+            "text": "Increases Alba DMG dealt by all characters in the team by 20%% for 1%s when the holder deals Alba DMG to the enemy."
+          }
+        ],
+        "entity_id": "epiphany:728052651",
+        "entity_name": "The Sword in Silvernia"
+      },
+      {
+        "desc_loc_id": "702000027",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100027",
+              "72200027",
+              "72300027",
+              "72400027",
+              "72500027"
+            ],
+            "text": "Increases the ATK of all characters in the team by 12% for the next 50s when the holder deals Ultimate Fulmen DMG."
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805275"
+            ],
+            "text": "Increases the ATK of all characters in the team by 20%% for the next 10%s when the holder deals Ultimate Fulmen DMG."
+          }
+        ],
+        "entity_id": "epiphany:728052751",
+        "entity_name": "Death of a Clerk"
+      },
+      {
+        "desc_loc_id": "702000028",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100028",
+              "72200028",
+              "72300028",
+              "72400028",
+              "72500028"
+            ],
+            "text": "Increases the Ultimate Charge Efficiency of all characters in the team by 15% for 50s when the holder uses their Tactical Assault. Also grants the recipient of any healing from the holder 1 1|plural(one=stack,other=stack"
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805285"
+            ],
+            "text": "Increases the Ultimate Charge Efficiency of all characters in the team by 20%% for 10%s when the holder uses their Tactical Assault. Also grants the recipient of any healing from the holder 6 6|plural(one=stack,other=sta"
+          }
+        ],
+        "entity_id": "epiphany:728052851",
+        "entity_name": "Return From the Underworld"
+      },
+      {
+        "desc_loc_id": "702000029",
+        "distinct_resolved_texts": [
+          {
+            "count": 5,
+            "item_ids": [
+              "72100029",
+              "72200029",
+              "72300029",
+              "72400029",
+              "72500029"
+            ],
+            "text": "Using a Skill, Tactical Assault, or Ultimate grants the holder 1 Testing Records 1|plural(one=stack,other=stacks) which 1|plural(one=lasts,other=last) 10s and 1|plural(one=stacks,other=stack) up to 3 times. Dealing Alba "
+          },
+          {
+            "count": 1,
+            "item_ids": [
+              "72805295"
+            ],
+            "text": "Using a Skill, Tactical Assault, or Ultimate grants the holder 20% Testing Records 20%|plural(one=stack,other=stacks) which 20%|plural(one=lasts,other=last) 1s and 20%|plural(one=stacks,other=stack) up to 40 times. Deali"
+          }
+        ],
+        "entity_id": "epiphany:728052951",
+        "entity_name": "The Metamorphosis"
+      },
+      {
+        "desc_loc_id": "702000030",
+        "distinct_resolved_texts": [
+          {
+            "count": 1,
+            "item_ids": [
+              "72805305"
+            ],
+            "text": "Grants all characters in the team 1 Aria when the holder deals Glacies DMG while outside the battlefield. Each stack of Aria increases ATK by 20%% for 1s, and stacks up to 2% times."
+          },
+          {
+            "count": 5,
+            "item_ids": [
+              "72100030",
+              "72200030",
+              "72300030",
+              "72400030",
+              "72500030"
+            ],
+            "text": "Grants all characters in the team 1 Aria when the holder deals Glacies DMG while outside the battlefield. Each stack of Aria increases ATK by 4% for 50s, and stacks up to 3 times."
+          }
+        ],
+        "entity_id": "epiphany:728053051",
+        "entity_name": "The Barber of Meadow"
+      },
+      {
+        "desc_loc_id": "760000004",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010004",
+              "72020004",
+              "72030004",
+              "72040004",
+              "72050004",
+              "72060004"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 20.2% for 50s."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600004",
+              "72700004",
+              "72800004"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 15% or more, using a Tactical Assault increases the CRIT DMG of all characters in the team by 150% for 16.8s."
+          }
+        ],
+        "entity_id": "implement-set:4",
+        "entity_name": "The Pre-Argent Light"
+      },
+      {
+        "desc_loc_id": "760000006",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010006",
+              "72020006",
+              "72030006",
+              "72040006",
+              "72050006",
+              "72060006"
+            ],
+            "text": "Increases the holder's Break Exploit by 220. When the holder's Break Exploit is 500 or more, their Break DMG increases by 8.4%."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600006",
+              "72700006",
+              "72800006"
+            ],
+            "text": "Increases the holder's Break Exploit by 300. When the holder's Break Exploit is 500 or more, their Break DMG increases by 12%."
+          }
+        ],
+        "entity_id": "implement-set:6",
+        "entity_name": "Cogs of the City"
+      },
+      {
+        "desc_loc_id": "760000007",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010007",
+              "72020007",
+              "72030007",
+              "72040007",
+              "72050007",
+              "72060007"
+            ],
+            "text": "Dealing DMG increases the character's Resonance CRIT Multiplier by 13.5% for 16s. Effect stacks up to 3 times."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600007",
+              "72700007",
+              "72800007"
+            ],
+            "text": "Dealing DMG increases the character's Resonance CRIT Multiplier by 19.2% for 16s. Effect stacks up to 3 times."
+          }
+        ],
+        "entity_id": "implement-set:7",
+        "entity_name": "Illusion of Life"
+      },
+      {
+        "desc_loc_id": "760000010",
+        "distinct_resolved_texts": [
+          {
+            "count": 3,
+            "item_ids": [
+              "72600010",
+              "72700010",
+              "72800010"
+            ],
+            "text": "Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 12% for 8"
+          },
+          {
+            "count": 6,
+            "item_ids": [
+              "72010010",
+              "72020010",
+              "72030010",
+              "72040010",
+              "72050010",
+              "72060010"
+            ],
+            "text": "Grants 1 or 3 stacks of All In when hitting the enemy with a Skill or successfully fending off the enemy's red- and yellow-flash attacks respectively. Each stack of All In increases the character's Break DMG by 8% for 5s"
+          }
+        ],
+        "entity_id": "implement-set:10",
+        "entity_name": "Hey, Jack"
+      },
+      {
+        "desc_loc_id": "760000012",
+        "distinct_resolved_texts": [
+          {
+            "count": 6,
+            "item_ids": [
+              "72010012",
+              "72020012",
+              "72030012",
+              "72040012",
+              "72050012",
+              "72060012"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s."
+          },
+          {
+            "count": 3,
+            "item_ids": [
+              "72600012",
+              "72700012",
+              "72800012"
+            ],
+            "text": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          }
+        ],
+        "entity_id": "implement-set:12",
+        "entity_name": "Séance Whispers"
+      }
+    ]
+  },
+  "generated_by": "tools/blueprint/audit_descriptions.py",
+  "regression_cases": {
+    "cinderella_lv1": {
+      "after_params": [
+        "15",
+        "24"
+      ],
+      "after_params_source": "c_itemuitable",
+      "after_resolution": null,
+      "after_resolved": "Ultimate DMG dealt to an enemy applies Miracle Fade to the target for 15s. CRITs landed on enemies affected by Miracle Fade increase Ignis DMG by 24%.",
+      "after_status": "resolved",
+      "before_params": [
+        "15",
+        "24"
+      ],
+      "before_resolved": "Ultimate DMG dealt to an enemy applies Miracle Fade to the target for 15s. CRITs landed on enemies affected by Miracle Fade increase Ignis DMG by 24%.",
+      "before_status": "resolved",
+      "item_id": "72500017"
+    },
+    "cinderella_lv60": {
+      "after_params": [
+        "15",
+        "24"
+      ],
+      "after_params_source": "sibling_consensus",
+      "after_resolution": {
+        "agreeing_variant_ids": [
+          "72100017",
+          "72200017",
+          "72300017",
+          "72400017",
+          "72500017"
+        ],
+        "consensus_params": [
+          "15",
+          "24"
+        ],
+        "fallback_rejected": {
+          "issues": [
+            "duration_unit_conflict: template supplies seconds, param carries '%': param{0}='80%' next='s'",
+            "percent_unit_conflict: template already supplies '%': param{1}='100%' next='%'"
+          ],
+          "params": [
+            "80%",
+            "100%",
+            "1%",
+            "0.8%",
+            "40%",
+            "4"
+          ],
+          "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+          "source": "c_mainequipmenttable",
+          "template_loc_id": 702000017
+        },
+        "issues_resolved": [
+          "duration_unit_conflict: template supplies seconds, param carries '%': param{0}='80%' next='s'",
+          "percent_unit_conflict: template already supplies '%': param{1}='100%' next='%'"
+        ],
+        "own_params": [],
+        "own_params_source": "c_mainequipmenttable_rejected",
+        "reason": "variant ItemUI DescParams missing or structurally incompatible with the shared template; compatible sibling variants sharing the same canonical entity and exact Desc localization template agree",
+        "rule": "sibling_consensus"
+      },
+      "after_resolved": "Ultimate DMG dealt to an enemy applies Miracle Fade to the target for 15s. CRITs landed on enemies affected by Miracle Fade increase Ignis DMG by 24%.",
+      "after_status": "resolved",
+      "before_params": [
+        "80%",
+        "100%",
+        "1%",
+        "0.8%",
+        "40%",
+        "4"
+      ],
+      "before_resolved": "Ultimate DMG dealt to an enemy applies Miracle Fade to the target for 80%s. CRITs landed on enemies affected by Miracle Fade increase Ignis DMG by 100%%.",
+      "before_status": "resolved",
+      "item_id": "72805175"
+    },
+    "seance_71705124": {
+      "after_resolved": "Séance Whispers (Accessory)\nSet of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s.",
+      "before_resolved": "Séance Whispers (Accessory)\nSet of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s.",
+      "item_id": "71705124"
+    },
+    "seance_72000012": {
+      "after_resolved": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s.",
+      "before_resolved": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s.",
+      "item_id": "72000012"
+    },
+    "seance_72040012": {
+      "after_resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s.",
+      "before_resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s.",
+      "item_id": "72040012"
+    },
+    "seance_set_12": {
+      "after_member_artwork": [
+        {
+          "entity_id": "implement-piece:12:1",
+          "icon": "T_ItemLarge_Equipment_71201121.png",
+          "icon_resolution": "exact",
+          "name": "\"Save Me!\"",
+          "rarity_range": [
+            1,
+            5
+          ],
+          "slot": 1,
+          "slot_label": "Head"
+        },
+        {
+          "entity_id": "implement-piece:12:2",
+          "icon": "T_ItemLarge_Equipment_71201122.png",
+          "icon_resolution": "exact",
+          "name": "\"Where... Am I...?\"",
+          "rarity_range": [
+            1,
+            5
+          ],
+          "slot": 2,
+          "slot_label": "Neck"
+        },
+        {
+          "entity_id": "implement-piece:12:3",
+          "icon": "T_ItemLarge_Equipment_71201123.png",
+          "icon_resolution": "exact",
+          "name": "\"Judgement Awaits.\"",
+          "rarity_range": [
+            1,
+            5
+          ],
+          "slot": 3,
+          "slot_label": "Secondary Weapon"
+        },
+        {
+          "entity_id": "implement-piece:12:4",
+          "icon": "T_ItemLarge_Equipment_71201124.png",
+          "icon_resolution": "exact",
+          "name": "\"Forgive Me...\"",
+          "rarity_range": [
+            1,
+            5
+          ],
+          "slot": 4,
+          "slot_label": "Accessory"
+        }
+      ],
+      "after_set_effect": {
+        "conflicts": [
+          {
+            "canonical_numeric_tokens": [
+              "125",
+              "20.2",
+              "50"
+            ],
+            "equipment_level": null,
+            "item_id": "72000012",
+            "name": "Séance Whispers",
+            "numeric_tokens": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "rarity": 5,
+            "reason": "authored set record resolves to different effect values than the equipped member variants",
+            "resolved": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          },
+          {
+            "canonical_numeric_tokens": [
+              "125",
+              "20.2",
+              "50"
+            ],
+            "equipment_level": 60,
+            "item_id": "72600012",
+            "name": "Séance Whispers (Lv. 60)",
+            "numeric_tokens": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "rarity": 4,
+            "reason": "authored set record resolves to different effect values than the equipped member variants",
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          },
+          {
+            "canonical_numeric_tokens": [
+              "125",
+              "20.2",
+              "50"
+            ],
+            "equipment_level": 70,
+            "item_id": "72700012",
+            "name": "Séance Whispers (Lv. 70)",
+            "numeric_tokens": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "rarity": 5,
+            "reason": "authored set record resolves to different effect values than the equipped member variants",
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          },
+          {
+            "canonical_numeric_tokens": [
+              "125",
+              "20.2",
+              "50"
+            ],
+            "equipment_level": 80,
+            "item_id": "72800012",
+            "name": "Séance Whispers (Lv. 80)",
+            "numeric_tokens": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "params": [
+              "125",
+              "28.8",
+              "50"
+            ],
+            "rarity": 5,
+            "reason": "authored set record resolves to different effect values than the equipped member variants",
+            "resolved": "Set of 4: If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+          }
+        ],
+        "label": "4-piece set bonus",
+        "member_entity_ids": [
+          "implement-piece:12:1",
+          "implement-piece:12:2",
+          "implement-piece:12:3",
+          "implement-piece:12:4"
+        ],
+        "member_variants_checked": 80,
+        "params": [
+          "125",
+          "20.2",
+          "50"
+        ],
+        "resolved": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s.",
+        "source": "member_equipment_variant_consensus",
+        "status": "resolved",
+        "template": "Set of 4: If the holder's Ultimate Charge Efficiency is {0}% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by {1}% for {2}s.",
+        "wording_only_variants": []
+      },
+      "after_summary": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 20.2% for 50s.",
+      "before_summary": "If the holder's Ultimate Charge Efficiency is 125% or more, using a Tactical Assault increases the Resonance CRIT Multiplier of all characters in the team by 28.8% for 50s."
+    }
+  },
+  "schema": 1,
+  "summary": {
+    "descriptions_inspected_after": 2784,
+    "descriptions_inspected_before": 2784,
+    "inconsistent_entities_after": 5,
+    "inconsistent_entities_before": 32,
+    "invalid_after": 1,
+    "malformed_resolved_after": 0,
+    "malformed_resolved_before": 258,
+    "plural_literal_after": 0,
+    "plural_literal_before": 219,
+    "set_artwork_corrections": 16,
+    "set_effect_conflicts_retained": 20,
+    "sibling_consensus_corrected": 29,
+    "unresolved_after": 0,
+    "unresolved_before": 2
+  }
+}

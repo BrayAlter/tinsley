@@ -20,6 +20,7 @@ pub struct EntityCatalog {
     pub sources: Value,
     pub counts: Value,
     pub corrections: Vec<Value>,
+    pub set_artwork_corrections: Vec<Value>,
     pub entities: Vec<Value>,
     pub by_id: HashMap<String, usize>,
     pub raw_records: HashMap<String, Value>,
@@ -116,6 +117,21 @@ pub fn load_entities(cfg: &Config) -> Arc<EntityCatalog> {
                 "icon_url".into(),
                 eurl.map(Value::String).unwrap_or(Value::Null),
             );
+            if let Some(members) = obj.get_mut("member_artwork").and_then(|v| v.as_array_mut()) {
+                for m in members.iter_mut() {
+                    let icon = m
+                        .get("icon")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                    let url = local_asset_url(&assets_dir, icon.as_deref());
+                    if let Some(mo) = m.as_object_mut() {
+                        mo.insert(
+                            "icon_url".into(),
+                            url.map(Value::String).unwrap_or(Value::Null),
+                        );
+                    }
+                }
+            }
             if let Some(vars) = obj.get_mut("variants").and_then(|v| v.as_array_mut()) {
                 for v in vars.iter_mut() {
                     let icon = v
@@ -162,6 +178,11 @@ pub fn load_entities(cfg: &Config) -> Arc<EntityCatalog> {
         counts: raw.get("counts").cloned().unwrap_or(Value::Null),
         corrections: raw
             .get("corrections")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default(),
+        set_artwork_corrections: raw
+            .get("set_artwork_corrections")
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default(),
@@ -216,6 +237,8 @@ impl EntityCatalog {
             "counts": self.counts,
             "corrections_count": self.corrections.len(),
             "corrections": self.corrections,
+            "set_artwork_corrections_count": self.set_artwork_corrections.len(),
+            "set_artwork_corrections": self.set_artwork_corrections,
             "sources": self.sources,
             "entities_file": self.path.file_name().and_then(|s| s.to_str()).unwrap_or("entities.json"),
             "raw_records_indexed": self.raw_records.len(),

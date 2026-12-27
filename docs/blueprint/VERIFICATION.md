@@ -304,3 +304,15 @@ addendum. Summary: TypeScript clean, Vite production build succeeded, Rust
 workspace 321 passed in debug and release, no backend changes, and all
 previously reported metadata/API tests remain green. The final full 910-quest
 sweep against commit `ea391fd` is recorded in the document addendum.
+
+
+## Final bugfix and metadata resolver verification
+
+See `FINAL-BUG-FIX-AND-POLISH.md`, `catalog-description-audit.json` and
+`catalog-description-audit.md`. Summary: 2,784 descriptions audited;
+258 malformed resolved units/literals -> 0; 29 sibling-consensus corrections;
+5 explicit equipment-set record conflict families (20 records) retained;
+16 set artwork corrections; 1 explicitly unresolved item effect (21501011).
+Python resolver tests 9 passed; Rust workspace debug 326 passed; frontend
+TypeScript clean and production build succeeded; final release tests and
+gameplay sweep results are in the document addendum.

@@ -5,6 +5,8 @@ import { cx, fmtDateTime, fmtNumber, text } from '../format';
 import { navigate } from '../router';
 import { Icon } from '../components/Icons';
 import { EntitySelector, EntityThumb, RarityTag } from '../components/EntitySelector';
+import { MailPostcard } from '../components/MailPostcard';
+import type { MailTileItem } from '../components/MailPostcard';
 import type { EntitySelection } from '../components/EntitySelector';
 import { PageHeader } from '../components/ui';
 
@@ -17,6 +19,7 @@ interface WmAttachment {
   variant_label?: string;
   display_name?: string;
   icon_url?: string | null;
+  category?: string | null;
 }
 
 interface TemplateBody {
@@ -199,6 +202,7 @@ export function WelcomeMailPage() {
       variant_label: sel.variant_label,
       display_name: sel.display_name,
       icon_url: sel.icon_url ?? null,
+      category: sel.category ?? (sel.special_acquisition ? 'character_acquisition' : null),
     };
     setAttachments((prev) => {
       const i = prev.findIndex((a) => text(a.item_id) === text(sel.item_id));
@@ -217,6 +221,7 @@ export function WelcomeMailPage() {
         rarity: sel.rarity ?? null,
         equipment_level: sel.equipment_level ?? null,
         reward_class: sel.reward_class ?? null,
+        category: sel.category ?? null,
         special_acquisition: sel.special_acquisition,
       },
     }));
@@ -326,6 +331,20 @@ export function WelcomeMailPage() {
         JSON.stringify(attachments.map((a) => ({ id: text(a.item_id), count: a.count })))
     );
   }, [state, sender, subject, body, attachments]);
+
+  const previewTiles: MailTileItem[] = attachments.map((a) => {
+    const id = text(a.item_id);
+    const info = resolved[id];
+    const special = Boolean(info?.special_acquisition || a.entity_id?.startsWith('char:'));
+    return {
+      item_id: id,
+      name: info?.name ?? a.display_name ?? a.variant_label ?? `Item ${id}`,
+      category: info?.category ?? a.category ?? (special ? 'character acquisition' : null),
+      rarity: info?.rarity ?? a.rarity ?? null,
+      count: special ? 1 : a.count,
+      icon_url: info?.icon_url ?? a.icon_url ?? null,
+    };
+  });
 
   if (loading && !state) {
     return (
@@ -444,38 +463,24 @@ export function WelcomeMailPage() {
 
         <div className="wm-card">
           <h3>Live mail preview</h3>
-          <div className="wm-preview">
-            <div className="canon-muted">To · Newly registered accounts (automatic, once per account)</div>
-            <div className="canon-muted">From · {sender.trim() || 'Operations Team'}</div>
-            <div className="wm-preview-subject">{subject.trim() || '(Subject required)'}</div>
-            <div className="wm-preview-body">{body || '(Message body)'}</div>
-            {attachments.length > 0 ? (
-              <ul className="wm-attach-list">
-                {attachments.map((a) => {
-                  const id = text(a.item_id);
-                  const info = resolved[id];
-                  const special = Boolean(info?.special_acquisition || a.entity_id?.startsWith('char:'));
-                  return (
-                    <li key={id} className="wm-attach-row">
-                      <EntityThumb iconUrl={info?.icon_url ?? a.icon_url} name={info?.name ?? a.display_name} rarity={info?.rarity ?? a.rarity} size="sm" />
-                      <span className="wm-attach-grow">
-                        <span style={{ display: 'block', fontWeight: 600 }}>{info?.name ?? a.display_name ?? a.variant_label ?? `Item ${id}`}</span>
-                        <span className="canon-muted">
-                          {info?.rarity !== null && info?.rarity !== undefined ? `Rarity ${info.rarity} · ` : ''}
-                          {info?.equipment_level !== null && info?.equipment_level !== undefined ? `Lv ${info.equipment_level} · ` : ''}
-                          Quantity {special ? 1 : a.count}
-                          {special ? ' · character acquisition (verified grant mechanism)' : ''}
-                          {' · raw '}<span className="mono">{id}</span>
-                        </span>
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <span className="canon-muted">No reward attachments.</span>
-            )}
-            <span className="canon-muted">Trigger: successful registration of a brand-new account. Existing accounts are not eligible; reconnect, relog and restart do not duplicate delivery.</span>
+          <div className="wm-live-preview">
+            <MailPostcard
+              subject={subject}
+              body={body}
+              recipientLine="To · Newly registered accounts (automatic, once per account)"
+              senderLine={`From · ${sender.trim() || 'Operations Team'}`}
+              timeLine="Draft preview · not sent"
+              attachments={previewTiles}
+              footerLeft={`Automatic delivery on successful registration · once per account${state?.enabled ? ' · automatic delivery currently enabled' : ' · automatic delivery currently disabled'}`}
+              sealTitle="Draft preview only — nothing is sealed or delivered from this preview"
+              sealLine="Draft preview"
+              sealSub="NOT SENT"
+              ariaLabel="Welcome Mail draft preview"
+            />
+            <p className="canon-muted wm-postcard-note">
+              This preview shows the draft as it would render after activation. It does not imply the draft is activated, queued, sealed or delivered.
+              Trigger: successful registration of a brand-new account. Existing accounts are not eligible; reconnect, relog and restart do not duplicate delivery.
+            </p>
           </div>
         </div>
       </div>
@@ -546,14 +551,14 @@ export function WelcomeMailPage() {
           <div className="wm-form">
             <label>
               Tester account
-              <select value={testAccount} onChange={(e) => setTestAccount(e.target.value)}>
+              <select className="select wm-select" value={testAccount} onChange={(e) => setTestAccount(e.target.value)}>
                 {accounts.length === 0 ? <option value="">No staged accounts</option> : null}
                 {accounts.map((a) => <option key={a} value={a}>{a}</option>)}
               </select>
             </label>
             <label>
               Template source
-              <select value={testSource} onChange={(e) => setTestSource(e.target.value as 'draft' | 'active')}>
+              <select className="select wm-select" value={testSource} onChange={(e) => setTestSource(e.target.value as 'draft' | 'active')}>
                 <option value="draft">Current draft (before activation)</option>
                 <option value="active">Active revision{active ? ` #${active.revision}` : ''}</option>
               </select>

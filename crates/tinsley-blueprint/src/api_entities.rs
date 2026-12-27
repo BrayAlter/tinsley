@@ -149,6 +149,8 @@ pub async fn raw_index(
         "sources": cat.sources,
         "raw_record_count": cat.raw_records.len(),
         "corrections": cat.corrections,
+        "set_artwork_corrections": cat.set_artwork_corrections,
+        "set_artwork_corrections_count": cat.set_artwork_corrections.len(),
         "unresolved": cat.unresolved,
     })))
 }

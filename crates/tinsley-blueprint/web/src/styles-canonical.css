@@ -420,8 +420,16 @@
   scrollbar-width: thin;
 }
 
-.ce-card:hover .eph-overlay,
-.ce-card:focus-within .eph-overlay,
+@media (hover: hover) and (pointer: fine) {
+  .ce-card:hover .eph-overlay {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+}
+
+.ce-card:has(.gw-card-art-btn:focus-visible) .eph-overlay,
+.ce-card:has(.ce-info-btn:focus-visible) .eph-overlay,
 .eph-overlay.is-visible {
   opacity: 1;
   visibility: visible;
@@ -1586,4 +1594,222 @@
   .gw-card:hover {
     transform: none;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Final bugfix pass: epiphany controls, set artwork, resolver polish  */
+/* ------------------------------------------------------------------ */
+
+/* Desktop uses hover + keyboard focus; touch gets the explicit info toggle. */
+@media (hover: hover) and (pointer: fine) {
+  .ce-info-btn {
+    display: none;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .ce-info-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+  }
+}
+
+.eph-unresolved,
+.set-unresolved {
+  color: var(--gold-bright, var(--gold));
+}
+
+/* Equipment set card member artwork rotation (restrained crossfade). */
+.ce-set-rotator {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.ce-set-rotator-slide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 10% 10% 12%;
+  object-fit: contain;
+  object-position: 50% 48%;
+  opacity: 0;
+  filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.5));
+  transition: opacity 0.55s var(--gw-ease, ease);
+  pointer-events: none;
+}
+
+.ce-set-rotator-slide.is-active {
+  opacity: 1;
+}
+
+.ce-set-rotator-slide.is-idle {
+  opacity: 0;
+}
+
+.ce-card:hover .ce-art .ce-set-rotator-slide.is-active {
+  transform: none;
+}
+
+.ce-set-montage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Equipment set detail header 2x2 verified member composition. */
+.set-header-composition {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 5px;
+  width: 100%;
+  height: 100%;
+  padding: 7px;
+}
+
+.set-header-composition.is-fallback {
+  display: block;
+  padding: 0;
+}
+
+.set-header-composition-cell,
+.set-header-composition-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 8px;
+  background: rgba(8, 14, 22, 0.48);
+}
+
+.set-header-composition-cell .canon-art {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.set-header-composition-cell .canon-art > img {
+  padding: 5%;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.4));
+}
+
+.set-header-composition-empty {
+  color: var(--faint, var(--slate));
+}
+
+.set-conflict-note {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(198, 174, 125, 0.35);
+  border-radius: 8px;
+  background: rgba(198, 174, 125, 0.07);
+  color: var(--slate);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.set-conflict-note strong {
+  color: var(--gold-bright, var(--gold));
+  font-weight: 650;
+}
+
+/* Unified selector: character fixed config and collapsed technical details. */
+.esel-fixed-rarity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.esel-character-identity .esel-stat-list strong {
+  font-weight: 600;
+  color: var(--ivory);
+  text-align: right;
+}
+
+.esel-character-grant .esel-effect {
+  margin: 0;
+}
+
+.esel-technical {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--w-line-soft);
+}
+
+.esel-technical > summary {
+  cursor: pointer;
+  color: var(--gold, #c6ae7d);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  list-style-position: inside;
+}
+
+.esel-technical[open] > summary {
+  margin-bottom: 8px;
+}
+
+.esel-technical .esel-kv {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.4fr) minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  font-size: 10.5px;
+}
+
+.esel-technical .esel-kv dt {
+  color: var(--slate);
+}
+
+.esel-technical .esel-kv dd {
+  margin: 0;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.esel-technical-json {
+  margin: 8px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 7px;
+  background: rgba(7, 12, 19, 0.55);
+  color: var(--slate);
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Welcome Mail themed selects and shared postcard wrapper. */
+.wm-form .wm-select {
+  width: 100%;
+}
+
+.wm-live-preview .sp-postcard {
+  width: 100%;
+}
+
+.wm-postcard-note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
 }

@@ -11,7 +11,6 @@ import {
   EntityArt,
   EntityCard,
   availableRarities,
-  cleanText,
   entityCategoryLabel,
   entityName,
   entitySubtitle,
@@ -19,6 +18,9 @@ import {
   humanStats,
   primaryArtwork,
   rarityRangeText,
+  setEffectInfo,
+  type SetEffectPresentation,
+  variantEffectInfo,
   variantName,
 } from './EntityCards';
 
@@ -48,12 +50,47 @@ export interface EntityVariant {
   description_preview?: string | null;
   description_params?: string[] | null;
   description_params_source?: string | null;
+  description_issues?: string[] | null;
+  description_resolution?: Record<string, unknown> | null;
+  description_fallback_rejected?: Record<string, unknown> | null;
   stats?: {
     main_attrs?: unknown[];
     sub_attrs?: unknown[];
   } | null;
   raw?: Record<string, unknown> | null;
   warnings?: string[] | null;
+}
+
+export interface MemberArtwork {
+  entity_id: string;
+  name?: string | null;
+  slot?: number | null;
+  slot_label?: string | null;
+  icon?: string | null;
+  icon_url?: string | null;
+  icon_resolution?: string | null;
+  rarity_range?: number[] | null;
+}
+
+export interface SetEffectConflict {
+  item_id: string;
+  name?: string | null;
+  rarity?: number | null;
+  equipment_level?: number | null;
+  params?: string[] | null;
+  resolved?: string | null;
+  reason?: string | null;
+}
+
+export interface SetEffectInfo {
+  label?: string | null;
+  template?: string | null;
+  params?: string[] | null;
+  resolved?: string | null;
+  source?: string | null;
+  status?: string | null;
+  conflicts?: SetEffectConflict[] | null;
+  issues?: string[] | null;
 }
 
 export interface EntityRecord {
@@ -64,10 +101,15 @@ export interface EntityRecord {
   name?: string | null;
   subtitle?: string | null;
   summary?: string | null;
+  summary_status?: string | null;
   rarity?: number | null;
   rarity_range?: number[] | null;
   icon?: string | null;
   icon_url?: string | null;
+  artwork_source?: string | null;
+  member_artwork?: MemberArtwork[] | null;
+  set_effect?: SetEffectInfo | null;
+  effect_conflicts?: SetEffectConflict[] | null;
   character_id?: string | null;
   slot?: number | null;
   slot_label?: string | null;
@@ -417,8 +459,22 @@ export function EntitySelector({
   const chosenAlreadyAttached = Boolean(chosen && attachedSet.has(text(chosen.item_id)));
   const canAdd = Boolean(displayEntity && chosen && validCount && !chosenAlreadyAttached);
   const chosenStats = chosen ? humanStats(chosen) : [];
-  const chosenEffect = cleanText(chosen?.description_resolved || chosen?.description_preview || chosen?.description);
+  const chosenEffect = displayEntity
+    ? displayEntity.kind === 'implement_set'
+      ? setEffectInfo(displayEntity)
+      : variantEffectInfo(displayEntity, chosen)
+    : null;
   const art = displayEntity ? primaryArtwork(displayEntity) : null;
+  const isTechnicalWarning = (w: string) =>
+    /sibling_consensus icon replacement|effect description values inherited|set showcase record is not a directly grantable/i.test(w);
+  const chosenWarnings = chosen?.warnings ?? [];
+  const visibleWarnings = chosenWarnings.filter((w) => !isTechnicalWarning(w));
+  const technicalWarnings = chosenWarnings.filter((w) => isTechnicalWarning(w));
+  const fixedCharacterRarity = Boolean(isCharacter && rarityOptions.length <= 1);
+  const setConflicts =
+    displayEntity?.kind === 'implement_set'
+      ? ((chosenEffect as SetEffectPresentation | null)?.conflicts ?? [])
+      : [];
 
   const buildSelection = (): EntitySelection | null => {
     if (!displayEntity || !chosen) return null;
@@ -606,65 +662,105 @@ export function EntitySelector({
 
               {detail && variants.length > 0 ? (
                 <>
-                  <div className="esel-field">
-                    <span className="esel-field-label">Rarity</span>
-                    <div className="esel-chip-row" role="group" aria-label="Available rarity">
-                      {rarityOptions.map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          className={cx('esel-rarity-chip', `rarity-${rarityTone(r)}`)}
-                          aria-pressed={rarity === r}
-                          onClick={() => {
-                            setRarity(r);
-                            setPreferItemId(null);
-                          }}
-                        >
-                          <span className="rarity-diamond" aria-hidden="true" />
-                          R{r}
-                        </button>
-                      ))}
+                  {fixedCharacterRarity ? (
+                    <div className="esel-field esel-character-rarity">
+                      <span className="esel-field-label">Character rarity</span>
+                      <div className="esel-fixed-rarity" role="group" aria-label="Fixed character rarity">
+                        <RarityTag rarity={chosen?.rarity ?? displayEntity.rarity} />
+                        <span className="esel-note">Fixed for this character · no rarity selector applies.</span>
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="esel-field">
-                    <span className="esel-field-label">Drop / equipment level</span>
-                    {levelOptions.length > 0 ? (
-                      <div className="esel-chip-row" role="group" aria-label="Available level">
-                        {levelOptions.map((l) => (
+                  ) : (
+                    <div className="esel-field">
+                      <span className="esel-field-label">Rarity</span>
+                      <div className="esel-chip-row" role="group" aria-label="Available rarity">
+                        {rarityOptions.map((r) => (
                           <button
-                            key={l}
+                            key={r}
                             type="button"
-                            className="esel-level-chip"
-                            aria-pressed={level === l}
+                            className={cx('esel-rarity-chip', `rarity-${rarityTone(r)}`)}
+                            aria-pressed={rarity === r}
                             onClick={() => {
-                              setLevel(l);
+                              setRarity(r);
                               setPreferItemId(null);
                             }}
                           >
-                            Lv {l}
+                            <span className="rarity-diamond" aria-hidden="true" />
+                            R{r}
                           </button>
                         ))}
                       </div>
-                    ) : (
-                      <span className="esel-note">Not applicable to this item.</span>
-                    )}
-                  </div>
+                    </div>
+                  )}
+
+                  {!isCharacter ? (
+                    <div className="esel-field">
+                      <span className="esel-field-label">Drop / equipment level</span>
+                      {levelOptions.length > 0 ? (
+                        <div className="esel-chip-row" role="group" aria-label="Available level">
+                          {levelOptions.map((l) => (
+                            <button
+                              key={l}
+                              type="button"
+                              className="esel-level-chip"
+                              aria-pressed={level === l}
+                              onClick={() => {
+                                setLevel(l);
+                                setPreferItemId(null);
+                              }}
+                            >
+                              Lv {l}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="esel-note">Not applicable to this item.</span>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {isCharacter && displayEntity ? (
+                    <div className="esel-field esel-character-identity">
+                      <span className="esel-field-label">Verified character</span>
+                      <ul className="esel-stat-list">
+                        <li>
+                          <span>Character definition</span>
+                          <strong className="mono">{displayEntity.character_id ?? '—'}</strong>
+                        </li>
+                        <li>
+                          <span>Grant mechanism</span>
+                          <strong>Character acquisition</strong>
+                        </li>
+                        <li>
+                          <span>Ownership</span>
+                          <strong>Claim is idempotent; no duplicate roster entry</strong>
+                        </li>
+                      </ul>
+                    </div>
+                  ) : null}
 
                   {chosen ? (
                     <>
                       <div className="esel-selected-preview">
-                        <EntityArt url={chosen.icon_url ?? displayEntity.icon_url} name={variantName(displayEntity, chosen)} rarity={chosen.rarity} />
+                        <EntityArt url={chosen.icon_url ?? displayEntity.icon_url} name={variantName(displayEntity, chosen)} rarity={chosen.rarity} portrait={isCharacter} />
                         <div className="esel-selected-text">
                           <strong>{variantName(displayEntity, chosen)}</strong>
                           <span className="esel-selected-badges">
-                            <span className={cx('esel-mini-badge', `rarity-${rarityTone(chosen.rarity)}`)}>
-                              <span className="rarity-diamond" aria-hidden="true" /> {rarityLabel(chosen.rarity)}
-                            </span>
-                            {chosen.equipment_level !== null && chosen.equipment_level !== undefined ? <span className="esel-mini-badge">Lv {chosen.equipment_level}</span> : null}
+                            {!fixedCharacterRarity ? (
+                              <span className={cx('esel-mini-badge', `rarity-${rarityTone(chosen.rarity)}`)}>
+                                <span className="rarity-diamond" aria-hidden="true" /> {rarityLabel(chosen.rarity)}
+                              </span>
+                            ) : null}
+                            {!isCharacter && chosen.equipment_level !== null && chosen.equipment_level !== undefined ? <span className="esel-mini-badge">Lv {chosen.equipment_level}</span> : null}
                             {chosen.slot_label ? <span className="esel-mini-badge">{chosen.slot_label}</span> : null}
                           </span>
-                          <span className="esel-raw-id">Item ID {text(chosen.item_id)}{chosen.reward_class ? ` · ${chosen.reward_class.replace(/_/g, ' ')}` : ''}</span>
+                          <span className="esel-raw-id">
+                            {isCharacter
+                              ? 'Verified character acquisition'
+                              : chosen.reward_class
+                                ? chosen.reward_class.replace(/_/g, ' ')
+                                : entityCategoryLabel(displayEntity)}
+                          </span>
                         </div>
                       </div>
 
@@ -681,7 +777,7 @@ export function EntitySelector({
                                 onClick={() => setVariantId(text(v.item_id))}
                               >
                                 <span>{variantName(displayEntity, v)}</span>
-                                <span className="mono">{text(v.item_id)}</span>
+                                <span className="mini-label">Rarity {v.rarity ?? '—'}{v.equipment_level !== null && v.equipment_level !== undefined ? ` · Lv ${v.equipment_level}` : ''}</span>
                               </button>
                             ))}
                           </div>
@@ -702,38 +798,108 @@ export function EntitySelector({
                         </div>
                       ) : null}
 
-                      {chosenEffect || chosen.description_status === 'no_text' ? (
+                      {chosenEffect?.text || chosenEffect?.unresolved ? (
+                        <div className="esel-field">
+                          <span className="esel-field-label">{chosenEffect.label}</span>
+                          {chosenEffect.text ? (
+                            <>
+                              <p className="esel-effect">{chosenEffect.text}</p>
+                              {chosenEffect.note ? <span className="esel-note">{chosenEffect.note}</span> : null}
+                            </>
+                          ) : (
+                            <p className="esel-effect set-unresolved">{chosenEffect.note}</p>
+                          )}
+                        </div>
+                      ) : (
                         <div className="esel-field">
                           <span className="esel-field-label">Effect</span>
-                          <p className="esel-effect">{chosenEffect || 'No authored description is available for this variant.'}</p>
+                          <p className="esel-effect">No authored description is available for this variant.</p>
                         </div>
-                      ) : null}
+                      )}
 
-                      {(chosen.warnings ?? []).length > 0 ? (
-                        <ul className="esel-warnings">
-                          {(chosen.warnings ?? []).map((w) => (
+                      {visibleWarnings.length > 0 ? (
+                        <ul className="esel-warnings" role="alert">
+                          {visibleWarnings.map((w) => (
                             <li key={w}>{w}</li>
                           ))}
                         </ul>
                       ) : null}
 
-                      <div className="esel-field esel-qty">
-                        <label className="esel-field-label" htmlFor="esel-qty-input">
-                          Quantity
-                        </label>
-                        <input
-                          id="esel-qty-input"
-                          className="esel-qty-input"
-                          type="number"
-                          min={1}
-                          max={quantityMax}
-                          value={count}
-                          disabled={specialAcquisition}
-                          onChange={(e) => setCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
-                        />
-                        {specialAcquisition ? <span className="esel-note">Character acquisition item · quantity locked to 1</span> : null}
-                        {!validCount ? <span className="esel-warning-text">Quantity must be between 1 and {fmtNumber(quantityMax, true)}.</span> : null}
-                      </div>
+                      {isCharacter ? (
+                        <div className="esel-field esel-character-grant">
+                          <span className="esel-field-label">Grant</span>
+                          <p className="esel-effect">Grants one character. Quantity is fixed to 1; duplicate ownership resolves idempotently.</p>
+                        </div>
+                      ) : (
+                        <div className="esel-field esel-qty">
+                          <label className="esel-field-label" htmlFor="esel-qty-input">
+                            Quantity
+                          </label>
+                          <input
+                            id="esel-qty-input"
+                            className="esel-qty-input"
+                            type="number"
+                            min={1}
+                            max={quantityMax}
+                            value={count}
+                            onChange={(e) => setCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                          />
+                          {!validCount ? <span className="esel-warning-text">Quantity must be between 1 and {fmtNumber(quantityMax, true)}.</span> : null}
+                        </div>
+                      )}
+
+                      <details className="esel-technical">
+                        <summary>Technical details</summary>
+                        <dl className="esel-kv">
+                          <dt>Canonical entity ID</dt>
+                          <dd className="mono">{displayEntity.id}</dd>
+                          <dt>Canonical key / kind</dt>
+                          <dd className="mono">{displayEntity.kind ?? '—'} · {displayEntity.category ?? '—'}</dd>
+                          <dt>Raw item ID</dt>
+                          <dd className="mono">{text(chosen.item_id)}</dd>
+                          <dt>Variant ID</dt>
+                          <dd className="mono">{chosen.variant_id ?? text(chosen.item_id)}</dd>
+                          <dt>Record type / reward class</dt>
+                          <dd className="mono">{chosen.record_type ?? '—'} · {chosen.reward_class ?? '—'}</dd>
+                          <dt>Artwork used</dt>
+                          <dd className="mono">{chosen.icon ?? displayEntity.icon ?? '—'}</dd>
+                          <dt>Original artwork path</dt>
+                          <dd className="mono">{chosen.icon_raw_path ?? chosen.icon ?? '—'}</dd>
+                          <dt>Mapping provenance</dt>
+                          <dd className="mono">{chosen.icon_resolution ?? '—'}{technicalWarnings.some((w) => /sibling_consensus icon replacement/i.test(w)) ? ' · icon replacement from sibling consensus' : ''}</dd>
+                          <dt>Description status</dt>
+                          <dd className="mono">{chosen.description_status ?? '—'}</dd>
+                          <dt>Description params</dt>
+                          <dd className="mono">{(chosen.description_params ?? []).join(', ') || '—'} · {(chosen.description_params_source ?? '—')}</dd>
+                          <dt>Raw description template</dt>
+                          <dd className="mono">{chosen.description ?? '—'}</dd>
+                          {chosen.description_issues && chosen.description_issues.length > 0 ? (
+                            <>
+                              <dt>Description issues</dt>
+                              <dd className="mono">{chosen.description_issues.join('; ')}</dd>
+                            </>
+                          ) : null}
+                        </dl>
+                        {technicalWarnings.length > 0 ? (
+                          <>
+                            <span className="esel-field-label">Technical warnings / metadata corrections</span>
+                            <ul className="esel-warnings">
+                              {technicalWarnings.map((w) => <li key={w}>{w}</li>)}
+                            </ul>
+                          </>
+                        ) : null}
+                        {displayEntity.kind === 'implement_set' ? (
+                          <>
+                            <span className="esel-field-label">Set effect conflicts</span>
+                            <p className="esel-effect">
+                              {setConflicts.length > 0
+                                ? setConflicts.map((c) => `${c.item_id}: ${c.resolved ?? ''}`).join(' · ')
+                                : 'No conflicting authored set records.'}
+                            </p>
+                          </>
+                        ) : null}
+                        <pre className="esel-technical-json">{JSON.stringify({ provenance: displayEntity.provenance, raw_record: chosen.raw, raw_record_ids: displayEntity.raw_record_ids, description_resolution: chosen.description_resolution, description_fallback_rejected: chosen.description_fallback_rejected, set_effect: displayEntity.set_effect ?? null, member_artwork: displayEntity.member_artwork ?? null }, null, 2)}</pre>
+                      </details>
                     </>
                   ) : null}
                 </>

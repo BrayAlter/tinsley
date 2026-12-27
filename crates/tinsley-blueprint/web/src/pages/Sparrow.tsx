@@ -14,10 +14,11 @@ import { Icon } from '../components/Icons';
 import { AccountPicker } from '../components/AccountPicker';
 import { ItemIcon, rarityLabel } from '../components/CatalogBits';
 import { EntitySelector } from '../components/EntitySelector';
+import { MailItemTiles, MailPostcard } from '../components/MailPostcard';
+import type { MailTileItem } from '../components/MailPostcard';
 import type { EntitySelection } from '../components/EntitySelector';
 import { NumberField } from '../components/NumberField';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { BrandEmblem } from '../components/Brand';
 import { useToast } from '../components/Toast';
 import {
   AccessNotice,
@@ -87,37 +88,6 @@ function useCatalogIcons(ids: Id[]): Record<string, string | null> {
   }, [signature]);
 
   return icons;
-}
-
-interface MailTileItem {
-  item_id: Id;
-  name: string;
-  category: string | null;
-  rarity: number | null;
-  count: number;
-  icon_url: string | null;
-}
-
-function MailItemTiles({ items, label }: { items: MailTileItem[]; label: string }) {
-  return (
-    <ul className="sp-enclosed-list" aria-label={label}>
-      {items.map((item) => (
-        <li className="sp-enclosed-item" key={text(item.item_id)}>
-          <ItemIcon
-            item={{ id: item.item_id, name: item.name, category: item.category, rarity: item.rarity, icon_url: item.icon_url }}
-            size="sm"
-          />
-          <span className="sp-enclosed-text">
-            <span className="sp-enclosed-name" title={item.name}>{item.name}</span>
-            {item.category ? <span className="sp-enclosed-cat">{item.category.replace(/_/g, ' ')}</span> : null}
-          </span>
-          <span className="sp-enclosed-qty mono" title={`Quantity ${fmtNumber(item.count, true)}`}>
-            ×{fmtNumber(item.count, true)}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -791,55 +761,20 @@ export function SparrowPage({ route }: { route: Route }) {
             <p className="muted-text">Preview is unavailable while the Sparrow Post capability is blocked.</p>
           ) : (
             <>
-              <article className={cx('sp-postcard', preview && preview.errors.length > 0 && 'has-errors')} aria-label="In-game mail preview">
-                <header className="sp-postcard-head">
-                  <div className="sp-postcard-brand">
-                    <span className="sp-postcard-title">Sparrow Post</span>
-                    <span className="sp-postcard-from">Sender · Sparrow Post</span>
-                  </div>
-                  <div className="sp-postcard-corner">
-                    <span className="sp-postcard-to">{recipientLine}</span>
-                    <span className="sp-postcard-time">Delivered on send</span>
-                  </div>
-                </header>
-
-                <div className="sp-postcard-letter">
-                  <h3 className={cx('sp-postcard-subject', !subject.trim() && 'is-empty')}>{subject.trim() || 'Subject line'}</h3>
-                  <div className={cx('sp-postcard-body', !body && 'is-empty')}>
-                    {body || 'Your message appears here exactly as players will read it in their mailbox.'}
-                  </div>
-                </div>
-
-                {previewTiles.length > 0 ? (
-                  <div className="sp-postcard-enclosed">
-                    <span className="sp-enclosed-label">
-                      <Icon name="gift" size={12} />
-                      Enclosed · {previewTiles.length}
-                    </span>
-                    <MailItemTiles items={previewTiles} label="Preview of attached items" />
-                  </div>
-                ) : null}
-
-                <footer className="sp-postcard-foot">
-                  <span className="sp-postcard-expiry">
-                    <Icon name="clock" size={13} />
-                    {expiresEnabled
-                      ? expiresMs !== null && !expiryInvalid
-                        ? `Expires ${fmtDateTime(expiresMs)}`
-                        : 'Expiry needs a valid future time'
-                      : 'No expiry — claimable until removed'}
-                  </span>
-                  <span className="sp-seal" title="BLUEPRINT seal — applied when the mail is dispatched">
-                    <span className="sp-seal-wax" aria-hidden="true">
-                      <BrandEmblem size={22} />
-                    </span>
-                    <span className="sp-seal-text" aria-hidden="true">
-                      <span className="sp-seal-line">Sealed on send</span>
-                      <span className="sp-seal-sub mono">BLUEPRINT</span>
-                    </span>
-                  </span>
-                </footer>
-              </article>
+              <MailPostcard
+                subject={subject}
+                body={body}
+                recipientLine={recipientLine}
+                attachments={previewTiles}
+                hasErrors={Boolean(preview && preview.errors.length > 0)}
+                footerLeft={
+                  expiresEnabled
+                    ? expiresMs !== null && !expiryInvalid
+                      ? `Expires ${fmtDateTime(expiresMs)}`
+                      : 'Expiry needs a valid future time'
+                    : 'No expiry — claimable until removed'
+                }
+              />
 
               <div className="sp-checks-block">
                 <span className="mini-label sp-checks-label">Dispatch checks</span>

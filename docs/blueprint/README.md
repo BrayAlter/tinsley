@@ -208,3 +208,14 @@ attachment workspace and shared selector integration across Catalog, Sparrow,
 Welcome Mail, Rewards & Economy, Developer Mode and Implement Set Explorer.
 The approved Gilded Workshop identity and all Phase II backend behaviour are
 preserved.
+
+
+## Final bugfix, metadata accuracy and UI polish
+
+See `FINAL-BUG-FIX-AND-POLISH.md` and `catalog-description-audit.json` for the
+final correction pass: Epiphany overlay interaction fixes, verified equipment
+member artwork with restrained set-card rotation and 2x2 set headers, set
+rarity ranges, centralized description resolver with unit/plural validation,
+explicit authored set-effect conflicts, collapsed selector technical details,
+simplified character configuration, themed Welcome Mail controls and shared
+postcard preview.

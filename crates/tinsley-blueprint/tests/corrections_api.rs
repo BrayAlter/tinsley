@@ -229,6 +229,11 @@ async fn equipment_set_resolution_and_welcome_mail_workflow() {
             .unwrap();
     assert_eq!(admin["mails"].as_array().unwrap().len(), 1);
     assert_eq!(admin["mails"][0]["account"], "alice");
+    // Test delivery must not create or consume the automatic onboarding entitlement ledger.
+    assert!(
+        !data.join("blueprint").join("welcome_deliveries.json").is_file(),
+        "test delivery must remain separate from automatic onboarding entitlements"
+    );
 
     // Character acquisition ownership check against alice's staged roster [1001].
     let ch = grader_entity(&fx_dummy_data(&data), true);

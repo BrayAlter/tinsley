@@ -104,25 +104,118 @@ def load_c_main() -> dict[int, dict[str, Any]]:
 
 
 PARAM_RE = re.compile(r"\{(\d+)\}")
+TOKEN_RE = re.compile(r"\{(\d+)\}\|plural\(([^()]*)\)|\{(\d+)\}")
+PLAIN_NUM_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 
 
-def resolve_description(text: str | None, params: list[str]) -> tuple[str | None, str]:
-    """Return (resolved_text, status). Status: no_text|resolved|unresolved_params|raw_only."""
+def _plural_options(body: str) -> dict[str, str]:
+    opts: dict[str, str] = {}
+    for part in body.split(","):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            opts[key.strip()] = value.strip()
+    return opts
+
+
+def _plural_form(count_value: str, bare_count: str, opts: dict[str, str]) -> str | None:
+    token = (bare_count or count_value or "").strip()
+    if not PLAIN_NUM_RE.match(token):
+        return None
+    number = float(token)
+    if abs(number - 1.0) < 1e-9:
+        return opts.get("one") or opts.get("other")
+    return opts.get("other") or opts.get("one")
+
+
+def _validate_placeholder_param(value: str, suffix: str) -> str | None:
+    """Return an issue name when the authored parameter cannot safely fill the template slot."""
+    v = (value or "").strip()
+    if any(ch in v for ch in "{}|"):
+        return "localization_syntax_in_param"
+    if suffix == "%":
+        if "%" in v:
+            return "percent_unit_conflict: template already supplies '%'"
+        if not PLAIN_NUM_RE.match(v):
+            return "non_numeric_percent_param"
+    elif suffix == "s":
+        if "%" in v:
+            return "duration_unit_conflict: template supplies seconds, param carries '%'"
+        if not PLAIN_NUM_RE.match(v):
+            return "non_numeric_duration_param"
+    return None
+
+
+def resolve_description(text: str | None, params: list[str]) -> tuple[str | None, str, list[str]]:
+    """Resolve authored localization text with structured parameter validation.
+
+    Return (resolved_text, status, issues). Status:
+      no_text | resolved | raw_only | unresolved_params | invalid_params
+    Supported syntax: {n}, {n}|plural(one=...,other=...), and unit suffixes
+    (% and s) written directly after a placeholder. Parameters carrying their
+    own % sign are rejected when the template already supplies a unit, which
+    prevents malformed output such as 80%s or 100%%.
+    """
     if not text:
-        return None, "no_text"
-    needed = sorted({int(m.group(1)) for m in PARAM_RE.finditer(text)})
-    if not needed:
-        return text, "raw_only" if "{" in text else "resolved"
-    if not params:
-        return None, "unresolved_params"
-    if max(needed) >= len(params):
-        return None, "unresolved_params"
+        return None, "no_text", []
+    tokens = list(TOKEN_RE.finditer(text))
+    if not tokens:
+        status = "raw_only" if ("{" in text or "|" in text) else "resolved"
+        return text, status, []
+    missing_issues: list[str] = []
+    issues: list[str] = []
+    # Validate every placeholder occurrence; skip validation of unused trailing params.
+    for m in tokens:
+        if m.group(1) is not None:
+            idx = int(m.group(1))
+            body = m.group(2) or ""
+            opts = _plural_options(body)
+            if not opts.get("one") or not opts.get("other"):
+                issues.append(f"plural_missing_forms: {{{idx}}}|plural({body})")
+                continue
+            if idx >= len(params):
+                missing_issues.append(f"missing_param:{idx}")
+                continue
+            p = params[idx]
+            if any(ch in p for ch in "{}|"):
+                issues.append(f"localization_syntax_in_param:{idx}")
+            if _plural_form("", p, opts) is None:
+                issues.append(f"non_numeric_plural_count:{idx}={p!r}")
+        else:
+            idx = int(m.group(3))
+            if idx >= len(params):
+                missing_issues.append(f"missing_param:{idx}")
+                continue
+            suffix = text[m.end()] if m.end() < len(text) else ""
+            conflict = _validate_placeholder_param(params[idx], suffix)
+            if conflict:
+                issues.append(f"{conflict}: param{{{idx}}}={params[idx]!r} next={suffix!r}")
+    if missing_issues:
+        return None, "unresolved_params", missing_issues + issues
+    if issues:
+        return None, "invalid_params", issues
 
     def sub(m: re.Match[str]) -> str:
-        idx = int(m.group(1))
-        return params[idx] if idx < len(params) else m.group(0)
+        if m.group(1) is not None:
+            idx = int(m.group(1))
+            opts = _plural_options(m.group(2) or "")
+            return _plural_form(params[idx], params[idx], opts) or m.group(0)
+        idx = int(m.group(3))
+        return params[idx]
 
-    return PARAM_RE.sub(sub, text), "resolved"
+    rendered = TOKEN_RE.sub(sub, text)
+    # Post-validation: never expose leftover syntax as normal prose.
+    residual: list[str] = []
+    if re.search(r"\{\d+\}", rendered):
+        residual.append("unresolved_placeholder_remaining")
+    if "|plural(" in rendered:
+        residual.append("plural_syntax_remaining")
+    if "%%" in rendered:
+        residual.append("double_percent_remaining")
+    if re.search(r"\d%s", rendered) or re.search(r"[%A-Za-z0-9]%s\b", rendered):
+        residual.append("percent_seconds_unit_remaining")
+    if residual:
+        return None, "invalid_params", issues + residual
+    return rendered, "resolved", []
 
 
 def norm_icon(name: str | None) -> str | None:
@@ -176,14 +269,37 @@ def main() -> int:
         ui_desc = em.loc_text(loc, desc_loc) if desc_loc else None
         enr_desc = e.get("description")
         desc_text = ui_desc or enr_desc
-        # Prefer ItemUI params; fall back to C_MainEquipmentTable AffixDescParams.
-        params = list(u.get("desc_params", [])) if u else []
-        params_source = "c_itemuitable" if params else None
-        if not params and int(iid) in c_main and c_main[int(iid)].get("affix_desc_id") == desc_loc:
-            params = list(c_main[int(iid)].get("affix_params", []))
-            if params:
-                params_source = "c_mainequipmenttable"
-        resolved, status = resolve_description(desc_text, params)
+        # Prefer ItemUI DescParams. C_MainEquipmentTable AffixDescParams are a
+        # fallback only when their shape is compatible with the shared template.
+        ui_params = list(u.get("desc_params", [])) if u else []
+        params = list(ui_params)
+        params_source = "c_itemuitable" if ui_params else None
+        fallback_rejected = None
+        issues: list[str] = []
+        if ui_params:
+            resolved, status, issues = resolve_description(desc_text, ui_params)
+        else:
+            resolved, status, issues = resolve_description(desc_text, [])
+            if status == "unresolved_params" and int(iid) in c_main and c_main[int(iid)].get("affix_desc_id") == desc_loc:
+                candidate = list(c_main[int(iid)].get("affix_params", []))
+                if candidate:
+                    r_candidate, st_candidate, iss_candidate = resolve_description(desc_text, candidate)
+                    if st_candidate in ("resolved", "raw_only"):
+                        params = candidate
+                        params_source = "c_mainequipmenttable"
+                        resolved, status, issues = r_candidate, st_candidate, []
+                    else:
+                        fallback_rejected = {
+                            "source": "c_mainequipmenttable",
+                            "params": candidate,
+                            "template_loc_id": desc_loc,
+                            "issues": iss_candidate,
+                            "reason": "AffixDescParams are structurally incompatible with the shared localization template; not substituted",
+                        }
+                        issues = iss_candidate
+                        status = "invalid_params"
+                        params = candidate
+                        params_source = "c_mainequipmenttable_rejected"
         item_raw = dict(pitem) if isinstance(pitem, dict) else {}
         if iid in items and isinstance(items[iid], dict):
             item_raw.setdefault("show_type", items[iid].get("show_type"))
@@ -206,7 +322,11 @@ def main() -> int:
             "description_resolved": resolved,
             "description_params": params,
             "description_params_source": params_source,
+            "description_params_original": ui_params if params_source != "c_itemuitable" else list(ui_params),
             "description_status": status,
+            "description_issues": issues,
+            "description_fallback_rejected": fallback_rejected,
+            "description_resolution": None,
             "rarity": rarity,
             "icon": icon,
             "icon_origin": e.get("icon_origin"),
@@ -410,6 +530,8 @@ def main() -> int:
                 "description_params": r["description_params"],
                 "description_params_source": r["description_params_source"],
                 "description_status": r["description_status"],
+                "description_issues": r.get("description_issues") or [],
+                "description_resolution": r.get("description_resolution"),
                 "icon": icon,
                 "icon_resolution": resolution,
                 "icon_raw_path": r["icon_raw_path"],
@@ -420,6 +542,71 @@ def main() -> int:
                 "warnings": warnings,
             })
             epi_accounted.add(iid)
+        # Sibling consensus for authored effect parameters: variants sharing the
+        # same canonical entity and the exact same Desc localization template
+        # must use identical ItemUI DescParams. When a variant's own params are
+        # missing or incompatible, inherit the unambiguous consensus of the
+        # compatible ItemUI siblings; never infer or rescale values.
+        template_groups: dict[tuple[Any, Any], list[tuple[dict[str, Any], dict[str, Any]]]] = defaultdict(list)
+        for v in variants:
+            rr = raw[v["item_id"]]
+            if rr.get("description") and rr.get("desc_loc_id"):
+                template_groups[(rr.get("desc_loc_id"), rr.get("description"))].append((v, rr))
+        for (_dl, template_text), items in template_groups.items():
+            valid = [
+                (v, rr)
+                for v, rr in items
+                if rr.get("description_status") == "resolved"
+                and rr.get("description_params_source") == "c_itemuitable"
+                and rr.get("description_params")
+            ]
+            if len(valid) < 2:
+                continue
+            param_counts = Counter(tuple(rr["description_params"]) for _v, rr in valid)
+            if len(param_counts) != 1:
+                continue
+            consensus = list(next(iter(param_counts)))
+            agreeing_ids = [str(v["item_id"]) for v, _rr in valid]
+            for v, rr in items:
+                own_status = rr.get("description_status")
+                own_source = rr.get("description_params_source")
+                needs_consensus = own_status in ("unresolved_params", "invalid_params")
+                c_main_override = own_source == "c_mainequipmenttable" and list(rr.get("description_params") or []) != consensus
+                if not needs_consensus and not c_main_override:
+                    continue
+                inherited, inherited_status, inherited_issues = resolve_description(template_text, consensus)
+                if inherited_status not in ("resolved", "raw_only"):
+                    continue
+                resolution = {
+                    "rule": "sibling_consensus",
+                    "reason": (
+                        "C_MainEquipmentTable fallback parameters disagree with every compatible ItemUI sibling variant sharing the exact same canonical entity and Desc localization template; sibling consensus preferred"
+                        if c_main_override
+                        else "variant ItemUI DescParams missing or structurally incompatible with the shared template; compatible sibling variants sharing the same canonical entity and exact Desc localization template agree"
+                    ),
+                    "consensus_params": consensus,
+                    "agreeing_variant_ids": agreeing_ids,
+                    "own_params": rr.get("description_params_original") or [],
+                    "own_params_source": rr.get("description_params_source"),
+                    "fallback_rejected": rr.get("description_fallback_rejected"),
+                    "issues_resolved": rr.get("description_issues") or [],
+                }
+                rr["description_resolved"] = inherited
+                rr["description_status"] = inherited_status
+                rr["description_params"] = consensus
+                rr["description_params_source"] = "sibling_consensus"
+                rr["description_issues"] = []
+                rr["description_resolution"] = resolution
+                v["description_resolved"] = inherited
+                v["description_status"] = inherited_status
+                v["description_params"] = consensus
+                v["description_params_source"] = "sibling_consensus"
+                v["description_issues"] = []
+                v["description_resolution"] = resolution
+                v["warnings"] = list(dict.fromkeys([
+                    *v.get("warnings", []),
+                    "effect description values inherited from compatible sibling variants sharing the same authored template (raw variant params retained in technical details)",
+                ]))
         first = raw[ids[0]]
         name = first["name"]
         rarities = sorted({v["rarity"] for v in variants if isinstance(v["rarity"], int)})
@@ -434,7 +621,8 @@ def main() -> int:
             "rarity": max(rarities) if rarities else None,
             "rarity_range": [min(rarities), max(rarities)] if rarities else [],
             "subtitle": "Epiphany",
-            "summary": first["description_resolved"] or first["description"],
+            "summary": next((vv["description_resolved"] for vv in variants if vv["description_status"] in ("resolved", "raw_only") and vv["description_resolved"]), None),
+            "summary_status": next((vv["description_status"] for vv in variants if vv["description_status"] in ("resolved", "raw_only")), next((vv["description_status"] for vv in variants), "no_text")),
             "variants": variants,
             "raw_record_ids": ids,
             "provenance": {
@@ -548,7 +736,8 @@ def main() -> int:
             "rarity": max(rarities) if rarities else None,
             "rarity_range": [min(rarities), max(rarities)] if rarities else [],
             "subtitle": f"{SLOT_LABELS.get(slot, 'Piece')} · {suit_desc_prefix.get(suit, 'Unknown set')}",
-            "summary": variants[0]["description_resolved"] if variants else None,
+            "summary": next((vv["description_resolved"] for vv in variants if vv["description_status"] in ("resolved", "raw_only") and vv["description_resolved"]), None),
+            "summary_status": next((vv["description_status"] for vv in variants if vv["description_status"] in ("resolved", "raw_only")), "no_text"),
             "set_id": suit,
             "set_name": suit_desc_prefix.get(suit),
             "slot": slot,
@@ -573,6 +762,9 @@ def main() -> int:
             },
         }
         piece_entities.append(entity)
+
+    piece_entity_map: dict[str, dict[str, Any]] = {e["id"]: e for e in piece_entities}
+    set_artwork_corrections: list[dict[str, Any]] = []
 
     show30_ids = [iid for iid in raw_ids if raw[iid]["show_type"] == 30 and iid not in piece_accounted and iid not in char_raw_accounted]
     set_groups: dict[int, list[str]] = defaultdict(list)
@@ -612,11 +804,13 @@ def main() -> int:
                 if set_name:
                     break
         base_icon_counts = Counter(raw[i]["icon"] for i in ids if raw[i]["icon"])
-        set_icon = base_icon_counts.most_common(1)[0][0] if base_icon_counts else None
-        # Prefer the un-suffixed base set record icon when present.
+        set_showcase_icon = base_icon_counts.most_common(1)[0][0] if base_icon_counts else None
+        # Prefer the un-suffixed base set record icon when present (retained as
+        # technical provenance only; equipment sets never use show_type=30
+        # showcase artwork as their ordinary visual representation).
         for iid in ids:
             if raw[iid]["name"] == set_name and raw[iid]["icon"]:
-                set_icon = raw[iid]["icon"]
+                set_showcase_icon = raw[iid]["icon"]
                 break
         variants = []
         for iid in ids:
@@ -653,7 +847,131 @@ def main() -> int:
             })
             set_accounted.add(iid)
         pieces = [piece_entity_by_key[(suit, slot)] for slot in sorted(SLOT_LABELS) if (suit, slot) in piece_entity_by_key]
-        rarities = sorted({v["rarity"] for v in variants if isinstance(v["rarity"], int)})
+        member_pieces = [piece_entity_map[pid] for pid in pieces if pid in piece_entity_map]
+        # Equipment set visual representation comes from verified member
+        # equipment entities, never from unrelated show_type=30 book artwork.
+        member_artwork: list[dict[str, Any]] = []
+        for pe in member_pieces:
+            picon = pe.get("icon")
+            if not picon:
+                picon = next((vv.get("icon") for vv in pe.get("variants", []) if vv.get("icon")), None)
+            if not picon:
+                picon = next((vv.get("icon") for vv in pe.get("variants", []) if vv.get("icon")), None)
+            member_artwork.append({
+                "entity_id": pe["id"],
+                "name": pe.get("display_name") or pe.get("name"),
+                "slot": pe.get("slot"),
+                "slot_label": pe.get("slot_label") or SLOT_LABELS.get(pe.get("slot") or 0),
+                "icon": picon,
+                "icon_resolution": "exact" if picon in asset_files else ("missing_local_asset" if picon else "fallback_unresolved"),
+                "rarity_range": pe.get("rarity_range") or [],
+            })
+        set_icon = next((m["icon"] for m in member_artwork if m.get("icon")), None)
+        if set_showcase_icon and set_icon and set_showcase_icon != set_icon:
+            set_artwork_corrections.append({
+                "entity_id": f"implement-set:{suit}",
+                "set_name": set_name,
+                "field": "icon",
+                "before_icon": set_showcase_icon,
+                "after_icon": set_icon,
+                "rule": "equipment set artwork derived from verified member equipment entities; show_type=30 showcase icon retained in technical details",
+            })
+        # Canonical 4-piece set effect: derive from the exact equipped member
+        # variants (all authored levels/rarities). Set showcase records whose
+        # parameters disagree are preserved as explicit conflicts, not silently
+        # forced to match.
+        def _tail(desc: str | None) -> str | None:
+            if not desc:
+                return None
+            first_line, sep, rest = desc.partition("\n")
+            return rest.strip() if sep and rest.strip() else desc.strip()
+
+        def _effect_display(text: str | None) -> str | None:
+            if not text:
+                return None
+            out = text.strip()
+            if out.startswith("Set of 4:"):
+                out = out[len("Set of 4:"):].strip()
+            return out
+
+        def _numeric_signature(text: str | None) -> tuple[str, ...]:
+            if not text:
+                return ()
+            return tuple(re.findall(r"-?\d+(?:\.\d+)?", text))
+
+        member_templates: list[tuple[str, tuple[str, ...], str]] = []
+        member_disagreements: list[str] = []
+        for pe in member_pieces:
+            combos = Counter()
+            combo_text: dict[tuple[str, tuple[str, ...]], str] = {}
+            for vv in pe.get("variants", []):
+                if vv.get("description_status") not in ("resolved", "raw_only"):
+                    continue
+                tpl = _tail(vv.get("description"))
+                rtext = _tail(vv.get("description_resolved"))
+                params = tuple(vv.get("description_params") or [])
+                if tpl and rtext:
+                    combos[(tpl, params)] += 1
+                    combo_text[(tpl, params)] = _effect_display(rtext) or rtext
+            if len(combos) != 1:
+                member_disagreements.append(f"{pe['id']}: {len(combos)} distinct effect definitions")
+                continue
+            tpl, prm = next(iter(combos))
+            member_templates.append((tpl, prm, combo_text[(tpl, prm)]))
+        canonical_effect: dict[str, Any] | None = None
+        if member_templates and len(member_templates) == len(member_pieces) and len({(t, p, x) for t, p, x in member_templates}) == 1:
+            tpl, prm, canonical_text = member_templates[0]
+            conflict_list: list[dict[str, Any]] = []
+            wording_variants: list[str] = []
+            canonical_numbers = _numeric_signature(canonical_text)
+            for sv in variants:
+                stext = _effect_display(sv.get("description_resolved") or sv.get("description"))
+                if stext is None:
+                    continue
+                if _numeric_signature(stext) != canonical_numbers:
+                    conflict_list.append({
+                        "item_id": sv["item_id"],
+                        "name": sv.get("name"),
+                        "rarity": sv.get("rarity"),
+                        "equipment_level": sv.get("equipment_level"),
+                        "params": sv.get("description_params") or [],
+                        "resolved": sv.get("description_resolved"),
+                        "numeric_tokens": list(_numeric_signature(stext)),
+                        "canonical_numeric_tokens": list(canonical_numbers),
+                        "reason": "authored set record resolves to different effect values than the equipped member variants",
+                    })
+                elif stext != canonical_text:
+                    wording_variants.append(str(sv["item_id"]))
+            canonical_effect = {
+                "label": "4-piece set bonus",
+                "template": tpl,
+                "params": list(prm),
+                "resolved": canonical_text,
+                "source": "member_equipment_variant_consensus",
+                "member_entity_ids": [pe["id"] for pe in member_pieces],
+                "member_variants_checked": sum(len(pe.get("variants", [])) for pe in member_pieces),
+                "conflicts": conflict_list,
+                "wording_only_variants": wording_variants,
+                "status": "resolved",
+            }
+        elif member_templates or member_disagreements:
+            canonical_effect = {
+                "label": "4-piece set bonus",
+                "template": None,
+                "params": [],
+                "resolved": None,
+                "source": "member_equipment_variant_consensus",
+                "member_entity_ids": [pe["id"] for pe in member_pieces],
+                "conflicts": [],
+                "issues": member_disagreements or ["member equipment variants do not agree on one effect definition"],
+                "status": "unresolved",
+            }
+        piece_rarities = sorted({vv["rarity"] for pe in member_pieces for vv in pe.get("variants", []) if isinstance(vv.get("rarity"), int)})
+        record_rarities = sorted({v["rarity"] for v in variants if isinstance(v.get("rarity"), int)})
+        all_rarities = piece_rarities or record_rarities
+        summary_text = canonical_effect.get("resolved") if canonical_effect else None
+        if not summary_text:
+            summary_text = next((_effect_display(v.get("description_resolved")) for v in variants if v.get("description_status") in ("resolved", "raw_only") and v.get("description_resolved")), None)
         entity = {
             "id": f"implement-set:{suit}",
             "kind": "implement_set",
@@ -662,16 +980,21 @@ def main() -> int:
             "display_name": set_name or f"Implement Set #{suit}",
             "name_resolved": bool(set_name),
             "icon": set_icon,
-            "rarity": max(rarities) if rarities else None,
-            "rarity_range": [min(rarities), max(rarities)] if rarities else [],
+            "artwork_source": "verified_member_equipment",
+            "member_artwork": member_artwork,
+            "rarity": max(all_rarities) if all_rarities else None,
+            "rarity_range": [min(all_rarities), max(all_rarities)] if all_rarities else [],
             "subtitle": "Equipment set",
-            "summary": next((v["description_resolved"] or v["description"] for v in variants if v["description_resolved"] or v["description"]), None),
+            "summary": summary_text,
+            "summary_status": "resolved" if summary_text else (canonical_effect.get("status") if canonical_effect else "no_text"),
+            "set_effect": canonical_effect,
+            "effect_conflicts": (canonical_effect or {}).get("conflicts", []),
             "set_id": suit,
             "pieces": pieces,
             "variants": variants,
             "raw_record_ids": ids,
             "provenance": {
-                "rule": "show_type=30 set records grouped by set id suffix and verified matching authored set name from piece descriptions",
+                "rule": "show_type=30 set records grouped by set id suffix and verified matching authored set name from piece descriptions; visual representation and canonical effect derived from verified member equipment variants",
                 "confidence": "verified" if pieces else "partial",
                 "evidence": [f"suit={suit}", f"set_name={set_name}", f"records={len(ids)}", f"pieces={len(pieces)}"],
             },
@@ -683,7 +1006,11 @@ def main() -> int:
                 "record_types": ["implement_set_record", "implement_piece"],
                 "set_record_ids": ids,
                 "piece_entity_ids": pieces,
-                "set_effect": next((v["description"] for v in variants if v["description"]), None),
+                "showcase_icon": set_showcase_icon,
+                "artwork_source": "member equipment entities (showcase icon is not used for ordinary display)",
+                "set_effect_template": (canonical_effect or {}).get("template"),
+                "effect_conflicts": (canonical_effect or {}).get("conflicts", []),
+                "set_effect_records": [v["description"] for v in variants if v.get("description")],
             },
         }
         set_entities.append(entity)
@@ -739,6 +1066,8 @@ def main() -> int:
                 "description_params": r["description_params"],
                 "description_params_source": r["description_params_source"],
                 "description_status": r["description_status"],
+                "description_issues": r.get("description_issues") or [],
+                "description_resolution": r.get("description_resolution"),
                 "icon": r["icon"],
                 "icon_resolution": "exact" if r["icon"] in asset_files else ("missing_local_asset" if r["icon"] else "fallback_unresolved"),
                 "grantable": grantable,
@@ -764,7 +1093,8 @@ def main() -> int:
             "rarity": max(rarities) if rarities else None,
             "rarity_range": [min(rarities), max(rarities)] if rarities else [],
             "subtitle": first["category"].replace("_", " ").title(),
-            "summary": first["description_resolved"] or first["description"],
+            "summary": first["description_resolved"] if first["description_status"] in ("resolved", "raw_only") else None,
+            "summary_status": first["description_status"],
             "variants": variants,
             "raw_record_ids": ids,
             "provenance": {
@@ -856,9 +1186,13 @@ def main() -> int:
         "variants_total": sum(len(e["variants"]) for e in all_entities),
         "description_resolved_variants": sum(1 for e in all_entities for v in e["variants"] if v["description_status"] == "resolved"),
         "description_unresolved_params_variants": sum(1 for e in all_entities for v in e["variants"] if v["description_status"] == "unresolved_params"),
+        "description_invalid_params_variants": sum(1 for e in all_entities for v in e["variants"] if v["description_status"] == "invalid_params"),
         "description_raw_only_variants": sum(1 for e in all_entities for v in e["variants"] if v["description_status"] == "raw_only"),
         "description_no_text_variants": sum(1 for e in all_entities for v in e["variants"] if v["description_status"] == "no_text"),
+        "description_sibling_consensus_variants": sum(1 for e in all_entities for v in e["variants"] if v.get("description_params_source") == "sibling_consensus"),
         "icon_sibling_consensus_corrections": len(corrections),
+        "set_artwork_corrections": len(set_artwork_corrections),
+        "set_effect_conflicts": sum(len((e.get("set_effect") or {}).get("conflicts", [])) for e in set_entities),
     }
     # Deterministic source client version identification from local manifest
     # filenames only (no timestamps or environment values in the artifact).
@@ -884,10 +1218,13 @@ def main() -> int:
             "implement_sets": "show_type=30 set records matched to suit by verified set id and authored set name",
             "generic_items": "ItemUI shared Name+Desc loc ids + category/show_type/use_type/param",
             "icons": "exact local asset; sibling consensus only with >=3 rows and >=2x majority; raw path retained",
+            "descriptions": "structured localization resolver: validates placeholder arity/unit compatibility, resolves plural(one,other), rejects incompatible C_MainEquipmentTable fallbacks; compatible sibling ItemUI params shared only on exact template consensus",
+            "equipment_sets": "artwork and canonical 4-piece effect derived from verified member equipment variants; show_type=30 showcase icons/effects retained only as technical conflicts",
         },
         "sources": sources,
         "counts": counts,
         "corrections": corrections,
+        "set_artwork_corrections": set_artwork_corrections,
         "entities": all_entities,
         "raw_records": raw_records,
         "unresolved": {k: {"reason": v["reason"], "record": v["raw_record"]} for k, v in unresolved_raw.items()},

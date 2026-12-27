@@ -12,15 +12,19 @@ import { PageHeader, Segmented } from '../components/ui';
 import {
   EntityArt,
   EntityCard,
+  SetArtworkComposition,
   aggregateStats,
   availableRarities,
-  cleanText,
   entityCategoryLabel,
   entityName,
   entitySubtitle,
   grantableVariants,
   humanStats,
+  memberArtwork,
   primaryArtwork,
+  rarityRangeText,
+  setEffectInfo,
+  variantEffectInfo,
   variantName,
 } from '../components/EntityCards';
 import { RarityTag } from '../components/EntitySelector';
@@ -135,7 +139,8 @@ export function CatalogPage({ route }: { route: Route }) {
 
   useEffect(() => {
     setOffset(0);
-  }, [debounced, category, kindFilter, rarityFilter, sort]);
+    setRevealedEpiphany(null);
+  }, [debounced, category, kindFilter, rarityFilter, sort, mode]);
 
   useEffect(() => {
     if (mode !== 'canonical') return;
@@ -363,6 +368,7 @@ export function CatalogPage({ route }: { route: Route }) {
   }, [setResolve, setPieces]);
 
   const combinedStats = useMemo(() => aggregateStats(resolvedPieceVariants.map((x) => x.variant)), [resolvedPieceVariants]);
+  const activeSetEffect = useMemo(() => (detail?.kind === 'implement_set' ? setEffectInfo(detail) : null), [detail]);
 
   const chooseVariantForPiece = (piece: EntityRecord, r: number, l: number): EntityVariant | null => {
     const matches = grantableVariants(piece).filter((v) => toNum(v.rarity) === r && toNum(v.equipment_level) === l);
@@ -374,6 +380,7 @@ export function CatalogPage({ route }: { route: Route }) {
     const pool = variants.length > 0 ? variants : detail?.variants ?? [];
     return pool.find((v) => text(v.item_id) === variantId) ?? pool[0] ?? null;
   }, [variants, detail, variantId]);
+  const chosenEffect = useMemo(() => (detail && chosen ? variantEffectInfo(detail, chosen) : null), [detail, chosen]);
 
   const entityRarityOptions = useMemo(() => (detail ? availableRarities(detail) : []), [detail]);
   const entityLevelOptions = useMemo(() => {
@@ -416,17 +423,22 @@ export function CatalogPage({ route }: { route: Route }) {
   };
 
   const openEntity = (id: string) => {
+    setRevealedEpiphany(null);
     setSelectedId(id);
     setVariantId(null);
   };
 
   const list = data?.entities ?? [];
   const total = data?.total ?? 0;
+  useEffect(() => {
+    if (revealedEpiphany && !list.some((e) => e.id === revealedEpiphany)) setRevealedEpiphany(null);
+  }, [list, revealedEpiphany]);
   const counts = (data?.counts ?? {}) as Record<string, unknown>;
   const canonicalCount = toNum(data?.canonical_entity_count ?? counts.canonical_entities) ?? 0;
   const rawCount = toNum(data?.raw_record_count ?? counts.raw_catalog_records) ?? 0;
   const technicalUnresolved = (rawIndex?.unresolved ?? {}) as Record<string, unknown>;
   const technicalCorrections = Array.isArray(rawIndex?.corrections) ? (rawIndex?.corrections as unknown[]) : [];
+  const technicalSetCorrections = Array.isArray(rawIndex?.set_artwork_corrections) ? (rawIndex?.set_artwork_corrections as unknown[]) : [];
   const selectedPieceIds = new Set((detail?.pieces ?? []).map(String));
   void selectedPieceIds;
 
@@ -462,6 +474,7 @@ export function CatalogPage({ route }: { route: Route }) {
   };
 
   const closeModal = () => {
+    setRevealedEpiphany(null);
     setSelectedId(null);
     setDetail(null);
     setDetailError(null);
@@ -627,7 +640,16 @@ export function CatalogPage({ route }: { route: Route }) {
                   entity={e}
                   onOpen={openEntity}
                   epiphanyRevealed={revealedEpiphany === e.id}
-                  onToggleEpiphany={e.kind === 'epiphany' ? setRevealedEpiphany : undefined}
+                  onToggleEpiphany={
+                    e.kind === 'epiphany'
+                      ? (id) => {
+                          setRevealedEpiphany((prev) => {
+                            if (id === null) return prev === e.id ? null : prev;
+                            return prev === id ? null : id;
+                          });
+                        }
+                      : undefined
+                  }
                   onOpenSet={openEntity}
                   pieceArtwork={pieceArtwork}
                 />
@@ -740,6 +762,32 @@ export function CatalogPage({ route }: { route: Route }) {
             </div>
           ) : null}
 
+          {technicalSetCorrections.length > 0 ? (
+            <div className="canon-section">
+              <h4>Equipment set artwork corrections (showcase → verified member)</h4>
+              <div className="canon-table-wrap">
+                <table className="canon-raw-table">
+                  <thead>
+                    <tr><th>Set</th><th>Before showcase icon</th><th>Corrected member icon</th><th>Rule</th></tr>
+                  </thead>
+                  <tbody>
+                    {technicalSetCorrections.map((c, i) => {
+                      const rec = (c ?? {}) as Record<string, unknown>;
+                      return (
+                        <tr key={i}>
+                          <td>{text(rec.set_name ?? rec.entity_id ?? '—')}</td>
+                          <td className="mono">{text(rec.before_icon ?? '—')}</td>
+                          <td className="mono">{text(rec.after_icon ?? '—')}</td>
+                          <td>{text(rec.rule ?? 'member equipment artwork consensus')}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
           <div className="canon-section">
             <h4>Unresolved and ambiguous raw records</h4>
             {Object.keys(technicalUnresolved).length === 0 ? (
@@ -812,12 +860,17 @@ export function CatalogPage({ route }: { route: Route }) {
           <div className="canon-detail cat-entity-detail">
             <div className="canon-detail-head cat-detail-head">
               <div className="cat-detail-art">
-                <EntityArt url={primaryArtwork(detail).url} name={entityName(detail)} rarity={chosen?.rarity ?? detail.rarity} portrait={detail.kind === 'character'} />
+                {detail.kind === 'implement_set' ? (
+                  <SetArtworkComposition entity={detail} pieceArtwork={pieceArtwork} />
+                ) : (
+                  <EntityArt url={primaryArtwork(detail).url} name={entityName(detail)} rarity={chosen?.rarity ?? detail.rarity} portrait={detail.kind === 'character'} />
+                )}
               </div>
               <div className="cat-detail-summary">
                 <div className="canon-name" style={{ fontSize: 20 }}>{entityName(detail)}</div>
                 <div className="canon-badges" style={{ marginTop: 8 }}>
-                  <RarityTag rarity={chosen?.rarity ?? detail.rarity} />
+                  <RarityTag rarity={detail.kind === 'implement_set' ? (setRarity ?? detail.rarity) : (chosen?.rarity ?? detail.rarity)} />
+                  {detail.kind === 'implement_set' ? <span className="status-token is-info">{rarityRangeText(detail)} available</span> : null}
                   <span className="status-token is-info">{entityCategoryLabel(detail)}</span>
                   {detail.kind === 'implement_piece' ? <span className="status-token is-stopped">{entitySubtitle(detail) || 'Equipment'}</span> : null}
                   {detail.unresolved ? <span className="status-token is-warning">Fallback name</span> : null}
@@ -833,7 +886,9 @@ export function CatalogPage({ route }: { route: Route }) {
                     <dt>Duplicate ownership</dt><dd>{detail.acquisition?.duplicate_policy?.replace(/_/g, ' ') ?? 'not documented'}</dd>
                   </dl>
                 ) : null}
-                {detail.summary && detail.kind !== 'implement_set' ? <p className="cat-detail-summary-text">{cleanText(detail.summary)}</p> : null}
+                {detail.kind === 'epiphany' && chosenEffect?.unresolved ? (
+                  <p className="cat-detail-summary-text">{chosenEffect.note}</p>
+                ) : null}
               </div>
             </div>
 
@@ -842,7 +897,7 @@ export function CatalogPage({ route }: { route: Route }) {
                 <div className="set-explorer-head">
                   <div>
                     <h4>Equipment set</h4>
-                    <p className="set-effect-text">{cleanText(detail.summary) || 'No authored set effect summary.'}</p>
+                    <p className="set-note">Selected rarity and level resolve all four verified member variants together.</p>
                   </div>
                   <div className="set-controls">
                     <div className="esel-field">
@@ -944,8 +999,18 @@ export function CatalogPage({ route }: { route: Route }) {
                   </section>
                   <section className="card set-total-card">
                     <h4>Set effect &amp; conditions</h4>
-                    <p className="set-effect-text">{cleanText(detail.summary) || 'No authored set effect summary.'}</p>
-                    <p className="set-note">Conditional set effect applies when all four pieces are equipped. It is shown separately from combined base statistics.</p>
+                    {activeSetEffect?.text ? (
+                      <p className="set-effect-text">{activeSetEffect.text}</p>
+                    ) : (
+                      <p className="set-effect-text set-unresolved">{activeSetEffect?.note || 'No verified authored set bonus is available for this set.'}</p>
+                    )}
+                    {activeSetEffect?.text && activeSetEffect.note ? <p className="set-note">{activeSetEffect.note}</p> : null}
+                    {activeSetEffect && activeSetEffect.conflicts.length > 0 ? (
+                      <div className="set-conflict-note" role="note">
+                        <strong>Authored record conflict.</strong> The equipped member variants agree on this 4-piece bonus, but {activeSetEffect.conflicts.length} authored set record{activeSetEffect.conflicts.length === 1 ? '' : 's'} ({activeSetEffect.conflicts.map((c) => c.item_id).join(', ')}) resolve to different values. The member equipment consensus is shown here; the conflicting records remain visible in Technical details and are not silently rewritten.
+                      </div>
+                    ) : null}
+                    <p className="set-note">Conditional 4-piece set bonus applies when all four pieces are equipped. It is shown separately from combined base equipment statistics and from individual piece stats.</p>
                   </section>
                 </div>
 
@@ -1025,14 +1090,14 @@ export function CatalogPage({ route }: { route: Route }) {
                       </div>
                     ) : null}
                     <div className="canon-section cat-effect-section">
-                      <h4>{detail.kind === 'epiphany' ? 'Epiphany effect' : 'Effect / set description'}</h4>
-                      {chosen.description_status === 'resolved' && chosen.description_resolved ? (
-                        <p className="canon-desc">{cleanText(chosen.description_resolved)}</p>
-                      ) : chosen.description_preview || chosen.description ? (
+                      <h4>{chosenEffect?.label || (detail.kind === 'epiphany' ? 'Epiphany effect' : 'Effect')}</h4>
+                      {chosenEffect?.text ? (
                         <>
-                          <p className="canon-desc">{cleanText(chosen.description_resolved || chosen.description_preview || chosen.description)}</p>
-                          <p className="canon-muted">Some authored placeholders remain unresolved; raw text is shown without invented values.</p>
+                          <p className="canon-desc">{chosenEffect.text}</p>
+                          {chosenEffect.note ? <p className="canon-muted">{chosenEffect.note}</p> : null}
                         </>
+                      ) : chosenEffect?.unresolved ? (
+                        <p className="canon-desc set-unresolved">{chosenEffect.note}</p>
                       ) : (
                         <p className="canon-muted">No authored description is available for this variant.</p>
                       )}
@@ -1055,11 +1120,15 @@ export function CatalogPage({ route }: { route: Route }) {
                 <dt>Raw record IDs</dt><dd className="mono">{(detail.raw_record_ids ?? []).join(', ') || '—'}</dd>
                 <dt>Selected raw item ID</dt><dd className="mono">{chosen ? text(chosen.item_id) : '—'}</dd>
                 <dt>Variant ID</dt><dd className="mono">{chosen?.variant_id ?? '—'}</dd>
+                <dt>Description status</dt><dd className="mono">{chosen?.description_status ?? '—'}</dd>
                 <dt>Description params</dt><dd className="mono">{(chosen?.description_params ?? []).join(', ') || '—'}</dd>
+                <dt>Description params source</dt><dd className="mono">{chosen?.description_params_source ?? '—'}</dd>
+                <dt>Raw description template</dt><dd className="mono">{chosen?.description ?? '—'}</dd>
                 <dt>Icon raw path</dt><dd className="mono">{chosen?.icon_raw_path ?? chosen?.icon ?? '—'}</dd>
+                <dt>Icon used</dt><dd className="mono">{chosen?.icon ?? '—'}</dd>
                 <dt>Provenance</dt><dd className="mono">{detail.provenance ? JSON.stringify(detail.provenance) : '—'}</dd>
               </dl>
-              <pre className="canon-desc" style={{ fontSize: 11, marginTop: 6 }}>{JSON.stringify({ technical: detail.technical, variant_raw: chosen?.raw }, null, 2)}</pre>
+              <pre className="canon-desc" style={{ fontSize: 11, marginTop: 6 }}>{JSON.stringify({ technical: detail.technical, set_effect: detail.set_effect, member_artwork: memberArtwork(detail), variant_raw: chosen?.raw, description_resolution: chosen?.description_resolution, description_issues: chosen?.description_issues, description_fallback_rejected: chosen?.description_fallback_rejected }, null, 2)}</pre>
             </details>
           </div>
         ) : null}

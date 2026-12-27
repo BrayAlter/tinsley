@@ -583,4 +583,37 @@ mod tests {
         assert!(ledger.deliveries[0].claimed_at_ms.is_some());
         let _ = std::fs::remove_dir_all(d);
     }
+
+    #[test]
+    fn restart_reconnect_and_repeated_claims_do_not_duplicate() {
+        let d = tmp("restart");
+        write_template(&d, true, "Welcome", "11500003");
+        let id = ensure_entitlement_for_new_account(&d, "fresh").unwrap();
+        // Simulate reconnect and process restart: fresh ledger reads must not
+        // create a second entitlement for the account.
+        let reloaded = load_ledger(&d);
+        assert_eq!(reloaded.deliveries.len(), 1);
+        assert_eq!(reloaded.deliveries[0].account, "fresh");
+        assert!(ensure_entitlement_for_new_account(&d, "fresh").is_none());
+        assert_eq!(load_ledger(&d).deliveries.len(), 1);
+        // Claim twice: the delivered row remains one and is claim-once.
+        mark_claimed(&d, &[id]);
+        mark_claimed(&d, &[id]);
+        let after = load_ledger(&d);
+        assert_eq!(after.deliveries.len(), 1);
+        assert!(after.deliveries[0].claimed_at_ms.is_some());
+        // A different account created after the template edit receives its own
+        // new snapshot without altering the first account's delivered snapshot.
+        write_template(&d, true, "Welcome v2", "11500004");
+        let id2 = ensure_entitlement_for_new_account(&d, "second").unwrap();
+        let after2 = load_ledger(&d);
+        assert_eq!(after2.deliveries.len(), 2);
+        let first = after2.deliveries.iter().find(|x| x.mail_id == id).unwrap();
+        let second = after2.deliveries.iter().find(|x| x.mail_id == id2).unwrap();
+        assert_eq!(first.subject, "Welcome");
+        assert_eq!(first.attachments[0].item_id, "11500003");
+        assert_eq!(second.subject, "Welcome v2");
+        assert_eq!(second.attachments[0].item_id, "11500004");
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
