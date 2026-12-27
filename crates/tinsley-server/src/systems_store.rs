@@ -30,7 +30,19 @@ fn ascii_num_bytes(n: u32) -> Vec<u8> {
     n.to_string().into_bytes()
 }
 
+// Test-only override so store tests can exercise synthetic authored rows
+// through the real handler path without mutating the process-wide tables.
+#[cfg(test)]
+thread_local! {
+    static STORE_ROWS_TEST_OVERRIDE: std::cell::RefCell<Option<Vec<(u32, Value)>>> =
+        std::cell::RefCell::new(None);
+}
+
 fn store_rows(charge_type: u32) -> Vec<(u32, Value)> {
+    #[cfg(test)]
+    if let Some(rows) = STORE_ROWS_TEST_OVERRIDE.with(|o| o.borrow().clone()) {
+        return rows;
+    }
     let Some(g) = gp::tables() else { return Vec::new() };
     let table = if charge_type == 3 { "p_storetable_gift" } else { "p_storetable_item" };
     let mut rows: Vec<(u32, Value)> = g
@@ -49,10 +61,10 @@ const STORE_REQUIREMENT_CHARACTER_OWNED: u32 = 2;
 
 /// `ENM_TEXT_STORE_NOT_PURCHASABLE` (`comm_macro.proto`). It is the authored
 /// generic "store goods not purchasable" fallback (delisted / requirement
-/// unmet / purchase limit, reason not distinguished); there is no dedicated
-/// requirement-unmet code, and the other buy results (1 invalid request,
-/// 2 unknown goods, 3 limit, 4 insufficient funds, 5 commit failure) mean
-/// something different.
+/// unmet / purchase limit / undeliverable reward grant, reason not
+/// distinguished); there is no dedicated requirement-unmet code, and the other
+/// buy results (1 invalid request, 2 unknown goods, 3 limit, 4 insufficient
+/// funds, 5 commit failure) mean something different.
 const RESULT_STORE_NOT_PURCHASABLE: u64 = 2717;
 
 fn parse_character_param(s: &str) -> Option<u32> {
@@ -211,6 +223,65 @@ fn spend_currency(
     false
 }
 
+/// Table lookups needed to decide whether `pg::grant_items` can actually
+/// deliver a reward entry. Kept as a small trait so tests can cover missing
+/// UseType 6/7/13 targets without mutating the process-wide tables.
+trait RewardTables {
+    fn has_item(&self, id: u32) -> bool;
+    fn use_type(&self, id: u32) -> i32;
+    fn first_param(&self, id: u32) -> u32;
+    fn has_character(&self, id: u32) -> bool;
+    fn has_motive(&self, id: u32) -> bool;
+    fn has_equipment(&self, id: u32) -> bool;
+}
+
+impl RewardTables for pg::Tables {
+    fn has_item(&self, id: u32) -> bool {
+        self.item(id).is_some()
+    }
+    fn use_type(&self, id: u32) -> i32 {
+        self.item_use_type(id)
+    }
+    fn first_param(&self, id: u32) -> u32 {
+        self.item_param(id).first().copied().unwrap_or(0)
+    }
+    fn has_character(&self, id: u32) -> bool {
+        self.character(id).is_some()
+    }
+    fn has_motive(&self, id: u32) -> bool {
+        self.motive(id).is_some()
+    }
+    fn has_equipment(&self, id: u32) -> bool {
+        self.main_equipment(id).is_some() || self.sub_equipment(id).is_some()
+    }
+}
+
+/// Whether `grant_items` can actually deliver a reward for this item/count.
+/// Mirrors the gacha preflight (same table rules as `pg::grant_items`):
+/// zero id/count, unknown item ids, and UseType 6/7/13 entries whose table
+/// target is missing would otherwise debit currency/record a purchase and
+/// grant nothing.
+fn item_grants_something(tb: &impl RewardTables, item_id: u32, count: u32) -> bool {
+    if item_id == 0 || count == 0 || !tb.has_item(item_id) {
+        return false;
+    }
+    match tb.use_type(item_id) {
+        6 => {
+            let cid = tb.first_param(item_id);
+            cid != 0 && tb.has_character(cid)
+        }
+        7 => {
+            let mid = tb.first_param(item_id);
+            mid != 0 && tb.has_motive(mid)
+        }
+        13 => {
+            let eid = tb.first_param(item_id);
+            eid != 0 && tb.has_equipment(eid)
+        }
+        _ => true,
+    }
+}
+
 fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let charge_type = field_varint(&f, 1).unwrap_or(0) as u32;
@@ -239,10 +310,28 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let Some(pt) = pg::tables() else { return reply };
     let limit_type = u32v(&row, "Limit_Type");
     let limit_count = u32v(&row, "Limit_Count");
+    let max_count_once = u32v(&row, "max_count_once");
     let mut st = ctx.state.clone();
     let bought = st.store.bought_counts.get(&id.to_string()).copied().unwrap_or(0);
     if limit_count > 0 && bought.saturating_add(num) > limit_count {
         put_varint_field(&mut reply, 1, 3);
+        return reply;
+    }
+    // Authored `max_count_once` is the per-purchase quantity cap: the client
+    // reads field 9 (`limit_count_once`) as `MaxItemsPerPurchase`/`MaxCountOnce`
+    // and clamps a single purchase by it (`cs_store.proto` describes field 9 as
+    // the min of single-purchase cap / remaining limit / currency balance).
+    // Enforce only when authored (>0); absent/0 carries no per-purchase cap.
+    if max_count_once > 0 && num > max_count_once {
+        put_varint_field(&mut reply, 1, 3);
+        return reply;
+    }
+    let item_id = u32v(&row, "Item_Id");
+    let item_num = u32v(&row, "Item_num").max(1).saturating_mul(num);
+    // Fail closed before any currency debit, ledger count, reward grant or
+    // notification when the reward preflight says the grant would be a no-op.
+    if !item_grants_something(pt, item_id, item_num) {
+        put_varint_field(&mut reply, 1, RESULT_STORE_NOT_PURCHASABLE);
         return reply;
     }
     let currency_type = u32v(&row, "Currency_Type");
@@ -261,8 +350,6 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             return reply;
         }
     }
-    let item_id = u32v(&row, "Item_Id");
-    let item_num = u32v(&row, "Item_num").max(1).saturating_mul(num);
     let rewards = vec![(item_id, item_num)];
     pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 138, 1, &mut frames);
     *st.store.bought_counts.entry(id.to_string()).or_insert(0) += num;
@@ -1545,5 +1632,384 @@ mod tests {
         );
         assert!(!store_requirement_met(&two_chars, &[1505]));
         assert!(store_requirement_met(&two_chars, &[1505, 1502]));
+    }
+
+    struct RowsOverride;
+
+    impl Drop for RowsOverride {
+        fn drop(&mut self) {
+            STORE_ROWS_TEST_OVERRIDE.with(|o| *o.borrow_mut() = None);
+        }
+    }
+
+    fn use_store_rows(rows: Vec<(u32, Value)>) -> RowsOverride {
+        STORE_ROWS_TEST_OVERRIDE.with(|o| *o.borrow_mut() = Some(rows));
+        RowsOverride
+    }
+
+    fn synthetic_row(
+        charge_type: u32,
+        base_id: u32,
+        id: u32,
+        patch: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> Vec<(u32, Value)> {
+        let base = store_rows(charge_type)
+            .into_iter()
+            .find(|(rid, _)| *rid == base_id)
+            .map(|(_, r)| r)
+            .unwrap_or_else(|| panic!("missing base row {base_id}"));
+        let mut map = base.as_object().expect("store row is object").clone();
+        map.insert("ID".to_string(), serde_json::json!(id));
+        map.insert("Charge_Type".to_string(), serde_json::json!(charge_type));
+        patch(&mut map);
+        vec![(id, Value::Object(map))]
+    }
+
+    #[derive(Clone, Copy)]
+    struct FakeRewardTables {
+        item: bool,
+        use_type: i32,
+        param: u32,
+        character: bool,
+        motive: bool,
+        main_equipment: bool,
+        sub_equipment: bool,
+    }
+
+    impl Default for FakeRewardTables {
+        fn default() -> Self {
+            FakeRewardTables {
+                item: true,
+                use_type: 0,
+                param: 0,
+                character: false,
+                motive: false,
+                main_equipment: false,
+                sub_equipment: false,
+            }
+        }
+    }
+
+    impl RewardTables for FakeRewardTables {
+        fn has_item(&self, id: u32) -> bool {
+            self.item && id != 0
+        }
+        fn use_type(&self, _id: u32) -> i32 {
+            self.use_type
+        }
+        fn first_param(&self, _id: u32) -> u32 {
+            self.param
+        }
+        fn has_character(&self, id: u32) -> bool {
+            self.character && id != 0
+        }
+        fn has_motive(&self, id: u32) -> bool {
+            self.motive && id != 0
+        }
+        fn has_equipment(&self, id: u32) -> bool {
+            (self.main_equipment || self.sub_equipment) && id != 0
+        }
+    }
+
+    #[test]
+    fn store_reward_preflight_mirrors_grant_table_rules() {
+        let plain = FakeRewardTables::default();
+        assert!(item_grants_something(&plain, 123, 1));
+        assert!(item_grants_something(&plain, 123, 3));
+        assert!(!item_grants_something(&plain, 0, 1), "zero item id");
+        assert!(!item_grants_something(&plain, 123, 0), "zero count");
+        let missing_item = FakeRewardTables {
+            item: false,
+            ..Default::default()
+        };
+        assert!(!item_grants_something(&missing_item, 123, 1), "missing item");
+
+        let character = FakeRewardTables {
+            use_type: 6,
+            param: 1001,
+            character: true,
+            ..Default::default()
+        };
+        assert!(item_grants_something(&character, 11041001, 1));
+        assert!(!item_grants_something(
+            &FakeRewardTables {
+                character: false,
+                ..character
+            },
+            11041001,
+            1
+        ));
+        assert!(!item_grants_something(
+            &FakeRewardTables {
+                param: 0,
+                ..character
+            },
+            11041001,
+            1
+        ));
+
+        let motive = FakeRewardTables {
+            use_type: 7,
+            param: 12031001,
+            motive: true,
+            ..Default::default()
+        };
+        assert!(item_grants_something(&motive, 12031001, 1));
+        assert!(!item_grants_something(
+            &FakeRewardTables {
+                motive: false,
+                ..motive
+            },
+            12031001,
+            1
+        ));
+        assert!(!item_grants_something(
+            &FakeRewardTables { param: 0, ..motive },
+            12031001,
+            1
+        ));
+
+        let equip = FakeRewardTables {
+            use_type: 13,
+            param: 71201011,
+            main_equipment: true,
+            ..Default::default()
+        };
+        assert!(item_grants_something(&equip, 71201011, 1));
+        assert!(item_grants_something(
+            &FakeRewardTables {
+                main_equipment: false,
+                sub_equipment: true,
+                ..equip
+            },
+            71201011,
+            1
+        ));
+        assert!(!item_grants_something(
+            &FakeRewardTables {
+                main_equipment: false,
+                sub_equipment: false,
+                ..equip
+            },
+            71201011,
+            1
+        ));
+        assert!(!item_grants_something(
+            &FakeRewardTables { param: 0, ..equip },
+            71201011,
+            1
+        ));
+        assert!(item_grants_something(
+            &FakeRewardTables {
+                use_type: 9,
+                ..Default::default()
+            },
+            123,
+            2
+        ));
+    }
+
+    #[test]
+    fn noop_reward_store_purchase_is_rejected_before_debit_or_state_change() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let cases: &[(&str, u32)] = &[("missing_item", 999_999_999), ("zero_item", 0)];
+        for (idx, &(label, reward_item)) in cases.iter().enumerate() {
+            let row_id = 90_010 + idx as u32;
+            let rows = synthetic_row(3, 11003, row_id, |r| {
+                r.insert("Item_Id".to_string(), serde_json::json!(reward_item));
+                r.insert("Item_num".to_string(), serde_json::json!(1));
+                r.insert("Currency_Type".to_string(), serde_json::json!(2));
+                r.insert("Currency_Param".to_string(), serde_json::json!(770001));
+                r.insert("Original_Price".to_string(), serde_json::json!(120));
+                r.insert("max_count_once".to_string(), serde_json::json!(1));
+                r.insert("Limit_Type".to_string(), serde_json::json!(0));
+                r.insert("Limit_Count".to_string(), serde_json::json!(0));
+                r.remove("Requirement_Type");
+                r.remove("Requirement_Param");
+            });
+            let guard = use_store_rows(rows);
+            let mut st = State::default();
+            st.set_wallet(2, 500);
+            let items = vec![(770001, 1000)];
+            let mut env = StoreEnv::new(&format!("noop_{label}"), st, items.clone(), Vec::new());
+            let state_before = std::fs::read(env.state_path()).unwrap();
+            let progress_before = std::fs::read(env.progress_path()).unwrap();
+            let roster_before = std::fs::read(env.roster_path()).unwrap();
+
+            let (rcmd, resp) = env.send(24053, &buy_body(3, row_id, 1));
+            assert_eq!(rcmd, 24054);
+            assert_eq!(
+                reply_code(&resp),
+                RESULT_STORE_NOT_PURCHASABLE,
+                "{label} reward preflight must reject"
+            );
+            assert_eq!(env.items, items, "{label} bag unchanged");
+            assert_eq!(env.state.wallet(2), 500, "{label} wallet unchanged");
+            assert!(
+                env.state.store.bought_counts.is_empty(),
+                "{label} no purchase ledger entry"
+            );
+            assert!(
+                env.state.activity.daily.progress.is_empty(),
+                "{label} no purchase event progress"
+            );
+            assert!(
+                env.extra.is_empty(),
+                "{label} rejected purchase emits no frames or notification"
+            );
+            assert_eq!(
+                std::fs::read(env.state_path()).unwrap(),
+                state_before,
+                "{label} state file unchanged"
+            );
+            assert_eq!(
+                std::fs::read(env.progress_path()).unwrap(),
+                progress_before,
+                "{label} bag file unchanged"
+            );
+            assert_eq!(
+                std::fs::read(env.roster_path()).unwrap(),
+                roster_before,
+                "{label} roster file unchanged"
+            );
+            drop(guard);
+        }
+    }
+
+    #[test]
+    fn max_count_once_caps_single_purchase_quantity_not_total() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let row_id = 90_020;
+        let rows = synthetic_row(3, 11003, row_id, |r| {
+            r.insert("Item_Id".to_string(), serde_json::json!(60100003));
+            r.insert("Item_num".to_string(), serde_json::json!(1));
+            r.insert("Currency_Type".to_string(), serde_json::json!(2));
+            r.insert("Currency_Param".to_string(), serde_json::json!(770001));
+            r.insert("Original_Price".to_string(), serde_json::json!(120));
+            r.insert("max_count_once".to_string(), serde_json::json!(2));
+            r.insert("Limit_Type".to_string(), serde_json::json!(0));
+            r.insert("Limit_Count".to_string(), serde_json::json!(0));
+            r.remove("Requirement_Type");
+            r.remove("Requirement_Param");
+        });
+        let guard = use_store_rows(rows);
+        let mut st = State::default();
+        st.set_wallet(2, 500);
+        let mut env = StoreEnv::new(
+            "max_once_cap",
+            st,
+            vec![(770001, 1000)],
+            Vec::new(),
+        );
+        let state_before = std::fs::read(env.state_path()).unwrap();
+        let progress_before = std::fs::read(env.progress_path()).unwrap();
+        let roster_before = std::fs::read(env.roster_path()).unwrap();
+
+        // max_count_once + 1 on a row with unlimited total is rejected pre-debit.
+        let (_, resp) = env.send(24053, &buy_body(3, row_id, 3));
+        assert_eq!(reply_code(&resp), 3, "num 3 exceeds per-purchase cap 2");
+        assert_eq!(env.items, vec![(770001, 1000)]);
+        assert_eq!(env.state.wallet(2), 500);
+        assert!(env.state.store.bought_counts.is_empty());
+        assert!(env.state.activity.daily.progress.is_empty());
+        assert!(env.extra.is_empty());
+        assert_eq!(std::fs::read(env.state_path()).unwrap(), state_before);
+        assert_eq!(std::fs::read(env.progress_path()).unwrap(), progress_before);
+        assert_eq!(std::fs::read(env.roster_path()).unwrap(), roster_before);
+
+        // Exactly max_count_once succeeds.
+        let (_, resp) = env.send(24053, &buy_body(3, row_id, 2));
+        assert_eq!(reply_code(&resp), 0, "num 2 equals per-purchase cap 2");
+        assert_eq!(pg::bag_count(&env.items, 770001), 760, "240 debit for 2");
+        assert_eq!(pg::bag_count(&env.items, 60100003), 2);
+        assert_eq!(
+            env.state.store.bought_counts.get(&row_id.to_string()).copied(),
+            Some(2)
+        );
+        assert_eq!(env.state.activity.daily.progress.get("39").copied(), Some(2));
+        assert!(env.extra.iter().any(|(cmd, _)| *cmd == 24052));
+
+        // A later purchase of 1 succeeds: max_count_once is per purchase, not
+        // cumulative (total bought becomes 3, above max_count_once 2).
+        let (_, resp) = env.send(24053, &buy_body(3, row_id, 1));
+        assert_eq!(reply_code(&resp), 0, "later purchase below cap succeeds");
+        assert_eq!(pg::bag_count(&env.items, 770001), 640);
+        assert_eq!(pg::bag_count(&env.items, 60100003), 3);
+        assert_eq!(
+            env.state.store.bought_counts.get(&row_id.to_string()).copied(),
+            Some(3)
+        );
+        assert_eq!(env.state.activity.daily.progress.get("39").copied(), Some(3));
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(
+            loaded.store.bought_counts.get(&row_id.to_string()).copied(),
+            Some(3)
+        );
+
+        // Rejection after purchases still mutates nothing.
+        let state_after = std::fs::read(env.state_path()).unwrap();
+        let progress_after = std::fs::read(env.progress_path()).unwrap();
+        let (_, resp) = env.send(24053, &buy_body(3, row_id, 3));
+        assert_eq!(reply_code(&resp), 3);
+        assert_eq!(pg::bag_count(&env.items, 770001), 640);
+        assert_eq!(pg::bag_count(&env.items, 60100003), 3);
+        assert_eq!(
+            env.state.store.bought_counts.get(&row_id.to_string()).copied(),
+            Some(3)
+        );
+        assert_eq!(env.state.activity.daily.progress.get("39").copied(), Some(3));
+        assert!(env.extra.is_empty());
+        assert_eq!(std::fs::read(env.state_path()).unwrap(), state_after);
+        assert_eq!(std::fs::read(env.progress_path()).unwrap(), progress_after);
+        drop(guard);
+    }
+
+    #[test]
+    fn absent_max_count_once_does_not_invent_a_per_purchase_cap() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        for (idx, mode) in ["absent", "zero"].into_iter().enumerate() {
+            let row_id = 90_030 + idx as u32;
+            let rows = synthetic_row(3, 11003, row_id, |r| {
+                r.insert("Item_Id".to_string(), serde_json::json!(60100003));
+                r.insert("Item_num".to_string(), serde_json::json!(1));
+                r.insert("Currency_Type".to_string(), serde_json::json!(2));
+                r.insert("Currency_Param".to_string(), serde_json::json!(770001));
+                r.insert("Original_Price".to_string(), serde_json::json!(120));
+                if mode == "zero" {
+                    r.insert("max_count_once".to_string(), serde_json::json!(0));
+                } else {
+                    r.remove("max_count_once");
+                }
+                r.insert("Limit_Type".to_string(), serde_json::json!(0));
+                r.insert("Limit_Count".to_string(), serde_json::json!(0));
+                r.remove("Requirement_Type");
+                r.remove("Requirement_Param");
+            });
+            let guard = use_store_rows(rows);
+            let mut env =
+                StoreEnv::new(&format!("no_cap_{mode}"), State::default(), vec![(770001, 1000)], Vec::new());
+            let (_, resp) = env.send(24053, &buy_body(3, row_id, 2));
+            assert_eq!(
+                reply_code(&resp),
+                0,
+                "{mode} max_count_once leaves Limit_Count as the only cap"
+            );
+            assert_eq!(pg::bag_count(&env.items, 770001), 760);
+            assert_eq!(pg::bag_count(&env.items, 60100003), 2);
+            assert_eq!(
+                env.state.store.bought_counts.get(&row_id.to_string()).copied(),
+                Some(2)
+            );
+            drop(guard);
+        }
     }
 }
