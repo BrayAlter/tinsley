@@ -10,7 +10,8 @@ import type { Route } from '../router';
 import { isAdminRole, useCapability, useSession } from '../session';
 import { cx, fmtDateTime, fmtMultiplier, fmtNumber, fmtRelative, text } from '../format';
 import { Icon } from '../components/Icons';
-import { ItemIcon, ItemPicker, RarityPill } from '../components/CatalogBits';
+import { ItemIcon, RarityPill } from '../components/CatalogBits';
+import { EntityPickField } from '../components/EntitySelector';
 import { NumberField } from '../components/NumberField';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataValue } from '../components/DataValue';
@@ -728,7 +729,7 @@ function PolicyPanel() {
                 </div>
               )}
               <div className="rw-picker">
-                <ItemPicker
+                <EntityPickField
                   placeholder="Search the catalog to protect an item…"
                   ariaLabel="Search catalog items to protect"
                   excludeIds={draft.protected_item_ids}
@@ -1119,7 +1120,7 @@ function SourceEditor({
           <div className="rw-sadd-body">
             <div className="rw-addblock">
               <span className="rw-sblock-label">Add item to rewards (addition)</span>
-              <ItemPicker
+              <EntityPickField
                 placeholder="Search the catalog to add an addition…"
                 ariaLabel={`Search catalog items to add to source ${name}`}
                 onPick={(item) => {
@@ -1134,7 +1135,7 @@ function SourceEditor({
             </div>
             <div className="rw-addblock">
               <span className="rw-sblock-label">Remove item from rewards (removal)</span>
-              <ItemPicker
+              <EntityPickField
                 placeholder="Search the catalog to add a removal…"
                 ariaLabel={`Search catalog items to remove for source ${name}`}
                 excludeIds={rule.removals}
@@ -1159,7 +1160,7 @@ function SourceEditor({
                       </button>
                     </span>
                   ) : (
-                    <ItemPicker
+                    <EntityPickField
                       placeholder="From item…"
                       ariaLabel={`Search source item to replace for ${name}`}
                       onPick={(item) => {
@@ -1182,7 +1183,7 @@ function SourceEditor({
                       </button>
                     </span>
                   ) : (
-                    <ItemPicker
+                    <EntityPickField
                       placeholder="To item…"
                       ariaLabel={`Search replacement item for ${name}`}
                       onPick={(item) => {
@@ -1496,7 +1497,7 @@ function PreviewPanel({
                     </span>
                   ) : (
                     <div className="rw-picked rw-picked-empty">
-                      <ItemPicker
+                      <EntityPickField
                         placeholder="Search the catalog for a base reward…"
                         ariaLabel="Search catalog items for the base rewards"
                         onPick={(item) => {

@@ -2,22 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, api, toApiError } from '../api';
 import { useAccounts, useAsync, useDebounced } from '../hooks';
-import { normalizeCatalogMeta, normalizeCatalogPage, normalizeDeliveries, normalizeMailPreview, normalizeMailSend } from '../normalize';
+import { normalizeDeliveries, normalizeMailPreview, normalizeMailSend } from '../normalize';
 import { coerceItemId } from '../dev';
-import { fallbackItemLabel, itemKey, rememberItems, useItemNames } from '../names';
-import type { CatalogItem, CatalogMeta, CatalogPage, Id, MailAttachment, MailDelivery, MailPayload, MailPreview } from '../types';
+import { fallbackItemLabel, itemKey, useItemNames } from '../names';
+import type { Id, MailAttachment, MailDelivery, MailPayload, MailPreview } from '../types';
 import { navigate } from '../router';
 import type { Route } from '../router';
 import { isStaffRole, useCapability, useSession } from '../session';
-import { clampInt, cx, fmtDateTime, fmtNumber, fmtRelative, localInputToMs, msToLocalInput, text, titleCase } from '../format';
+import { clampInt, cx, fmtDateTime, fmtNumber, fmtRelative, localInputToMs, msToLocalInput, text } from '../format';
 import { Icon } from '../components/Icons';
 import { AccountPicker } from '../components/AccountPicker';
-import { ItemIcon, ItemPicker, RarityPill, rarityLabel, rarityTone } from '../components/CatalogBits';
+import { ItemIcon, rarityLabel } from '../components/CatalogBits';
 import { EntitySelector } from '../components/EntitySelector';
 import type { EntitySelection } from '../components/EntitySelector';
 import { NumberField } from '../components/NumberField';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { Modal } from '../components/Modal';
 import { BrandEmblem } from '../components/Brand';
 import { useToast } from '../components/Toast';
 import {
@@ -31,15 +30,10 @@ import {
   PageHeader,
   Pill,
   Segmented,
-  Skeleton,
   SkeletonRows,
 } from '../components/ui';
 
 type RecipientMode = 'single' | 'multiple' | 'all';
-type PickSort = 'name' | 'id' | 'rarity';
-
-/** Catalog page size inside the attachment browser drawer. */
-const PICK_PAGE = 24;
 
 /* ------------------------------------------------------------------ */
 /* Catalog icon lookup (icon_url is not part of the shared name cache) */
@@ -130,318 +124,6 @@ function MailItemTiles({ items, label }: { items: MailTileItem[]; label: string 
 /* Attachment browser (real catalog items + API icons, multi-select)   */
 /* ------------------------------------------------------------------ */
 
-function AttachmentBrowser({
-  attachedKeys,
-  onClose,
-  onAdd,
-}: {
-  attachedKeys: Set<string>;
-  onClose: () => void;
-  onAdd: (items: CatalogItem[]) => void;
-}) {
-  const [query, setQuery] = useState('');
-  const debounced = useDebounced(query.trim(), 280);
-  const [category, setCategory] = useState('');
-  const [rarity, setRarity] = useState('');
-  const [sort, setSort] = useState<PickSort>('name');
-  const [offset, setOffset] = useState(0);
-  const [tick, setTick] = useState(0);
-  const [items, setItems] = useState<CatalogItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [staged, setStaged] = useState<Record<string, CatalogItem>>({});
-  const seq = useRef(0);
-
-  const metaState = useAsync<CatalogMeta>(
-    (signal) => api<CatalogMeta>('/api/catalog/meta', { signal }).then(normalizeCatalogMeta),
-    [],
-  );
-
-  // A filter change always restarts from the first page.
-  useEffect(() => {
-    setOffset(0);
-  }, [debounced, category, rarity, sort]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const my = ++seq.current;
-    setLoading(true);
-    setError(null);
-    const params = new URLSearchParams();
-    params.set('limit', String(PICK_PAGE));
-    params.set('offset', String(offset));
-    if (debounced) params.set('q', debounced);
-    if (category) params.set('category', category);
-    if (rarity !== '') params.set('rarity', rarity);
-    params.set('sort', sort);
-    api<CatalogPage>(`/api/catalog?${params.toString()}`)
-      .then((raw) => {
-        if (cancelled || my !== seq.current) return;
-        const page = normalizeCatalogPage(raw);
-        rememberItems(page.items);
-        setItems(page.items);
-        setTotal(page.total);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (cancelled || my !== seq.current) return;
-        setError(toApiError(err));
-        setItems([]);
-        setTotal(0);
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [debounced, category, rarity, sort, offset, tick]);
-
-  const categoryOptions = useMemo(() => {
-    const fromMeta = metaState.data?.categories ?? [];
-    if (fromMeta.length > 0) return fromMeta.map((c) => ({ id: c.id, label: c.label || titleCase(c.id), count: c.count }));
-    const seen = new Map<string, number>();
-    for (const it of items) seen.set(it.category, (seen.get(it.category) ?? 0) + 1);
-    return Array.from(seen.entries()).map(([id, count]) => ({ id, label: titleCase(id), count }));
-  }, [metaState.data, items]);
-
-  const rarityOptions = useMemo(() => {
-    const fromMeta = metaState.data?.rarities ?? [];
-    if (fromMeta.length > 0) return [...fromMeta].sort((a, b) => a - b);
-    const seen = new Set<number>();
-    for (const it of items) if (it.rarity !== null) seen.add(it.rarity);
-    return Array.from(seen).sort((a, b) => a - b);
-  }, [metaState.data, items]);
-
-  const filtersActive = Boolean(debounced || category || rarity !== '' || sort !== 'name');
-  const clearFilters = () => {
-    setQuery('');
-    setCategory('');
-    setRarity('');
-    setSort('name');
-  };
-
-  const stagedList = useMemo(() => Object.values(staged), [staged]);
-
-  const toggle = (item: CatalogItem) => {
-    const key = text(item.id);
-    if (attachedKeys.has(key)) return;
-    setStaged((prev) => {
-      const next = { ...prev };
-      if (next[key]) delete next[key];
-      else next[key] = item;
-      return next;
-    });
-  };
-
-  const pages = Math.max(1, Math.ceil(total / PICK_PAGE));
-  const page = Math.floor(offset / PICK_PAGE) + 1;
-  const from = total === 0 ? 0 : Math.min(offset + 1, total);
-  const to = Math.min(offset + PICK_PAGE, total);
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      eyebrow="Sparrow Post · Catalog browser"
-      title="Attach catalog items"
-      size="xl"
-      variant="drawer"
-      footer={
-        <>
-          <span className="drawer-foot-note">
-            {stagedList.length > 0
-              ? `${fmtNumber(stagedList.length, true)} item${stagedList.length === 1 ? '' : 's'} selected. Each is attached with quantity 1 — adjust quantities in the composer.`
-              : 'Select catalog items to enclose. Icons are the catalog assets returned by the server.'}
-          </span>
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => onAdd(stagedList)} disabled={stagedList.length === 0}>
-            <Icon name="plus" size={15} />
-            {stagedList.length > 0 ? `Add ${fmtNumber(stagedList.length, true)} item${stagedList.length === 1 ? '' : 's'}` : 'Add selected'}
-          </button>
-        </>
-      }
-    >
-      <div className="sp-browse">
-        <div className="sp-browse-toolbar">
-          <div className="search-input sp-browse-search">
-            <Icon name="search" size={15} />
-            <input
-              className="input"
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search the catalog by name or ID…"
-              aria-label="Search catalog items"
-              autoComplete="off"
-              spellCheck={false}
-              data-autofocus
-            />
-            {query ? (
-              <button type="button" className="search-clear" onClick={() => setQuery('')} aria-label="Clear item search">
-                <Icon name="close" size={13} />
-              </button>
-            ) : null}
-          </div>
-          <div className="sp-browse-filters">
-            <select className="select select-sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Filter by category">
-              <option value="">All categories</option>
-              {categoryOptions.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label}
-                </option>
-              ))}
-              {category && !categoryOptions.some((c) => c.id === category) ? <option value={category}>{titleCase(category)}</option> : null}
-            </select>
-            <select className="select select-sm" value={rarity} onChange={(e) => setRarity(e.target.value)} aria-label="Filter by rarity">
-              <option value="">All rarities</option>
-              {rarityOptions.map((r) => (
-                <option key={r} value={String(r)}>
-                  {rarityLabel(r)}
-                </option>
-              ))}
-              {rarity !== '' && !rarityOptions.some((r) => String(r) === rarity) ? (
-                <option value={rarity}>{rarityLabel(Number(rarity))}</option>
-              ) : null}
-            </select>
-            <select className="select select-sm" value={sort} onChange={(e) => setSort(e.target.value as PickSort)} aria-label="Sort catalog items">
-              <option value="name">Sort: Name</option>
-              <option value="id">Sort: Item ID</option>
-              <option value="rarity">Sort: Rarity</option>
-            </select>
-            {filtersActive ? (
-              <button type="button" className="btn btn-sm btn-ghost" onClick={clearFilters}>
-                <Icon name="close" size={13} />
-                Clear
-              </button>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="sp-browse-status" aria-live="polite">
-          {loading && items.length === 0 ? (
-            <span className="sp-browse-status-text">Loading catalog items…</span>
-          ) : error ? (
-            <span className="sp-browse-status-text is-error">Catalog request failed.</span>
-          ) : (
-            <>
-              <span className="sp-browse-status-text">
-                {items.length === 0 ? (
-                  'No items'
-                ) : (
-                  <>
-                    Showing <span className="mono">{fmtNumber(from, true)}–{fmtNumber(to, true)}</span> of{' '}
-                    <span className="mono">{fmtNumber(total, true)}</span> item{total === 1 ? '' : 's'}
-                    {filtersActive ? ' matching these filters' : ''}
-                  </>
-                )}
-              </span>
-              {loading && items.length > 0 ? (
-                <span className="meta-stamp">
-                  <span className="spinner spinner-inline" aria-hidden="true" /> updating…
-                </span>
-              ) : null}
-              {stagedList.length > 0 ? <span className="sp-browse-staged mono">{fmtNumber(stagedList.length, true)} selected</span> : null}
-            </>
-          )}
-        </div>
-
-        {error ? (
-          <ErrorState compact error={error} title="Could not load the catalog" onRetry={() => setTick((t) => t + 1)} />
-        ) : loading && items.length === 0 ? (
-          <div className="sp-pick-grid sp-pick-grid-skel" aria-hidden="true">
-            {Array.from({ length: 8 }, (_, i) => (
-              <div className="sp-pick-skel" key={i}>
-                <Skeleton className="sp-pick-skel-art" />
-                <Skeleton className="sp-pick-skel-line" />
-                <Skeleton className="sp-pick-skel-line is-short" />
-              </div>
-            ))}
-          </div>
-        ) : items.length === 0 ? (
-          <EmptyState
-            compact
-            icon="package"
-            title="No catalog items match these filters"
-            hint={filtersActive ? 'Try a different search term, category or rarity.' : 'The catalog endpoint returned no items.'}
-            action={
-              filtersActive ? (
-                <button type="button" className="btn btn-sm" onClick={clearFilters}>
-                  Clear filters
-                </button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <ul className="sp-pick-grid" aria-label="Catalog items">
-            {items.map((item) => {
-              const key = text(item.id);
-              const attached = attachedKeys.has(key);
-              const isStaged = !attached && Boolean(staged[key]);
-              const label = item.name || fallbackItemLabel(item.id);
-              return (
-                <li key={key}>
-                  <button
-                    type="button"
-                    className={cx('sp-pick-card', `rarity-${rarityTone(item.rarity)}`, isStaged && 'is-staged', attached && 'is-attached')}
-                    onClick={() => toggle(item)}
-                    disabled={attached}
-                    aria-pressed={attached || isStaged}
-                    aria-label={`${label}${attached ? ' — already enclosed' : isStaged ? ' — selected' : ''}`}
-                    title={attached ? 'Already enclosed on this dispatch' : isStaged ? `Remove ${label} from the selection` : `Select ${label}`}
-                  >
-                    <span className="sp-pick-art">
-                      <ItemIcon item={item} size="lg" />
-                      <span className="sp-pick-mark" aria-hidden="true">
-                        {attached || isStaged ? <Icon name="check" size={12} strokeWidth={2.4} /> : null}
-                      </span>
-                    </span>
-                    <span className="sp-pick-body">
-                      <span className="sp-pick-name">{label}</span>
-                      <span className="sp-pick-meta">
-                        <span className="mono">#{key}</span>
-                        <span className="sp-pick-cat">{item.category ? titleCase(item.category) : 'Uncategorized'}</span>
-                      </span>
-                      <span className="sp-pick-foot">
-                        <RarityPill rarity={item.rarity} />
-                        {attached ? <span className="sp-pick-tag">Enclosed</span> : isStaged ? <span className="sp-pick-tag is-selected">Selected</span> : null}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
-        {!error && pages > 1 ? (
-          <div className="sp-browse-pager">
-            <span className="sp-pager-info mono">
-              Page {page} of {pages}
-            </span>
-            <div className="sp-pager-btns">
-              <button type="button" className="btn btn-sm" onClick={() => setOffset(Math.max(0, offset - PICK_PAGE))} disabled={loading || offset <= 0}>
-                <Icon name="chevronLeft" size={14} />
-                Previous
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setOffset(offset + PICK_PAGE)}
-                disabled={loading || offset + PICK_PAGE >= total}
-              >
-                Next
-                <Icon name="chevronRight" size={14} />
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-    </Modal>
-  );
-}
-
 /* ------------------------------------------------------------------ */
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
@@ -465,8 +147,7 @@ export function SparrowPage({ route }: { route: Route }) {
   const [sendError, setSendError] = useState<string | null>(null);
   const prefillRef = useRef('');
   const [prefillNote, setPrefillNote] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [selectorOpen, setSelectorOpen] = useState(false);
+  const [attachmentBrowserOpen, setAttachmentBrowserOpen] = useState(false);
 
   /* ---------------- canonical prefill from Catalog/Welcome ---------------- */
   useEffect(() => {
@@ -513,11 +194,10 @@ export function SparrowPage({ route }: { route: Route }) {
       else next.push(entry);
       return next;
     });
-    setSelectorOpen(false);
     toast.push(
-      `${sel.display_name} (${sel.special_acquisition ? 'character acquisition' : `raw ${sel.item_id}`}) attached.`,
+      `${sel.display_name} · ${sel.rarity ? `Rarity ${sel.rarity}` : 'Unranked'}${sel.equipment_level !== null && sel.equipment_level !== undefined ? ` · Lv ${sel.equipment_level}` : ''} added.`,
       'ok',
-      'Canonical attachment added',
+      'Attachment added',
     );
   };
 
@@ -569,24 +249,11 @@ export function SparrowPage({ route }: { route: Route }) {
   }, [route.query.items, route.query.to, toast]);
 
   /* --------------------------- attachments --------------------------- */
-  const addAttachment = (item: CatalogItem) => {
-    rememberItems([item]);
-    setAttachments((prev) => {
-      const key = text(item.id);
-      if (prev.some((a) => text(a.item_id) === key)) return prev;
-      return [...prev, { item_id: coerceItemId(item.id), count: 1 }];
-    });
-  };
   const setAttachmentCount = (key: string, count: number) => {
     setAttachments((prev) => prev.map((a) => (text(a.item_id) === key ? { ...a, count } : a)));
   };
   const removeAttachment = (key: string) => {
     setAttachments((prev) => prev.filter((a) => text(a.item_id) !== key));
-  };
-  const openPicker = () => setPickerOpen(true);
-  const addSelectedItems = (items: CatalogItem[]) => {
-    for (const item of items) addAttachment(item);
-    setPickerOpen(false);
   };
 
   /* ----------------------------- payload ----------------------------- */
@@ -706,7 +373,6 @@ export function SparrowPage({ route }: { route: Route }) {
   );
   const nameMap = useItemNames(attachmentIds);
   const iconMap = useCatalogIcons(attachmentIds);
-  const attachedKeys = useMemo(() => new Set(attachments.map((a) => text(a.item_id))), [attachments]);
 
   const resetComposer = () => {
     setRecipients([]);
@@ -984,11 +650,8 @@ export function SparrowPage({ route }: { route: Route }) {
                 >
                   <span className="sp-optional">Optional</span>
                   <div className="canon-actions">
-                    <button type="button" className="btn btn-sm sp-browse-btn" onClick={openPicker}>
-                      <Icon name="grid" size={14} /> Browse catalog
-                    </button>
-                    <button type="button" className="btn btn-sm sp-browse-btn" onClick={() => setSelectorOpen(true)}>
-                      <Icon name="eye" size={14} /> Canonical selector
+                    <button type="button" className="btn btn-sm sp-browse-btn" onClick={() => setAttachmentBrowserOpen(true)}>
+                      <Icon name="package" size={14} /> Add attachments
                     </button>
                   </div>
                 </BlockHead>
@@ -998,14 +661,15 @@ export function SparrowPage({ route }: { route: Route }) {
                     <span className="sp-enclose-empty-icon" aria-hidden="true">
                       <Icon name="package" size={17} />
                     </span>
-                    <span>No attachments yet. Browse the catalog or search by name to enclose items.</span>
+                    <span>No attachments yet. Use Add attachments to browse canonical entities and choose verified variants.</span>
                   </div>
                 ) : (
                   <ul className="sp-attach-list" aria-label="Selected attachments">
                     {attachments.map((a) => {
                       const key = text(a.item_id);
                       const info = nameMap[itemKey(a.item_id)];
-                      const label = info?.name || fallbackItemLabel(a.item_id);
+                      const label = a.variant_label || a.display_name || info?.name || fallbackItemLabel(a.item_id);
+                      const rarity = a.rarity ?? info?.rarity ?? null;
                       return (
                         <li className="sp-attach-row" key={key}>
                           <ItemIcon
@@ -1013,16 +677,17 @@ export function SparrowPage({ route }: { route: Route }) {
                               id: a.item_id,
                               name: label,
                               category: info?.category ?? null,
-                              rarity: info?.rarity ?? null,
-                              icon_url: iconMap[key] ?? null,
+                              rarity,
+                              icon_url: a.icon_url ?? iconMap[key] ?? null,
                             }}
                             size="sm"
                           />
                           <span className="sp-attach-main">
                             <span className="sp-attach-name" title={label}>{label}</span>
                             <span className="sp-attach-sub mono">
-                              #{key}
-                              {info?.category ? ` · ${titleCase(info.category)}` : ''}
+                              {rarity !== null ? `${rarityLabel(rarity)} · ` : ''}
+                              {a.equipment_level !== null && a.equipment_level !== undefined ? `Lv ${a.equipment_level} · ` : ''}
+                              item {key}
                             </span>
                           </span>
                           <span className="sp-attach-qty" title="Quantity">
@@ -1051,14 +716,9 @@ export function SparrowPage({ route }: { route: Route }) {
                   </ul>
                 )}
 
-                <div className="attach-picker sp-quickadd">
-                  <ItemPicker
-                    placeholder="Search the catalog to attach an item…"
-                    ariaLabel="Search catalog items to attach"
-                    onPick={addAttachment}
-                    excludeIds={attachments.map((a) => a.item_id)}
-                  />
-                </div>
+                <p className="sp-hint sp-attach-hint">
+                  <Icon name="info" size={13} /> Attachments are canonical entities resolved to exact authored variants. Search names or raw item IDs in the shared browser above.
+                </p>
               </div>
 
               <div className="sp-section sp-expiry">
@@ -1422,9 +1082,14 @@ export function SparrowPage({ route }: { route: Route }) {
         </Card>
       </div>
 
-      {pickerOpen ? (
-        <AttachmentBrowser attachedKeys={attachedKeys} onClose={() => setPickerOpen(false)} onAdd={addSelectedItems} />
-      ) : null}
+      <EntitySelector
+        open={attachmentBrowserOpen}
+        onClose={() => setAttachmentBrowserOpen(false)}
+        onSelect={onSelectCanonical}
+        title="Sparrow Post attachments · canonical selector"
+        multi
+        attachedItemIds={attachments.map((a) => text(a.item_id))}
+      />
 
       <ConfirmDialog
         open={sendState !== null}
@@ -1497,12 +1162,7 @@ export function SparrowPage({ route }: { route: Route }) {
         ) : null}
       </ConfirmDialog>
 
-      <EntitySelector
-        open={selectorOpen}
-        onClose={() => setSelectorOpen(false)}
-        onSelect={onSelectCanonical}
-        title="Add canonical item or character to Sparrow Post"
-      />
+
     </div>
   );
 }

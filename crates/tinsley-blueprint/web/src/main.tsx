@@ -18,6 +18,7 @@ import './styles-workshop-records.css';
 import './styles-workshop-admin.css';
 import './styles-workshop-hardening.css';
 import './styles-tokens.css';
+import './styles-canonical.css';
 
 const container = document.getElementById('root');
 if (!container) {

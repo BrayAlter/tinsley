@@ -3,9 +3,24 @@ import { api, toApiError } from '../api';
 import type { ApiError } from '../api';
 import { useDebounced } from '../hooks';
 import { cx, fmtNumber, text, toNum } from '../format';
+import type { CatalogItem } from '../types';
 import { Icon } from './Icons';
 import { Modal } from './Modal';
-import { safeIconUrl, rarityLabel, rarityTone } from './CatalogBits';
+import { rarityLabel, rarityTone } from './CatalogBits';
+import {
+  EntityArt,
+  EntityCard,
+  availableRarities,
+  cleanText,
+  entityCategoryLabel,
+  entityName,
+  entitySubtitle,
+  grantableVariants,
+  humanStats,
+  primaryArtwork,
+  rarityRangeText,
+  variantName,
+} from './EntityCards';
 
 export interface EntityVariant {
   variant_id?: string;
@@ -20,6 +35,7 @@ export interface EntityVariant {
   slot_label?: string | null;
   subtype?: string | null;
   set_id?: number | null;
+  set_name?: string | null;
   icon?: string | null;
   icon_url?: string | null;
   icon_resolution?: string | null;
@@ -53,16 +69,18 @@ export interface EntityRecord {
   icon?: string | null;
   icon_url?: string | null;
   character_id?: string | null;
+  slot?: number | null;
+  slot_label?: string | null;
+  set_id?: number | null;
+  set_name?: string | null;
+  set_info?: Record<string, unknown> | null;
+  pieces?: string[] | null;
   acquisition?: {
     mechanism?: string;
     item_ids?: string[];
     grantable?: boolean;
     duplicate_policy?: string;
   } | null;
-  set_id?: number | null;
-  set_name?: string | null;
-  set_info?: Record<string, unknown> | null;
-  pieces?: string[] | null;
   variants: EntityVariant[];
   technical?: Record<string, unknown> | null;
   provenance?: Record<string, unknown> | null;
@@ -84,27 +102,44 @@ export interface EntitySelection {
   reward_class?: string | null;
   special_acquisition: boolean;
   warnings: string[];
+  kind?: string | null;
+  category?: string | null;
+  slot_label?: string | null;
+  set_name?: string | null;
 }
 
-export function EntityThumb({ iconUrl, name, rarity, tall, size = 'md' }: { iconUrl?: string | null; name?: string | null; rarity?: number | null; tall?: boolean; size?: 'sm' | 'md' | 'lg' }) {
-  const src = safeIconUrl(iconUrl);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
-  const tone = rarityTone(rarity);
-  const px = size === 'sm' ? 30 : size === 'lg' ? 52 : 40;
+export function selectionToCatalogItem(sel: EntitySelection): CatalogItem {
+  return {
+    id: sel.item_id,
+    name: sel.display_name || sel.variant_label || `Item #${sel.item_id}`,
+    category: sel.category || sel.kind || 'item',
+    rarity: sel.rarity ?? null,
+    show_type: null,
+    use_type: null,
+    icon_url: sel.icon_url ?? null,
+    description: null,
+    hold_limit: null,
+    provenance: null,
+  };
+}
+
+export function EntityThumb({
+  iconUrl,
+  name,
+  rarity,
+  tall,
+  size = 'md',
+}: {
+  iconUrl?: string | null;
+  name?: string | null;
+  rarity?: number | null;
+  tall?: boolean;
+  size?: 'sm' | 'md' | 'lg';
+}) {
+  const px = size === 'sm' ? 34 : size === 'lg' ? 72 : 44;
   return (
-    <span
-      className={cx('canon-thumb', `rarity-${tone}`, tall && 'is-tall')}
-      style={{ width: px, height: px, flexBasis: px }}
-      aria-hidden="true"
-    >
-      {src && !failed ? (
-        <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
-      ) : (
-        <span className="canon-muted" style={{ fontSize: 11, fontWeight: 700 }}>
-          {(name ?? '?').slice(0, 2).toUpperCase()}
-        </span>
-      )}
+    <span className={cx('canon-thumb', `rarity-${rarityTone(rarity)}`, tall && 'is-tall')} style={{ width: px, height: px, flexBasis: px }}>
+      <EntityArt url={iconUrl} name={name ?? '?'} rarity={rarity} portrait={tall} />
     </span>
   );
 }
@@ -113,7 +148,7 @@ export function RarityTag({ rarity }: { rarity?: number | null }) {
   const n = toNum(rarity);
   return (
     <span className={cx('canon-rarity', `rarity-${rarityTone(n)}`)} title="Rarity tier from authored catalog data">
-      <span className="rarity-diamond" aria-hidden="true" style={{ display: 'inline-block', marginRight: 4 }} />
+      <span className="rarity-diamond" aria-hidden="true" />
       {rarityLabel(n)}
     </span>
   );
@@ -121,75 +156,101 @@ export function RarityTag({ rarity }: { rarity?: number | null }) {
 
 export function formatStatValue(value: unknown): string {
   if (value === null || value === undefined) return '—';
-  if (Array.isArray(value)) {
-    return value
-      .map((v) => (typeof v === 'object' ? JSON.stringify(v) : String(v)))
-      .join(' · ');
-  }
+  if (Array.isArray(value)) return value.map((v) => (typeof v === 'object' ? JSON.stringify(v) : String(v))).join(' · ');
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
 
+/** Legacy stat-row adapter retained for existing detail views. */
 export function statRows(v: EntityVariant): { label: string; value: string }[] {
-  const rows: { label: string; value: string }[] = [];
-  const stats = v.stats;
-  if (!stats) return rows;
-  for (const key of ['main_attrs', 'sub_attrs'] as const) {
-    const arr = stats[key];
-    if (!Array.isArray(arr)) continue;
-    for (const entry of arr) {
-      rows.push({ label: key === 'main_attrs' ? 'Main stat' : 'Secondary stat', value: formatStatValue(entry) });
-    }
-  }
-  return rows;
+  return humanStats(v).map((r) => ({ label: r.group === 'main' ? `Main · ${r.label}` : `Secondary · ${r.label}`, value: r.percent ? r.display : `+${r.display}` }));
 }
 
-function grantableVariants(e: EntityRecord): EntityVariant[] {
-  return (e.variants ?? []).filter((v) => v.grantable);
-}
+const CATEGORIES: [string, string][] = [
+  ['', 'All'],
+  ['characters', 'Characters'],
+  ['epiphanies', 'Epiphanies'],
+  ['implements', 'Implements'],
+  ['motives', 'Motives'],
+  ['currencies', 'Currencies'],
+  ['consumables', 'Consumables'],
+  ['materials', 'Materials'],
+  ['catalysts', 'Catalysts'],
+  ['quest_items', 'Quest items'],
+  ['other', 'Other'],
+];
 
-function baseName(e: EntityRecord): string {
-  return (e.display_name || e.name || `Entity #${e.id}`).toString();
-}
+const RARITY_FILTERS: [string, string][] = [
+  ['', 'Any rarity'],
+  ['1', 'Rarity 1'],
+  ['2', 'Rarity 2'],
+  ['3', 'Rarity 3'],
+  ['4', 'Rarity 4'],
+  ['5', 'Rarity 5'],
+];
 
 interface SelectorProps {
   open: boolean;
   onClose: () => void;
   onSelect: (selection: EntitySelection) => void;
-  /** Restrict the initial category (e.g. "characters"). */
   initialCategory?: string;
   title?: string;
-  /** Maximum quantity allowed for ordinary items (defaults to 9999). */
   maxCount?: number;
+  /** Multi-add mode keeps the workspace open so several entities/variants can be added. */
+  multi?: boolean;
+  /** Raw item ids already present in the host composer (prevents duplicate exact variants). */
+  attachedItemIds?: string[];
 }
 
-export function EntitySelector({ open, onClose, onSelect, initialCategory, title = 'Select canonical item or character', maxCount = 9999 }: SelectorProps) {
+export function EntitySelector({
+  open,
+  onClose,
+  onSelect,
+  initialCategory,
+  title = 'Add canonical item or character',
+  maxCount = 9999,
+  multi = false,
+  attachedItemIds = [],
+}: SelectorProps) {
   const [query, setQuery] = useState('');
   const debounced = useDebounced(query.trim(), 260);
   const [category, setCategory] = useState(initialCategory ?? '');
+  const [rarityFilter, setRarityFilter] = useState('');
+  const [sort, setSort] = useState<'name' | 'rarity' | 'id'>('name');
   const [entities, setEntities] = useState<EntityRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [matchedVariant, setMatchedVariant] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
+
   const [selected, setSelected] = useState<EntityRecord | null>(null);
+  const [detail, setDetail] = useState<EntityRecord | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<ApiError | null>(null);
+  const [preferItemId, setPreferItemId] = useState<string | null>(null);
+
   const [rarity, setRarity] = useState<number | null>(null);
   const [level, setLevel] = useState<number | null>(null);
   const [variantId, setVariantId] = useState<string | null>(null);
   const [count, setCount] = useState(1);
-  const [touched, setTouched] = useState(false);
+  const [addedCount, setAddedCount] = useState(0);
+  const [addedFlash, setAddedFlash] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setQuery('');
-    setCategory(initialCategory ?? '');
     setSelected(null);
+    setDetail(null);
     setRarity(null);
     setLevel(null);
     setVariantId(null);
     setCount(1);
-    setTouched(false);
     setError(null);
+    setDetailError(null);
+    setCategory(initialCategory ?? '');
+    setRarityFilter('');
+    setSort('name');
+    setAddedCount(0);
+    setAddedFlash(null);
   }, [open, initialCategory]);
 
   useEffect(() => {
@@ -201,11 +262,10 @@ export function EntitySelector({ open, onClose, onSelect, initialCategory, title
     const params = new URLSearchParams();
     if (debounced) params.set('q', debounced);
     if (category) params.set('category', category);
-    params.set('limit', '48');
-    api<{ entities?: EntityRecord[]; total?: number; counts?: Record<string, unknown>; matched_variant?: string | null }>(
-      `/api/catalog/entities?${params.toString()}`,
-      { signal: ctrl.signal },
-    )
+    if (rarityFilter) params.set('rarity', rarityFilter);
+    params.set('sort', sort);
+    params.set('limit', '36');
+    api<{ entities?: EntityRecord[]; total?: number; matched_variant?: string | null }>(`/api/catalog/entities?${params.toString()}`, { signal: ctrl.signal })
       .then((res) => {
         if (cancelled) return;
         setEntities(Array.isArray(res.entities) ? res.entities : []);
@@ -224,76 +284,56 @@ export function EntitySelector({ open, onClose, onSelect, initialCategory, title
       cancelled = true;
       ctrl.abort();
     };
-  }, [open, debounced, category]);
+  }, [open, debounced, category, rarityFilter, sort]);
 
-  const variants = useMemo(() => (selected ? grantableVariants(selected) : []), [selected]);
-  // If a raw id matched a specific variant, preselect the entity and narrow to it.
+  // A raw ID search narrows the workspace to that canonical entity + variant.
   useEffect(() => {
     if (!open || !matchedVariant || selected) return;
     const found = entities.find((e) => (e.variants ?? []).some((v) => text(v.item_id) === matchedVariant));
     if (found) {
       setSelected(found);
-      const v = (found.variants ?? []).find((x) => text(x.item_id) === matchedVariant && x.grantable);
-      if (v) {
-        setRarity(toNum(v.rarity));
-        setLevel(toNum(v.equipment_level));
-        setVariantId(text(v.item_id));
-      }
+      setPreferItemId(matchedVariant);
     }
   }, [open, matchedVariant, entities, selected]);
 
-  // Dynamically restrict rarity options and levels to valid authored combinations.
-  const rarityOptions = useMemo(() => {
-    const set = new Set<number>();
-    for (const v of variants) {
-      const r = toNum(v.rarity);
-      if (r !== null) set.add(r);
-    }
-    return Array.from(set).sort((a, b) => a - b);
-  }, [variants]);
-
   useEffect(() => {
-    if (!selected) return;
-    const list = grantableVariants(selected);
-    if (list.length === 0) {
-      setRarity(null);
-      setLevel(null);
-      setVariantId(null);
+    if (!selected) {
+      setDetail(null);
       return;
     }
-    let r = rarity;
-    if (r === null || !list.some((v) => toNum(v.rarity) === r)) {
-      r = toNum(list[0].rarity);
-      setRarity(r);
-    }
-    const levelsForRarity = Array.from(
-      new Set(
-        list
-          .filter((v) => r === null || toNum(v.rarity) === r)
-          .map((v) => toNum(v.equipment_level))
-          .filter((n): n is number => n !== null),
-      ),
-    ).sort((a, b) => a - b);
-    let l = level;
-    if (levelsForRarity.length > 0 && (l === null || !levelsForRarity.includes(l))) {
-      l = levelsForRarity[0];
-      setLevel(l);
-    } else if (levelsForRarity.length === 0 && l !== null) {
-      setLevel(null);
-      l = null;
-    }
-    const matching = list.filter(
-      (v) =>
-        (r === null || toNum(v.rarity) === r) &&
-        (l === null || toNum(v.equipment_level) === l || (levelsForRarity.length === 0 && toNum(v.equipment_level) === null)),
-    );
-    if (matching.length === 1) {
-      setVariantId(text(matching[0].item_id));
-    } else if (!matching.some((v) => text(v.item_id) === variantId)) {
-      setVariantId(matching.length > 0 ? text(matching[0].item_id) : null);
-    }
-  }, [selected, rarity, level, variantId]);
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+    api<EntityRecord>(`/api/catalog/entities/${encodeURIComponent(selected.id)}`)
+      .then((res) => {
+        if (cancelled) return;
+        setDetail(res);
+      })
+      .catch((e) => {
+        if (!cancelled) setDetailError(toApiError(e));
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selected]);
 
+  const rankedEntities = useMemo(() => {
+    const q = debounced.toLowerCase();
+    if (!q) return entities;
+    const kindRank = (k?: string) => (k === 'character' ? 0 : k === 'epiphany' ? 1 : k === 'implement_set' ? 2 : k === 'implement_piece' ? 3 : 4);
+    const score = (e: EntityRecord) => {
+      const n = entityName(e).toLowerCase();
+      const match = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3;
+      return match * 10 + kindRank(e.kind);
+    };
+    return [...entities].sort((a, b) => score(a) - score(b) || entityName(a).localeCompare(entityName(b)));
+  }, [entities, debounced]);
+
+  const variants = useMemo(() => (detail ? grantableVariants(detail) : []), [detail]);
+  const rarityOptions = useMemo(() => (detail ? availableRarities(detail) : []), [detail]);
   const levelOptions = useMemo(() => {
     const set = new Set<number>();
     for (const v of variants) {
@@ -304,12 +344,61 @@ export function EntitySelector({ open, onClose, onSelect, initialCategory, title
     return Array.from(set).sort((a, b) => a - b);
   }, [variants, rarity]);
 
+  // Initialise / repair the selected rarity, level and variant from authored data.
+  useEffect(() => {
+    if (!detail) return;
+    const list = grantableVariants(detail);
+    if (list.length === 0) {
+      setRarity(null);
+      setLevel(null);
+      setVariantId(null);
+      return;
+    }
+    const preferred = preferItemId ? list.find((v) => text(v.item_id) === preferItemId) : null;
+    if (preferred) {
+      const pr = toNum(preferred.rarity);
+      const pl = toNum(preferred.equipment_level);
+      setRarity(pr);
+      setLevel(pl);
+      setVariantId(text(preferred.item_id));
+      setPreferItemId(null);
+      return;
+    }
+    let r = rarity;
+    if (r === null || !list.some((v) => toNum(v.rarity) === r)) {
+      const available = list.map((v) => toNum(v.rarity)).filter((n): n is number => n !== null).sort((a, b) => b - a);
+      r = available[0] ?? null;
+      setRarity(r);
+    }
+    const levels = Array.from(
+      new Set(
+        list
+          .filter((v) => (r === null ? true : toNum(v.rarity) === r))
+          .map((v) => toNum(v.equipment_level))
+          .filter((n): n is number => n !== null),
+      ),
+    ).sort((a, b) => b - a);
+    let l = level;
+    if (levels.length > 0 && (l === null || !levels.includes(l))) {
+      l = levels[0];
+      setLevel(l);
+    } else if (levels.length === 0 && l !== null) {
+      setLevel(null);
+      l = null;
+    }
+    const matching = list.filter(
+      (v) => (r === null || toNum(v.rarity) === r) && (l === null || toNum(v.equipment_level) === l),
+    );
+    if (!matching.some((v) => text(v.item_id) === variantId)) {
+      const next = matching[0] ?? list[0];
+      setVariantId(next ? text(next.item_id) : null);
+    }
+  }, [detail, preferItemId, rarity, level, variantId]);
+
   const matchingVariants = useMemo(
     () =>
       variants.filter(
-        (v) =>
-          (rarity === null || toNum(v.rarity) === rarity) &&
-          (level === null || toNum(v.equipment_level) === level),
+        (v) => (rarity === null || toNum(v.rarity) === rarity) && (level === null || toNum(v.equipment_level) === level),
       ),
     [variants, rarity, level],
   );
@@ -319,232 +408,383 @@ export function EntitySelector({ open, onClose, onSelect, initialCategory, title
     return pool.find((v) => text(v.item_id) === variantId) ?? pool[0] ?? null;
   }, [matchingVariants, variants, variantId]);
 
-  const isCharacter = selected?.kind === 'character';
-  const specialAcquisition = chosen?.reward_class === 'character_acquisition';
-  const validCount = Number.isInteger(count) && count >= 1 && count <= (specialAcquisition ? 1 : maxCount);
+  const displayEntity = detail ?? selected;
+  const isCharacter = displayEntity?.kind === 'character';
+  const specialAcquisition = chosen?.reward_class === 'character_acquisition' || (isCharacter && Boolean(chosen?.grantable));
+  const quantityMax = specialAcquisition ? 1 : maxCount;
+  const validCount = Number.isInteger(count) && count >= 1 && count <= quantityMax;
+  const attachedSet = useMemo(() => new Set(attachedItemIds.map(text)), [attachedItemIds]);
+  const chosenAlreadyAttached = Boolean(chosen && attachedSet.has(text(chosen.item_id)));
+  const canAdd = Boolean(displayEntity && chosen && validCount && !chosenAlreadyAttached);
+  const chosenStats = chosen ? humanStats(chosen) : [];
+  const chosenEffect = cleanText(chosen?.description_resolved || chosen?.description_preview || chosen?.description);
+  const art = displayEntity ? primaryArtwork(displayEntity) : null;
 
-  const categories = [
-    ['', 'All'],
-    ['characters', 'Characters'],
-    ['epiphanies', 'Epiphanies'],
-    ['implements', 'Implements'],
-    ['motives', 'Motives'],
-    ['currencies', 'Currencies'],
-    ['consumables', 'Consumables'],
-    ['materials', 'Materials'],
-    ['catalysts', 'Catalysts'],
-    ['quest_items', 'Quest items'],
-    ['other', 'Other'],
-  ];
+  const buildSelection = (): EntitySelection | null => {
+    if (!displayEntity || !chosen) return null;
+    return {
+      item_id: text(chosen.item_id),
+      count: specialAcquisition ? 1 : count,
+      entity_id: displayEntity.id,
+      rarity: toNum(chosen.rarity),
+      equipment_level: toNum(chosen.equipment_level),
+      variant_label: variantName(displayEntity, chosen),
+      display_name: variantName(displayEntity, chosen),
+      icon_url: chosen.icon_url ?? displayEntity.icon_url ?? null,
+      reward_class: chosen.reward_class ?? null,
+      special_acquisition: specialAcquisition,
+      warnings: chosen.warnings ?? [],
+      kind: displayEntity.kind ?? null,
+      category: displayEntity.category ?? null,
+      slot_label: chosen.slot_label ?? displayEntity.slot_label ?? null,
+      set_name: displayEntity.set_name ?? chosen.set_name ?? null,
+    };
+  };
 
-  const footer = (
-    <div className="wm-actions">
-      <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+  const addSelection = () => {
+    const sel = buildSelection();
+    if (!sel) return;
+    onSelect(sel);
+    if (multi) {
+      setAddedCount((n) => n + 1);
+      setAddedFlash(`${sel.display_name} · ${rarityLabel(sel.rarity)}${sel.equipment_level !== null && sel.equipment_level !== undefined ? ` · Lv ${sel.equipment_level}` : ''} added`);
+      window.setTimeout(() => setAddedFlash(null), 2200);
+    }
+  };
+
+  const footer = multi ? (
+    <>
+      <span className="esel-foot-note">
+        {addedFlash ? (
+          <span className="esel-added-flash" role="status">
+            <Icon name="check" size={13} /> {addedFlash}
+          </span>
+        ) : (
+          chosenAlreadyAttached ? 'This exact variant is already attached. Choose another rarity, level or entity.' : !displayEntity ? 'Select an entity card on the left to configure a variant.' : 'Add several canonical entities or variants, then close to review the composer attachment list.'
+        )}
+      </span>
+      <button type="button" className="btn btn-ghost" onClick={onClose}>
+        Done{addedCount > 0 ? ` · ${addedCount} added` : ''}
+      </button>
+      <button type="button" className="btn btn-primary" disabled={!canAdd} onClick={addSelection}>
+        <Icon name="plus" size={15} /> {chosenAlreadyAttached ? 'Already attached' : 'Add selected variant'}
+      </button>
+    </>
+  ) : (
+    <>
+      <span className="esel-foot-note">{!displayEntity ? 'Select an entity card on the left to configure a variant.' : chosenAlreadyAttached ? 'This exact variant is already attached.' : 'Exact underlying ID is validated by the backend before anything is saved or sent.'}</span>
+      <button type="button" className="btn btn-ghost" onClick={onClose}>
+        Cancel
+      </button>
       <button
         type="button"
         className="btn btn-primary"
-        disabled={!selected || !chosen || !validCount || (isCharacter && !specialAcquisition)}
+        disabled={!canAdd}
         onClick={() => {
-          setTouched(true);
-          if (!selected || !chosen || !validCount) return;
-          onSelect({
-            item_id: text(chosen.item_id),
-            count: specialAcquisition ? 1 : count,
-            entity_id: selected.id,
-            rarity: toNum(chosen.rarity),
-            equipment_level: toNum(chosen.equipment_level),
-            variant_label: (chosen.display_name || chosen.name || baseName(selected)).toString(),
-            display_name: (chosen.display_name || chosen.name || baseName(selected)).toString(),
-            icon_url: chosen.icon_url ?? selected.icon_url ?? null,
-            reward_class: chosen.reward_class ?? null,
-            special_acquisition: specialAcquisition,
-            warnings: chosen.warnings ?? [],
-          });
+          if (canAdd) addSelection();
         }}
       >
-        Use selected variant
+        <Icon name="check" size={15} /> {chosenAlreadyAttached ? 'Already attached' : 'Use selected variant'}
       </button>
-    </div>
+    </>
   );
 
   return (
-    <Modal open={open} onClose={onClose} title={title} eyebrow="Game Catalog · Canonical selection" size="lg" footer={footer}>
-      <div className="esel">
-        <div className="canon-toolbar">
-          <div className="canon-search">
-            <Icon name="search" size={14} />
-            <input
-              className="input"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name or exact raw ID (e.g. 11041004)"
-              aria-label="Search canonical catalog"
-              data-autofocus
-            />
-          </div>
-          <select className="input" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Filter category">
-            {categories.map(([id, label]) => (
-              <option key={id} value={id}>{label}</option>
-            ))}
-          </select>
-        </div>
-        <div className="canon-chips" role="group" aria-label="Quick categories">
-          {categories.slice(0, 6).map(([id, label]) => (
-            <button key={id} type="button" className="canon-chip" aria-pressed={category === id} onClick={() => setCategory(id)}>
-              {label}
-            </button>
-          ))}
-        </div>
-        {error ? <div className="inline-alert warn" role="alert">Could not load catalog: {error.message}</div> : null}
-        {!error && loading ? <span className="canon-muted">Loading canonical entities…</span> : null}
-        {!error && !loading && entities.length === 0 ? (
-          <span className="canon-muted">No canonical entities matched. Try a name or an exact raw item ID.</span>
-        ) : null}
-        <ul className="esel-list" aria-label="Canonical catalog results">
-          {entities.map((e) => {
-            const gv = grantableVariants(e);
-            return (
-              <li key={e.id}>
-                <button type="button" aria-pressed={selected?.id === e.id} onClick={() => { setSelected(e); setTouched(false); }}>
-                  <EntityThumb iconUrl={e.icon_url} name={baseName(e)} rarity={e.rarity} size="sm" tall={e.category === 'characters'} />
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    <span style={{ display: 'block', fontWeight: 600 }}>{baseName(e)}</span>
-                    <span className="canon-muted">
-                      {titleCategory(e)} · {gv.length} grantable variant{gv.length === 1 ? '' : 's'}
-                      {e.character_id ? ` · character #${e.character_id}` : ''}
-                    </span>
-                  </span>
-                  <RarityTag rarity={e.rarity} />
+    <Modal open={open} onClose={onClose} title={title} eyebrow="Unified selector · One entity, one workflow" size="xl" bodyClassName="esel-workspace-body" footer={footer}>
+      <div className="esel-workspace">
+        <section className="esel-browse" aria-label="Canonical entity browser">
+          <div className="esel-toolbar">
+            <div className="search-input esel-search">
+              <Icon name="search" size={15} />
+              <input
+                className="input"
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search name or raw ID"
+                aria-label="Search canonical catalog"
+                data-autofocus
+              />
+              {query ? (
+                <button type="button" className="search-clear" onClick={() => setQuery('')} aria-label="Clear search">
+                  <Icon name="close" size={13} />
                 </button>
-              </li>
-            );
-          })}
-        </ul>
-        <span className="canon-muted">
-          {loading ? 'Searching…' : `${fmtNumber(entities.length)} of ${fmtNumber(total)} canonical entities shown`}
-          {matchedVariant ? ` · raw ID match narrowed to variant ${matchedVariant}` : ''}
-        </span>
-
-        {selected ? (
-          <div className="canon-section" aria-label="Selected canonical entity">
-            <div className="esel-selected">
-              <EntityThumb iconUrl={selected.icon_url} name={baseName(selected)} rarity={selected.rarity} size="lg" tall={selected.category === 'characters'} />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="canon-name">{baseName(selected)}</div>
-                <div className="canon-muted">{titleCategory(selected)} · entity {selected.id}</div>
-                {selected.character_id ? (
-                  <div className="canon-muted">Acquisition: {selected.acquisition?.mechanism ?? 'not configured'} · character #{selected.character_id}</div>
-                ) : null}
-                {selected.summary ? <div className="canon-muted" style={{ marginTop: 4 }}>{selected.summary}</div> : null}
-              </div>
+              ) : null}
             </div>
-            {variants.length === 0 ? (
-              <p className="canon-muted" role="alert">
-                This record has no verified grantable variant. It cannot be dispatched through Sparrow Post.
-              </p>
-            ) : (
-              <>
-                <div className="esel-fields">
-                  <label>
-                    Rarity
-                    <select
-                      value={rarity ?? ''}
-                      onChange={(e) => { setRarity(e.target.value ? Number(e.target.value) : null); setTouched(true); }}
-                    >
+            <label className="esel-select-wrap">
+              <span className="sr-only">Rarity filter</span>
+              <select className="esel-select" value={rarityFilter} onChange={(e) => setRarityFilter(e.target.value)} aria-label="Filter by rarity">
+                {RARITY_FILTERS.map(([id, label]) => (
+                  <option key={id} value={id}>{label}</option>
+                ))}
+              </select>
+              <Icon name="chevronDown" size={13} className="esel-select-caret" />
+            </label>
+            <label className="esel-select-wrap">
+              <span className="sr-only">Sort</span>
+              <select className="esel-select" value={sort} onChange={(e) => setSort(e.target.value as 'name' | 'rarity' | 'id')} aria-label="Sort results">
+                <option value="name">Sort: Name</option>
+                <option value="rarity">Sort: Rarity</option>
+                <option value="id">Sort: Entity ID</option>
+              </select>
+              <Icon name="chevronDown" size={13} className="esel-select-caret" />
+            </label>
+          </div>
+          <div className="esel-cats" role="group" aria-label="Categories">
+            {CATEGORIES.map(([id, label]) => (
+              <button key={id} type="button" className="esel-cat" aria-pressed={category === id} onClick={() => setCategory(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {error ? <div className="inline-alert warn" role="alert">Could not load catalog: {error.message}</div> : null}
+          <div className="esel-results-meta">
+            <span>
+              {loading ? 'Searching…' : `${fmtNumber(entities.length)} of ${fmtNumber(total)} canonical entities`} · select a card to configure
+              {matchedVariant ? ` · raw ID matched variant ${matchedVariant}` : ''}
+            </span>
+            {attachedSet.size > 0 ? <span className="esel-attached-count">{attachedSet.size} already attached</span> : null}
+          </div>
+          {!error && !loading && entities.length === 0 ? (
+            <p className="esel-empty">No canonical entities matched. Try a name, category or exact raw item ID.</p>
+          ) : null}
+          <div className="esel-grid" aria-busy={loading}>
+            {rankedEntities.map((e) => (
+              <EntityCard
+                key={e.id}
+                entity={e}
+                compact
+                selected={selected?.id === e.id}
+                onSelect={(id) => {
+                  const found = entities.find((x) => x.id === id) ?? null;
+                  if (found && found.id !== selected?.id) {
+                    setSelected(found);
+                    setDetail(null);
+                    setRarity(null);
+                    setLevel(null);
+                    setVariantId(null);
+                    setPreferItemId(null);
+                    setCount(1);
+                  }
+                }}
+              />
+            ))}
+          </div>
+        </section>
+
+        <aside className="esel-config" aria-label="Selected entity configuration">
+          {!displayEntity ? (
+            <div className="esel-config-empty">
+              <span className="esel-empty-art" aria-hidden="true">
+                <Icon name="grid" size={26} />
+              </span>
+              <strong>Select a canonical entity</strong>
+              <p>Pick an artwork card on the left, then choose a supported rarity and level. Only authored variant combinations are offered.</p>
+            </div>
+          ) : (
+            <>
+              <div className="esel-config-head">
+                <div className="esel-config-art">
+                  <EntityArt url={art?.url} name={entityName(displayEntity)} rarity={chosen?.rarity ?? displayEntity.rarity} portrait={displayEntity.kind === 'character'} />
+                </div>
+                <div className="esel-config-title">
+                  <span className="esel-kicker">{entityCategoryLabel(displayEntity)}</span>
+                  <h3>{entityName(displayEntity)}</h3>
+                  <span className="esel-config-sub">
+                    {[entitySubtitle(displayEntity), entityName(displayEntity) !== entityName(displayEntity) ? '' : ''].filter(Boolean).join(' · ') || (displayEntity.kind === 'character' ? 'Character acquisition' : 'Item')}
+                  </span>
+                  <span className="esel-range">{rarityRangeText(displayEntity)}{(displayEntity.pieces ?? []).length > 0 ? ` · ${displayEntity.pieces?.length} pieces` : ''}</span>
+                </div>
+              </div>
+
+              {detailLoading ? <p className="esel-note">Loading verified variants…</p> : null}
+              {detailError ? <div className="inline-alert warn" role="alert">Could not load entity detail: {detailError.message}</div> : null}
+
+              {detail && variants.length === 0 ? (
+                <div className="inline-alert warn" role="alert">This record has no verified grantable variant and cannot be dispatched.</div>
+              ) : null}
+
+              {detail && variants.length > 0 ? (
+                <>
+                  <div className="esel-field">
+                    <span className="esel-field-label">Rarity</span>
+                    <div className="esel-chip-row" role="group" aria-label="Available rarity">
                       {rarityOptions.map((r) => (
-                        <option key={r} value={r}>Rarity {r}</option>
+                        <button
+                          key={r}
+                          type="button"
+                          className={cx('esel-rarity-chip', `rarity-${rarityTone(r)}`)}
+                          aria-pressed={rarity === r}
+                          onClick={() => {
+                            setRarity(r);
+                            setPreferItemId(null);
+                          }}
+                        >
+                          <span className="rarity-diamond" aria-hidden="true" />
+                          R{r}
+                        </button>
                       ))}
-                    </select>
-                  </label>
-                  <label>
-                    {levelOptions.length > 0 ? 'Drop / equipment level' : 'Level'}
-                    <select
-                      value={level ?? ''}
-                      disabled={levelOptions.length === 0}
-                      onChange={(e) => { setLevel(e.target.value ? Number(e.target.value) : null); setTouched(true); }}
-                    >
-                      {levelOptions.length === 0 ? <option value="">Not applicable</option> : null}
-                      {levelOptions.map((l) => (
-                        <option key={l} value={l}>Level {l}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Quantity
-                    <input
-                      type="number"
-                      min={1}
-                      max={specialAcquisition ? 1 : maxCount}
-                      value={count}
-                      disabled={specialAcquisition}
-                      onChange={(e) => setCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
-                    />
-                  </label>
-                </div>
-                <div className="esel-variant-meta">
-                  <span className="status-token is-info">Only authored rarity/level combinations are listed</span>
-                  {specialAcquisition ? <span className="status-token is-warning">Character acquisition item · quantity locked to 1</span> : null}
-                  {touched && !validCount ? <span className="status-token is-error">Invalid quantity</span> : null}
-                </div>
-                {matchingVariants.length > 1 ? (
-                  <div className="canon-variants" role="group" aria-label="Matching variants">
-                    {matchingVariants.map((v) => (
-                      <button
-                        key={text(v.item_id)}
-                        type="button"
-                        className={cx('canon-variant', `rarity-${rarityTone(v.rarity)}`)}
-                        aria-pressed={text(v.item_id) === text(chosen?.item_id)}
-                        onClick={() => setVariantId(text(v.item_id))}
-                      >
-                        <strong>{(v.display_name || v.name || baseName(selected)).toString()}</strong>
-                        <small>{`Raw ${text(v.item_id)}`}</small>
-                        <small>{v.slot_label || v.subtype || v.reward_class || 'Variant'}</small>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-                {chosen ? (
-                  <div className="canon-section">
-                    <h4>Exact selected variant</h4>
-                    <div className="canon-detail-head">
-                      <EntityThumb iconUrl={chosen.icon_url ?? selected.icon_url} name={baseName(selected)} rarity={chosen.rarity} size="lg" />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="canon-name">{(chosen.display_name || chosen.name || baseName(selected)).toString()}</div>
-                        <div className="esel-variant-meta">
-                          <RarityTag rarity={chosen.rarity} />
-                          {chosen.equipment_level !== null && chosen.equipment_level !== undefined ? <span>Level {chosen.equipment_level}</span> : null}
-                          {chosen.slot_label ? <span>{chosen.slot_label}</span> : null}
-                          {chosen.reward_class ? <span>{chosen.reward_class.replace(/_/g, ' ')}</span> : null}
-                        </div>
-                        <div className="canon-muted">Technical item ID: <span className="mono">{text(chosen.item_id)}</span>{chosen.variant_id ? ` · variant ${chosen.variant_id}` : ''}</div>
-                        {(chosen.description_resolved || chosen.description || chosen.description_preview) ? (
-                          <p className="canon-desc" style={{ marginTop: 6 }}>{chosen.description_resolved || chosen.description || chosen.description_preview}</p>
-                        ) : (
-                          <p className="canon-muted">No authored description is available for this variant.</p>
-                        )}
-                        {(chosen.warnings ?? []).length > 0 ? (
-                          <ul className="canon-muted" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                            {(chosen.warnings ?? []).map((w) => <li key={w}>{w}</li>)}
-                          </ul>
-                        ) : null}
-                      </div>
                     </div>
                   </div>
-                ) : null}
-              </>
-            )}
-          </div>
-        ) : null}
+
+                  <div className="esel-field">
+                    <span className="esel-field-label">Drop / equipment level</span>
+                    {levelOptions.length > 0 ? (
+                      <div className="esel-chip-row" role="group" aria-label="Available level">
+                        {levelOptions.map((l) => (
+                          <button
+                            key={l}
+                            type="button"
+                            className="esel-level-chip"
+                            aria-pressed={level === l}
+                            onClick={() => {
+                              setLevel(l);
+                              setPreferItemId(null);
+                            }}
+                          >
+                            Lv {l}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="esel-note">Not applicable to this item.</span>
+                    )}
+                  </div>
+
+                  {chosen ? (
+                    <>
+                      <div className="esel-selected-preview">
+                        <EntityArt url={chosen.icon_url ?? displayEntity.icon_url} name={variantName(displayEntity, chosen)} rarity={chosen.rarity} />
+                        <div className="esel-selected-text">
+                          <strong>{variantName(displayEntity, chosen)}</strong>
+                          <span className="esel-selected-badges">
+                            <span className={cx('esel-mini-badge', `rarity-${rarityTone(chosen.rarity)}`)}>
+                              <span className="rarity-diamond" aria-hidden="true" /> {rarityLabel(chosen.rarity)}
+                            </span>
+                            {chosen.equipment_level !== null && chosen.equipment_level !== undefined ? <span className="esel-mini-badge">Lv {chosen.equipment_level}</span> : null}
+                            {chosen.slot_label ? <span className="esel-mini-badge">{chosen.slot_label}</span> : null}
+                          </span>
+                          <span className="esel-raw-id">Item ID {text(chosen.item_id)}{chosen.reward_class ? ` · ${chosen.reward_class.replace(/_/g, ' ')}` : ''}</span>
+                        </div>
+                      </div>
+
+                      {matchingVariants.length > 1 ? (
+                        <div className="esel-field">
+                          <span className="esel-field-label">Exact variant</span>
+                          <div className="esel-variant-list">
+                            {matchingVariants.map((v) => (
+                              <button
+                                key={text(v.item_id)}
+                                type="button"
+                                className="esel-variant-option"
+                                aria-pressed={text(v.item_id) === text(chosen.item_id)}
+                                onClick={() => setVariantId(text(v.item_id))}
+                              >
+                                <span>{variantName(displayEntity, v)}</span>
+                                <span className="mono">{text(v.item_id)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {chosenStats.length > 0 ? (
+                        <div className="esel-field">
+                          <span className="esel-field-label">Variant statistics</span>
+                          <ul className="esel-stat-list">
+                            {chosenStats.map((s) => (
+                              <li key={s.key}>
+                                <span>{s.label}</span>
+                                <strong>{s.percent ? s.display : `+${s.display}`}</strong>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+
+                      {chosenEffect || chosen.description_status === 'no_text' ? (
+                        <div className="esel-field">
+                          <span className="esel-field-label">Effect</span>
+                          <p className="esel-effect">{chosenEffect || 'No authored description is available for this variant.'}</p>
+                        </div>
+                      ) : null}
+
+                      {(chosen.warnings ?? []).length > 0 ? (
+                        <ul className="esel-warnings">
+                          {(chosen.warnings ?? []).map((w) => (
+                            <li key={w}>{w}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+
+                      <div className="esel-field esel-qty">
+                        <label className="esel-field-label" htmlFor="esel-qty-input">
+                          Quantity
+                        </label>
+                        <input
+                          id="esel-qty-input"
+                          className="esel-qty-input"
+                          type="number"
+                          min={1}
+                          max={quantityMax}
+                          value={count}
+                          disabled={specialAcquisition}
+                          onChange={(e) => setCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                        />
+                        {specialAcquisition ? <span className="esel-note">Character acquisition item · quantity locked to 1</span> : null}
+                        {!validCount ? <span className="esel-warning-text">Quantity must be between 1 and {fmtNumber(quantityMax, true)}.</span> : null}
+                      </div>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+            </>
+          )}
+        </aside>
       </div>
     </Modal>
   );
 }
 
+/** Inline field button that opens the shared canonical selector. */
+export function EntityPickField({
+  onPick,
+  placeholder = 'Choose a canonical item…',
+  ariaLabel,
+  excludeIds,
+  autoFocus,
+  initialCategory,
+}: {
+  onPick: (item: CatalogItem) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  excludeIds?: (string | number)[];
+  autoFocus?: boolean;
+  initialCategory?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="epick-field" onClick={() => setOpen(true)} aria-label={ariaLabel ?? placeholder} autoFocus={autoFocus}>
+        <Icon name="search" size={14} />
+        <span>{placeholder}</span>
+        <Icon name="chevronRight" size={13} />
+      </button>
+      <EntitySelector
+        open={open}
+        onClose={() => setOpen(false)}
+        initialCategory={initialCategory}
+        title={placeholder}
+        onSelect={(sel) => {
+          onPick(selectionToCatalogItem(sel));
+          setOpen(false);
+        }}
+        attachedItemIds={(excludeIds ?? []).map((x) => text(x))}
+      />
+    </>
+  );
+}
+
 export function titleCategory(e: EntityRecord): string {
-  if (e.kind === 'implement_set') return 'Equipment set';
-  if (e.kind === 'implement_piece') return 'Implement piece';
-  if (e.kind === 'epiphany') return 'Epiphany';
-  if (e.kind === 'character') return 'Character';
-  return (e.category || e.kind || 'item').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+  return entityCategoryLabel(e);
 }

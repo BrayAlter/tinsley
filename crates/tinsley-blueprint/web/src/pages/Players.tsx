@@ -27,7 +27,8 @@ import {
 } from '../format';
 import { Icon } from '../components/Icons';
 import { BrandEmblem } from '../components/Brand';
-import { ItemIcon, ItemPicker, rarityLabel, rarityTone } from '../components/CatalogBits';
+import { ItemIcon, rarityLabel, rarityTone } from '../components/CatalogBits';
+import { EntityPickField } from '../components/EntitySelector';
 import { NumberField } from '../components/NumberField';
 import { Modal } from '../components/Modal';
 import { DataValue } from '../components/DataValue';
@@ -2187,7 +2188,7 @@ function DevActionDialog({
                     </button>
                   </div>
                 ) : (
-                  <ItemPicker
+                  <EntityPickField
                     ariaLabel="Search catalog items to add"
                     autoFocus
                     onPick={(item) => {
