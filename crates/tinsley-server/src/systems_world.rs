@@ -63,7 +63,7 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         21206 => Some((21207, wind_roads_info(ctx))),
         21209 => Some((21210, wind_road_unlock(body, ctx))),
         20019 => Some((20020, expose_line_data(body))),
-        20023 => Some((20024, expose_region_count(body, ctx))),
+        20023 => Some((20024, expose_region_count(body, &ctx.state.expose_counts))),
         23500 => Some((23501, coffee_stage_info(ctx))),
         23502 => Some((23503, coffee_start(body, ctx))),
         23504 => Some((23505, coffee_finish(body, ctx))),
@@ -1460,21 +1460,32 @@ fn coffee_packed_u32s(fields: &[Field<'_>], num: u32) -> Vec<u32> {
 }
 
 fn unpack_u64s(fields: &[Field<'_>], num: u32) -> Vec<u64> {
-    let Some(b) = proto::field_bytes(fields, num) else { return Vec::new() };
+    // `repeated uint64` accepts both the packed (bytes, wire type 2) encoding
+    // emitted by the official client and unpacked repeated varint fields.
+    // Multiple packed chunks are valid protobuf too, so consume every field
+    // with this number in wire order.
     let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < b.len() {
-        let mut v: u64 = 0;
-        let mut sh = 0u32;
-        while i < b.len() {
-            let x = b[i];
-            i += 1;
-            v |= u64::from(x & 0x7f) << sh;
-            if x < 0x80 { break; }
-            sh += 7;
-            if sh >= 64 { break; }
+    for f in fields {
+        match f {
+            Field::Varint(n, v) if *n == num => out.push(*v),
+            Field::Bytes(n, b) if *n == num => {
+                let mut i = 0usize;
+                while i < b.len() {
+                    let mut v: u64 = 0;
+                    let mut sh = 0u32;
+                    while i < b.len() {
+                        let x = b[i];
+                        i += 1;
+                        v |= u64::from(x & 0x7f) << sh;
+                        if x < 0x80 { break; }
+                        sh += 7;
+                        if sh >= 64 { break; }
+                    }
+                    out.push(v);
+                }
+            }
+            _ => {}
         }
-        out.push(v);
     }
     out
 }
@@ -1574,7 +1585,17 @@ fn wind_road_unlock(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     reply
 }
 
-fn expose_line_data(body: &[u8]) -> Vec<u8> {
+/// 20019/20020 (`cs_map.proto`): CS_Expose_Get_Line_Data { repeated uint64
+/// line_ids = 1 } -> SC_Expose_Get_Line_Data { int32 ret = 1;
+/// repeated ExposeLineData lines = 2 }, where ExposeLineData { uint64
+/// line_id = 1; uint32 expose_count = 2 }. The official capture
+/// (mitm-1797807599-1 online 145000/166000) returns one entry per requested
+/// line id with expose_count 0 omitted. The client only requests ids from its
+/// P_LineMonsterLimitData rows for the current world, so config-present /
+/// no-player-data is the normal fresh-account case. Per-line daily expose
+/// counts are not tracked locally (no P_LineMonsterLimitData export and no
+/// 20021 line-update capture), so real counts cannot be derived yet.
+pub(crate) fn expose_line_data(body: &[u8]) -> Vec<u8> {
     let f = parse_fields(body);
     let ids = unpack_u64s(&f, 1);
     let mut out = Vec::new();
@@ -1586,14 +1607,21 @@ fn expose_line_data(body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn expose_region_count(body: &[u8], ctx: &Ctx) -> Vec<u8> {
+/// 20023/20024 (`cs_map.proto`): ExposeRegionData carries region_id (1) and
+/// expose_count (2, omitted when 0). Counts come from persisted sub-region
+/// expose victories (`State::expose_counts`, block_id == region_id per the
+/// official 20025 push). Unknown ids are still echoed with 0 because the
+/// P_RegionMonsterLimitData config table is not present in local data; the
+/// client only requests ids from that table, matching the proto rule
+/// "config present, no player data -> 0".
+pub(crate) fn expose_region_count(body: &[u8], counts: &BTreeMap<u64, u32>) -> Vec<u8> {
     let f = parse_fields(body);
     let ids = unpack_u64s(&f, 1);
     let mut out = Vec::new();
     for id in ids {
         let mut e = Vec::new();
         put_varint_field(&mut e, 1, id);
-        if let Some(c) = ctx.state.expose_counts.get(&id).copied() {
+        if let Some(c) = counts.get(&id).copied() {
             if c > 0 {
                 put_varint_field(&mut e, 2, c as u64);
             }
@@ -4316,6 +4344,78 @@ mod tests {
         assert_eq!(state.world_skill.node_levels.get("1001"), Some(&1));
         assert_eq!(state.activity.daily.progress.get("129"), Some(&1));
         assert_eq!(state.activity.daily.progress.get("1"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expose_line_and_region_replies_follow_proto_shape() {
+        let dir = temp_dir("expose_replies");
+
+        // Official 20019 requests packed repeated uint64 line_ids (field 1).
+        let mut packed = Vec::new();
+        let mut ids = Vec::new();
+        for id in [1962891082u64, 397, 238] {
+            proto::put_varint(&mut ids, id);
+        }
+        proto::put_bytes_field_always(&mut packed, 1, &ids);
+        let mut state = State::default();
+        let (cmd, resp) = run_world(&dir, "u_expose", 20019, &packed, &mut state);
+        assert_eq!(cmd, 20020);
+        let rf = parse_fields(&resp);
+        assert_eq!(field_varint(&rf, 1).unwrap_or(0), 0, "ret defaults to 0");
+        let mut got = Vec::new();
+        for fl in &rf {
+            if let Field::Bytes(2, b) = fl {
+                let ef = parse_fields(b);
+                got.push(field_varint(&ef, 1).unwrap_or(0));
+                assert!(
+                    !ef.iter().any(|x| matches!(x, Field::Varint(2, _))),
+                    "zero expose_count is omitted"
+                );
+            }
+        }
+        assert_eq!(got, vec![1962891082, 397, 238]);
+
+        // Unpacked repeated varint encoding is valid protobuf too.
+        let mut unpacked = Vec::new();
+        proto::put_varint_field(&mut unpacked, 1, 397);
+        proto::put_varint_field(&mut unpacked, 1, 399);
+        let (cmd, resp) = run_world(&dir, "u_expose", 20019, &unpacked, &mut state);
+        assert_eq!(cmd, 20020);
+        let mut got = Vec::new();
+        for fl in parse_fields(&resp) {
+            if let Field::Bytes(2, b) = fl {
+                got.push(field_varint(&parse_fields(b), 1).unwrap_or(0));
+            }
+        }
+        assert_eq!(got, vec![397, 399]);
+
+        // Empty request yields an empty lines list (official empty pair).
+        let (cmd, resp) = run_world(&dir, "u_expose", 20019, &[], &mut state);
+        assert_eq!(cmd, 20020);
+        assert!(resp.is_empty());
+
+        // 20023/20024 returns persisted sub-region counts and omits zero.
+        state.expose_counts.insert(100001001001, 1);
+        let mut reg_req = Vec::new();
+        let mut reg_ids = Vec::new();
+        for id in [100001001001u64, 100001002001] {
+            proto::put_varint(&mut reg_ids, id);
+        }
+        proto::put_bytes_field_always(&mut reg_req, 1, &reg_ids);
+        let (cmd, resp) = run_world(&dir, "u_expose", 20023, &reg_req, &mut state);
+        assert_eq!(cmd, 20024);
+        let mut regions = Vec::new();
+        for fl in parse_fields(&resp) {
+            if let Field::Bytes(2, b) = fl {
+                let ef = parse_fields(b);
+                regions.push((
+                    field_varint(&ef, 1).unwrap_or(0),
+                    field_varint(&ef, 2),
+                ));
+            }
+        }
+        assert_eq!(regions, vec![(100001001001, Some(1)), (100001002001, None)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

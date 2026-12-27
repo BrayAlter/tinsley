@@ -6258,12 +6258,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_10931, b))
                                                 }
                                                 proto::CMD_CS_20019 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_20020, b))
+                                                    Some((
+                                                        proto::CMD_SC_20020,
+                                                        crate::systems_world::expose_line_data(&env.body),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_20023 => {
-                                                    let b: Vec<u8> = Vec::new();
-                                                    Some((proto::CMD_SC_20024, b))
+                                                    Some((
+                                                        proto::CMD_SC_20024,
+                                                        crate::systems_world::expose_region_count(
+                                                            &env.body,
+                                                            &pstate.expose_counts,
+                                                        ),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_20027 => {
                                                     let b: Vec<u8> = Vec::new();
