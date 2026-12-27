@@ -2159,6 +2159,21 @@ fn grant_drop(
 }
 
 
+/// Record a sub-region expose victory: bump the persisted expose count for
+/// `block_id` and advance Daily Mission row 10 (GES_ExposeSucc, subtype 33).
+fn record_expose_victory(pstate: &mut crate::progression::State, block_id: u64) -> u32 {
+    let cnt = pstate
+        .expose_counts
+        .get(&block_id)
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(1);
+    pstate.expose_counts.insert(block_id, cnt);
+    crate::systems_extras::event_add(pstate, 33, 1);
+    cnt
+}
+
+
 /// Handle a world collection operation (20102). Containers whose client
 /// template references a P_CollectionDropTable group spawn their weighted
 /// child collectibles around the container instead of granting items directly;
@@ -5532,13 +5547,7 @@ async fn session(
                                                             let bf = proto::parse_fields(be);
                                                             let block_id = proto::field_varint(&bf, 2).unwrap_or(0);
                                                             if block_id != 0 {
-                                                                let cnt = pstate
-                                                                    .expose_counts
-                                                                    .get(&block_id)
-                                                                    .copied()
-                                                                    .unwrap_or(0)
-                                                                    .saturating_add(1);
-                                                                pstate.expose_counts.insert(block_id, cnt);
+                                                                let cnt = record_expose_victory(&mut pstate, block_id);
                                                                 if let Err(e) = pstate.save(&cfg.data_dir, &account) {
                                                                     warn!("#{n} expose count save failed: {e}");
                                                                 }
@@ -9994,5 +10003,49 @@ mod collection_progress_tests {
         assert!(!ach.completed.contains(&9003));
         assert_eq!(ach_complete_frames(&extra), 0);
         assert_eq!(daily_progress(&pstate, 25), 0);
+    }
+}
+
+#[cfg(test)]
+mod expose_daily_tests {
+    use super::*;
+
+    fn subtype_progress(st: &crate::progression::State, subtype: u32) -> u32 {
+        if st.activity.daily.day_key != crate::systems::day_key() {
+            return 0;
+        }
+        st.activity
+            .daily
+            .progress
+            .get(&subtype.to_string())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn expose_victory_advances_count_and_daily_33() {
+        let mut pstate = crate::progression::State::default();
+        assert_eq!(record_expose_victory(&mut pstate, 4242), 1);
+        assert_eq!(pstate.expose_counts.get(&4242).copied(), Some(1));
+        assert_eq!(subtype_progress(&pstate, 33), 1);
+        assert_eq!(pstate.activity.daily.day_key, crate::systems::day_key());
+
+        assert_eq!(record_expose_victory(&mut pstate, 4242), 2);
+        assert_eq!(pstate.expose_counts.get(&4242).copied(), Some(2));
+        assert_eq!(subtype_progress(&pstate, 33), 2);
+
+        // A different block owns its own expose count but still advances the
+        // daily mission once per victory.
+        assert_eq!(record_expose_victory(&mut pstate, 5151), 1);
+        assert_eq!(pstate.expose_counts.get(&5151).copied(), Some(1));
+        assert_eq!(subtype_progress(&pstate, 33), 3);
+
+        // event_add applies daily rollover: stale-day progress is reset before
+        // subtype 33 increments for today.
+        pstate.activity.daily.day_key = "2000-01-01".to_string();
+        pstate.activity.daily.progress.insert("33".to_string(), 7);
+        assert_eq!(record_expose_victory(&mut pstate, 4242), 3);
+        assert_eq!(pstate.activity.daily.day_key, crate::systems::day_key());
+        assert_eq!(subtype_progress(&pstate, 33), 1);
     }
 }
