@@ -1,0 +1,690 @@
+import { useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { api, toApiError } from '../api';
+import { useAsync } from '../hooks';
+import { normalizeAdmins } from '../normalize';
+import type { AdminSummary, Role } from '../types';
+import { isAdminRole, ROLE_OPTIONS, roleLabel, useSession } from '../session';
+import { fmtDateTime, fmtRelative } from '../format';
+import { Icon } from '../components/Icons';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { Modal } from '../components/Modal';
+import { useToast } from '../components/Toast';
+import {
+  AccessNotice,
+  Card,
+  CopyButton,
+  EmptyState,
+  ErrorState,
+  FeaturePill,
+  Field,
+  InlineAlert,
+  PageHeader,
+  Pill,
+  RolePill,
+  SkeletonRows,
+} from '../components/ui';
+
+type AdminDialog = { mode: 'create' } | { mode: 'edit'; admin: AdminSummary } | { mode: 'delete'; admin: AdminSummary } | null;
+
+export function SettingsPage() {
+  const { user } = useSession();
+  const admin = isAdminRole(user.role);
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Settings"
+        title="Settings & Admins"
+        description="Manage who can operate Blueprint, change your own password, and review the capabilities this build reports to the interface."
+      />
+
+      <div className="stack-lg">
+        {admin ? (
+          <AdminsSection />
+        ) : (
+          <AccessNotice required="owner or admin">
+            Managing administrators requires an owner or admin role. You can still change your own password and review platform capabilities below.
+          </AccessNotice>
+        )}
+
+        <div className="grid grid-settings">
+          <PasswordSection />
+          <CapabilitiesSection />
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ================================================================== */
+/* Administrators                                                      */
+/* ================================================================== */
+
+function AdminsSection() {
+  const { user } = useSession();
+  const toast = useToast();
+  const state = useAsync<AdminSummary[]>((signal) => api<unknown>('/api/admins', { signal }).then(normalizeAdmins), []);
+  const [dialog, setDialog] = useState<AdminDialog>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const admins = state.data ?? [];
+  const ownerCount = admins.filter((a) => a.role === 'owner').length;
+
+  const confirmDelete = async () => {
+    if (!dialog || dialog.mode !== 'delete' || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api<unknown>(`/api/admins/${encodeURIComponent(dialog.admin.username)}`, { method: 'DELETE' });
+      toast.push(`Administrator “${dialog.admin.username}” was removed. Their sessions can no longer act.`, 'ok', 'Administrator deleted');
+      setDeleting(false);
+      setDialog(null);
+      state.reload(true);
+    } catch (err) {
+      setDeleteError(toApiError(err).message);
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <>
+      <Card
+        eyebrow="Access control"
+        title="Administrators"
+        flush
+        actions={
+          <>
+            <button type="button" className="btn btn-sm" onClick={() => state.reload(true)} disabled={state.loading}>
+              <Icon name="refresh" size={14} />
+              Refresh
+            </button>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setDialog({ mode: 'create' })}>
+              <Icon name="userPlus" size={15} />
+              Add administrator
+            </button>
+          </>
+        }
+      >
+        {state.loading && !state.data ? (
+          <div className="pad">
+            <SkeletonRows rows={4} />
+          </div>
+        ) : state.error && !state.data ? (
+          <div className="pad">
+            <ErrorState error={state.error} onRetry={() => state.reload(false)} title="Could not load administrators" />
+          </div>
+        ) : admins.length === 0 ? (
+          <div className="pad">
+            <EmptyState compact icon="users" title="No administrators listed" hint="The backend returned an empty administrator list." />
+          </div>
+        ) : (
+          <>
+            {state.error ? (
+              <div className="pad-x">
+                <InlineAlert tone="warn" compact>
+                  Refresh failed — showing the last successful list: {state.error.message}
+                </InlineAlert>
+              </div>
+            ) : null}
+            <div className="table-wrap">
+              <table className="table table-hover">
+                <thead>
+                  <tr>
+                    <th scope="col">Administrator</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Created</th>
+                    <th scope="col">Last login</th>
+                    <th scope="col" className="col-actions">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {admins.map((a) => {
+                    const isSelf = a.username === user.username;
+                    const lastOwner = a.role === 'owner' && ownerCount <= 1;
+                    const deleteBlocked = isSelf ? 'You cannot delete your own account.' : lastOwner ? 'The last owner cannot be deleted.' : null;
+                    return (
+                      <tr key={a.username}>
+                        <td>
+                          <span className="admin-name">
+                            <span className="avatar avatar-sm" aria-hidden="true">
+                              {a.username.slice(0, 2).toUpperCase()}
+                            </span>
+                            <span>
+                              <span className="mono strong">{a.username}</span>
+                              {isSelf ? (
+                                <Pill tone="info" className="ml-xs">
+                                  You
+                                </Pill>
+                              ) : null}
+                              <div className="cell-sub">Blueprint administrator account</div>
+                            </span>
+                          </span>
+                        </td>
+                        <td>
+                          <RolePill role={a.role} />
+                        </td>
+                        <td title={a.created_at_ms ? fmtDateTime(a.created_at_ms) : undefined}>{a.created_at_ms ? fmtDateTime(a.created_at_ms) : '—'}</td>
+                        <td title={a.last_login_ms ? fmtDateTime(a.last_login_ms) : undefined}>{a.last_login_ms ? fmtRelative(a.last_login_ms) : 'Never signed in'}</td>
+                        <td className="col-actions">
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              onClick={() => setDialog({ mode: 'edit', admin: a })}
+                              aria-label={`Edit ${a.username}`}
+                              title={`Edit ${a.username}`}
+                            >
+                              <Icon name="edit" size={14} />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost btn-danger-text"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDialog({ mode: 'delete', admin: a });
+                              }}
+                              disabled={Boolean(deleteBlocked)}
+                              aria-label={`Delete ${a.username}`}
+                              title={deleteBlocked ?? `Delete ${a.username}`}
+                            >
+                              <Icon name="trash" size={14} />
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-note">
+              <Icon name="info" size={14} />
+              You cannot delete your own account or the last remaining owner. Passwords and hashes are never returned by the API.
+            </div>
+          </>
+        )}
+      </Card>
+
+      {dialog?.mode === 'create' ? (
+        <AdminFormDialog
+          mode="create"
+          admin={null}
+          onClose={() => setDialog(null)}
+          onSaved={() => {
+            setDialog(null);
+            state.reload(true);
+          }}
+        />
+      ) : null}
+
+      {dialog?.mode === 'edit' ? (
+        <AdminFormDialog
+          mode="edit"
+          admin={dialog.admin}
+          ownerCount={ownerCount}
+          onClose={() => setDialog(null)}
+          onSaved={() => {
+            setDialog(null);
+            state.reload(true);
+          }}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={dialog?.mode === 'delete'}
+        eyebrow="Administrators"
+        title={dialog?.mode === 'delete' ? `Delete administrator “${dialog.admin.username}”?` : 'Delete administrator?'}
+        tone="danger"
+        confirmWord={dialog?.mode === 'delete' ? dialog.admin.username : ''}
+        confirmLabel="Delete administrator"
+        busy={deleting}
+        error={deleteError}
+        onCancel={() => {
+          if (!deleting) setDialog(null);
+        }}
+        onConfirm={() => void confirmDelete()}
+        size="md"
+      >
+        {dialog?.mode === 'delete' ? (
+          <div className="stack-sm">
+            <InlineAlert tone="danger" compact icon="alertTriangle" title="Access is removed immediately">
+              <strong className="mono">{dialog.admin.username}</strong> ({roleLabel(dialog.admin.role)}) loses access to Blueprint right away and their sessions can no
+              longer act. This cannot be undone from the interface.
+            </InlineAlert>
+            <p className="confirm-text">
+              Type the username <code className="mono">{dialog.admin.username}</code> below to confirm. Owner and admin accounts are powerful — make sure another
+              owner still exists.
+            </p>
+          </div>
+        ) : null}
+      </ConfirmDialog>
+    </>
+  );
+}
+
+const GEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_=+';
+
+function generatePassword(length = 20): string {
+  const out: string[] = [];
+  const cryptoObj = typeof window !== 'undefined' ? window.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const buf = new Uint32Array(length);
+    cryptoObj.getRandomValues(buf);
+    for (let i = 0; i < length; i += 1) out.push(GEN_ALPHABET[buf[i] % GEN_ALPHABET.length]);
+    return out.join('');
+  }
+  for (let i = 0; i < length; i += 1) out.push(GEN_ALPHABET[Math.floor(Math.random() * GEN_ALPHABET.length)]);
+  return out.join('');
+}
+
+function AdminFormDialog({
+  mode,
+  admin,
+  ownerCount,
+  onClose,
+  onSaved,
+}: {
+  mode: 'create' | 'edit';
+  admin: AdminSummary | null;
+  ownerCount?: number;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const toast = useToast();
+  const [username, setUsername] = useState(admin?.username ?? '');
+  const [role, setRole] = useState<Role>(admin?.role ?? 'readonly');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(mode === 'create');
+  const [generated, setGenerated] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pwRef = useRef<HTMLInputElement>(null);
+
+  const usernameValue = username.trim();
+  const trimmedPassword = password.trim();
+
+  const issues: string[] = [];
+  if (mode === 'create') {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(usernameValue)) issues.push('Username must be 1–64 characters: letters, digits, underscores or hyphens (dots are not allowed).');
+    if (trimmedPassword.length < 8) issues.push('Password must be at least 8 characters.');
+  } else if (password !== '' && trimmedPassword.length < 8) {
+    issues.push('The new password must be at least 8 characters (or leave it blank to keep the current one).');
+  }
+
+  const submit = async () => {
+    if (busy) return;
+    if (issues.length > 0) {
+      setError(issues[0]);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (mode === 'create') {
+        await api<unknown>('/api/admins', { method: 'POST', body: { username: usernameValue, password: trimmedPassword, role } });
+        toast.push(`Administrator “${usernameValue}” created with the ${roleLabel(role)} role. They can sign in immediately.`, 'ok', 'Administrator added');
+      } else if (admin) {
+        const body: { role: Role; password?: string } = { role };
+        if (trimmedPassword.length > 0) body.password = trimmedPassword;
+        await api<unknown>(`/api/admins/${encodeURIComponent(admin.username)}`, { method: 'PATCH', body });
+        toast.push(`Administrator “${admin.username}” updated${trimmedPassword.length > 0 ? ' — the password was changed' : ''}.`, 'ok', 'Administrator updated');
+      }
+      onSaved();
+    } catch (err) {
+      setError(toApiError(err).message);
+      setBusy(false);
+    }
+  };
+
+  const onGenerate = () => {
+    const pw = generatePassword(20);
+    setPassword(pw);
+    setShowPassword(true);
+    setGenerated(true);
+    setError(null);
+    window.setTimeout(() => pwRef.current?.focus(), 20);
+  };
+
+  return (
+    <Modal
+      open
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      dismissible={!busy}
+      eyebrow="Administrators"
+      title={mode === 'create' ? 'Add administrator' : `Edit “${admin?.username ?? ''}”`}
+      size="md"
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => void submit()} disabled={busy || issues.length > 0} title={issues[0] ?? (mode === 'create' ? 'Create administrator' : 'Save changes')}>
+            {busy ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="check" size={15} />}
+            {busy ? 'Saving…' : mode === 'create' ? 'Create administrator' : 'Save changes'}
+          </button>
+        </>
+      }
+    >
+      <div className="form-stack">
+        <Field
+          label="Username"
+          htmlFor="admin-username"
+          required
+          hint={mode === 'edit' ? 'Usernames cannot be changed. Create a new account and delete this one instead.' : 'Used to sign in. 1–64 letters, digits, underscores or hyphens — dots are not allowed.'}
+          error={mode === 'create' && username && !/^[A-Za-z0-9_-]{1,64}$/.test(usernameValue) ? 'Use 1–64 letters, digits, underscores or hyphens (no dots).' : undefined}
+        >
+          <input
+            id="admin-username"
+            className="input mono"
+            data-autofocus={mode === 'create' ? true : undefined}
+            type="text"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            disabled={mode === 'edit' || busy}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            maxLength={64}
+            placeholder="e.g. curator"
+          />
+        </Field>
+
+        <Field label="Role" htmlFor="admin-role" required hint={ROLE_OPTIONS.find((r) => r.value === role)?.hint}>
+          <select id="admin-role" className="select" value={role} onChange={(e) => setRole(e.target.value as Role)} disabled={busy}>
+            {ROLE_OPTIONS.map((r) => (
+              <option key={r.value} value={r.value}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        {mode === 'edit' && admin?.role === 'owner' && (ownerCount ?? 0) <= 1 && role !== 'owner' ? (
+          <InlineAlert tone="warn" compact icon="alertTriangle" title="Last owner">
+            {admin.username} is the only owner. The server rejects demoting the last owner with HTTP 409 — promote another owner first.
+          </InlineAlert>
+        ) : null}
+
+        <Field
+          label={mode === 'create' ? 'Password' : 'New password (optional)'}
+          htmlFor="admin-password"
+          required={mode === 'create'}
+          hint={
+            mode === 'create'
+              ? 'At least 8 characters. Share it with the administrator through a private channel; it is never shown again by the API.'
+              : 'Leave blank to keep the current password. At least 8 characters if set.'
+          }
+        >
+          <div className="input-affix">
+            <input
+              ref={pwRef}
+              id="admin-password"
+              className="input mono"
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setGenerated(false);
+              }}
+              autoComplete="new-password"
+              spellCheck={false}
+              maxLength={200}
+              placeholder={mode === 'edit' ? 'Leave blank to keep current password' : 'At least 8 characters'}
+              disabled={busy}
+            />
+            <button type="button" className="icon-btn input-affix-btn" onClick={() => setShowPassword((s) => !s)} aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'}>
+              <Icon name={showPassword ? 'eyeOff' : 'eye'} size={16} />
+            </button>
+          </div>
+        </Field>
+
+        <div className="pw-tools">
+          <button type="button" className="btn btn-sm" onClick={onGenerate} disabled={busy}>
+            <Icon name="key" size={14} />
+            Generate strong password
+          </button>
+          {password ? <CopyButton value={password} label="password" /> : null}
+          {generated ? (
+            <span className="pw-generated">
+              <Icon name="alertTriangle" size={13} /> Copy this password now — it cannot be retrieved after you save.
+            </span>
+          ) : null}
+        </div>
+
+        {error ? (
+          <InlineAlert tone="danger" compact title="The server rejected the change">
+            {error}
+          </InlineAlert>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+/* ================================================================== */
+/* Own password                                                        */
+/* ================================================================== */
+
+function PasswordSection() {
+  const { user, openDevMode } = useSession();
+  const toast = useToast();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirmValue, setConfirmValue] = useState('');
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [fieldIssue, setFieldIssue] = useState<string | null>(null);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setError(null);
+    setFieldIssue(null);
+    if (!current) {
+      setFieldIssue('Enter your current password.');
+      return;
+    }
+    if (next.length < 8) {
+      setFieldIssue('The new password must be at least 8 characters.');
+      return;
+    }
+    if (next !== confirmValue) {
+      setFieldIssue('The new password and its confirmation do not match.');
+      return;
+    }
+    if (next === current) {
+      setFieldIssue('Choose a new password that differs from the current one.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api<unknown>('/api/auth/password', { method: 'POST', body: { current_password: current, new_password: next } });
+      setBusy(false);
+      setCurrent('');
+      setNext('');
+      setConfirmValue('');
+      toast.push('Your password was changed. Use it the next time you sign in.', 'ok', 'Password updated');
+    } catch (err) {
+      setError(toApiError(err).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card eyebrow="Your account" title="Profile & password">
+      <div className="stack-sm">
+        <div className="account-summary">
+          <span className="avatar" aria-hidden="true">
+            {user.username.slice(0, 2).toUpperCase()}
+          </span>
+          <div className="grow">
+            <div className="account-name">
+              <span className="mono">{user.username}</span> <RolePill role={user.role} />
+            </div>
+            <div className="muted-text small">
+              Signed in with {roleLabel(user.role)} access · Developer Mode {user.developer_mode ? 'enabled' : 'off'}
+            </div>
+          </div>
+          <div className="account-actions">
+            <Pill tone={user.developer_mode ? 'gold' : 'muted'} icon={user.developer_mode ? 'key' : 'lock'} dot>
+              {user.developer_mode ? 'Elevated' : 'Standard'}
+            </Pill>
+            {isAdminRole(user.role) ? (
+              <button type="button" className="btn btn-sm" onClick={() => openDevMode(!user.developer_mode)}>
+                {user.developer_mode ? 'Lock Developer Mode' : 'Enable Developer Mode'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <form className="form-stack" onSubmit={submit}>
+          <h3 className="form-title">Change your password</h3>
+          <Field label="Current password" htmlFor="pw-current" required>
+            <input
+              id="pw-current"
+              className="input"
+              type={show ? 'text' : 'password'}
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+              autoComplete="current-password"
+              disabled={busy}
+              placeholder="Your current password"
+            />
+          </Field>
+          <div className="grid grid-2">
+            <Field label="New password" htmlFor="pw-new" required hint="At least 8 characters.">
+              <input
+                id="pw-new"
+                className="input"
+                type={show ? 'text' : 'password'}
+                value={next}
+                onChange={(e) => setNext(e.target.value)}
+                autoComplete="new-password"
+                disabled={busy}
+                placeholder="New password"
+              />
+            </Field>
+            <Field label="Confirm new password" htmlFor="pw-confirm" required>
+              <input
+                id="pw-confirm"
+                className="input"
+                type={show ? 'text' : 'password'}
+                value={confirmValue}
+                onChange={(e) => setConfirmValue(e.target.value)}
+                autoComplete="new-password"
+                disabled={busy}
+                placeholder="Repeat new password"
+              />
+            </Field>
+          </div>
+
+          <label className="check check-line">
+            <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+            <span>Show passwords while typing</span>
+          </label>
+
+          {fieldIssue ? (
+            <InlineAlert tone="warn" compact>
+              {fieldIssue}
+            </InlineAlert>
+          ) : null}
+          {error ? (
+            <InlineAlert tone="danger" compact title="Password change failed">
+              {error}
+            </InlineAlert>
+          ) : null}
+
+          <div className="form-actions">
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="key" size={15} />}
+              {busy ? 'Updating…' : 'Update password'}
+            </button>
+            <span className="fine-print">Changing your password does not sign out other sessions automatically; sign out if you suspect misuse.</span>
+          </div>
+        </form>
+      </div>
+    </Card>
+  );
+}
+
+/* ================================================================== */
+/* Capabilities                                                        */
+/* ================================================================== */
+
+function CapabilitiesSection() {
+  const { features, capabilitiesLoaded, reloadCapabilities } = useSession();
+  const summary = {
+    implemented: features.filter((f) => f.status === 'implemented').length,
+    partial: features.filter((f) => f.status === 'partial').length,
+    unavailable: features.filter((f) => f.status === 'unavailable').length,
+    evidence_blocked: features.filter((f) => f.status === 'evidence_blocked').length,
+  };
+
+  return (
+    <Card
+      eyebrow="Platform"
+      title="Capabilities"
+      actions={
+        <button type="button" className="btn btn-sm" onClick={reloadCapabilities}>
+          <Icon name="refresh" size={14} />
+          Reload
+        </button>
+      }
+    >
+      <div className="stack-sm">
+        <p className="muted-text">
+          Reported by <code className="mono">GET /api/capabilities</code>. The interface reads this list so it never offers controls the server cannot honour — for
+          example kick, ban, password reset or account creation.
+        </p>
+
+        {!capabilitiesLoaded ? (
+          <p className="muted-text">
+            <span className="spinner spinner-inline" aria-hidden="true" /> Loading capabilities…
+          </p>
+        ) : features.length === 0 ? (
+          <InlineAlert tone="warn" compact icon="alertTriangle" title="No capability list available">
+            The backend did not return a capability list. Role checks still apply, and unavailable actions fail closed on the server.
+          </InlineAlert>
+        ) : (
+          <>
+            <div className="pill-row">
+              <Pill tone="ok" dot>
+                {summary.implemented} implemented
+              </Pill>
+              <Pill tone="warn" dot>
+                {summary.partial} partial
+              </Pill>
+              <Pill tone="muted" dot>
+                {summary.unavailable} unavailable
+              </Pill>
+              <Pill tone="violet" dot>
+                {summary.evidence_blocked} evidence blocked
+              </Pill>
+            </div>
+            <ul className="cap-list">
+              {features.map((f) => (
+                <li className="cap-row" key={f.id}>
+                  <div className="cap-row-head">
+                    <span className="cap-row-label">{f.label || f.id}</span>
+                    <FeaturePill status={f.status} />
+                  </div>
+                  <div className="mono cap-row-id">{f.id}</div>
+                  {f.note ? <div className="cap-row-note">{f.note}</div> : null}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
