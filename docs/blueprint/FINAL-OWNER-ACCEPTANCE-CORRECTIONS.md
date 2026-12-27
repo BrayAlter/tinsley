@@ -518,10 +518,12 @@ Recorded after the final clean build and verification cycle:
 - Tablet search-trigger layout fix (CSS + rebuilt `web/dist`):
   `023b119727049b65c6daf4f26d564ed6029ee16c`.
 - Closure documentation commit: the commit containing this addendum (see
-  `git log -1` on branch `feature/phase-ii-blueprint`). It follows the build
-  intentionally: the preview binary correctly reports its embedded build
-  commit `023b119` and separately reports the newer `repo_head`, demonstrating
-  the provenance semantics required by §15.
+  `git log -1` on branch `feature/phase-ii-blueprint`, `dd4cd671...` was the
+  first closure commit). It follows the build intentionally: the preview
+  binary reports its embedded build commit `023b119` and separately reports
+  `repo_head`, which is sampled when the Blueprint process starts; after any
+  later docs commit the two differ until the next Blueprint restart, which is
+  the intended provenance distinction from §15.
 
 Release binaries built from clean tree at `023b119` (build time
 `1798386775142` ms):
