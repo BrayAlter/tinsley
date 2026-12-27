@@ -450,23 +450,37 @@ fn activity_task_claim_all(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             }
         }
     }
-    let mut out = Vec::new();
-    put_varint_field(&mut out, 1, 0);
-    put_varint_field(&mut out, 2, aid as u64);
-    put_packed_u32(&mut out, 3, &claim);
+    // Error replies carry only result (1) and activity id. Claimed task ids
+    // (field 3) are reported only after the transaction commits, so the client
+    // never marks unpersisted tasks as claimed.
+    let error_reply = || -> Vec<u8> {
+        let mut out = Vec::new();
+        put_varint_field(&mut out, 1, 1);
+        put_varint_field(&mut out, 2, aid as u64);
+        out
+    };
     if claim.is_empty() {
+        let mut out = Vec::new();
+        put_varint_field(&mut out, 1, 0);
+        put_varint_field(&mut out, 2, aid as u64);
         return out;
     }
+    let Some(pt) = pg::tables() else { return error_reply() };
     let mut st = ctx.state.clone();
     let mut entry = state;
     entry.claimed.extend(claim.iter().copied());
     st.activity.tasks.insert(aid.to_string(), entry);
-    let Some(pt) = pg::tables() else { return out };
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames = Vec::new();
     pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 16, 1, &mut frames);
-    let _ = pn::commit(ctx, st, items, roster, frames, true);
+    if !pn::commit(ctx, st, items, roster, frames, true) {
+        return error_reply();
+    }
+    let mut out = Vec::new();
+    put_varint_field(&mut out, 1, 0);
+    put_varint_field(&mut out, 2, aid as u64);
+    put_packed_u32(&mut out, 3, &claim);
     out
 }
 
@@ -1496,6 +1510,218 @@ mod daily_rollover_tests {
         assert_eq!(saved.activity.daily.active_point, 80);
         assert_eq!(saved.activity.daily.claimed_missions, vec![1, 2]);
         assert_eq!(saved.activity.daily.progress.get("22"), Some(&150));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod activity_claim_all_tests {
+    use super::*;
+
+    const ACTIVITY_ID: u32 = 1021;
+
+    fn init_tables() {
+        init_test_gameplay_tables();
+        use std::sync::Once;
+        static PG_INIT: Once = Once::new();
+        PG_INIT.call_once(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            assert!(pg::init(&root), "progression tables failed to load");
+        });
+    }
+
+    fn test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn complete_activity_1021_state() -> State {
+        let mut st = State::default();
+        st.team_level = 5;
+        let progress = [
+            ("11201".to_string(), 1u64),
+            ("11202".to_string(), 1),
+            ("11203".to_string(), 3),
+            ("11204".to_string(), 240),
+            ("11205".to_string(), 720),
+        ]
+        .into_iter()
+        .collect();
+        st.activity.tasks.insert(
+            ACTIVITY_ID.to_string(),
+            ActivityTaskState { progress, claimed: Vec::new() },
+        );
+        st
+    }
+
+    fn claim_all_body() -> Vec<u8> {
+        let mut body = Vec::new();
+        put_varint_field(&mut body, 1, ACTIVITY_ID as u64);
+        body
+    }
+
+    fn claimed_ids(reply: &[u8]) -> Option<Vec<u32>> {
+        let f = parse_fields(reply);
+        let packed = f.iter().find_map(|x| match x {
+            Field::Bytes(3, b) => Some(*b),
+            _ => None,
+        })?;
+        let mut ids = Vec::new();
+        let mut i = 0;
+        while let Some(v) = proto::get_varint(packed, &mut i) {
+            ids.push(v as u32);
+        }
+        Some(ids)
+    }
+
+    #[test]
+    fn claim_all_reports_claimed_ids_once_after_commit() {
+        init_tables();
+        let dir = test_dir("activity_claim_ok");
+        let account = "activity_claim_ok";
+        let mut st = complete_activity_1021_state();
+        let mut items = Vec::new();
+        let mut roster = Vec::new();
+        let mut extra = Vec::new();
+        let task_state = None;
+        let mut ctx = Ctx {
+            data_dir: &dir,
+            account,
+            state: &mut st,
+            items: &mut items,
+            roster: &mut roster,
+            role_gender: 1,
+            role_id: 1,
+            role_name: Vec::new(),
+            role_named: true,
+            task_state: &task_state,
+            engine: None,
+            extra: &mut extra,
+        };
+        let before_items: u32 = ctx.items.iter().map(|(_, c)| *c).sum();
+
+        let reply = activity_task_claim_all(&claim_all_body(), &mut ctx);
+        let f = parse_fields(&reply);
+        assert_eq!(field_varint(&f, 1).unwrap_or(0), 0, "claim-all success result");
+        assert_eq!(field_varint(&f, 2), Some(ACTIVITY_ID as u64));
+        let expected = vec![11201, 11202, 11203, 11204, 11205];
+        assert_eq!(claimed_ids(&reply).as_deref(), Some(expected.as_slice()));
+        let entry = ctx
+            .state
+            .activity
+            .tasks
+            .get(&ACTIVITY_ID.to_string())
+            .expect("task state");
+        assert_eq!(entry.claimed, expected);
+        assert!(!ctx.extra.is_empty(), "successful commit emits reward frames");
+        let after_items: u32 = ctx.items.iter().map(|(_, c)| *c).sum();
+        assert!(after_items > before_items, "rewards are granted to the bag");
+        let saved = State::load(&dir, account).expect("committed state file");
+        let saved_entry = saved
+            .activity
+            .tasks
+            .get(&ACTIVITY_ID.to_string())
+            .expect("saved task state");
+        assert_eq!(saved_entry.claimed, expected);
+
+        // A second claim-all reports no claimed ids, emits no frames and does
+        // not duplicate the claim ledger.
+        let extra_before = ctx.extra.len();
+        let reply2 = activity_task_claim_all(&claim_all_body(), &mut ctx);
+        let f2 = parse_fields(&reply2);
+        assert_eq!(field_varint(&f2, 1).unwrap_or(0), 0);
+        assert_eq!(field_varint(&f2, 2), Some(ACTIVITY_ID as u64));
+        assert!(claimed_ids(&reply2).is_none(), "second claim-all reports no claimed ids");
+        assert_eq!(ctx.extra.len(), extra_before, "second claim-all emits no frames");
+        let entry = ctx
+            .state
+            .activity
+            .tasks
+            .get(&ACTIVITY_ID.to_string())
+            .unwrap();
+        assert_eq!(entry.claimed, expected, "claimed ids are not duplicated");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claim_all_commit_failure_returns_error_without_claimed_ids_or_claims() {
+        init_tables();
+        let dir = test_dir("activity_claim_fail");
+        let account = "activity_claim_fail";
+        let mut st = complete_activity_1021_state();
+        let mut items = Vec::new();
+        let mut roster = Vec::new();
+        let mut extra = Vec::new();
+        let task_state = None;
+        let mut ctx = Ctx {
+            data_dir: &dir,
+            account,
+            state: &mut st,
+            items: &mut items,
+            roster: &mut roster,
+            role_gender: 1,
+            role_id: 1,
+            role_name: Vec::new(),
+            role_named: true,
+            task_state: &task_state,
+            engine: None,
+            extra: &mut extra,
+        };
+        // Force the final state save to fail: a directory at the state path
+        // cannot be replaced by write_atomic's rename.
+        let state_path = pg::state_file(&dir, account);
+        std::fs::create_dir(&state_path).unwrap();
+        let items_before = ctx.items.clone();
+
+        let reply = activity_task_claim_all(&claim_all_body(), &mut ctx);
+        let f = parse_fields(&reply);
+        assert_eq!(field_varint(&f, 1), Some(1), "failed commit returns error result");
+        assert_eq!(field_varint(&f, 2), Some(ACTIVITY_ID as u64));
+        assert!(claimed_ids(&reply).is_none(), "failed commit must not report claimed ids");
+        assert!(ctx.extra.is_empty(), "failed commit must not emit frames");
+        let entry = ctx
+            .state
+            .activity
+            .tasks
+            .get(&ACTIVITY_ID.to_string())
+            .unwrap();
+        assert!(entry.claimed.is_empty(), "in-memory state keeps no claim on failure");
+        assert_eq!(*ctx.items, items_before, "failed commit grants no rewards");
+        assert!(State::load(&dir, account).is_none(), "nothing persisted");
+        assert!(!pg::roster_file(&dir, account).exists(), "roster rolled back");
+
+        // Retrying after the write failure is fixed claims exactly once.
+        std::fs::remove_dir(&state_path).unwrap();
+        let reply2 = activity_task_claim_all(&claim_all_body(), &mut ctx);
+        let f2 = parse_fields(&reply2);
+        assert_eq!(field_varint(&f2, 1).unwrap_or(0), 0, "retry succeeds");
+        let expected = vec![11201, 11202, 11203, 11204, 11205];
+        assert_eq!(claimed_ids(&reply2), Some(expected.clone()));
+        let entry = ctx
+            .state
+            .activity
+            .tasks
+            .get(&ACTIVITY_ID.to_string())
+            .unwrap();
+        assert_eq!(entry.claimed, expected, "retry claims each task once");
+        let saved = State::load(&dir, account).expect("retry commit persisted");
+        assert_eq!(
+            saved
+                .activity
+                .tasks
+                .get(&ACTIVITY_ID.to_string())
+                .unwrap()
+                .claimed,
+            expected
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
