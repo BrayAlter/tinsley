@@ -107,8 +107,11 @@ times: `docs/qa/QA-session-timeline.md`. Headline path:
 - New evidence needs are consolidated in `docs/qa/OFFICIAL-RECORDING-PLAN-ADDENDUM.md`;
   blocker registry updated (`docs/EVIDENCE-BLOCKER-REGISTRY.md`).
 - No official service, account, credentials, proxy, interception, client/launcher edits,
-  GM/console commands, state edits, seeded state for this session, or deployment to the
-  shared server was performed.
+  GM/console commands, or state edits were performed. The verified candidate binary
+  (SHA-256 `de527f7a…`, built from pin `7779935` / code `a115068`) was deployed to the
+  private gameplay test server on 2026-12-27 14:22 +08 at the user's request, replacing
+  `a6efc94` (`704b7c6e…`; old binary kept as `target/release/tinsley-server.exe.a6efc94.bak`);
+  no shared-server deployment was performed.
 - QA-003 (11421104 reward), QA-004 (attr 102), QA-005 (LockPicking/Safe identity and
   config), QA-006 cost/element rules remain evidence-blocked as described; no rewards,
   stats, passcodes or formulas were fabricated.
@@ -137,3 +140,32 @@ Comparison with the pre-QA baseline `ec6a286`: identical counts (807/45/58, audi
 648/159/103/0) and identical dataset set and integrity status; only the pin commit and
 row provenance hashes changed (other than the isolated retry IDs, which differ by load).
 These automated results do not replace real-client verification of the three fixes.
+
+## 8. Private gameplay test server deployment (2026-12-27 14:22 +08)
+
+- Deployed binary: `target/release/tinsley-server.exe`, SHA-256
+  `de527f7aaf8a6885dddd0120511e24434d654203951dea9ad0c65f9acbac0dda`, copied from
+  `target/alpha-release/release/tinsley-server.exe` built at pin `7779935`; tools updated
+  to `7d807c18…`; previous `a6efc94` binaries retained as `*.a6efc94.bak`.
+- `deploy_private.py --check` / `--start`: `CONFIG PASS` (manifest 1.0.1.16, 1881 local /
+  1881 backup files, 16 datasets), `RUNTIME PASS` with `RESOURCE CHECK PASS` and
+  `PRESTART PASS`, listeners 41000, 40000, 8080, 18080 on loopback.
+- Processes after deploy: PS server PID 72620 on gate 41000 / HTTP 8080; recorder PID
+  75140 on public gate 40000 / HTTP 18080, forwarding to 127.0.0.1:41000. Startup log
+  shows 910 tasks, 5963 steps, 8705 actions loaded, gateway and UDP listeners ready.
+- Connectivity and login readiness: HTTP `server_info` 200 on 8080; a fresh disposable
+  probe account (`qareadinessprobe1798352735`) logged in through the public recorder
+  gate 40000 and received `10002` login response plus normal bootstrap replies
+  (10008/10102/10301/10302/10744/10911); probe files were removed after the check.
+- Recorder: new capture files were created for that probe session
+  (`data/logs/mitm-1798352735-1.log`, app.log, gate/hs files); prestart remains PASS.
+  Earlier raw logs remain in `data/logs` and in the protected checkpoint.
+- tester5 preservation: 22 of 23 checkpointed tester5 state files are byte-identical to
+  the pre-Blueprint checkpoint; `prog_tester5.json` changed at 14:04:06 (before deploy,
+  during the 14:04 captured client session) only in `red_points`, `tracked_tasks`
+  (+`[31001,1,100]`), `world_time` and `world_time_anchor_ms`. Team level 19 / exp 135,
+  world level 1, completed_tasks (45) and all quest progression are unchanged; the live
+  newer state and the protected checkpoint are both preserved.
+- Residual note: an older scratch test server process (PID 51508, from 03:17, scratch
+  data dir, ports 8523/41523) is unrelated to the deployed listeners and was left
+  untouched.
