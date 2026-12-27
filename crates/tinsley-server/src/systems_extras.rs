@@ -119,13 +119,22 @@ pub fn event_value(st: &State, ctx: &Ctx, subtype: u32, args: &[String]) -> u32 
             Some(sid) => u32::from(st.coffee.best.contains_key(&sid)),
             None => st.coffee.best.len() as u32,
         },
-        _ => st
-            .activity
-            .daily
-            .progress
-            .get(&subtype.to_string())
-            .copied()
-            .unwrap_or(0),
+        // Daily counter subtypes (e.g. 22 GES_StaminaCost, 114
+        // GES_RiskValueCost) live in activity.daily and reset at day rollover.
+        // Do not surface yesterday's counter under a stale day key; the
+        // state-derived subtypes above intentionally survive rollover.
+        _ => {
+            if st.activity.daily.day_key == day_key() {
+                st.activity
+                    .daily
+                    .progress
+                    .get(&subtype.to_string())
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
+            }
+        }
     }
 }
 
@@ -1203,5 +1212,239 @@ mod redpoint_tests {
         let back: State = serde_json::from_str(&json).unwrap();
         assert_eq!(back.activity.daily.progress.get("22"), Some(&150));
         assert_eq!(back.activity.daily.progress.get("114"), Some(&4));
+    }
+}
+
+#[cfg(test)]
+mod daily_rollover_tests {
+    use super::*;
+
+    fn test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn test_tables() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        crate::systems::init(&root);
+    }
+
+    fn mission_entries(daily: &[u8]) -> Vec<(u32, u32, bool)> {
+        let df = parse_fields(daily);
+        let ml = df
+            .iter()
+            .find_map(|f| match f {
+                Field::Bytes(2, b) => Some(*b),
+                _ => None,
+            })
+            .unwrap_or(&[]);
+        parse_fields(ml)
+            .into_iter()
+            .filter_map(|f| match f {
+                Field::Bytes(1, item) => {
+                    let mf = parse_fields(item);
+                    Some((
+                        field_varint(&mf, 1).unwrap_or(0) as u32,
+                        field_varint(&mf, 2).unwrap_or(0) as u32,
+                        field_varint(&mf, 3).unwrap_or(0) != 0,
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn claim_entries(buf: &[u8]) -> Vec<(u32, u32, bool)> {
+        parse_fields(buf)
+            .into_iter()
+            .filter_map(|f| match f {
+                Field::Bytes(3, item) => {
+                    let mf = parse_fields(item);
+                    Some((
+                        field_varint(&mf, 1).unwrap_or(0) as u32,
+                        field_varint(&mf, 2).unwrap_or(0) as u32,
+                        field_varint(&mf, 3).unwrap_or(0) != 0,
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stale_previous_day_counter_150_is_hidden_and_cannot_be_claimed() {
+        test_tables();
+        let dir = test_dir("daily_stale");
+        let mut st = State::default();
+        st.team_level = 5;
+        st.dungeon.finish_counts.insert("310001".to_string(), 1);
+        st.activity.daily = DailyState {
+            day_key: "d0".to_string(),
+            progress: [("22".to_string(), 150u32)].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut items = Vec::new();
+        let mut roster = Vec::new();
+        let task_state = None;
+        let mut extra = Vec::new();
+        let mut ctx = Ctx {
+            data_dir: &dir,
+            account: "daily_stale",
+            state: &mut st,
+            items: &mut items,
+            roster: &mut roster,
+            role_gender: 1,
+            role_id: 1,
+            role_name: Vec::new(),
+            role_named: true,
+            task_state: &task_state,
+            engine: None,
+            extra: &mut extra,
+        };
+
+        // Only the daily-counter fallback is gated; state-derived subtypes
+        // (21 constant, 3 team level, 10 dungeon finishes) still report.
+        assert_eq!(event_value(ctx.state, &ctx, 22, &[]), 0);
+        assert_eq!(event_value(ctx.state, &ctx, 21, &[]), 1);
+        assert_eq!(event_value(ctx.state, &ctx, 3, &[]), 5);
+        assert_eq!(event_value(ctx.state, &ctx, 10, &["310001".to_string()]), 1);
+
+        let q = daily_query(&mut ctx);
+        let qf = parse_fields(&q);
+        assert_eq!(field_varint(&qf, 1).unwrap_or(0), 0);
+        let daily = qf
+            .iter()
+            .find_map(|f| match f {
+                Field::Bytes(2, b) => Some(*b),
+                _ => None,
+            })
+            .expect("daily data");
+        let df = parse_fields(daily);
+        assert_eq!(
+            field_varint(&df, 1).unwrap_or(0),
+            0,
+            "rollover query exposes no active points"
+        );
+        let missions = mission_entries(daily);
+        let m2 = missions
+            .iter()
+            .find(|(id, _, _)| *id == 2)
+            .expect("mission 2 row");
+        assert_eq!(m2.1, 0, "yesterday's subtype 22 progress 150 must not leak");
+        assert!(!m2.2, "mission 2 is not claimed");
+
+        let c = daily_active_claim(&mut ctx);
+        let cf = parse_fields(&c);
+        assert_eq!(
+            field_varint(&cf, 1).unwrap_or(0),
+            0,
+            "claim status ok"
+        );
+        assert_eq!(
+            field_varint(&cf, 2),
+            Some(20),
+            "only constant state-derived mission 1 gives points"
+        );
+        let claimed = claim_entries(&c);
+        assert!(claimed.iter().any(|(id, prog, flag)| *id == 1 && *prog == 1 && *flag));
+        assert!(
+            !claimed.iter().any(|(id, _, _)| *id == 2),
+            "stale subtype 22 must not be claimed"
+        );
+
+        let today = day_key();
+        assert_eq!(ctx.state.activity.daily.day_key, today);
+        assert_eq!(ctx.state.activity.daily.active_point, 20);
+        assert_eq!(ctx.state.activity.daily.claimed_missions, vec![1]);
+        assert!(!ctx.state.activity.daily.progress.contains_key("22"));
+
+        let saved = State::load(&dir, "daily_stale").expect("committed state");
+        assert_eq!(saved.activity.daily.day_key, today);
+        assert_eq!(saved.activity.daily.active_point, 20);
+        assert_eq!(saved.activity.daily.claimed_missions, vec![1]);
+        assert_eq!(saved.activity.daily.progress.get("22"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_day_counter_150_is_queryable_claimable_and_commits_points() {
+        test_tables();
+        let dir = test_dir("daily_today");
+        let today = day_key();
+        let mut st = State::default();
+        st.activity.daily = DailyState {
+            day_key: today.clone(),
+            progress: [("22".to_string(), 150u32)].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut items = Vec::new();
+        let mut roster = Vec::new();
+        let task_state = None;
+        let mut extra = Vec::new();
+        let mut ctx = Ctx {
+            data_dir: &dir,
+            account: "daily_today",
+            state: &mut st,
+            items: &mut items,
+            roster: &mut roster,
+            role_gender: 1,
+            role_id: 1,
+            role_name: Vec::new(),
+            role_named: true,
+            task_state: &task_state,
+            engine: None,
+            extra: &mut extra,
+        };
+
+        assert_eq!(event_value(ctx.state, &ctx, 22, &[]), 150);
+
+        let q = daily_query(&mut ctx);
+        let qf = parse_fields(&q);
+        let daily = qf
+            .iter()
+            .find_map(|f| match f {
+                Field::Bytes(2, b) => Some(*b),
+                _ => None,
+            })
+            .expect("daily data");
+        let missions = mission_entries(daily);
+        let m2 = missions
+            .iter()
+            .find(|(id, _, _)| *id == 2)
+            .expect("mission 2 row");
+        assert_eq!(m2.1, 150, "today's subtype 22 progress is shown");
+        assert!(!m2.2);
+
+        let c = daily_active_claim(&mut ctx);
+        let cf = parse_fields(&c);
+        assert_eq!(
+            field_varint(&cf, 1).unwrap_or(0),
+            0,
+            "claim status ok"
+        );
+        assert_eq!(field_varint(&cf, 2), Some(80), "mission 1 (20) + mission 2 (60)");
+        let claimed = claim_entries(&c);
+        assert!(claimed.iter().any(|(id, prog, flag)| *id == 2 && *prog == 150 && *flag));
+
+        assert_eq!(ctx.state.activity.daily.day_key, today);
+        assert_eq!(ctx.state.activity.daily.active_point, 80);
+        assert_eq!(ctx.state.activity.daily.claimed_missions, vec![1, 2]);
+        assert_eq!(ctx.state.activity.daily.progress.get("22"), Some(&150));
+        assert!(ctx.extra.iter().any(|(cmd, _)| *cmd == 21156));
+
+        let saved = State::load(&dir, "daily_today").expect("committed state");
+        assert_eq!(saved.activity.daily.day_key, today);
+        assert_eq!(saved.activity.daily.active_point, 80);
+        assert_eq!(saved.activity.daily.claimed_missions, vec![1, 2]);
+        assert_eq!(saved.activity.daily.progress.get("22"), Some(&150));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -428,6 +428,15 @@ fn sign_gift_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         .get(&gift_id.to_string())
         .cloned()
         .unwrap_or_default();
+    // SC_Sign_Gift_Deliver_Ntf marks the purchase delivery and the client only
+    // offers/requests claims for a purchased gift (SignGiftInfo.purchased).
+    // Reject unpurchased claims before computing or committing any reward.
+    if !entry.purchased {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 4);
+        put_bytes_field_always(&mut b, 2, &sign_gift_info(g, gift_id, &st));
+        return b;
+    }
     let total_days = st.activity.signed_in.values().map(|s| s.signed_day).max().unwrap_or(0).max(entry.total_days);
     entry.total_days = total_days;
     let mut got: Vec<(u32, u32)> = Vec::new();
@@ -751,4 +760,198 @@ fn profile_display(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 #[allow(dead_code)]
 fn _unused(_: Option<ActivityTaskState>, _: Option<SignGiftState>, _: Option<BTreeMap<String, Value>>, _: Option<&Value>, _: fn(&Value)->u32) {
     let _ = listv;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progression::SigninState;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn ensure_tables() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if pg::tables().is_none() {
+            assert!(dir.join("progression.json").exists(), "data/progression.json missing");
+            assert!(pg::init(&dir), "progression tables failed to load");
+        }
+        if gp::tables().is_none() {
+            assert!(dir.join("gameplay.json").exists(), "data/gameplay.json missing");
+            assert!(crate::systems::init(&dir), "gameplay tables failed to load");
+        }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_signgift_{tag}_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    struct TestEnv {
+        dir: PathBuf,
+        account: String,
+        state: State,
+        items: Vec<(u32, u32)>,
+        roster: Vec<u32>,
+        extra: Vec<(u32, Vec<u8>)>,
+    }
+
+    impl TestEnv {
+        fn new(tag: &str, state: State) -> Self {
+            let dir = temp_dir(tag);
+            let account = format!("sg_{tag}");
+            state.save(&dir, &account).unwrap();
+            pg::save_bag(&dir, &account, &[]).unwrap();
+            pg::save_roster_file(&dir, &account, &[]).unwrap();
+            TestEnv {
+                dir,
+                account,
+                state,
+                items: Vec::new(),
+                roster: Vec::new(),
+                extra: Vec::new(),
+            }
+        }
+
+        fn send(&mut self, cmd: u32, body: &[u8]) -> (u32, Vec<u8>) {
+            let task_state: Option<crate::tasks::TaskState> = None;
+            let mut extra = Vec::new();
+            let (rcmd, resp) = {
+                let mut ctx = Ctx {
+                    data_dir: &self.dir,
+                    account: &self.account,
+                    state: &mut self.state,
+                    items: &mut self.items,
+                    roster: &mut self.roster,
+                    role_gender: 0,
+                    role_id: 0,
+                    role_name: Vec::new(),
+                    role_named: false,
+                    task_state: &task_state,
+                    engine: None,
+                    extra: &mut extra,
+                };
+                handle(cmd, body, &mut ctx).expect("handler returned None")
+            };
+            self.extra = extra;
+            (rcmd, resp)
+        }
+    }
+
+    fn gift_body(gift_id: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, gift_id);
+        b
+    }
+
+    fn result_of(resp: &[u8]) -> u64 {
+        field_varint(&parse_fields(resp), 1).unwrap_or(0)
+    }
+
+    fn got_items(resp: &[u8]) -> Vec<(u32, u32)> {
+        let f = parse_fields(resp);
+        let mut out = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(3, b) = fl {
+                let e = parse_fields(b);
+                let id = field_varint(&e, 1).unwrap_or(0) as u32;
+                let cnt = field_varint(&e, 2).unwrap_or(0) as u32;
+                if id != 0 && cnt != 0 {
+                    out.push((id, cnt));
+                }
+            }
+        }
+        out
+    }
+
+    fn signed_day(day: u32) -> State {
+        let mut st = State::default();
+        let mut si = SigninState::default();
+        si.activity_id = 1001;
+        si.signed_day = day;
+        si.last_sign_day = gp::day_key();
+        st.activity.signed_in.insert("1001".to_string(), si);
+        st
+    }
+
+    #[test]
+    fn unpurchased_sign_gift_claim_is_rejected_before_commit() {
+        ensure_tables();
+        // Three signed days would unlock every authored reward row, but the
+        // cumulative sign gift is a purchased entitlement.
+        let mut env = TestEnv::new("unpurchased", signed_day(3));
+        let before = (
+            std::fs::read(pg::state_file(&env.dir, &env.account)).unwrap(),
+            std::fs::read(env.dir.join(crate::progress::Progress::file_for(&env.account))).unwrap(),
+        );
+
+        let (cmd, resp) = env.send(20852, &gift_body(1001));
+        assert_eq!(cmd, CMD_SC_SIGN_GIFT_CLAIM);
+        assert_eq!(result_of(&resp), 4, "unpurchased gift must not be claimable");
+        let f = parse_fields(&resp);
+        assert!(field_bytes(&f, 2).is_some(), "rejection still carries gift info");
+        assert!(field_bytes(&f, 2).map(|g| field_varint(&parse_fields(g), 5).unwrap_or(0)).unwrap_or(1) == 0);
+        assert!(got_items(&resp).is_empty());
+        assert!(env.items.is_empty(), "no bag items may be granted");
+        assert!(env.state.motives.is_empty(), "no motives may be granted");
+        assert!(env.extra.is_empty(), "no reward frames may be emitted");
+        assert!(env.state.activity.sign_gifts.is_empty(), "claim ledger untouched");
+
+        let after = (
+            std::fs::read(pg::state_file(&env.dir, &env.account)).unwrap(),
+            std::fs::read(env.dir.join(crate::progress::Progress::file_for(&env.account))).unwrap(),
+        );
+        assert_eq!(before, after, "rejected claim must not write state or bag");
+
+        let (_, resp2) = env.send(20852, &gift_body(1001));
+        assert_eq!(result_of(&resp2), 4);
+        assert!(env.items.is_empty() && env.state.motives.is_empty());
+    }
+
+    #[test]
+    fn purchased_sign_gift_claim_grants_once_and_persists() {
+        ensure_tables();
+        let mut st = signed_day(1);
+        let mut gift = SignGiftState::default();
+        gift.purchased = true;
+        gift.purchase_time = 1;
+        gift.total_days = 1;
+        st.activity.sign_gifts.insert("1001".to_string(), gift);
+        let mut env = TestEnv::new("purchased", st);
+
+        let (cmd, resp) = env.send(20852, &gift_body(1001));
+        assert_eq!(cmd, CMD_SC_SIGN_GIFT_CLAIM);
+        assert_eq!(result_of(&resp), 0);
+        assert_eq!(got_items(&resp), vec![(12051001, 1), (12230001, 3)]);
+
+        let f = parse_fields(&resp);
+        let gf = parse_fields(field_bytes(&f, 2).expect("gift state"));
+        assert_eq!(field_varint(&gf, 1), Some(1001));
+        assert_eq!(field_varint(&gf, 5), Some(1), "purchased flag stays set");
+        assert_eq!(field_varint(&gf, 7), Some(1), "total signed days");
+
+        // 12051001 is a use_type 7 motive grant; 12230001 stays in the bag.
+        assert_eq!(env.state.motives.len(), 1);
+        assert_eq!(pg::bag_count(&env.items, 12230001), 3);
+        assert_eq!(pg::bag_count(&env.items, 12051001), 0);
+
+        let saved = State::load(&env.dir, &env.account).expect("persisted state");
+        let saved_gift = saved.activity.sign_gifts.get("1001").expect("gift ledger");
+        assert!(saved_gift.purchased);
+        assert_eq!(saved_gift.claimed_days, vec![1]);
+
+        // Repeating the claim must not duplicate rewards.
+        let (_, resp2) = env.send(20852, &gift_body(1001));
+        assert_eq!(result_of(&resp2), 4);
+        assert!(got_items(&resp2).is_empty());
+        assert_eq!(env.state.motives.len(), 1);
+        assert_eq!(pg::bag_count(&env.items, 12230001), 3);
+    }
 }

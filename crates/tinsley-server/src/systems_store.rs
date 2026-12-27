@@ -179,10 +179,11 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
-    // Charge types 1/2/3 are real-money catalog entries. The private server
-    // intentionally grants them without payment processing; in-game stores
-    // (type 4, currency_type 2) still spend the real game currency/item.
-    if charge_type == 4 && currency_type == 2 {
+    // Real-money catalog rows (currency_type 1) are granted by local policy
+    // without payment processing. Authored game-currency rows (currency_type
+    // 2, both charge type 4 in-game item stores and charge type 3 gift rows
+    // 11003..11007) must spend Currency_Param before any item is granted.
+    if currency_type == 2 {
         if !spend_currency(pt, &mut st, &mut items, currency_param, unit_price.saturating_mul(u64::from(num)), &mut frames) {
             put_varint_field(&mut reply, 1, 4);
             return reply;
@@ -615,4 +616,407 @@ fn big_card_claim_event_exp(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         put_varint_field(&mut reply, 1, 1);
     }
     reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn ensure_tables() -> bool {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !dir.join("progression.json").exists() || !dir.join("gameplay.json").exists() {
+            return false;
+        }
+        if pg::tables().is_none() {
+            assert!(pg::init(&dir), "progression tables failed to load");
+        }
+        if gp::tables().is_none() {
+            gp::init(&dir);
+        }
+        gp::tables().is_some()
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_store_{}_{}_{}",
+            tag,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    struct StoreEnv {
+        dir: PathBuf,
+        account: String,
+        state: State,
+        items: Vec<(u32, u32)>,
+        roster: Vec<u32>,
+        extra: Vec<(u32, Vec<u8>)>,
+    }
+
+    impl StoreEnv {
+        fn new(tag: &str, state: State, items: Vec<(u32, u32)>, roster: Vec<u32>) -> Self {
+            let dir = temp_dir(tag);
+            let account = format!("store_{tag}");
+            state.save(&dir, &account).unwrap();
+            pg::save_bag(&dir, &account, &items).unwrap();
+            pg::save_roster_file(&dir, &account, &roster).unwrap();
+            StoreEnv {
+                dir,
+                account,
+                state,
+                items,
+                roster,
+                extra: Vec::new(),
+            }
+        }
+
+        fn send(&mut self, cmd: u32, body: &[u8]) -> (u32, Vec<u8>) {
+            let task_state: Option<crate::tasks::TaskState> = None;
+            let mut extra = Vec::new();
+            let (rcmd, resp) = {
+                let mut ctx = Ctx {
+                    data_dir: &self.dir,
+                    account: &self.account,
+                    state: &mut self.state,
+                    items: &mut self.items,
+                    roster: &mut self.roster,
+                    role_gender: 0,
+                    role_id: 0,
+                    role_name: Vec::new(),
+                    role_named: false,
+                    task_state: &task_state,
+                    engine: None,
+                    extra: &mut extra,
+                };
+                handle(cmd, body, &mut ctx).expect("handler returned None")
+            };
+            self.extra = extra;
+            (rcmd, resp)
+        }
+
+        fn state_path(&self) -> PathBuf {
+            pg::state_file(&self.dir, &self.account)
+        }
+
+        fn progress_path(&self) -> PathBuf {
+            self.dir
+                .join(crate::progress::Progress::file_for(&self.account))
+        }
+
+        fn roster_path(&self) -> PathBuf {
+            pg::roster_file(&self.dir, &self.account)
+        }
+    }
+
+    impl Drop for StoreEnv {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn buy_body(charge_type: u32, id: u32, num: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, charge_type as u64);
+        put_varint_field(&mut b, 2, id as u64);
+        put_varint_field(&mut b, 3, num as u64);
+        b
+    }
+
+    fn reply_code(body: &[u8]) -> u64 {
+        let f = parse_fields(body);
+        field_varint(&f, 1).unwrap_or(0)
+    }
+
+    fn bag_changes(extra: &[(u32, Vec<u8>)]) -> Vec<(u32, Vec<(u32, u32)>)> {
+        let mut out = Vec::new();
+        for (cmd, body) in extra {
+            if *cmd != proto::CMD_SC_ITEM_BAG_CHANGE_NTF {
+                continue;
+            }
+            let f = parse_fields(body);
+            let reason = field_varint(&f, 1).unwrap_or(0) as u32;
+            let mut items = Vec::new();
+            for fl in &f {
+                if let Field::Bytes(2, b) = fl {
+                    let ef = parse_fields(b);
+                    items.push((
+                        field_varint(&ef, 1).unwrap_or(0) as u32,
+                        field_varint(&ef, 2).unwrap_or(0) as u32,
+                    ));
+                }
+            }
+            out.push((reason, items));
+        }
+        out
+    }
+
+    fn money_updates(extra: &[(u32, Vec<u8>)]) -> Vec<(u32, u64)> {
+        let mut out = Vec::new();
+        for (cmd, body) in extra {
+            if *cmd != proto::CMD_SC_MONEY_UPDATE {
+                continue;
+            }
+            let f = parse_fields(body);
+            out.push((
+                field_varint(&f, 2).unwrap_or(0) as u32,
+                field_varint(&f, 3).unwrap_or(0),
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn authored_gift_game_currency_rows_charge_exact_price_before_grant_and_persist() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        // Authored charge type 3 gift rows priced in game currency item 770001.
+        let expected: &[(u32, u32, u32)] = &[
+            (11003, 60100003, 120),
+            (11004, 60100004, 150),
+            (11005, 60100005, 600),
+            (11006, 60100006, 750),
+            (11007, 60100007, 980),
+        ];
+        let rows = store_rows(3);
+        let start_balance = 2000u32;
+        for &(id, item_id, price) in expected {
+            let row = rows
+                .iter()
+                .find(|(rid, _)| *rid == id)
+                .map(|(_, r)| r)
+                .unwrap_or_else(|| panic!("missing gift row {id}"));
+            assert_eq!(u32v(row, "Charge_Type"), 3);
+            assert_eq!(u32v(row, "Currency_Type"), 2);
+            assert_eq!(u32v(row, "Currency_Param"), 770001);
+            assert_eq!(
+                row.get("Original_Price").and_then(|v| v.as_u64()),
+                Some(u64::from(price)),
+                "authored price for {id}"
+            );
+
+            let items = vec![(770001, start_balance)];
+            let mut env = StoreEnv::new(
+                &format!("gift_{id}"),
+                State::default(),
+                items.clone(),
+                Vec::new(),
+            );
+            let (rcmd, resp) = env.send(24053, &buy_body(3, id, 1));
+            assert_eq!(rcmd, 24054);
+            assert_eq!(reply_code(&resp), 0, "gift {id} must succeed");
+            let after = start_balance - price;
+            assert_eq!(
+                pg::bag_count(&env.items, 770001),
+                after,
+                "gift {id} must debit exactly its authored price"
+            );
+            assert_eq!(pg::bag_count(&env.items, item_id), 1);
+            assert_eq!(
+                env.state.store.bought_counts.get(&id.to_string()).copied(),
+                Some(1),
+                "gift {id} purchase ledger"
+            );
+            assert_eq!(
+                env.state.activity.daily.progress.get("39").copied(),
+                Some(1),
+                "gift {id} purchase event progress"
+            );
+
+            let changes = bag_changes(&env.extra);
+            let debit = changes
+                .iter()
+                .position(|(reason, its)| {
+                    *reason == 138 && its.iter().any(|&(iid, cnt)| iid == 770001 && cnt == after)
+                })
+                .unwrap_or_else(|| panic!("gift {id} missing debit bag frame"));
+            let grant = changes
+                .iter()
+                .position(|(reason, its)| {
+                    *reason == 138 && its.iter().any(|&(iid, cnt)| iid == item_id && cnt == 1)
+                })
+                .unwrap_or_else(|| panic!("gift {id} missing grant bag frame"));
+            assert!(
+                debit < grant,
+                "gift {id} must be charged before the item is granted"
+            );
+            assert!(
+                env.extra.iter().any(|(cmd, _)| *cmd == 24052),
+                "gift {id} store refresh notification"
+            );
+
+            let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+            assert_eq!(
+                loaded.store.bought_counts.get(&id.to_string()).copied(),
+                Some(1),
+                "gift {id} purchase ledger persisted"
+            );
+            assert_eq!(
+                loaded.activity.daily.progress.get("39").copied(),
+                Some(1),
+                "gift {id} purchase progress persisted"
+            );
+            let progress =
+                crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+            assert_eq!(pg::bag_count(&progress.items, 770001), after);
+            assert_eq!(pg::bag_count(&progress.items, item_id), 1);
+        }
+    }
+
+    #[test]
+    fn gift_game_currency_falls_back_to_exact_wallet_debit_and_persists() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let mut st = State::default();
+        st.set_wallet(2, 1000);
+        let mut env = StoreEnv::new("gift_wallet", st, Vec::new(), Vec::new());
+        let (_, resp) = env.send(24053, &buy_body(3, 11007, 1));
+        assert_eq!(reply_code(&resp), 0, "gift 11007 wallet purchase must succeed");
+        assert_eq!(env.state.wallet(2), 20, "exact 980 wallet debit");
+        assert_eq!(pg::bag_count(&env.items, 770001), 0);
+        assert_eq!(pg::bag_count(&env.items, 60100007), 1);
+        assert_eq!(money_updates(&env.extra), vec![(2, 20)]);
+        assert!(bag_changes(&env.extra)
+            .iter()
+            .any(|(reason, its)| *reason == 138 && its.contains(&(60100007, 1))));
+        assert_eq!(
+            env.state.store.bought_counts.get("11007").copied(),
+            Some(1)
+        );
+
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.wallet(2), 20);
+        assert_eq!(loaded.store.bought_counts.get("11007").copied(), Some(1));
+        let progress =
+            crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&progress.items, 60100007), 1);
+    }
+
+    #[test]
+    fn gift_insufficient_funds_rejects_without_mutation() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let wallet_short = {
+            let mut st = State::default();
+            st.set_wallet(2, 979);
+            st
+        };
+        let cases: Vec<(&str, State, Vec<(u32, u32)>, u64)> = vec![
+            ("bag_short", State::default(), vec![(770001, 979)], 0),
+            ("wallet_short", wallet_short, Vec::new(), 979),
+        ];
+        for (idx, (label, st, items, wallet_after)) in cases.into_iter().enumerate() {
+            let mut env = StoreEnv::new(
+                &format!("gift_short_{idx}"),
+                st,
+                items.clone(),
+                Vec::new(),
+            );
+            let state_before = std::fs::read(env.state_path()).unwrap();
+            let progress_before = std::fs::read(env.progress_path()).unwrap();
+            let roster_before = std::fs::read(env.roster_path()).unwrap();
+            let (_, resp) = env.send(24053, &buy_body(3, 11007, 1));
+            assert_eq!(reply_code(&resp), 4, "{label} must reject insufficient funds");
+            assert_eq!(env.items, items, "{label} bag must not change");
+            assert!(
+                env.extra.is_empty(),
+                "{label} failed purchase must emit no frames"
+            );
+            assert!(env.state.store.bought_counts.is_empty(), "{label} no ledger entry");
+            assert!(
+                env.state.activity.daily.progress.is_empty(),
+                "{label} no purchase progress"
+            );
+            assert_eq!(env.state.wallet(2), wallet_after, "{label} wallet unchanged");
+            assert_eq!(
+                std::fs::read(env.state_path()).unwrap(),
+                state_before,
+                "{label} state file unchanged"
+            );
+            assert_eq!(
+                std::fs::read(env.progress_path()).unwrap(),
+                progress_before,
+                "{label} bag file unchanged"
+            );
+            assert_eq!(
+                std::fs::read(env.roster_path()).unwrap(),
+                roster_before,
+                "{label} roster file unchanged"
+            );
+        }
+    }
+
+    #[test]
+    fn fiat_gift_rows_remain_granted_without_currency_debit() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let rows = store_rows(3);
+        let row = rows
+            .iter()
+            .find(|(rid, _)| *rid == 11001)
+            .map(|(_, r)| r)
+            .expect("gift row 11001");
+        assert_eq!(u32v(row, "Currency_Type"), 1);
+        let mut env = StoreEnv::new("gift_fiat", State::default(), Vec::new(), Vec::new());
+        let (_, resp) = env.send(24053, &buy_body(3, 11001, 1));
+        assert_eq!(reply_code(&resp), 0, "fiat gift keeps local grant policy");
+        assert_eq!(env.items, vec![(60100001, 1)]);
+        assert_eq!(env.state.wallet(2), 0);
+        assert_eq!(env.state.store.bought_counts.get("11001").copied(), Some(1));
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.store.bought_counts.get("11001").copied(), Some(1));
+        let progress =
+            crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
+        assert_eq!(pg::bag_count(&progress.items, 60100001), 1);
+    }
+
+    #[test]
+    fn gift_save_failure_emits_no_phantom_frames_and_rolls_back() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let items = vec![(770001, 200)];
+        let mut env = StoreEnv::new("gift_savefail", State::default(), items.clone(), Vec::new());
+        let state_before = std::fs::read(env.state_path()).unwrap();
+        let progress_before = std::fs::read(env.progress_path()).unwrap();
+        // Force the roster save to fail after the bag write has succeeded.
+        std::fs::remove_file(env.roster_path()).unwrap();
+        std::fs::create_dir(env.roster_path()).unwrap();
+
+        let (_, resp) = env.send(24053, &buy_body(3, 11003, 1));
+        assert_eq!(reply_code(&resp), 5, "failed commit returns error");
+        assert!(
+            env.extra.is_empty(),
+            "failed save must not emit phantom debit/grant frames"
+        );
+        assert_eq!(env.items, items, "in-memory bag restored");
+        assert!(env.state.store.bought_counts.is_empty());
+        assert!(env.state.activity.daily.progress.is_empty());
+        assert_eq!(
+            std::fs::read(env.state_path()).unwrap(),
+            state_before,
+            "state file unchanged"
+        );
+        assert_eq!(
+            std::fs::read(env.progress_path()).unwrap(),
+            progress_before,
+            "bag file restored after failed save"
+        );
+    }
 }
