@@ -3006,6 +3006,9 @@ async fn session(
     let mut roster: Vec<u32> = Vec::new();
     let mut team: Vec<(u64, u32)> = Vec::new();
     let mut team_slot: u32 = 1;
+    // Equipped gems per team member (keyed by member inst_id), persisted with
+    // the team file and echoed in 10109/10121/10150 team packets.
+    let mut team_gems: proto::TeamGems = proto::TeamGems::new();
     let mut known_conditions: Vec<u32> = Vec::new();
     let mut known_features: Vec<u32> = Vec::new();
     let mut tracked: Option<(u32, u32, u64)> = None;
@@ -3295,7 +3298,7 @@ async fn session(
                                                             proto::main_character_id(role_gender),
                                                         );
                                                     }
-                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    refresh_team(&mut team, &mut team_slot, &mut team_gems, &roster, &cfg.data_dir, &account, role_gender);
                                                 }
                                                 // The client does not resend CS_Set_Tmp_Team when
                                                 // resuming inside the map past a step override, so
@@ -4134,7 +4137,7 @@ async fn session(
                                                 let mut pushes: Vec<(u32, Vec<u8>)> = Vec::new();
                                                 if let Some(src) = temp_cleanup_hit {
                                                     if team.is_empty() {
-                                                        refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                        refresh_team(&mut team, &mut team_slot, &mut team_gems, &roster, &cfg.data_dir, &account, role_gender);
                                                     }
                                                     if let Some(rsp) = tts::remove_active_source(&mut pstate, src, &team, team_slot) {
                                                         if rsp.changed && !account.is_empty() {
@@ -4971,7 +4974,7 @@ async fn session(
                                                         &account,
                                                         proto::main_character_id(role_gender),
                                                     );
-                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    refresh_team(&mut team, &mut team_slot, &mut team_gems, &roster, &cfg.data_dir, &account, role_gender);
                                                     let legacy_level = account_level(&task_state);
                                                     pstate = crate::progression::load_or_migrate(&cfg.data_dir, &account, &mut items, &mut roster, legacy_level);
                                                     claimed_levels = pstate.claimed_levels.clone();
@@ -5431,29 +5434,15 @@ async fn session(
                                                     ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_TEAMS => {
-                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    refresh_team(&mut team, &mut team_slot, &mut team_gems, &roster, &cfg.data_dir, &account, role_gender);
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_TEAMS,
-                                                        tts::sc_character_teams_body(&pstate, &team, team_slot),
+                                                        sc_character_teams_body_with_gems(&pstate, &team, team_slot, &team_gems),
                                                     ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_UPDATE_TEAM => {
-                                                    let f = proto::parse_fields(env.body);
-                                                    let mut requested: Vec<(u32, u64, u32)> = Vec::new();
-                                                    if let Some(td) = proto::field_bytes(&f, 1) {
-                                                        let tf = proto::parse_fields(td);
-                                                        for fl in &tf {
-                                                            if let proto::Field::Bytes(3, mb) = fl {
-                                                                let mf = proto::parse_fields(mb);
-                                                                let slot = proto::field_varint(&mf, 1).unwrap_or(0) as u32;
-                                                                let inst = proto::field_varint(&mf, 2).unwrap_or(0);
-                                                                let cid = proto::field_varint(&mf, 3).unwrap_or(0) as u32;
-                                                                if cid != 0 {
-                                                                    requested.push((slot, inst, cid));
-                                                                }
-                                                            }
-                                                        }
-                                                    }
+                                                    let requested = parse_update_team_request(env.body);
+                                                    let mut result_code = 0u32;
                                                     if !requested.is_empty() {
                                                         if roster.is_empty() {
                                                             roster = load_roster(
@@ -5462,34 +5451,49 @@ async fn session(
                                                                 proto::main_character_id(role_gender),
                                                             );
                                                         }
-                                                        match tts::validate_owned_team_edit(&requested, &roster, &pstate.temp_team) {
-                                                            Some(valid) => {
+                                                        match apply_team_update_request(
+                                                            &requested,
+                                                            &roster,
+                                                            &pstate.temp_team,
+                                                            &items,
+                                                            crate::progression::tables(),
+                                                        ) {
+                                                            Ok((valid, gems)) => {
                                                                 team = valid;
-                                                                save_team(&cfg.data_dir, &account, &team, team_slot);
-                                                                info!("#{n} team updated: {:?}", team);
+                                                                team_gems = gems;
+                                                                save_team(&cfg.data_dir, &account, &team, team_slot, &team_gems);
+                                                                info!("#{n} team updated: {:?} gems={:?}", team, team_gems);
                                                             }
-                                                            None => {
-                                                                warn!("#{n} rejected invalid owned team edit (temporary/mismatched inst or bad slot): {:?}", requested);
+                                                            Err(code) => {
+                                                                result_code = code;
+                                                                warn!("#{n} rejected team update (code {code}): {:?}", requested);
                                                             }
                                                         }
                                                     }
-                                                    let insts: Vec<u64> = team.iter().map(|(i, _)| *i).collect();
-                                                    // The live server sends one 20802 per member, each with a
-                                                    // single data block; packing them into one message makes
-                                                    // the client read a malformed attribute set.
-                                                    for inst in insts {
-                                                        post_reply.extend(crate::progression_net::attrib_ntf_for_state(&pstate, &[inst]));
+                                                    if result_code != 0 {
+                                                        Some((
+                                                            proto::CMD_SC_CHARACTER_UPDATE_TEAM,
+                                                            proto::sc_character_update_team_result(result_code),
+                                                        ))
+                                                    } else {
+                                                        let insts: Vec<u64> = team.iter().map(|(i, _)| *i).collect();
+                                                        // The live server sends one 20802 per member, each with a
+                                                        // single data block; packing them into one message makes
+                                                        // the client read a malformed attribute set.
+                                                        for inst in insts {
+                                                            post_reply.extend(crate::progression_net::attrib_ntf_for_state(&pstate, &[inst]));
+                                                        }
+                                                        Some((
+                                                            proto::CMD_SC_CHARACTER_UPDATE_TEAM,
+                                                            proto::sc_character_update_team_with_gems(&team, team_slot, &team_gems),
+                                                        ))
                                                     }
-                                                    Some((
-                                                        proto::CMD_SC_CHARACTER_UPDATE_TEAM,
-                                                        proto::sc_character_update_team(&team, team_slot),
-                                                    ))
                                                 }
                                                 proto::CMD_CS_CHARACTER_CUR_TEAM_REQ => {
-                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    refresh_team(&mut team, &mut team_slot, &mut team_gems, &roster, &cfg.data_dir, &account, role_gender);
                                                     Some((
                                                         proto::CMD_SC_CHARACTER_CUR_TEAM_RSP,
-                                                        tts::sc_character_cur_team_body(&pstate, &team, team_slot),
+                                                        sc_character_cur_team_body_with_gems(&pstate, &team, team_slot, &team_gems),
                                                     ))
                                                 }
                                                 proto::CMD_CS_SET_TMP_TEAM_REQ => {
@@ -5502,7 +5506,7 @@ async fn session(
                                                         src = proto::field_varint(&sf, 1).unwrap_or(0);
                                                         src_ext = proto::field_varint(&sf, 2).unwrap_or(0);
                                                     }
-                                                    refresh_team(&mut team, &mut team_slot, &roster, &cfg.data_dir, &account, role_gender);
+                                                    refresh_team(&mut team, &mut team_slot, &mut team_gems, &roster, &cfg.data_dir, &account, role_gender);
                                                     let role_id_eff = if role_id != 0 { role_id } else { role_id_for(&account) };
                                                     let source = tts::TempSource::new(team_type as u32, src, src_ext);
                                                     // Story teams are owned by the persistent source in
@@ -7604,7 +7608,8 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     roster = vec![cid];
                                                     save_roster(&cfg.data_dir, &account, &roster);
                                                     team = vec![(inst, cid)];
-                                                    save_team(&cfg.data_dir, &account, &team, team_slot);
+                                                    team_gems.clear();
+                                                    save_team(&cfg.data_dir, &account, &team, team_slot, &team_gems);
                                                     extra.push((
                                                         proto::CMD_SC_CHARACTER_NEWCOMER,
                                                         proto::sc_character_newcomer(cid, inst, 1),
@@ -9679,24 +9684,29 @@ fn save_claimed_mails(data_dir: &std::path::Path, account: &str, newly: &[u64]) 
 fn refresh_team(
     team: &mut Vec<(u64, u32)>,
     slot: &mut u32,
+    gems: &mut proto::TeamGems,
     roster: &[u32],
     data_dir: &std::path::Path,
     account: &str,
     role_gender: u64,
 ) {
     if team.is_empty() {
-        if let Some((saved, saved_slot)) = load_team(data_dir, account) {
+        if let Some((saved, saved_slot, saved_gems)) = load_team(data_dir, account) {
             *team = saved;
             *slot = saved_slot;
+            *gems = saved_gems;
         }
     }
     team.retain(|(_, cid)| roster.contains(cid));
+    // Gems belong to the member instance; drop any that no longer have a slot.
+    gems.retain(|inst, _| team.iter().any(|(i, _)| i == inst));
     if team.is_empty() {
         let main = proto::main_character_id(role_gender);
         let ordered: Vec<u32> = std::iter::once(main)
             .chain(roster.iter().copied().filter(|c| *c != main))
             .collect();
         *team = ordered.into_iter().map(|cid| (proto::owned_inst_id(cid), cid)).collect();
+        gems.clear();
     }
 }
 
@@ -9709,10 +9719,18 @@ fn team_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
     data_dir.join(format!("{name}_team.json"))
 }
 
-fn load_team(data_dir: &std::path::Path, account: &str) -> Option<(Vec<(u64, u32)>, u32)> {
+/// Load the team from progress_<account>_team.json. The member array is
+/// `[inst_id, character_id]` for older saves and `[inst_id, character_id,
+/// [[gem_slot_id, gem_itemid, gem_state], ...]]` once gems are persisted, so
+/// missing gem data defaults to no gems.
+fn load_team(
+    data_dir: &std::path::Path,
+    account: &str,
+) -> Option<(Vec<(u64, u32)>, u32, proto::TeamGems)> {
     let raw = std::fs::read(team_file(data_dir, account)).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
     let slot = v.get("slot").and_then(|s| s.as_u64()).unwrap_or(1) as u32;
+    let mut gems = proto::TeamGems::new();
     let members = v
         .get("members")?
         .as_array()?
@@ -9726,13 +9744,31 @@ fn load_team(data_dir: &std::path::Path, account: &str) -> Option<(Vec<(u64, u32
             } else {
                 inst
             };
+            if let Some(gs) = m.get(2).and_then(|x| x.as_array()) {
+                let list: Vec<proto::GemSlot> = gs
+                    .iter()
+                    .filter_map(|g| {
+                        let arr = g.as_array()?;
+                        let s = arr.first()?.as_u64()? as u32;
+                        let item = arr.get(1)?.as_u64()? as u32;
+                        let st = arr.get(2).and_then(|x| x.as_u64()).unwrap_or(1) as u32;
+                        if s == 0 || s > proto::MAX_GEM_SLOTS || item == 0 || st > 2 || st == 0 {
+                            return None;
+                        }
+                        Some(proto::GemSlot { slot: s, item_id: item, state: st })
+                    })
+                    .collect();
+                if !list.is_empty() {
+                    gems.insert(inst, list);
+                }
+            }
             Some((inst, cid))
         })
         .collect::<Vec<_>>();
     if members.is_empty() {
         None
     } else {
-        Some((members, slot))
+        Some((members, slot, gems))
     }
 }
 
@@ -9884,14 +9920,226 @@ fn char_level_need(level: u32) -> u32 {
     600u32.saturating_mul(level)
 }
 
-fn save_team(data_dir: &std::path::Path, account: &str, team: &[(u64, u32)], slot: u32) {
+fn save_team(
+    data_dir: &std::path::Path,
+    account: &str,
+    team: &[(u64, u32)],
+    slot: u32,
+    gems: &proto::TeamGems,
+) {
+    // Gem list stays a third per-member array element so older saves
+    // ([inst, cid]) load as gemless; gemless members omit it to keep the
+    // existing file shape unchanged.
+    let members: Vec<serde_json::Value> = team
+        .iter()
+        .map(|(inst, cid)| {
+            match gems.get(inst).filter(|g| !g.is_empty()) {
+                Some(list) => serde_json::json!([
+                    inst,
+                    cid,
+                    list.iter()
+                        .map(|g| serde_json::json!([g.slot, g.item_id, g.state]))
+                        .collect::<Vec<_>>()
+                ]),
+                None => serde_json::json!([inst, cid]),
+            }
+        })
+        .collect();
     let v = serde_json::json!({
         "slot": slot,
-        "members": team.iter().map(|(inst, cid)| serde_json::json!([inst, cid])).collect::<Vec<_>>(),
+        "members": members,
     });
     if let Ok(b) = serde_json::to_vec(&v) {
         let _ = std::fs::write(team_file(data_dir, account), b);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Team member gems (CS 10108 / SC 10109 / 10121 / 10150)
+//
+// Wire evidence: cs_character_team.proto TeamMemberData.gem_slots = field 4
+// (repeated GemSlotData {1 gem_slot_id, 2 gem_itemid, 3 gem_state}), captured
+// request `0a51 0801 1a1a 0801 2209 0801 10e4a8a00a 1801` in
+// docs/qa/QA-006-investigation.md. The client's MakeCS_TeamDataMsg
+// (s_CSM_PDD_TeamData.lua:807-863) sends the whole team snapshot and only
+// emits gem_slots entries with gem_itemid > 0, so a member with no gem_slots
+// field in the request carries no equipped gems and clears any stored ones.
+// ---------------------------------------------------------------------------
+
+/// Client EnmTextCode values (recon/scripts_src/ProtoCommMacroEnum.lua) used
+/// as SC_Character_Update_Team.result on rejected edits. The client's
+/// OnTeamUpdateRsp only applies team_data/gem data when result == 0.
+const TEAM_ERR_CANNOT_MODIFY: u32 = 1110; // ENM_TEXT_CHARACTER_TEAM_CANNOT_MODIFY_NOW
+const TEAM_ERR_GEM_NOT_OWNED: u32 = 1119; // ENM_TEXT_CHARACTER_TEAM_GEM_NOT_OWNED
+const TEAM_ERR_GEM_DUPLICATE: u32 = 1120; // ENM_TEXT_CHARACTER_TEAM_GEM_DUPLICATE
+const TEAM_ERR_GEM_NOT_EXIST: u32 = 1122; // ENM_TEXT_CHARACTER_TEAM_GEM_NOT_EXIST
+const TEAM_ERR_GEM_SIZE: u32 = 1124; // ENM_TEXT_CHARACTER_TEAM_GEM_SIZE_NOT_MATCH
+const TEAM_ERR_GEM_STATE: u32 = 1125; // ENM_TEXT_CHARACTER_TEAM_GEM_STATE_INVALID
+
+/// One requested team member from CS_Character_Update_Team: member slot,
+/// inst id, character id and the requested gem slots (empty when field 4 is
+/// absent).
+type TeamUpdateMember = (u32, u64, u32, Vec<proto::GemSlot>);
+
+fn parse_update_team_request(body: &[u8]) -> Vec<TeamUpdateMember> {
+    let mut out = Vec::new();
+    let f = proto::parse_fields(body);
+    let Some(td) = proto::field_bytes(&f, 1) else {
+        return out;
+    };
+    let tf = proto::parse_fields(td);
+    for fl in &tf {
+        let proto::Field::Bytes(3, mb) = fl else { continue };
+        let mf = proto::parse_fields(mb);
+        let slot = proto::field_varint(&mf, 1).unwrap_or(0) as u32;
+        let inst = proto::field_varint(&mf, 2).unwrap_or(0);
+        let cid = proto::field_varint(&mf, 3).unwrap_or(0) as u32;
+        let mut gems = Vec::new();
+        for gf in &mf {
+            let proto::Field::Bytes(4, gb) = gf else { continue };
+            let gf = proto::parse_fields(gb);
+            gems.push(proto::GemSlot {
+                slot: proto::field_varint(&gf, 1).unwrap_or(0) as u32,
+                item_id: proto::field_varint(&gf, 2).unwrap_or(0) as u32,
+                state: proto::field_varint(&gf, 3).unwrap_or(0) as u32,
+            });
+        }
+        if cid != 0 {
+            out.push((slot, inst, cid, gems));
+        }
+    }
+    out
+}
+
+/// Validate one CS 10108 team snapshot and return the new team plus gems.
+/// Rejects the whole request (Err(EnmTextCode)) on any invalid member or gem;
+/// nothing is mutated on failure. Validated from local authored data only:
+/// gem slot 1..=3, unique slot per member, no gem equipped twice across the
+/// team (client `_findReplaceGem` / hold_limit 1), gem item exists in
+/// progression items, bag owns >= 1, gem_state is VALID(1) or INVALID(2).
+/// Cost/element limits need P_GemTable/GemGlobalConfig/P_WorldLevelTable which
+/// are not extracted, so they stay client-side and are not claimed here.
+fn apply_team_update_request(
+    requested: &[TeamUpdateMember],
+    roster: &[u32],
+    temp: &tts::TempTeamState,
+    items: &[(u32, u32)],
+    tables: Option<&crate::progression::Tables>,
+) -> Result<(Vec<(u64, u32)>, proto::TeamGems), u32> {
+    let plain: Vec<(u32, u64, u32)> = requested
+        .iter()
+        .map(|(slot, inst, cid, _)| (*slot, *inst, *cid))
+        .collect();
+    let new_team = tts::validate_owned_team_edit(&plain, roster, temp)
+        .ok_or(TEAM_ERR_CANNOT_MODIFY)?;
+    let mut gems = proto::TeamGems::new();
+    let mut team_gem_ids = std::collections::HashSet::new();
+    for (_slot, inst, _cid, raw) in requested {
+        let mut slots = std::collections::HashSet::new();
+        let mut member_gems: Vec<proto::GemSlot> = Vec::new();
+        for g in raw {
+            if g.item_id == 0 {
+                // Empty slot marker: nothing equipped.
+                continue;
+            }
+            if g.slot == 0 || g.slot > proto::MAX_GEM_SLOTS || !slots.insert(g.slot) {
+                return Err(TEAM_ERR_GEM_SIZE);
+            }
+            if g.state == 0 || g.state > 2 {
+                return Err(TEAM_ERR_GEM_STATE);
+            }
+            let exists = tables.and_then(|t| t.item(g.item_id)).is_some();
+            if !exists {
+                return Err(TEAM_ERR_GEM_NOT_EXIST);
+            }
+            if crate::progression::bag_count(items, g.item_id) == 0 {
+                return Err(TEAM_ERR_GEM_NOT_OWNED);
+            }
+            if !team_gem_ids.insert(g.item_id) {
+                return Err(TEAM_ERR_GEM_DUPLICATE);
+            }
+            member_gems.push(*g);
+        }
+        if !member_gems.is_empty() {
+            member_gems.sort_by_key(|g| g.slot);
+            gems.insert(*inst, member_gems);
+        }
+    }
+    Ok((new_team, gems))
+}
+
+/// 10121 body with the saved normal team carrying its equipped gems. When a
+/// temporary team is active its cur_team block comes from temp_team_state as
+/// before (temp-team gem edits are out of this slice); the main `teams` list
+/// still echoes the saved normal team's gems.
+fn sc_character_teams_body_with_gems(
+    pstate: &crate::progression::State,
+    team: &[(u64, u32)],
+    slot: u32,
+    gems: &proto::TeamGems,
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    if pstate.temp_team.current().is_some() {
+        let old = tts::sc_character_teams_body(pstate, team, slot);
+        let fields = proto::parse_fields(&old);
+        let cur = proto::field_bytes(&fields, 3).unwrap_or(&[]).to_vec();
+        proto::put_bytes_field_always(&mut b, 2, &proto::team_data_pairs_with_gems(1, team, gems));
+        proto::put_bytes_field_always(&mut b, 3, &cur);
+        return b;
+    }
+    proto::put_bytes_field_always(&mut b, 2, &proto::team_data_pairs_with_gems(1, team, gems));
+    let cur = cur_team_normal_body_with_gems(pstate, team, slot, gems);
+    proto::put_bytes_field_always(&mut b, 3, &cur);
+    b
+}
+
+/// 10150 body with the saved normal team carrying its equipped gems.
+fn sc_character_cur_team_body_with_gems(
+    pstate: &crate::progression::State,
+    team: &[(u64, u32)],
+    slot: u32,
+    gems: &proto::TeamGems,
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    let cur = if pstate.temp_team.current().is_some() {
+        let old = tts::sc_character_cur_team_body(pstate, team, slot);
+        let fields = proto::parse_fields(&old);
+        proto::field_bytes(&fields, 2).unwrap_or(&[]).to_vec()
+    } else {
+        cur_team_normal_body_with_gems(pstate, team, slot, gems)
+    };
+    proto::put_bytes_field_always(&mut b, 2, &cur);
+    b
+}
+
+/// Official normal-team CurTeamData (omits team_type/team_src), mirroring
+/// temp_team_state::cur_team_normal_body but with gem_slots on team_data.
+fn cur_team_normal_body_with_gems(
+    pstate: &crate::progression::State,
+    team: &[(u64, u32)],
+    slot: u32,
+    gems: &proto::TeamGems,
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    proto::put_varint_field(&mut b, 3, slot.max(1) as u64);
+    proto::put_bytes_field(&mut b, 4, &proto::team_data_pairs_with_gems(1, team, gems));
+    for &(inst, _cid) in team {
+        let data = tts::attrib_data_wire(pstate, inst, None);
+        proto::put_bytes_field(&mut b, 6, &data);
+    }
+    for &(inst, _cid) in team {
+        let value = pstate
+            .temp_team
+            .saved_liquids
+            .get(&inst.to_string())
+            .copied()
+            .unwrap_or(0);
+        let mut l = Vec::new();
+        proto::put_varint_field(&mut l, 1, inst);
+        proto::put_varint_field(&mut l, 2, value);
+        proto::put_bytes_field(&mut b, 7, &l);
+    }
+    b
 }
 
 #[cfg(test)]
@@ -10514,5 +10762,296 @@ mod map_entry_context_tests {
             members,
             vec![(1008001, 1002), (1008002, 1004), (1008003, 1006)]
         );
+    }
+}
+
+#[cfg(test)]
+mod team_gem_tests {
+    use super::*;
+
+    const ROSTER: [u32; 4] = [1001, 1008, 1503, 1016];
+
+    fn roster() -> Vec<u32> {
+        ROSTER.to_vec()
+    }
+
+    fn base_members() -> Vec<TeamUpdateMember> {
+        ROSTER
+            .iter()
+            .enumerate()
+            .map(|(i, &cid)| ((i + 1) as u32, proto::owned_inst_id(cid), cid, Vec::new()))
+            .collect()
+    }
+
+    fn g(slot: u32, item: u32, state: u32) -> proto::GemSlot {
+        proto::GemSlot { slot, item_id: item, state }
+    }
+
+    fn build_team_update_body(members: &[TeamUpdateMember]) -> Vec<u8> {
+        let mut td = Vec::new();
+        proto::put_varint_field(&mut td, 1, 1); // team_id
+        for (slot, inst, cid, gems) in members {
+            let mut m = Vec::new();
+            proto::put_varint_field(&mut m, 1, *slot as u64);
+            proto::put_varint_field(&mut m, 2, *inst);
+            proto::put_varint_field(&mut m, 3, *cid as u64);
+            for gem in gems {
+                let mut gm = Vec::new();
+                proto::put_varint_field(&mut gm, 1, gem.slot as u64);
+                proto::put_varint_field(&mut gm, 2, gem.item_id as u64);
+                proto::put_varint_field(&mut gm, 3, gem.state as u64);
+                proto::put_bytes_field(&mut m, 4, &gm);
+            }
+            proto::put_bytes_field(&mut td, 3, &m);
+        }
+        let mut body = Vec::new();
+        proto::put_bytes_field(&mut body, 1, &td);
+        body
+    }
+
+    fn tables() -> &'static crate::progression::Tables {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let _ = crate::progression::init(&root);
+        crate::progression::tables().expect("data/progression.json must load")
+    }
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("tinsley-team-gems-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        dir
+    }
+
+    /// (member_slot, gem_itemid, gem_slot_id) from field 2 team_data of a
+    /// 10109 reply (or field 4 team_data of a cur team by passing that bytes).
+    fn team_data_gems(td: &[u8]) -> Vec<(u32, u32, u32)> {
+        let tf = proto::parse_fields(td);
+        let mut out = Vec::new();
+        for f in &tf {
+            let proto::Field::Bytes(3, mb) = f else { continue };
+            let mf = proto::parse_fields(mb);
+            let ms = proto::field_varint(&mf, 1).unwrap_or(0) as u32;
+            for gf in &mf {
+                let proto::Field::Bytes(4, gb) = gf else { continue };
+                let g = proto::parse_fields(gb);
+                out.push((
+                    ms,
+                    proto::field_varint(&g, 2).unwrap_or(0) as u32,
+                    proto::field_varint(&g, 1).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        out
+    }
+
+    fn reply_team_data(body: &[u8]) -> Vec<u8> {
+        let outer = proto::parse_fields(body);
+        proto::field_bytes(&outer, 2).expect("team_data").to_vec()
+    }
+
+    fn expect_gem_reject(gems: Vec<proto::GemSlot>, items: &[(u32, u32)], code: u32) {
+        let tb = tables();
+        let temp = tts::TempTeamState::default();
+        let mut req = base_members();
+        req[0].3 = gems;
+        let parsed = parse_update_team_request(&build_team_update_body(&req));
+        assert_eq!(
+            apply_team_update_request(&parsed, &roster(), &temp, items, Some(tb)),
+            Err(code)
+        );
+        let reply = proto::sc_character_update_team_result(code);
+        let f = proto::parse_fields(&reply);
+        assert_eq!(proto::field_varint(&f, 1), Some(code as u64));
+        assert!(proto::field_bytes(&f, 2).is_none());
+    }
+
+    #[test]
+    fn equip_21501028_persists_echoes_and_survives_reload_and_reconnect() {
+        let tb = tables();
+        let items = vec![(21_501_028u32, 1u32), (21_501_037, 1)];
+        let temp = tts::TempTeamState::default();
+
+        let mut req = base_members();
+        req[0].3.push(g(1, 21_501_028, 1)); // member 1 / gem slot 1, state VALID
+        let body = build_team_update_body(&req);
+        let parsed = parse_update_team_request(&body);
+        assert_eq!(parsed.len(), 4);
+        let (team, gems) = apply_team_update_request(&parsed, &roster(), &temp, &items, Some(tb))
+            .expect("valid equip must be accepted");
+        assert_eq!(team.len(), 4);
+        assert_eq!(
+            gems.get(&proto::owned_inst_id(1001)),
+            Some(&vec![proto::GemSlot { slot: 1, item_id: 21_501_028, state: 1 }])
+        );
+        assert_eq!(gems.len(), 1, "other members carry no gems");
+
+        // 10109 reply echoes gem_slots on member 1 only, result 0.
+        let reply = proto::sc_character_update_team_with_gems(&team, 1, &gems);
+        let outer = proto::parse_fields(&reply);
+        assert_eq!(proto::field_varint(&outer, 1).unwrap_or(0), 0);
+        let td = reply_team_data(&reply);
+        assert_eq!(team_data_gems(&td), vec![(1, 21_501_028, 1)]);
+
+        // Persisted in progress_<account>_team.json and reloaded with gems.
+        let dir = tmp_dir("equip");
+        save_team(&dir, "acct", &team, 1, &gems);
+        let (lteam, lslot, lgems) = load_team(&dir, "acct").expect("saved team");
+        assert_eq!(lteam, team);
+        assert_eq!(lslot, 1);
+        assert_eq!(lgems, gems);
+
+        // Reconnect starts with empty in-memory team; refresh_team loads gems.
+        let mut rteam = Vec::new();
+        let mut rslot = 0u32;
+        let mut rgems = proto::TeamGems::new();
+        refresh_team(&mut rteam, &mut rslot, &mut rgems, &roster(), &dir, "acct", 1);
+        assert_eq!(rteam, team);
+        assert_eq!(rslot, 1);
+        assert_eq!(rgems, gems);
+
+        // 10121 teams list + cur_team and 10150 cur_team echo the gem.
+        let pstate = crate::progression::State::default();
+        let teams_body = sc_character_teams_body_with_gems(&pstate, &rteam, rslot, &rgems);
+        let tf = proto::parse_fields(&teams_body);
+        let listed = proto::field_bytes(&tf, 2).expect("10121 teams#2");
+        assert_eq!(team_data_gems(listed), vec![(1, 21_501_028, 1)]);
+        let cur = proto::field_bytes(&tf, 3).expect("10121 cur#3");
+        let cf = proto::parse_fields(cur);
+        let ctd = proto::field_bytes(&cf, 4).expect("cur team_data#4");
+        assert_eq!(team_data_gems(ctd), vec![(1, 21_501_028, 1)]);
+
+        let cur_body = sc_character_cur_team_body_with_gems(&pstate, &rteam, rslot, &rgems);
+        let cbf = proto::parse_fields(&cur_body);
+        let cur2 = proto::field_bytes(&cbf, 2).expect("10150 cur#2");
+        let c2f = proto::parse_fields(cur2);
+        let c2td = proto::field_bytes(&c2f, 4).expect("cur team_data#4");
+        assert_eq!(team_data_gems(c2td), vec![(1, 21_501_028, 1)]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn absent_gem_slots_clears_previous_gems() {
+        let tb = tables();
+        let items = vec![(21_501_028u32, 1u32)];
+        let temp = tts::TempTeamState::default();
+
+        let mut req = base_members();
+        req[0].3.push(g(1, 21_501_028, 1));
+        let (team, gems) =
+            apply_team_update_request(&parse_update_team_request(&build_team_update_body(&req)), &roster(), &temp, &items, Some(tb))
+                .expect("equip");
+        assert!(!gems.is_empty());
+
+        // Client sends a full team snapshot; MakeCS_TeamDataMsg omits gem_slots
+        // for members with no gem_itemid > 0 -> stored gems are cleared.
+        let req2 = base_members();
+        let (team2, gems2) =
+            apply_team_update_request(&parse_update_team_request(&build_team_update_body(&req2)), &roster(), &temp, &items, Some(tb))
+                .expect("clear");
+        assert_eq!(team2, team);
+        assert!(gems2.is_empty());
+        let reply = proto::sc_character_update_team_with_gems(&team2, 1, &gems2);
+        assert!(team_data_gems(&reply_team_data(&reply)).is_empty());
+        // Gemless reply is byte-identical to the legacy builder.
+        assert_eq!(reply, proto::sc_character_update_team(&team2, 1));
+    }
+
+    #[test]
+    fn rejects_unowned_gem_duplicate_slot_bad_slot_bad_state_unknown_and_duplicate_gem() {
+        // 1119 GEM_NOT_OWNED: item exists in progression but bag has none.
+        expect_gem_reject(vec![g(1, 21_501_028, 1)], &[], TEAM_ERR_GEM_NOT_OWNED);
+        // 1122 GEM_NOT_EXIST: not an authored item.
+        expect_gem_reject(
+            vec![g(1, 99_999_999, 1)],
+            &[(99_999_999, 1)],
+            TEAM_ERR_GEM_NOT_EXIST,
+        );
+        // 1124 GEM_SIZE: duplicate slot in the same member, slot 0 and slot 4.
+        expect_gem_reject(
+            vec![g(1, 21_501_028, 1), g(1, 21_501_037, 1)],
+            &[(21_501_028, 1), (21_501_037, 1)],
+            TEAM_ERR_GEM_SIZE,
+        );
+        expect_gem_reject(vec![g(0, 21_501_028, 1)], &[(21_501_028, 1)], TEAM_ERR_GEM_SIZE);
+        expect_gem_reject(vec![g(4, 21_501_028, 1)], &[(21_501_028, 1)], TEAM_ERR_GEM_SIZE);
+        // 1125 GEM_STATE: EMPTY(0) with an item or out of enum range.
+        expect_gem_reject(vec![g(1, 21_501_028, 0)], &[(21_501_028, 1)], TEAM_ERR_GEM_STATE);
+        expect_gem_reject(vec![g(1, 21_501_028, 3)], &[(21_501_028, 1)], TEAM_ERR_GEM_STATE);
+
+        // 1120 GEM_DUPLICATE: same gem on two members of the team.
+        let tb = tables();
+        let temp = tts::TempTeamState::default();
+        let items = vec![(21_501_028u32, 1u32)];
+        let mut req = base_members();
+        req[0].3.push(g(1, 21_501_028, 1));
+        req[1].3.push(g(1, 21_501_028, 1));
+        let parsed = parse_update_team_request(&build_team_update_body(&req));
+        assert_eq!(
+            apply_team_update_request(&parsed, &roster(), &temp, &items, Some(tb)),
+            Err(TEAM_ERR_GEM_DUPLICATE)
+        );
+
+        // 1110 CANNOT_MODIFY: member not owned by roster -> team edit rejected.
+        let mut bad_team = base_members();
+        bad_team[0].2 = 9999;
+        let parsed = parse_update_team_request(&build_team_update_body(&bad_team));
+        assert_eq!(
+            apply_team_update_request(&parsed, &roster(), &temp, &items, Some(tb)),
+            Err(TEAM_ERR_CANNOT_MODIFY)
+        );
+    }
+
+    #[test]
+    fn rejected_request_does_not_mutate_existing_team_or_gems() {
+        let tb = tables();
+        let temp = tts::TempTeamState::default();
+        let items = vec![(21_501_028u32, 1u32)];
+
+        let mut req = base_members();
+        req[0].3.push(g(1, 21_501_028, 1));
+        let (mut team, mut gems) =
+            apply_team_update_request(&parse_update_team_request(&build_team_update_body(&req)), &roster(), &temp, &items, Some(tb))
+                .expect("equip");
+        let team_before = team.clone();
+        let gems_before = gems.clone();
+
+        // Rejection returns Err before the handler assigns team/team_gems.
+        let mut bad = base_members();
+        bad[0].3.push(g(1, 21_501_037, 1)); // unowned
+        let res = apply_team_update_request(&parse_update_team_request(&build_team_update_body(&bad)), &roster(), &temp, &items, Some(tb));
+        assert_eq!(res, Err(TEAM_ERR_GEM_NOT_OWNED));
+        if res.is_ok() {
+            // unreachable; keeps the assertion that nothing follows Err
+            team.clear();
+            gems.clear();
+        }
+        assert_eq!(team, team_before);
+        assert_eq!(gems, gems_before);
+    }
+
+    #[test]
+    fn legacy_team_file_loads_gemless_and_gemless_save_keeps_old_shape() {
+        let dir = tmp_dir("legacy");
+        let inst = proto::owned_inst_id(1001);
+        let raw = serde_json::json!({"slot": 1, "members": [[inst, 1001], [1008, 1008]]});
+        std::fs::write(team_file(&dir, "acct"), serde_json::to_vec(&raw).unwrap()).unwrap();
+        let (team, slot, gems) = load_team(&dir, "acct").expect("legacy save");
+        assert_eq!(team, vec![(inst, 1001), (proto::owned_inst_id(1008), 1008)]);
+        assert_eq!(slot, 1);
+        assert!(gems.is_empty(), "legacy members default to no gems");
+
+        // Saving a gemless team keeps the two-element member arrays.
+        save_team(&dir, "fresh", &team, 2, &proto::TeamGems::new());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(team_file(&dir, "fresh")).unwrap()).unwrap();
+        assert_eq!(saved["slot"], 2);
+        let arr = saved["members"][0].as_array().unwrap();
+        assert_eq!(arr.len(), 2, "gemless member array stays [inst, cid]");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

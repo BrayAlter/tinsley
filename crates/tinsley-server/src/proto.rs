@@ -889,12 +889,54 @@ pub fn sc_character_list(ids: &[u32]) -> Vec<u8> {
     b
 }
 
-fn team_member(slot: u32, inst_id: u64, character_id: u32) -> Vec<u8> {
+/// GemSlotData from `cs_character_team.proto`: slot 1..=MAX_GEM_SLOTS,
+/// gem_itemid, and EnmGemStatus (0 EMPTY, 1 VALID, 2 INVALID).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct GemSlot {
+    pub slot: u32,
+    pub item_id: u32,
+    pub state: u32,
+}
+
+/// `EnmSizeLimit.MAX_GEM_SLOTS` / P_GemGlobalConfig MaxGemPerCharacter = 3
+/// (see recon/scripts_src/s_CSM_PDD_GemData.lua `_initGemConfig`,
+/// `_canApplyGemData`).
+pub const MAX_GEM_SLOTS: u32 = 3;
+
+/// Equipped gems per team member, keyed by member `inst_id`. Members without
+/// an entry (or with an empty list) emit no `gem_slots` field at all, keeping
+/// the exact pre-gem wire shape.
+pub type TeamGems = std::collections::BTreeMap<u64, Vec<GemSlot>>;
+
+fn gem_slot_bytes(g: &GemSlot) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, g.slot as u64);
+    put_varint_field(&mut b, 2, g.item_id as u64);
+    put_varint_field(&mut b, 3, g.state as u64);
+    b
+}
+
+fn team_member_with_gems(
+    slot: u32,
+    inst_id: u64,
+    character_id: u32,
+    gems: &[GemSlot],
+) -> Vec<u8> {
     let mut m = Vec::new();
     put_varint_field(&mut m, 1, slot as u64);
     put_varint_field(&mut m, 2, inst_id);
     put_varint_field(&mut m, 3, character_id as u64);
+    for g in gems {
+        if g.item_id == 0 || g.slot == 0 {
+            continue;
+        }
+        put_bytes_field(&mut m, 4, &gem_slot_bytes(g));
+    }
     m
+}
+
+fn team_member(slot: u32, inst_id: u64, character_id: u32) -> Vec<u8> {
+    team_member_with_gems(slot, inst_id, character_id, &[])
 }
 
 /// TeamData: team_id, name, repeated TeamMemberData (member_slot_id starts at 1).
@@ -910,10 +952,22 @@ fn team_data(team_id: u32, ids: &[u32]) -> Vec<u8> {
 /// TeamData with explicit (inst_id, character_id) members; temp teams use the
 /// P_TmpCharacterTable id as inst_id.
 fn team_data_pairs(team_id: u32, members: &[(u64, u32)]) -> Vec<u8> {
+    team_data_pairs_with_gems(team_id, members, &TeamGems::new())
+}
+
+/// TeamData with explicit members and their equipped gems (member field 4
+/// `gem_slots`, repeated GemSlotData). Members absent from `gems` encode
+/// exactly like `team_member` without field 4.
+pub fn team_data_pairs_with_gems(
+    team_id: u32,
+    members: &[(u64, u32)],
+    gems: &TeamGems,
+) -> Vec<u8> {
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, team_id as u64);
     for (i, &(inst, cid)) in members.iter().enumerate() {
-        put_bytes_field(&mut b, 3, &team_member((i + 1) as u32, inst, cid));
+        let g = gems.get(&inst).map(|v| v.as_slice()).unwrap_or(&[]);
+        put_bytes_field(&mut b, 3, &team_member_with_gems((i + 1) as u32, inst, cid, g));
     }
     b
 }
@@ -2118,8 +2172,17 @@ pub const CMD_SC_CHARACTER_UPDATE_TEAM: u32 = 10109;
 
 /// 10109: the saved team, its attribute block and the per-member liquid.
 pub fn sc_character_update_team(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
+    sc_character_update_team_with_gems(members, slot, &TeamGems::new())
+}
+
+/// 10109 with equipped gems echoed on each member that has any.
+pub fn sc_character_update_team_with_gems(
+    members: &[(u64, u32)],
+    slot: u32,
+    gems: &TeamGems,
+) -> Vec<u8> {
     let mut b = Vec::new();
-    put_bytes_field(&mut b, 2, &team_data_pairs(1, members));
+    put_bytes_field(&mut b, 2, &team_data_pairs_with_gems(1, members, gems));
     put_varint_field(&mut b, 3, slot as u64);
     for &(inst, _cid) in members {
         put_bytes_field(&mut b, 4, &attrib_data_for(inst));
@@ -2129,6 +2192,15 @@ pub fn sc_character_update_team(members: &[(u64, u32)], slot: u32) -> Vec<u8> {
         put_varint_field(&mut l, 1, inst);
         put_bytes_field(&mut b, 5, &l);
     }
+    b
+}
+
+/// 10109 rejection: only the non-zero `result` field (EnmTextCode), no
+/// team_data/attrib_data. The client's OnTeamUpdateRsp does not call
+/// UpdateGemData when result != 0, so a rejected equip leaves state intact.
+pub fn sc_character_update_team_result(result: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, result as u64);
     b
 }
 
@@ -3262,4 +3334,104 @@ pub fn sc_player_attr_update_ntf(attrs: &[(u32, u64, bool)]) -> Vec<u8> {
         put_bytes_field_always(&mut b, 1, &a);
     }
     b
+}
+
+#[cfg(test)]
+mod team_gem_proto_tests {
+    use super::*;
+
+    fn bytes_fields(msg: &[u8], num: u32) -> Vec<Vec<u8>> {
+        parse_fields(msg)
+            .into_iter()
+            .filter_map(|f| match f {
+                Field::Bytes(n, b) if n == num => Some(b.to_vec()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn update_team_echoes_gem_slots_and_keeps_gemless_shape() {
+        let members = [
+            (owned_inst_id(1001), 1001u32),
+            (owned_inst_id(1008), 1008u32),
+        ];
+        let mut gems = TeamGems::new();
+        gems.insert(
+            owned_inst_id(1001),
+            vec![GemSlot { slot: 1, item_id: 21_501_028, state: 1 }],
+        );
+
+        // Gemless byte shape must be identical to the legacy builder.
+        let legacy = sc_character_update_team(&members, 1);
+        assert_eq!(legacy, sc_character_update_team_with_gems(&members, 1, &TeamGems::new()));
+
+        let body = sc_character_update_team_with_gems(&members, 1, &gems);
+        let outer = parse_fields(&body);
+        assert_eq!(field_varint(&outer, 1), None, "result 0 omitted");
+        assert_eq!(field_varint(&outer, 3), Some(1), "using_member_slot");
+        let td_b = bytes_fields(&body, 2).into_iter().next().expect("team_data");
+        assert_eq!(field_varint(&parse_fields(&td_b), 1), Some(1), "team_id");
+        let member_b = bytes_fields(&td_b, 3);
+        assert_eq!(member_b.len(), 2);
+
+        let m0 = parse_fields(&member_b[0]);
+        assert_eq!(field_varint(&m0, 1), Some(1));
+        assert_eq!(field_varint(&m0, 2), Some(owned_inst_id(1001)));
+        assert_eq!(field_varint(&m0, 3), Some(1001));
+        let g0 = bytes_fields(&member_b[0], 4);
+        assert_eq!(g0.len(), 1, "member 1 carries one gem_slot");
+        // Exact captured GemSlotData encoding for slot 1 / item 21501028 / state 1.
+        assert_eq!(
+            g0[0],
+            vec![0x08, 0x01, 0x10, 0xe4, 0xa8, 0xa0, 0x0a, 0x18, 0x01]
+        );
+        let gf = parse_fields(&g0[0]);
+        assert_eq!(field_varint(&gf, 1), Some(1));
+        assert_eq!(field_varint(&gf, 2), Some(21_501_028));
+        assert_eq!(field_varint(&gf, 3), Some(1));
+
+        // Member 2 has no gem_slots field and no extra bytes.
+        assert!(bytes_fields(&member_b[1], 4).is_empty());
+        let m1 = parse_fields(&member_b[1]);
+        assert_eq!(m1.len(), 3, "only slot, inst_id, character_id fields");
+        assert_eq!(field_varint(&m1, 1), Some(2));
+        assert_eq!(field_varint(&m1, 2), Some(owned_inst_id(1008)));
+        assert_eq!(field_varint(&m1, 3), Some(1008));
+    }
+
+    #[test]
+    fn team_data_pairs_with_gems_only_adds_field_four_for_gem_members() {
+        let members = [
+            (owned_inst_id(1001), 1001u32),
+            (owned_inst_id(1008), 1008u32),
+            (owned_inst_id(1503), 1503u32),
+            (owned_inst_id(1016), 1016u32),
+        ];
+        let mut gems = TeamGems::new();
+        gems.insert(
+            owned_inst_id(1503),
+            vec![GemSlot { slot: 3, item_id: 21_501_037, state: 2 }],
+        );
+        let td = team_data_pairs_with_gems(1, &members, &gems);
+        let members_b = bytes_fields(&td, 3);
+        assert_eq!(members_b.len(), 4);
+        assert!(bytes_fields(&members_b[0], 4).is_empty());
+        assert!(bytes_fields(&members_b[1], 4).is_empty());
+        let g = bytes_fields(&members_b[2], 4);
+        assert_eq!(g.len(), 1);
+        assert_eq!(field_varint(&parse_fields(&g[0]), 1), Some(3));
+        assert_eq!(field_varint(&parse_fields(&g[0]), 2), Some(21_501_037));
+        assert_eq!(field_varint(&parse_fields(&g[0]), 3), Some(2));
+        assert!(bytes_fields(&members_b[3], 4).is_empty());
+    }
+
+    #[test]
+    fn update_team_result_error_is_only_result_field() {
+        let body = sc_character_update_team_result(1119);
+        let f = parse_fields(&body);
+        assert_eq!(field_varint(&f, 1), Some(1119));
+        assert!(field_bytes(&f, 2).is_none(), "no team_data on rejection");
+        assert!(body == vec![0x08, 0xdf, 0x08]);
+    }
 }
