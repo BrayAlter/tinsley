@@ -61,7 +61,8 @@ at the seed/write sites, instead of a static natural-driver claim.
 Quests whose authored actions need other subsystems (map transitions, case
 stages, affinity, timers, ownership, shop/letter, dungeon-clear) are classified
 not_drivable with the exact action/type reason. This is protocol-level
-simulation, not real-client verification.
+simulation, not real-client verification. Per-request replay reads default to
+80 ms; --replay-wait-ms selects a bounded wait (300-350 ms for isolated retests).
 """
 from __future__ import annotations
 import argparse, collections, json, sys, time, os, uuid
@@ -85,6 +86,12 @@ ORDERED_WORLD_TIME_TASKS=frozenset({'31081'})
 # fixture with ordered real type1 grants and a real type2 hand-in report.
 # Everything else with type2/3 actions keeps the legacy seed write.
 ORDERED_ITEM_HANDIN_TASKS=frozenset({'31015'})
+# Bounded per-request replay read wait. The default preserves the historical
+# 80 ms baseline for full sweeps; isolated retests use 300-350 ms to capture
+# legitimately delayed server replies without widening the wait unboundedly.
+DEFAULT_REPLAY_WAIT_MS=80
+MIN_REPLAY_WAIT_MS=20
+MAX_REPLAY_WAIT_MS=1000
 
 # Fixture kinds mirror tools/capture/quest_verification_audit.py.
 EVENT3_TRIGGER_FIXTURE_KIND = 'pre_activated_event3_trigger_task'
@@ -986,6 +993,20 @@ def _chain_requests(tid, qtype, seq, rid, npc_maps, shop_goods=None):
     return reqs, meta
 
 
+def _action_ack_replies(row, action_id):
+    """10304 replies whose field-2 acknowledged action matches action_id."""
+    if row is None:
+        return []
+    want = int(action_id)
+    return [b for b in base.replies_of(row, 10304) if base.get_var(b, 2) == want]
+
+
+def _action_ack_result(row, action_id):
+    """Result code (field 1) of the action-specific 10304 ack, or None."""
+    reps = _action_ack_replies(row, action_id)
+    return base.get_var(reps[0], 1) if reps else None
+
+
 def _check_meta_replies(rows, L, meta, errors, bad_reply):
     for j, (kind, owner, aid) in enumerate(meta):
         row = rows[L + j] if L + j < len(rows) else None
@@ -1017,7 +1038,7 @@ def _check_meta_replies(rows, L, meta, errors, bad_reply):
                 if res not in (None, 0):
                     bad_reply.append((owner, aid, res))
             continue
-        reps = base.replies_of(row, 10304)
+        reps = _action_ack_replies(row, aid)
         if not reps:
             errors.append(f'{kind} {owner} action {aid}: missing 10304')
         else:
@@ -1320,13 +1341,12 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     L = len(base.login(acct))
     all_rows.extend(rows)
     pre_row = rows[L] if L < len(rows) else None
-    pre_reps = base.replies_of(pre_row, 10304) if pre_row else []
-    pregift_result = base.get_var(pre_reps[0], 1) if pre_reps else None
+    pre_reps = _action_ack_replies(pre_row, 4101200301)
+    pregift_result = _action_ack_result(pre_row, 4101200301)
     pregift_blocked = bool(pre_reps) and pregift_result not in (None, 0, 1203)
     if not pregift_blocked:
         errors.append(f'pre-gift type42 report 4101200301 was not blocked: {[b.hex() for b in pre_reps]}')
     dup_row = rows[L + 1] if L + 1 < len(rows) else None
-    dup_reps = base.replies_of(dup_row, 10304) if dup_row else []
     upds_d2 = [u for r in rows for u in base.task_updates(r)]
     if upds_d2:
         errors.append(f'pre-gift reports emitted task updates: {upds_d2}')
@@ -1339,7 +1359,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         errors.append('pre-gift reports changed quota store')
     detail['pregift_blocked'] = pregift_blocked
     detail['pregift_result'] = pregift_result
-    detail['pregift_duplicate_type53_result'] = base.get_var(dup_reps[0], 1) if dup_reps else None
+    detail['pregift_duplicate_type53_result'] = _action_ack_result(dup_row, 4101200300)
     detail['pregift_task_unchanged'] = pregift_task_unchanged
 
     # Session D3: real 22306 gift consumes quota and clears type42.
@@ -1658,9 +1678,9 @@ def _decoded_awards(row):
 
 def _find_ack_row(rows, L, aid):
     for row in rows[L:]:
-        for b in base.replies_of(row, 10304):
-            if base.get_var(b, 2) == int(aid):
-                return row, b
+        acks = _action_ack_replies(row, aid)
+        if acks:
+            return row, acks[0]
     return None, None
 
 
@@ -1859,7 +1879,19 @@ def _item_handin_evidence(plan_info, rows, L, tasks, steps, acts, pr, prg, seed_
     return ev, problems
 
 
-def main():
+def _replay_wait_ms_arg(value):
+    try:
+        ms = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f'replay wait must be an integer ms value, got {value!r}')
+    if ms < MIN_REPLAY_WAIT_MS or ms > MAX_REPLAY_WAIT_MS:
+        raise argparse.ArgumentTypeError(
+            f'replay wait {ms} ms out of allowed range '
+            f'{MIN_REPLAY_WAIT_MS}..{MAX_REPLAY_WAIT_MS} ms')
+    return ms
+
+
+def build_arg_parser():
  ap=argparse.ArgumentParser()
  ap.add_argument('--port',type=int,default=41000)
  ap.add_argument('--data-dir',default=str(ROOT/'data'))
@@ -1872,7 +1904,14 @@ def main():
  ap.add_argument('--shard-count',type=int,default=1)
  ap.add_argument('--no-letter-trigger-activation',action='store_true',
   help='defer Event=3 letter waits whose trigger task is not already active instead of activating the authored trigger as a completion-affecting fixture (negative-guard testing)')
- a=ap.parse_args()
+ ap.add_argument('--replay-wait-ms',type=_replay_wait_ms_arg,default=DEFAULT_REPLAY_WAIT_MS,metavar='MS',
+  help=(f'per-request replay read wait in milliseconds (default {DEFAULT_REPLAY_WAIT_MS}; '
+        f'isolated retests use 300-350; allowed {MIN_REPLAY_WAIT_MS}-{MAX_REPLAY_WAIT_MS})'))
+ return ap
+
+
+def main():
+ a=build_arg_parser().parse_args()
  data=Path(a.data_dir); d=json.loads((data/'tasks.json').read_text()); tasks=d['tasks']; steps=d['steps']; acts=d['actions']
  report=json.loads((ROOT/'docs/reports/quest-compatibility-report.json').read_text())
  catalog=json.loads((data/'case_catalog.json').read_text()) if (data/'case_catalog.json').exists() else {}
@@ -1882,7 +1921,7 @@ def main():
  ids=[a.task] if a.task else sorted(tasks.keys(), key=lambda x:(len(x),x))
  if not a.task and a.shard_count>1: ids=[tid for i,tid in enumerate(ids) if i % a.shard_count == a.shard_index]
  if a.limit: ids=ids[:a.limit]
- rp=Replay(a.port,Path(a.tools_exe),data)
+ rp=Replay(a.port,Path(a.tools_exe),data,wait_ms=a.replay_wait_ms)
  stamp=str(int(time.time()))[-5:]
  results=[]; counts=collections.Counter()
  for idx,tid in enumerate(ids):
@@ -2149,7 +2188,7 @@ def main():
       if echo!=info.get('target_minute'):
        errs.append(f"time {owner} action {aid}: 20013 slip echo {echo} != {info.get('target_minute')}")
     elif kind!='map':
-     reps=base.replies_of(row,10304)
+     reps=_action_ack_replies(row,aid)
      if not reps: errs.append(f'{kind} {owner} action {aid}: missing 10304')
      else:
       for b in reps:

@@ -528,7 +528,17 @@ class BatchAndBudgetTests(unittest.TestCase):
             {"framework_timeout": float("inf")},
             {"time_budget": 0},
             {"time_budget": float("nan")},
+            {"retry_replay_wait_ms": 0},
+            {"retry_replay_wait_ms": -1},
+            {"retry_replay_wait_ms": sweep.MAX_REPLAY_WAIT_MS + 1},
+            {"retry_replay_wait_ms": "350"},
+            {"retry_replay_wait_ms": 12.5},
+            {"retry_replay_wait_ms": True},
+            {"retry_replay_wait_ms": None},
         ]
+        self.assertEqual(valid["retry_replay_wait_ms"], sweep.DEFAULT_RETRY_REPLAY_WAIT_MS)
+        custom = sweep.validate_full_limits(**dict(base, retry_replay_wait_ms=275))
+        self.assertEqual(custom["retry_replay_wait_ms"], 275)
         for change in overrides:
             kwargs = dict(base, **change)
             with self.subTest(change=change):
@@ -542,12 +552,24 @@ class BatchAndBudgetTests(unittest.TestCase):
         args = sweep.build_arg_parser().parse_args(["--full"])
         self.assertEqual(args.parallel_shards, sweep.DEFAULT_PARALLEL_SHARDS)
         self.assertEqual(args.time_budget, sweep.DEFAULT_TIME_BUDGET_SECONDS)
+        self.assertEqual(args.replay_wait_ms, sweep.DEFAULT_REPLAY_WAIT_MS)
+        self.assertEqual(args.retry_replay_wait_ms, sweep.DEFAULT_RETRY_REPLAY_WAIT_MS)
+        self.assertFalse(args.replay_wait_ms_explicit)
         explicit = sweep.build_arg_parser().parse_args([
             "--full", "--shard-count", "4", "--parallel-shards", "3",
-            "--time-budget", "1234",
+            "--time-budget", "1234", "--replay-wait-ms", "120",
+            "--retry-replay-wait-ms", "275",
         ])
         self.assertEqual(explicit.parallel_shards, 3)
         self.assertEqual(explicit.time_budget, 1234.0)
+        self.assertEqual(explicit.replay_wait_ms, 120)
+        self.assertTrue(explicit.replay_wait_ms_explicit)
+        self.assertEqual(explicit.retry_replay_wait_ms, 275)
+        explicit_default = sweep.build_arg_parser().parse_args([
+            "--full", "--replay-wait-ms", "80",
+        ])
+        self.assertEqual(explicit_default.replay_wait_ms, 80)
+        self.assertTrue(explicit_default.replay_wait_ms_explicit)
 
     def test_plan_shard_batches_and_stage_names_deterministic(self):
         self.assertEqual(sweep.plan_shard_batches([3, 0, 2, 1], 2), [[0, 1], [2, 3]])
@@ -904,6 +926,284 @@ class FullRunParallelTests(unittest.TestCase):
                     self.assertFalse(child.name.startswith("stage-"))
 
 
+class ReplayWaitForwardingTests(unittest.TestCase):
+    def test_replay_wait_validation_and_malformed_limits(self):
+        for bad in (0, sweep.MIN_REPLAY_WAIT_MS - 1, sweep.MAX_REPLAY_WAIT_MS + 1,
+                    True, 1.5, "80", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(sweep.SweepError):
+                    sweep.validate_replay_wait_ms(bad, "--replay-wait-ms")
+        self.assertEqual(
+            sweep.validate_replay_wait_ms(sweep.MIN_REPLAY_WAIT_MS, "wait"),
+            sweep.MIN_REPLAY_WAIT_MS,
+        )
+        self.assertEqual(
+            sweep.validate_replay_wait_ms(sweep.MAX_REPLAY_WAIT_MS, "wait"),
+            sweep.MAX_REPLAY_WAIT_MS,
+        )
+        parser = sweep.build_arg_parser()
+        for flag in ("--replay-wait-ms", "--retry-replay-wait-ms"):
+            with self.subTest(flag=flag):
+                with self.assertRaises(SystemExit):
+                    parser.parse_args(["--full", flag, "not-an-int"])
+        # Out-of-range limits fail before staging/context collection.
+        for argv in (
+            ["--dry-run", "--replay-wait-ms", "0"],
+            ["--dry-run", "--replay-wait-ms", str(sweep.MAX_REPLAY_WAIT_MS + 1)],
+            ["--dry-run", "--retry-replay-wait-ms", "0"],
+            ["--dry-run", "--retry-replay-wait-ms", str(sweep.MAX_REPLAY_WAIT_MS + 1)],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(sweep.main(argv), 2)
+
+    def test_run_framework_forwards_wait_only_when_set(self):
+        class FakeProc:
+            pid = 4321
+            returncode = 1
+
+            def communicate(self, timeout=None):
+                return ("", "")
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        with _tmpdir() as td:
+            base = Path(td)
+            with mock.patch.object(sweep.subprocess, "Popen", return_value=FakeProc()) as popen:
+                sweep.run_framework(
+                    Path("fw.py"), Path("tools.exe"), 41120, base,
+                    base / "with.json", base / "with.md",
+                    replay_wait_ms=120,
+                )
+            cmd = popen.call_args.args[0]
+            self.assertIn("--replay-wait-ms", cmd)
+            self.assertEqual(cmd[cmd.index("--replay-wait-ms") + 1], "120")
+
+            with mock.patch.object(sweep.subprocess, "Popen", return_value=FakeProc()) as popen:
+                sweep.run_framework(
+                    Path("fw.py"), Path("tools.exe"), 41120, base,
+                    base / "without.json", base / "without.md",
+                )
+            self.assertNotIn("--replay-wait-ms", popen.call_args.args[0])
+
+            with mock.patch.object(sweep.subprocess, "Popen") as popen:
+                with self.assertRaises(sweep.SweepError):
+                    sweep.run_framework(
+                        Path("fw.py"), Path("tools.exe"), 41120, base,
+                        base / "bad.json", base / "bad.md",
+                        replay_wait_ms=0,
+                    )
+                popen.assert_not_called()
+
+
+class TaskRetryReplayWaitTests(unittest.TestCase):
+    def _run_retry_fixture(self, *, retry_wait=275, initial_wait=110,
+                           initial_explicit=True, task_retries=2,
+                           omit_retry_wait=False):
+        td = _tmpdir()
+        self.addCleanup(td.cleanup)
+        base = Path(td.name)
+        source = make_source(base / "source")
+        work = base / "work"
+        work.mkdir()
+        tasks_doc, compat_doc, ids = make_task_universe(910)
+        plan = sweep.plan_shards(ids, 4)
+        target = plan[1][0]
+        docs = make_shard_docs(ids, 4)
+        for row in docs[1]["results"]:
+            if str(row["task_id"]) == target:
+                row["status"] = "failed"
+                row["errors"] = ["missing 10304 acknowledgment"]
+        docs[1]["counts"] = {
+            "failed": 1,
+            "passed": len(docs[1]["results"]) - 1,
+        }
+        pin = {
+            "commit": "a" * 40, "commit_short": "a" * 7,
+            "source_clean": True, "dirty_source_paths": [],
+            "server_path": "srv.exe", "server_sha256": "b" * 64,
+            "tools_path": "tools.exe", "tools_sha256": "c" * 64,
+            "framework_sha256": "d" * 64, "compat_report_sha256": "e" * 64,
+            "freshness": {
+                "server_stale": False, "tools_stale": False, "stale": False,
+                "server_newest_source": None, "server_newest_source_mtime_ns": 0,
+                "tools_newest_source": None, "tools_newest_source_mtime_ns": 0,
+            },
+        }
+        ctx = {
+            "source_data": source, "tasks_doc": tasks_doc, "compat_doc": compat_doc,
+            "task_ids": ids, "pin": pin, "gate_port": 41120, "http_port": 8120,
+            "warnings": [], "lock": None,
+            "framework_path": str(base / "fw.py"),
+            "compat_report_path": str(base / "compat.json"),
+            "expected_task_count": 910,
+        }
+        args = SimpleNamespace(
+            shard_count=4, parallel_shards=1, shard_retries=0,
+            task_retries=task_retries,
+            framework_timeout=45.0, time_budget=300.0, expected_task_count=910,
+            server_exe="srv.exe", tools_exe="tools.exe", framework="fw.py",
+            dataset_lock="", keep_stage_data=False, out_json="", out_md="",
+            allow_stale_build=True, allow_dirty_source=True,
+            replay_wait_ms=initial_wait,
+            replay_wait_ms_explicit=initial_explicit,
+        )
+        if not omit_retry_wait:
+            args.retry_replay_wait_ms = retry_wait
+        calls = []
+        retry_attempts = {}
+
+        def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
+                               *, shard_index=0, shard_count=1, task=None, timeout=1800.0,
+                               replay_wait_ms="__missing__"):
+            calls.append({
+                "task": task, "shard_index": shard_index,
+                "replay_wait_ms": replay_wait_ms, "timeout": timeout,
+            })
+            if task is None:
+                doc = json.loads(json.dumps(docs[shard_index]))
+                out_path = Path(out_json)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(doc), encoding="utf-8")
+                return {
+                    "ok": True, "returncode": 0, "duration_seconds": 0.01,
+                    "stdout_tail": "", "stderr_tail": "",
+                    "out_json": str(out_json), "out_md": str(out_md),
+                    "doc": doc, "out_sha256": "a" * 64,
+                }
+            n = retry_attempts.get(task, 0)
+            retry_attempts[task] = n + 1
+            if n == 0:
+                return {
+                    "ok": False, "returncode": 1, "duration_seconds": 0.01,
+                    "stdout_tail": "", "stderr_tail": "retry transient",
+                    "error": "retry transient failure",
+                }
+            row = {
+                "task_id": task, "task_type": 1, "status": "passed",
+                "verification_category": "natural_driver",
+                "seeded_prerequisites": [], "errors": [],
+            }
+            return {
+                "ok": True, "returncode": 0, "duration_seconds": 0.01,
+                "stdout_tail": "", "stderr_tail": "",
+                "out_json": str(out_json), "out_md": str(out_md),
+                "doc": {"counts": {"passed": 1}, "results": [row]},
+                "out_sha256": "b" * 64,
+            }
+
+        started, stopped = [], []
+
+        def fake_start(self, server_exe, gate_port, http_port, timeout=20.0):
+            started.append((self.name, str(self.data_dir)))
+            self.proc = mock.Mock(pid=9996)
+            self.ports = (gate_port, http_port)
+
+        def fake_stop(self):
+            rc = 0
+            if self.proc is not None:
+                stopped.append(self.name)
+                self.proc = None
+            return rc
+
+        with mock.patch.object(sweep, "netstat_listeners", return_value={}), \
+             mock.patch.object(sweep, "_bind_probe", return_value=True), \
+             mock.patch.object(sweep, "run_validator", return_value={"ok": True}), \
+             mock.patch.object(sweep, "run_framework", side_effect=fake_run_framework), \
+             mock.patch.object(sweep, "verify_merged_report", return_value={"task_count": 910}), \
+             mock.patch.object(sweep, "verify_context_end"), \
+             mock.patch.object(sweep.IsolatedStage, "start", fake_start), \
+             mock.patch.object(sweep.IsolatedStage, "stop", fake_stop):
+            rc = sweep.run_full(args, ctx, work)
+        self.assertEqual(rc, 0)
+        report = json.loads(
+            (work / "quest-executable-results.json").read_text(encoding="utf-8")
+        )
+        raw_shard = json.loads(
+            (work / "shards" / "shard-1.json").read_text(encoding="utf-8")
+        )
+        return report, calls, raw_shard, target, started, stopped
+
+    def test_retry_uses_bounded_wait_and_retains_failed_evidence(self):
+        report, calls, raw_shard, target, _started, _stopped = self._run_retry_fixture()
+        self.assertEqual(report["counts"], {"passed": 910})
+        final_row = next(r for r in report["results"] if str(r["task_id"]) == target)
+        self.assertEqual(final_row["status"], "passed")
+
+        shard_calls = [c for c in calls if c["task"] is None]
+        retry_calls = [c for c in calls if c["task"] is not None]
+        self.assertEqual(len(shard_calls), 4)
+        self.assertTrue(all(c["replay_wait_ms"] == 110 for c in shard_calls))
+        self.assertEqual(len(retry_calls), 2)
+        self.assertTrue(all(c["replay_wait_ms"] == 275 for c in retry_calls))
+        self.assertTrue(all(0 < c["timeout"] <= 45.0 for c in retry_calls))
+
+        prov = report["provenance"]
+        self.assertEqual(prov["replay_wait"]["default_ms"], 80)
+        self.assertEqual(prov["replay_wait"]["initial_ms"], 110)
+        self.assertTrue(prov["replay_wait"]["initial_forwarded"])
+        self.assertEqual(prov["replay_wait"]["retry_ms"], 275)
+        self.assertTrue(prov["replay_wait"]["retry_forwarded"])
+        self.assertEqual(prov["retry_replay_wait_ms"], 275)
+
+        # Both retry attempts are recorded; the failed attempt stays intact.
+        self.assertEqual(len(prov["retry_attempts"]), 2)
+        first, second = prov["retry_attempts"]
+        self.assertFalse(first["ok"])
+        self.assertEqual(first["error"], "retry transient failure")
+        self.assertEqual(first["replay_wait_ms"], 275)
+        self.assertEqual(first["replay_wait_source"], "retry-replay-wait-ms")
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["status"], "passed")
+        self.assertEqual(second["replay_wait_ms"], 275)
+        self.assertEqual(second["replay_wait_source"], "retry-replay-wait-ms")
+
+        # Override provenance records the wait and preserves the failed row.
+        overrides = prov["override_attempts"]
+        self.assertEqual(len(overrides), 1)
+        ov = overrides[0]
+        self.assertEqual(str(ov["task_id"]), target)
+        self.assertEqual(ov["round"], 2)
+        self.assertEqual(ov["replay_wait_ms"], 275)
+        self.assertEqual(ov["replay_wait_source"], "retry-replay-wait-ms")
+        self.assertEqual(ov["previous_row"]["status"], "failed")
+        self.assertEqual(
+            ov["previous_row"]["errors"], ["missing 10304 acknowledgment"]
+        )
+        self.assertEqual(ov["replacement_row"]["status"], "passed")
+        self.assertEqual(ov["retry_attempt_index"], 1)
+        self.assertEqual(ov["replacement_out_sha256"], "b" * 64)
+
+        # Raw failed shard report on disk was never rewritten.
+        raw_row = next(
+            r for r in raw_shard["results"] if str(r["task_id"]) == target
+        )
+        self.assertEqual(raw_row["status"], "failed")
+        self.assertEqual(raw_row["errors"], ["missing 10304 acknowledgment"])
+
+    def test_retry_wait_defaults_to_350_when_not_configured(self):
+        report, calls, _raw_shard, target, _started, _stopped = (
+            self._run_retry_fixture(omit_retry_wait=True)
+        )
+        retry_calls = [c for c in calls if c["task"] is not None]
+        self.assertEqual(len(retry_calls), 2)
+        self.assertTrue(all(c["replay_wait_ms"] == 350 for c in retry_calls))
+        prov = report["provenance"]
+        self.assertEqual(prov["retry_replay_wait_ms"], 350)
+        self.assertEqual(prov["replay_wait"]["retry_ms"], 350)
+        self.assertEqual(
+            prov["replay_wait"]["bounds_ms"],
+            [sweep.MIN_REPLAY_WAIT_MS, sweep.MAX_REPLAY_WAIT_MS],
+        )
+        self.assertTrue(all(a["replay_wait_ms"] == 350 for a in prov["retry_attempts"]))
+
+
 class PartialSmokeReportTests(unittest.TestCase):
     def _setup(self, scope_count=2):
         td = _tmpdir()
@@ -1107,7 +1407,8 @@ class PartialSmokeReportTests(unittest.TestCase):
         with self.assertRaises(sweep.SweepError):
             sweep.build_scope_block(["9"], ids)
 
-    def _run_smoke_fixture(self, framework_rows, expect_raise=False):
+    def _run_smoke_fixture(self, framework_rows, expect_raise=False,
+                           extra_args=None, capture_calls=None):
         td = _tmpdir()
         base = Path(td.name)
         source = make_source(base / "source")
@@ -1138,7 +1439,12 @@ class PartialSmokeReportTests(unittest.TestCase):
         args = SimpleNamespace(
             smoke_tasks=",".join(scope), server_exe="srv.exe", tools_exe="tools.exe",
             framework="fw.py", framework_timeout=60.0, keep_stage_data=False,
+            replay_wait_ms=sweep.DEFAULT_REPLAY_WAIT_MS,
+            replay_wait_ms_explicit=False,
+            retry_replay_wait_ms=sweep.DEFAULT_RETRY_REPLAY_WAIT_MS,
         )
+        for key, value in (extra_args or {}).items():
+            setattr(args, key, value)
         started, stopped = [], []
 
         def fake_start(self, server_exe, gate_port, http_port, timeout=20.0):
@@ -1154,7 +1460,14 @@ class PartialSmokeReportTests(unittest.TestCase):
             return rc
 
         def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
-                               *, shard_index=0, shard_count=1, task=None, timeout=1800.0):
+                               *, shard_index=0, shard_count=1, task=None, timeout=1800.0,
+                               replay_wait_ms="__missing__"):
+            if capture_calls is not None:
+                capture_calls.append({
+                    "task": task, "port": port,
+                    "replay_wait_ms": replay_wait_ms,
+                    "timeout": timeout,
+                })
             row = framework_rows(task)
             if row is None:
                 return {
@@ -1240,6 +1553,43 @@ class PartialSmokeReportTests(unittest.TestCase):
             self.assertTrue(row.get("runner_error"))
             self.assertEqual(row["status"], "error")
         self.assertFalse(summary["smoke_ok"])
+
+    def test_run_smoke_explicit_replay_wait_affects_requested_tasks(self):
+        def rows(tid):
+            return {
+                "task_id": tid, "task_type": 1, "status": "passed",
+                "verification_category": "natural_driver",
+                "seeded_prerequisites": [], "errors": [],
+            }
+        calls = []
+        report, summary = self._run_smoke_fixture(
+            rows,
+            extra_args={"replay_wait_ms": 130, "replay_wait_ms_explicit": True},
+            capture_calls=calls,
+        )
+        self.assertEqual([c["replay_wait_ms"] for c in calls], [130, 130])
+        self.assertEqual({c["task"] for c in calls}, set(report["scope"]["task_ids"]))
+        self.assertEqual(report["provenance"]["replay_wait"]["initial_ms"], 130)
+        self.assertTrue(report["provenance"]["replay_wait"]["initial_forwarded"])
+        self.assertEqual(summary["replay_wait"]["initial_ms"], 130)
+        self.assertTrue(all(t["replay_wait_ms"] == 130 for t in summary["tasks"]))
+
+    def test_run_smoke_default_replay_wait_omits_framework_flag(self):
+        def rows(tid):
+            return {
+                "task_id": tid, "task_type": 1, "status": "passed",
+                "verification_category": "natural_driver",
+                "seeded_prerequisites": [], "errors": [],
+            }
+        calls = []
+        report, summary = self._run_smoke_fixture(rows, capture_calls=calls)
+        self.assertEqual([c["replay_wait_ms"] for c in calls], ["__missing__", "__missing__"])
+        self.assertEqual(
+            report["provenance"]["replay_wait"]["initial_ms"],
+            sweep.DEFAULT_REPLAY_WAIT_MS,
+        )
+        self.assertFalse(report["provenance"]["replay_wait"]["initial_forwarded"])
+        self.assertTrue(all(t["replay_wait_ms"] is None for t in summary["tasks"]))
 
     def test_run_smoke_feeds_staged_docs_not_live_source(self):
         with _tmpdir() as td:

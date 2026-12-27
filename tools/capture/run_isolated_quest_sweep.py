@@ -10,7 +10,12 @@ provenance before writing a merged report. Each shard in a parallel wave owns
 an independent staged data directory, server process, loopback port pair, and
 framework output; attempt metadata and merged rows are ordered by shard index.
 Full runs are bounded by shard count, parallel width, per-call framework
-timeouts, retry counts, and an overall wall-clock ``--time-budget``.
+timeouts, retry counts, bounded replay waits, and an overall wall-clock
+``--time-budget``.  ``--replay-wait-ms`` (default 80, flag omitted unless
+explicitly set for backward compatibility) is forwarded to the framework on
+regular attempts; ``--retry-replay-wait-ms`` (default 350, bounded) is always
+forwarded for isolated failed-task retries and recorded in attempt/provenance
+metadata without rewriting failed evidence.
 
 Safety properties:
   * Never reads the official client Saved directory, manifest/pak keys, or
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import copy
 import hashlib
 import json
 import math
@@ -126,6 +132,13 @@ MAX_SHARD_COUNT = 16
 MAX_PARALLEL_SHARDS = 4
 DEFAULT_PARALLEL_SHARDS = 2
 DEFAULT_TIME_BUDGET_SECONDS = 7200.0
+# Per-request replay wait forwarded to the framework. 80 ms was the old fixed
+# runner window, observed local sync I/O can take 104-205 ms, so isolated
+# failed-task retries use a larger bounded wait (350 ms by default).
+DEFAULT_REPLAY_WAIT_MS = 80
+DEFAULT_RETRY_REPLAY_WAIT_MS = 350
+MIN_REPLAY_WAIT_MS = 20
+MAX_REPLAY_WAIT_MS = 1000
 
 DEFAULT_SERVER_EXE = ROOT / "target/release/tinsley-server.exe"
 DEFAULT_TOOLS_EXE = ROOT / "target/release/tinsley-tools.exe"
@@ -203,6 +216,44 @@ def _budget_remaining(deadline: float, total_seconds: float, label: str) -> floa
     return remaining
 
 
+def validate_replay_wait_ms(value, label: str, *, allow_none: bool = False):
+    """Validate a bounded per-request replay wait in milliseconds."""
+    if value is None and allow_none:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SweepError(
+            f"{label} must be an integer number of milliseconds, got {value!r}"
+        )
+    if not (MIN_REPLAY_WAIT_MS <= value <= MAX_REPLAY_WAIT_MS):
+        raise SweepError(
+            f"{label} must be in {MIN_REPLAY_WAIT_MS}..{MAX_REPLAY_WAIT_MS} ms, got {value}"
+        )
+    return value
+
+
+def resolve_initial_replay_wait_ms(args):
+    """Return the explicitly configured initial wait, or None to omit the flag.
+
+    ``None`` preserves backward compatibility: the runner does not pass
+    ``--replay-wait-ms`` on regular/initial framework calls unless the value
+    was explicitly requested (including explicit 80) or differs from the
+    default.  Retry calls always pass their own bounded wait.
+    """
+    value = getattr(args, "replay_wait_ms", DEFAULT_REPLAY_WAIT_MS)
+    if value is None:
+        value = DEFAULT_REPLAY_WAIT_MS
+    value = validate_replay_wait_ms(value, "--replay-wait-ms")
+    explicit = bool(getattr(args, "replay_wait_ms_explicit", False))
+    if not explicit and value == DEFAULT_REPLAY_WAIT_MS:
+        return None
+    return value
+
+
+def retry_replay_wait_ms_from_args(args) -> int:
+    value = getattr(args, "retry_replay_wait_ms", DEFAULT_RETRY_REPLAY_WAIT_MS)
+    return validate_replay_wait_ms(value, "--retry-replay-wait-ms")
+
+
 def validate_full_limits(
     *,
     shard_count: int,
@@ -212,8 +263,12 @@ def validate_full_limits(
     framework_timeout: float,
     time_budget: float,
     task_count: int,
+    retry_replay_wait_ms: int = DEFAULT_RETRY_REPLAY_WAIT_MS,
 ) -> dict:
     """Validate and normalise bounded full-sweep limits before staging."""
+    retry_replay_wait_ms = validate_replay_wait_ms(
+        retry_replay_wait_ms, "retry replay wait"
+    )
     if not isinstance(shard_count, int) or shard_count < 1:
         raise SweepError(f"shard count must be an integer >= 1, got {shard_count!r}")
     if shard_count > MAX_SHARD_COUNT:
@@ -248,6 +303,7 @@ def validate_full_limits(
         "task_retries": task_retries,
         "framework_timeout": float(framework_timeout),
         "time_budget": float(time_budget),
+        "retry_replay_wait_ms": retry_replay_wait_ms,
     }
 
 
@@ -897,6 +953,7 @@ def run_framework(
     shard_count: int = 1,
     task: str | None = None,
     timeout: float = 1800.0,
+    replay_wait_ms: int | None = None,
 ) -> dict:
     out_json = Path(out_json)
     out_md = Path(out_md)
@@ -912,6 +969,9 @@ def run_framework(
         "--out-json", str(out_json),
         "--out-md", str(out_md),
     ]
+    if replay_wait_ms is not None:
+        wait_ms = validate_replay_wait_ms(replay_wait_ms, "framework --replay-wait-ms")
+        cmd += ["--replay-wait-ms", str(wait_ms)]
     if task is not None:
         cmd += ["--task", str(task)]
     elif shard_count > 1:
@@ -1159,6 +1219,7 @@ def build_smoke_report(
     stage: dict,
     warnings,
     generated: str | None = None,
+    replay_wait: dict | None = None,
 ) -> dict:
     """Build a partial smoke report using the full sweep's pinned provenance.
 
@@ -1208,6 +1269,7 @@ def build_smoke_report(
             "stage": stage,
             "validator": validator,
             "warnings": list(warnings),
+            **({"replay_wait": replay_wait} if replay_wait is not None else {}),
         },
     }
 
@@ -1676,6 +1738,18 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
     if unknown:
         raise SweepError(f"smoke tasks not in authored 910-task universe: {unknown}")
 
+    initial_replay_wait = resolve_initial_replay_wait_ms(args)
+    replay_wait_block = {
+        "default_ms": DEFAULT_REPLAY_WAIT_MS,
+        "initial_ms": (
+            initial_replay_wait
+            if initial_replay_wait is not None
+            else DEFAULT_REPLAY_WAIT_MS
+        ),
+        "initial_forwarded": initial_replay_wait is not None,
+        "bounds_ms": [MIN_REPLAY_WAIT_MS, MAX_REPLAY_WAIT_MS],
+    }
+
     stage = IsolatedStage(work_dir, "stage-smoke", ctx["source_data"])
     prov = stage.prepare()
     if ctx["lock"]:
@@ -1691,13 +1765,18 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
         for tid in smoke_tasks:
             out_json = work_dir / "smoke" / f"task-{tid}.json"
             out_md = work_dir / "smoke" / f"task-{tid}.md"
+            wait_kwargs = {}
+            if initial_replay_wait is not None:
+                wait_kwargs["replay_wait_ms"] = initial_replay_wait
             res = run_framework(
                 Path(args.framework), Path(args.tools_exe), ctx["gate_port"], stage.data_dir,
                 out_json, out_md, task=tid, timeout=min(args.framework_timeout, 600.0),
+                **wait_kwargs,
             )
             meta = {
                 "task_id": tid, "ok": res["ok"], "returncode": res.get("returncode"),
                 "duration_seconds": res.get("duration_seconds"),
+                "replay_wait_ms": initial_replay_wait,
                 "out_json": str(out_json),
                 "error": res.get("error"),
             }
@@ -1770,6 +1849,7 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
         validator=validator,
         stage=stage_block,
         warnings=ctx["warnings"],
+        replay_wait=replay_wait_block,
     )
     verification = verify_partial_report(
         smoke_report, ctx["tasks_doc"], ctx["compat_doc"], prov, ctx["pin"],
@@ -1795,6 +1875,7 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
         "stage": stage_block,
         "validator": validator,
         "tasks": results,
+        "replay_wait": replay_wait_block,
         "scope": smoke_report["scope"],
         "unrun": smoke_report["unrun"],
         "smoke_report": str(smoke_report_path.resolve()),
@@ -1891,6 +1972,7 @@ def execute_shard_wave(
     used_ports: set,
     port_overrides: dict | None = None,
     max_workers: int = 1,
+    replay_wait_ms: int | None = None,
 ) -> dict:
     """Run a batch of shards, each against its own staged data and server ports.
 
@@ -1940,6 +2022,7 @@ def execute_shard_wave(
         meta = {
             "kind": "shard", "round": round_no, "shard_index": idx,
             "stage": stage.name, "ports": [gate_port, http_port],
+            "replay_wait_ms": replay_wait_ms,
             "ok": False, "returncode": None,
             "duration_seconds": None,
             "out_json": str(out_json.resolve()),
@@ -1949,10 +2032,13 @@ def execute_shard_wave(
         stop_rc = None
         try:
             stage.start(server_exe, gate_port, http_port)
+            wait_kwargs = {}
+            if replay_wait_ms is not None:
+                wait_kwargs["replay_wait_ms"] = replay_wait_ms
             res = run_framework(
                 framework, tools_exe, gate_port, stage.data_dir,
                 out_json, out_md, shard_index=idx, shard_count=shard_count,
-                timeout=timeout,
+                timeout=timeout, **wait_kwargs,
             )
             meta["returncode"] = res.get("returncode")
             meta["duration_seconds"] = res.get("duration_seconds")
@@ -2033,11 +2119,26 @@ def run_full(args, ctx, work_dir: Path) -> int:
         framework_timeout=args.framework_timeout,
         time_budget=getattr(args, "time_budget", DEFAULT_TIME_BUDGET_SECONDS),
         task_count=len(task_ids),
+        retry_replay_wait_ms=retry_replay_wait_ms_from_args(args),
     )
     shard_count = limits["shard_count"]
     parallel_shards = limits["parallel_shards"]
     framework_timeout = limits["framework_timeout"]
     time_budget = limits["time_budget"]
+    retry_replay_wait_ms = limits["retry_replay_wait_ms"]
+    initial_replay_wait_ms = resolve_initial_replay_wait_ms(args)
+    replay_wait_provenance = {
+        "default_ms": DEFAULT_REPLAY_WAIT_MS,
+        "initial_ms": (
+            initial_replay_wait_ms
+            if initial_replay_wait_ms is not None
+            else DEFAULT_REPLAY_WAIT_MS
+        ),
+        "initial_forwarded": initial_replay_wait_ms is not None,
+        "retry_ms": retry_replay_wait_ms,
+        "retry_forwarded": True,
+        "bounds_ms": [MIN_REPLAY_WAIT_MS, MAX_REPLAY_WAIT_MS],
+    }
     deadline = time.monotonic() + time_budget
     plan = plan_shards(task_ids, shard_count)
 
@@ -2076,6 +2177,7 @@ def run_full(args, ctx, work_dir: Path) -> int:
                 used_ports=used_ports,
                 port_overrides=port_overrides,
                 max_workers=parallel_shards,
+                replay_wait_ms=initial_replay_wait_ms,
             )
             # Append in deterministic shard-index order, never completion order.
             for idx in batch_indices:
@@ -2105,6 +2207,7 @@ def run_full(args, ctx, work_dir: Path) -> int:
     base_rows = merge_shard_rows(shard_docs, task_ids, shard_count)
     current_rows = dict(base_rows)
     retry_history = []
+    override_history = []
     failed_ids = canonical_task_keys(
         tid for tid, row in current_rows.items() if str(row.get("status")) in FAILED_STATUSES
     )
@@ -2119,6 +2222,7 @@ def run_full(args, ctx, work_dir: Path) -> int:
         gate_port, http_port = select_ports(0, 0, exclude=used_ports)
         used_ports.update((gate_port, http_port))
         round_overrides = {}
+        round_meta_by_tid = {}
         try:
             stage.start(Path(args.server_exe), gate_port, http_port)
             for tid in failed_ids:
@@ -2129,10 +2233,13 @@ def run_full(args, ctx, work_dir: Path) -> int:
                     Path(args.framework), Path(args.tools_exe), gate_port, stage.data_dir,
                     out_json, out_md, task=tid,
                     timeout=min(framework_timeout, 900.0, remaining),
+                    replay_wait_ms=retry_replay_wait_ms,
                 )
                 meta = {
                     "kind": "task_retry", "round": retry_round, "task_id": tid,
                     "stage": stage.name, "ports": [gate_port, http_port],
+                    "replay_wait_ms": retry_replay_wait_ms,
+                    "replay_wait_source": "retry-replay-wait-ms",
                     "ok": False, "returncode": res.get("returncode"),
                     "duration_seconds": res.get("duration_seconds"),
                     "out_json": str(out_json.resolve()),
@@ -2152,12 +2259,30 @@ def run_full(args, ctx, work_dir: Path) -> int:
                 if not meta["ok"]:
                     meta["stderr_tail"] = res.get("stderr_tail", "")
                     meta["stdout_tail"] = res.get("stdout_tail", "")
+                round_meta_by_tid[tid] = {"meta": meta, "index": len(retry_history)}
                 retry_history.append(meta)
         finally:
             stop_rc = stage.stop()
             if retry_history and retry_history[-1]["stage"] == stage.name:
                 retry_history[-1]["server_stop_returncode"] = stop_rc
         if round_overrides:
+            for tid, replacement in round_overrides.items():
+                attempt_info = round_meta_by_tid.get(tid) or {}
+                attempt_meta = attempt_info.get("meta", {})
+                # Keep the failed evidence verbatim; overrides only decide the
+                # merged row and record what changed, never rewrite the raw
+                # failed shard report or prior attempt metadata.
+                override_history.append({
+                    "round": retry_round,
+                    "task_id": tid,
+                    "replay_wait_ms": retry_replay_wait_ms,
+                    "replay_wait_source": "retry-replay-wait-ms",
+                    "previous_row": copy.deepcopy(current_rows.get(tid)),
+                    "replacement_row": copy.deepcopy(replacement),
+                    "replacement_out_json": attempt_meta.get("out_json"),
+                    "replacement_out_sha256": attempt_meta.get("out_sha256"),
+                    "retry_attempt_index": attempt_info.get("index"),
+                })
             current_rows = apply_overrides(
                 current_rows, round_overrides, failed_ids, f"task retry round {retry_round}"
             )
@@ -2188,8 +2313,11 @@ def run_full(args, ctx, work_dir: Path) -> int:
             "shard_count": shard_count,
             "parallel_shards": parallel_shards,
             "time_budget_seconds": time_budget,
+            "replay_wait": replay_wait_provenance,
+            "retry_replay_wait_ms": retry_replay_wait_ms,
             "shard_attempts": attempts,
             "retry_attempts": retry_history,
+            "override_attempts": override_history,
             "stage": {
                 "name": "stage-main",
                 "staged_data_dir": main_prov["staged_data_dir"],
@@ -2226,7 +2354,10 @@ def run_full(args, ctx, work_dir: Path) -> int:
         "counts": counts,
         "parallel_shards": parallel_shards,
         "time_budget_seconds": time_budget,
+        "replay_wait": replay_wait_provenance,
+        "retry_replay_wait_ms": retry_replay_wait_ms,
         "retry_attempts": retry_history,
+        "override_attempts": override_history,
     })
     if not args.keep_stage_data:
         for child in work_dir.iterdir():
@@ -2244,6 +2375,13 @@ def run_full(args, ctx, work_dir: Path) -> int:
 # ---------------------------------------------------------------------------
 
 def build_arg_parser() -> argparse.ArgumentParser:
+    class _ExplicitValueAction(argparse.Action):
+        """Store the value and remember the flag was explicitly supplied."""
+
+        def __call__(self, parser, namespace, values, option_string=None):
+            setattr(namespace, self.dest, values)
+            setattr(namespace, f"{self.dest}_explicit", True)
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="prerequisites + staged data only, no server start (default)")
@@ -2281,6 +2419,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--shard-retries", type=int, default=1)
     ap.add_argument("--task-retries", type=int, default=1)
     ap.add_argument("--framework-timeout", type=float, default=1800.0)
+    ap.add_argument(
+        "--replay-wait-ms", type=int, default=DEFAULT_REPLAY_WAIT_MS,
+        action=_ExplicitValueAction,
+        help=(
+            "per-request replay wait in ms forwarded to the framework on regular/"
+            "initial task attempts when explicitly set "
+            f"({MIN_REPLAY_WAIT_MS}..{MAX_REPLAY_WAIT_MS}; default "
+            f"{DEFAULT_REPLAY_WAIT_MS}, omitted when unset for backward compatibility)"
+        ),
+    )
+    ap.add_argument(
+        "--retry-replay-wait-ms", type=int, default=DEFAULT_RETRY_REPLAY_WAIT_MS,
+        help=(
+            "bounded per-request replay wait in ms forwarded to the framework for "
+            "isolated failed-task retry attempts "
+            f"({MIN_REPLAY_WAIT_MS}..{MAX_REPLAY_WAIT_MS}; default "
+            f"{DEFAULT_RETRY_REPLAY_WAIT_MS})"
+        ),
+    )
+    ap.set_defaults(replay_wait_ms_explicit=False)
     ap.add_argument("--smoke-tasks", default="1001")
     ap.add_argument("--out-json", default="")
     ap.add_argument("--out-md", default="")
@@ -2298,6 +2456,8 @@ def main(argv=None) -> int:
     elif args.full:
         mode = "full"
     try:
+        validate_replay_wait_ms(args.replay_wait_ms, "--replay-wait-ms")
+        validate_replay_wait_ms(args.retry_replay_wait_ms, "--retry-replay-wait-ms")
         ctx = collect_context(args)
         ctx["expected_task_count"] = args.expected_task_count
         ctx["mode"] = mode

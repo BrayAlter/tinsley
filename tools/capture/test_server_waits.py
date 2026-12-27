@@ -59,10 +59,11 @@ task_updates = base.task_updates
 
 
 class Replay:
-    def __init__(self, port, tools_exe, data_dir):
+    def __init__(self, port, tools_exe, data_dir, wait_ms=80):
         self.port = port
         self.exe = Path(tools_exe)
         self.data_dir = Path(data_dir)
+        self.wait_ms = int(wait_ms)
 
     def run(self, account, reqs):
         req_path = self.data_dir / f"itestwait_{account}.jsonl"
@@ -74,7 +75,8 @@ class Replay:
             [
                 str(self.exe), "replay", "--capture", str(req_path),
                 "--out", str(out_path), "--account", account,
-                "--host", "127.0.0.1", "--port", str(self.port), "--wait-ms", "80",
+                "--host", "127.0.0.1", "--port", str(self.port),
+                "--wait-ms", str(self.wait_ms),
             ],
             cwd=str(ROOT), capture_output=True, text=True,
         )
