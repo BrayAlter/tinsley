@@ -85,7 +85,7 @@ All paths below are already automated by the named local suites; QA confirms the
 drives the same visible path. Checkpoint-cloned state must be labelled.
 
 **P0-1 — 31015 ordered hand-in and terminal reward once**
-Basis: `tools/capture/test_item_handin_retirement.py`; 93f1147 smoke scope.
+Basis: `tools/capture/test_item_handin_retirement.py`; `72ed563` full audit (observed natural).
 
 - [ ] QA account at task 31015 before step 3101520 has 21400001–21400004, one each, from
       the four earlier authored task rewards (310150600, 310151000, 310151400, 310151700).

@@ -1,6 +1,6 @@
 # Consolidated evidence blocker registry
 
-Verification baseline: `d38a436`, 807 protocol passes, 45 not drivable, 58 not eligible, 0 exercised failures. Of the passes, 647 used no completion-affecting fixture and 160 were fixture-assisted. Later local changes have focused tests only until the next pinned full sweep. See `docs/TINSLEY-OVERNIGHT-CLOSEOUT.md` and the final Alpha checkpoint in the implementation checklist.
+Verification baseline: `72ed563` pinned full sweep (2026-12-27), 807 protocol passes, 45 not drivable, 58 not eligible, 0 exercised failures. Audit on exact staged inputs: 648 natural, 159 fixture-assisted, 103 evidence-blocked, 0 unverified, 0 real-client verified. Later local changes (`9f9909f` and the next batch) have focused tests only until their own pinned sweep. See `docs/TINSLEY-ALPHA-LOCAL-QA.md` and the final Alpha checkpoint in the implementation checklist.
 
 | Severity | System | Affected | Exact missing mechanism | Existing evidence | Why speculation is required | Additional evidence needed | Alpha impact |
 |---|---|---|---|---|---|---|---|
