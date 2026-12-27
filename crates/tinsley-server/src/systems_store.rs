@@ -5,7 +5,7 @@
 
 use crate::progression::{self as pg, State};
 use crate::progression_net::{self as pn, Ctx};
-use crate::proto::{self, field_bytes, field_varint, parse_fields, put_bytes_field_always, put_varint, put_varint_field, Field};
+use crate::proto::{self, field_bytes, field_varint, parse_fields, put_bytes_field_always, put_varint, put_varint_field, put_varint_field_always, Field};
 use crate::systems::{self as gp, row_items, strv, u32v};
 use crate::systems_extras::{event_add, event_value, put_packed_u32};
 use serde_json::Value;
@@ -43,7 +43,63 @@ fn store_rows(charge_type: u32) -> Vec<(u32, Value)> {
     rows
 }
 
-fn encode_store_goods(g: &gp::Gameplay, row: &Value, st: &State) -> Vec<u8> {
+/// Authored `StoreRequirementType_Enum` values (`DataEnumTypeConfig`).
+const STORE_REQUIREMENT_NONE: u32 = 0;
+const STORE_REQUIREMENT_CHARACTER_OWNED: u32 = 2;
+
+/// `ENM_TEXT_STORE_NOT_PURCHASABLE` (`comm_macro.proto`). It is the authored
+/// generic "store goods not purchasable" fallback (delisted / requirement
+/// unmet / purchase limit, reason not distinguished); there is no dedicated
+/// requirement-unmet code, and the other buy results (1 invalid request,
+/// 2 unknown goods, 3 limit, 4 insufficient funds, 5 commit failure) mean
+/// something different.
+const RESULT_STORE_NOT_PURCHASABLE: u64 = 2717;
+
+fn parse_character_param(s: &str) -> Option<u32> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok().filter(|&id| id != 0)
+}
+
+/// Derived store requirement eligibility shared by the goods list and buy.
+/// Rows without a requirement stay purchasable. CharacterOwned requires a
+/// non-empty authored param list of well-formed character ids, all present in
+/// the owned-character roster. Unsupported requirement types fail closed until
+/// their server-side derivation is implemented.
+fn store_requirement_met(row: &Value, roster: &[u32]) -> bool {
+    let req_type = u32v(row, "Requirement_Type");
+    match req_type {
+        STORE_REQUIREMENT_NONE => true,
+        STORE_REQUIREMENT_CHARACTER_OWNED => {
+            let Some(params) = row.get("Requirement_Param").and_then(|v| v.as_array()) else {
+                return false;
+            };
+            if params.is_empty() {
+                return false;
+            }
+            params.iter().all(|p| {
+                p.as_str()
+                    .and_then(parse_character_param)
+                    .map_or(false, |id| roster.contains(&id))
+            })
+        }
+        _ => false,
+    }
+}
+
+fn requirement_param_bytes(row: &Value) -> Vec<Vec<u8>> {
+    row.get("Requirement_Param")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.as_str().map(|s| s.as_bytes().to_vec()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn encode_store_goods(g: &gp::Gameplay, row: &Value, st: &State, roster: &[u32]) -> Vec<u8> {
     let id = u32v(row, "ID");
     let item_id = u32v(row, "Item_Id");
     let item_num = u32v(row, "Item_num");
@@ -95,7 +151,17 @@ fn encode_store_goods(g: &gp::Gameplay, row: &Value, st: &State) -> Vec<u8> {
     if remaining != 0 {
         put_varint_field(&mut b, 19, remaining as u64);
     }
-    put_varint_field(&mut b, 20, 1);
+    let requirement_met = store_requirement_met(row, roster);
+    if !requirement_met {
+        // Proto: requirement_type/param describe the unmet condition; 0 = none.
+        put_varint_field(&mut b, 13, u32v(row, "Requirement_Type") as u64);
+        for param in requirement_param_bytes(row) {
+            put_bytes_field_always(&mut b, 14, &param);
+        }
+    }
+    // Explicitly encode false too: the client keeps RequirementMet as raw nil
+    // when the field is absent and only treats literal false as not purchasable.
+    put_varint_field_always(&mut b, 20, if requirement_met { 1 } else { 0 });
     let _ = g;
     b
 }
@@ -108,7 +174,7 @@ fn store_goods_list(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     put_varint_field(&mut out, 1, 0);
     put_varint_field(&mut out, 2, charge_type as u64);
     for (_, row) in store_rows(charge_type) {
-        put_bytes_field_always(&mut out, 3, &encode_store_goods(g, &row, &ctx.state));
+        put_bytes_field_always(&mut out, 3, &encode_store_goods(g, &row, &ctx.state, &ctx.roster));
     }
     out
 }
@@ -164,6 +230,12 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         put_varint_field(&mut reply, 1, 2);
         return reply;
     };
+    // Same derived eligibility as the goods list flag: reject a gated row
+    // before any currency debit, purchase ledger count or reward grant.
+    if !store_requirement_met(&row, ctx.roster) {
+        put_varint_field(&mut reply, 1, RESULT_STORE_NOT_PURCHASABLE);
+        return reply;
+    }
     let Some(pt) = pg::tables() else { return reply };
     let limit_type = u32v(&row, "Limit_Type");
     let limit_count = u32v(&row, "Limit_Count");
@@ -203,7 +275,7 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut ntf = Vec::new();
     put_varint_field(&mut ntf, 1, charge_type as u64);
     for (_, r) in store_rows(charge_type) {
-        put_bytes_field_always(&mut ntf, 2, &encode_store_goods(g, &r, &st));
+        put_bytes_field_always(&mut ntf, 2, &encode_store_goods(g, &r, &st, &roster));
     }
     frames.push((24052, ntf));
     if !pn::commit(ctx, st, items, roster, frames, true) {
@@ -773,6 +845,65 @@ mod tests {
         out
     }
 
+    // Authored p_storetable_item CharacterOwned rows: (goods id, character id, item id).
+    const CHARACTER_OWNED_ROWS: &[(u32, u32, u32)] = &[
+        (30005, 1505, 11801505),
+        (30006, 1502, 11801502),
+        (30007, 1503, 11801503),
+        (30008, 1507, 11801507),
+        (30009, 1509, 11801509),
+    ];
+
+    fn list_body(charge_type: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, charge_type as u64);
+        b
+    }
+
+    fn goods_list_entries(env: &mut StoreEnv, charge_type: u32) -> Vec<(u32, Vec<u8>)> {
+        let (rcmd, resp) = env.send(24050, &list_body(charge_type));
+        assert_eq!(rcmd, 24051);
+        let f = parse_fields(&resp);
+        assert_eq!(field_varint(&f, 1).unwrap_or(0), 0, "goods list result");
+        assert_eq!(
+            field_varint(&f, 2).unwrap_or(0) as u32,
+            charge_type,
+            "goods list charge type"
+        );
+        let mut out = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(3, b) = fl {
+                let ef = parse_fields(b);
+                let id = field_varint(&ef, 1).unwrap_or(0) as u32;
+                out.push((id, b.to_vec()));
+            }
+        }
+        out
+    }
+
+    fn goods_entry(entries: &[(u32, Vec<u8>)], id: u32) -> Vec<u8> {
+        entries
+            .iter()
+            .find(|(gid, _)| *gid == id)
+            .map(|(_, b)| b.clone())
+            .unwrap_or_else(|| panic!("missing goods entry {id}"))
+    }
+
+    fn entry_varint(entry: &[u8], field: u32) -> Option<u64> {
+        let f = parse_fields(entry);
+        field_varint(&f, field)
+    }
+
+    fn entry_bytes(entry: &[u8], field: u32) -> Vec<Vec<u8>> {
+        let f = parse_fields(entry);
+        f.iter()
+            .filter_map(|fl| match fl {
+                Field::Bytes(n, b) if *n == field => Some(b.to_vec()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn authored_gift_game_currency_rows_charge_exact_price_before_grant_and_persist() {
         if !ensure_tables() {
@@ -1018,5 +1149,401 @@ mod tests {
             progress_before,
             "bag file restored after failed save"
         );
+    }
+
+    #[test]
+    fn authored_character_owned_store_rows_gate_goods_list_flag() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let rows = store_rows(4);
+        for &(id, char_id, item_id) in CHARACTER_OWNED_ROWS {
+            let row = rows
+                .iter()
+                .find(|(rid, _)| *rid == id)
+                .map(|(_, r)| r)
+                .unwrap_or_else(|| panic!("missing store row {id}"));
+            assert_eq!(u32v(row, "Charge_Type"), 4);
+            assert_eq!(u32v(row, "Currency_Type"), 2);
+            assert_eq!(u32v(row, "Currency_Param"), 21100003);
+            assert_eq!(row.get("Original_Price").and_then(|v| v.as_u64()), Some(540));
+            assert_eq!(u32v(row, "Item_Id"), item_id);
+            assert_eq!(u32v(row, "Requirement_Type"), 2);
+            assert_eq!(
+                row.get("Requirement_Param").and_then(|v| v.as_array()),
+                Some(&vec![Value::String(char_id.to_string())]),
+                "authored requirement param for {id}"
+            );
+        }
+        let plain = rows
+            .iter()
+            .find(|(rid, _)| *rid == 30004)
+            .map(|(_, r)| r)
+            .expect("row 30004");
+        assert_eq!(u32v(plain, "Requirement_Type"), 0);
+
+        let mut unowned = StoreEnv::new("list_unowned", State::default(), Vec::new(), Vec::new());
+        let entries = goods_list_entries(&mut unowned, 4);
+        for &(id, char_id, _) in CHARACTER_OWNED_ROWS {
+            let e = goods_entry(&entries, id);
+            assert_eq!(
+                entry_varint(&e, 20),
+                Some(0),
+                "row {id} requirement_met must be explicit false"
+            );
+            assert_eq!(entry_varint(&e, 13), Some(2), "row {id} requirement_type");
+            assert_eq!(
+                entry_bytes(&e, 14),
+                vec![char_id.to_string().into_bytes()],
+                "row {id} requirement_param"
+            );
+        }
+        let plain_entry = goods_entry(&entries, 30004);
+        assert_eq!(
+            entry_varint(&plain_entry, 20),
+            Some(1),
+            "no-requirement row stays purchasable"
+        );
+        assert_eq!(entry_varint(&plain_entry, 13), None);
+        assert!(entry_bytes(&plain_entry, 14).is_empty());
+
+        let mut partial = StoreEnv::new("list_partial", State::default(), Vec::new(), vec![1505]);
+        let entries = goods_list_entries(&mut partial, 4);
+        let owned_entry = goods_entry(&entries, 30005);
+        assert_eq!(entry_varint(&owned_entry, 20), Some(1));
+        assert_eq!(entry_varint(&owned_entry, 13), None);
+        assert!(entry_bytes(&owned_entry, 14).is_empty());
+        for &(id, _, _) in &CHARACTER_OWNED_ROWS[1..] {
+            let e = goods_entry(&entries, id);
+            assert_eq!(entry_varint(&e, 20), Some(0), "row {id} still unowned");
+            assert_eq!(entry_varint(&e, 13), Some(2));
+        }
+
+        let owned: Vec<u32> = CHARACTER_OWNED_ROWS.iter().map(|&(_, c, _)| c).collect();
+        let mut all = StoreEnv::new("list_owned", State::default(), Vec::new(), owned);
+        let entries = goods_list_entries(&mut all, 4);
+        for &(id, _, _) in CHARACTER_OWNED_ROWS {
+            let e = goods_entry(&entries, id);
+            assert_eq!(
+                entry_varint(&e, 20),
+                Some(1),
+                "row {id} owned is purchasable"
+            );
+            assert_eq!(entry_varint(&e, 13), None);
+            assert!(entry_bytes(&e, 14).is_empty());
+        }
+    }
+
+    #[test]
+    fn character_owned_store_rejects_unowned_purchase_without_mutation() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        for (idx, &(id, _, _)) in CHARACTER_OWNED_ROWS.iter().enumerate() {
+            let owned_other = CHARACTER_OWNED_ROWS[(idx + 1) % CHARACTER_OWNED_ROWS.len()].1;
+            let mut st = State::default();
+            st.set_wallet(7, 1000);
+            let mut env = StoreEnv::new(
+                &format!("gate_unowned_{id}"),
+                st,
+                Vec::new(),
+                vec![owned_other],
+            );
+            let state_before = std::fs::read(env.state_path()).unwrap();
+            let progress_before = std::fs::read(env.progress_path()).unwrap();
+            let roster_before = std::fs::read(env.roster_path()).unwrap();
+            let items_before = env.items.clone();
+            let (rcmd, resp) = env.send(24053, &buy_body(4, id, 1));
+            assert_eq!(rcmd, 24054);
+            assert_eq!(
+                reply_code(&resp),
+                RESULT_STORE_NOT_PURCHASABLE,
+                "row {id} with only character {owned_other} must be denied"
+            );
+            assert_eq!(env.state.wallet(7), 1000, "row {id} no wallet debit");
+            assert_eq!(env.items, items_before, "row {id} bag unchanged");
+            assert_eq!(env.roster, vec![owned_other], "row {id} roster unchanged");
+            assert!(
+                env.extra.is_empty(),
+                "row {id} denied purchase emits no frames or notification"
+            );
+            assert!(
+                env.state.store.bought_counts.is_empty(),
+                "row {id} no purchase count"
+            );
+            assert!(
+                env.state.activity.daily.progress.is_empty(),
+                "row {id} no purchase event"
+            );
+            assert_eq!(
+                std::fs::read(env.state_path()).unwrap(),
+                state_before,
+                "row {id} state file unchanged"
+            );
+            assert_eq!(
+                std::fs::read(env.progress_path()).unwrap(),
+                progress_before,
+                "row {id} bag file unchanged"
+            );
+            assert_eq!(
+                std::fs::read(env.roster_path()).unwrap(),
+                roster_before,
+                "row {id} roster file unchanged"
+            );
+
+            let (_, resp) = env.send(24053, &buy_body(4, id, 1));
+            assert_eq!(
+                reply_code(&resp),
+                RESULT_STORE_NOT_PURCHASABLE,
+                "row {id} repeat still denied"
+            );
+            assert!(env.extra.is_empty());
+            assert_eq!(std::fs::read(env.state_path()).unwrap(), state_before);
+            assert_eq!(std::fs::read(env.progress_path()).unwrap(), progress_before);
+        }
+    }
+
+    #[test]
+    fn owned_character_store_purchase_debits_exactly_and_persists_one_count() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        for &(id, char_id, item_id) in CHARACTER_OWNED_ROWS {
+            for bag_funded in [false, true] {
+                let mode = if bag_funded { "bag" } else { "wallet" };
+                let mut st = State::default();
+                let items = if bag_funded {
+                    vec![(21100003, 1000)]
+                } else {
+                    st.set_wallet(7, 1000);
+                    Vec::new()
+                };
+                let mut env = StoreEnv::new(
+                    &format!("owned_{id}_{mode}"),
+                    st,
+                    items,
+                    vec![char_id],
+                );
+                let (rcmd, resp) = env.send(24053, &buy_body(4, id, 1));
+                assert_eq!(rcmd, 24054);
+                assert_eq!(
+                    reply_code(&resp),
+                    0,
+                    "row {id} ({mode}) owned purchase must succeed"
+                );
+                if bag_funded {
+                    assert_eq!(env.state.wallet(7), 0, "row {id} wallet untouched");
+                    assert_eq!(
+                        pg::bag_count(&env.items, 21100003),
+                        460,
+                        "row {id} exact 540 bag debit"
+                    );
+                    assert!(money_updates(&env.extra).is_empty());
+                    let changes = bag_changes(&env.extra);
+                    assert!(
+                        changes.iter().any(|(reason, its)| {
+                            *reason == 138 && its.contains(&(21100003, 460))
+                        }),
+                        "row {id} exact balance frame"
+                    );
+                    assert!(
+                        changes
+                            .iter()
+                            .any(|(reason, its)| *reason == 138 && its.contains(&(item_id, 1))),
+                        "row {id} grant frame"
+                    );
+                } else {
+                    assert_eq!(env.state.wallet(7), 460, "row {id} exact 540 wallet debit");
+                    assert_eq!(
+                        money_updates(&env.extra),
+                        vec![(7, 460)],
+                        "row {id} money update"
+                    );
+                    assert_eq!(pg::bag_count(&env.items, 21100003), 0);
+                    assert!(
+                        bag_changes(&env.extra)
+                            .iter()
+                            .any(|(reason, its)| *reason == 138 && its.contains(&(item_id, 1))),
+                        "row {id} grant frame"
+                    );
+                }
+                assert_eq!(
+                    pg::bag_count(&env.items, item_id),
+                    1,
+                    "row {id} reward granted once"
+                );
+                assert_eq!(
+                    env.state.store.bought_counts.get(&id.to_string()).copied(),
+                    Some(1),
+                    "row {id} purchase count is one"
+                );
+                assert_eq!(
+                    env.state.activity.daily.progress.get("39").copied(),
+                    Some(1),
+                    "row {id} purchase event"
+                );
+
+                let ntf = env
+                    .extra
+                    .iter()
+                    .find(|(cmd, _)| *cmd == 24052)
+                    .map(|(_, b)| b)
+                    .expect("store refresh notification");
+                let nf = parse_fields(ntf);
+                let row_entry = nf
+                    .iter()
+                    .filter_map(|fl| match fl {
+                        Field::Bytes(2, b) => Some(b.to_vec()),
+                        _ => None,
+                    })
+                    .find(|b| {
+                        let ef = parse_fields(b);
+                        field_varint(&ef, 1) == Some(id as u64)
+                    })
+                    .expect("row in store refresh notification");
+                assert_eq!(
+                    entry_varint(&row_entry, 20),
+                    Some(1),
+                    "row {id} refresh keeps requirement met"
+                );
+
+                let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+                assert_eq!(loaded.wallet(7), if bag_funded { 0 } else { 460 });
+                assert_eq!(
+                    loaded.store.bought_counts.get(&id.to_string()).copied(),
+                    Some(1),
+                    "row {id} persisted purchase count is one"
+                );
+                assert_eq!(
+                    loaded.activity.daily.progress.get("39").copied(),
+                    Some(1)
+                );
+                let progress =
+                    crate::progress::Progress::load_for(&env.dir, &env.account)
+                        .expect("bag persisted");
+                assert_eq!(pg::bag_count(&progress.items, item_id), 1);
+                assert_eq!(
+                    pg::bag_count(&progress.items, 21100003),
+                    if bag_funded { 460 } else { 0 }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_requirement_store_and_gift_purchases_stay_unaffected() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        // Same charge type 4 store, authored row 30033 has no Requirement_Type.
+        let mut env = StoreEnv::new(
+            "plain_store",
+            State::default(),
+            vec![(21100003, 90)],
+            Vec::new(),
+        );
+        let (_, resp) = env.send(24053, &buy_body(4, 30033, 1));
+        assert_eq!(reply_code(&resp), 0, "un-gated store row still buys");
+        assert_eq!(pg::bag_count(&env.items, 21100003), 0, "exact 90 debit");
+        assert_eq!(pg::bag_count(&env.items, 11300000), 1);
+        assert_eq!(env.state.store.bought_counts.get("30033").copied(), Some(1));
+
+        // Sale gift shop row 11003 also has no requirement; empty roster buys.
+        let mut gift = StoreEnv::new(
+            "plain_gift",
+            State::default(),
+            vec![(770001, 200)],
+            Vec::new(),
+        );
+        let (_, resp) = gift.send(24053, &buy_body(3, 11003, 1));
+        assert_eq!(reply_code(&resp), 0, "shop gift still buys without roster");
+        assert_eq!(pg::bag_count(&gift.items, 770001), 80, "exact 120 gift debit");
+        assert_eq!(pg::bag_count(&gift.items, 60100003), 1);
+        assert_eq!(gift.state.store.bought_counts.get("11003").copied(), Some(1));
+    }
+
+    #[test]
+    fn character_owned_requirement_fails_closed_on_absent_or_malformed_params() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let rows = store_rows(4);
+        let row = rows
+            .iter()
+            .find(|(rid, _)| *rid == 30005)
+            .map(|(_, r)| r.clone())
+            .expect("row 30005");
+        assert!(store_requirement_met(&row, &[1505]));
+        assert!(!store_requirement_met(&row, &[]));
+        assert!(!store_requirement_met(&row, &[1502]));
+
+        let mut no_params = row.clone();
+        no_params.as_object_mut().unwrap().remove("Requirement_Param");
+        assert!(
+            !store_requirement_met(&no_params, &[1505]),
+            "absent Requirement_Param fails closed"
+        );
+        let g = gp::tables().expect("gameplay tables");
+        let encoded = encode_store_goods(g, &no_params, &State::default(), &[1505]);
+        assert_eq!(entry_varint(&encoded, 20), Some(0));
+        assert_eq!(entry_varint(&encoded, 13), Some(2));
+        assert!(entry_bytes(&encoded, 14).is_empty());
+
+        let cases: Vec<(&str, Value)> = vec![
+            ("null", Value::Null),
+            ("empty_array", serde_json::json!([])),
+            ("empty_string", serde_json::json!([""])),
+            ("zero", serde_json::json!(["0"])),
+            ("signed", serde_json::json!(["+1505"])),
+            ("negative", serde_json::json!(["-1505"])),
+            ("non_numeric", serde_json::json!(["15o5"])),
+            ("suffix", serde_json::json!(["1505#1"])),
+            ("number", serde_json::json!([1505])),
+            ("not_array", serde_json::json!("1505")),
+            ("mixed", serde_json::json!(["1505", "bogus"])),
+        ];
+        for (label, params) in cases {
+            let mut r = row.clone();
+            r.as_object_mut()
+                .unwrap()
+                .insert("Requirement_Param".to_string(), params);
+            assert!(
+                !store_requirement_met(&r, &[1505]),
+                "malformed param {label} must fail closed"
+            );
+        }
+
+        let mut unsupported = row.clone();
+        unsupported.as_object_mut().unwrap().insert(
+            "Requirement_Type".to_string(),
+            serde_json::json!(1),
+        );
+        assert!(
+            !store_requirement_met(&unsupported, &[1505]),
+            "unimplemented requirement type fails closed"
+        );
+
+        let mut no_requirement = row.clone();
+        no_requirement.as_object_mut().unwrap().insert(
+            "Requirement_Type".to_string(),
+            serde_json::json!(0),
+        );
+        assert!(
+            store_requirement_met(&no_requirement, &[]),
+            "Requirement_Type 0 means no requirement"
+        );
+
+        let mut two_chars = row.clone();
+        two_chars.as_object_mut().unwrap().insert(
+            "Requirement_Param".to_string(),
+            serde_json::json!(["1505", "1502"]),
+        );
+        assert!(!store_requirement_met(&two_chars, &[1505]));
+        assert!(store_requirement_met(&two_chars, &[1505, 1502]));
     }
 }
