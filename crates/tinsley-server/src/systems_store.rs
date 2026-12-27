@@ -570,7 +570,17 @@ fn encode_big_card_data(st: &State, ctx: &Ctx) -> Vec<u8> {
     if exp != 0 {
         put_varint_field(&mut data, 3, exp as u64);
     }
-    let exp_today = st.activity.daily.progress.get("bigmonth").copied().unwrap_or(0);
+    let today = gp::day_key();
+    let exp_today = if st.activity.daily.day_key == today {
+        st.activity
+            .daily
+            .progress
+            .get("bigmonth")
+            .copied()
+            .unwrap_or(0)
+    } else {
+        0
+    };
     if exp_today != 0 {
         put_varint_field(&mut data, 4, exp_today as u64);
     }
@@ -2011,5 +2021,55 @@ mod tests {
             );
             drop(guard);
         }
+    }
+
+    #[test]
+    fn big_card_daily_exp_treats_stale_day_key_as_zero() {
+        let dir = temp_dir("big_card_daily_key");
+        let account = "store_big_card_daily_key";
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = Vec::new();
+        let mut extra = Vec::new();
+        let task_state: Option<crate::tasks::TaskState> = None;
+        let mut state = State::default();
+        state.activity.daily.day_key = "d0".to_string();
+        state
+            .activity
+            .daily
+            .progress
+            .insert("bigmonth".to_string(), 42);
+        let mut ctx = Ctx {
+            data_dir: &dir,
+            account,
+            state: &mut state,
+            items: &mut items,
+            roster: &mut roster,
+            role_gender: 0,
+            role_id: 0,
+            role_name: Vec::new(),
+            role_named: false,
+            task_state: &task_state,
+            engine: None,
+            extra: &mut extra,
+        };
+        let exp_today = |data: &[u8]| field_varint(&parse_fields(data), 4);
+
+        let stale = encode_big_card_data(&ctx.state, &ctx);
+        assert_eq!(
+            exp_today(&stale),
+            None,
+            "stale daily day_key must read big-month exp as zero"
+        );
+
+        let today = gp::day_key();
+        ctx.state.activity.daily.day_key = today;
+        let current = encode_big_card_data(&ctx.state, &ctx);
+        assert_eq!(
+            exp_today(&current),
+            Some(42),
+            "today's daily day_key must keep the stored big-month exp"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
