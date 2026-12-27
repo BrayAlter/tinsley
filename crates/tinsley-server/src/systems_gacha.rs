@@ -320,6 +320,32 @@ fn spend_item(
     true
 }
 
+/// Whether `grant_items` can actually deliver a reward for this item/count.
+/// `grant_items` silently ignores id/count zero and skips use_type 6/7/13
+/// entries whose table target is missing, so ordinary draw preflight must use
+/// the same table rules before debiting currency; otherwise a pull can spend
+/// and grant nothing (or advertise a reward it never delivered).
+fn item_grants_something(tb: &pg::Tables, item_id: u32, count: u32) -> bool {
+    if item_id == 0 || count == 0 || tb.item(item_id).is_none() {
+        return false;
+    }
+    match tb.item_use_type(item_id) {
+        6 => {
+            let cid = tb.item_param(item_id).first().copied().unwrap_or(0);
+            cid != 0 && tb.character(cid).is_some()
+        }
+        7 => {
+            let mid = tb.item_param(item_id).first().copied().unwrap_or(0);
+            mid != 0 && tb.motive(mid).is_some()
+        }
+        13 => {
+            let eid = tb.item_param(item_id).first().copied().unwrap_or(0);
+            eid != 0 && (tb.main_equipment(eid).is_some() || tb.sub_equipment(eid).is_some())
+        }
+        _ => true,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic tutorial recruitment (captured fresh-account first pull only).
 //
@@ -613,6 +639,13 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
     } else {
         cost_per.saturating_mul(draws)
     };
+    let Some(&cur) = p.currencies.first() else { return error(4) };
+    // Ordinary draw preflight: the configured cost currency must be a real
+    // plain bag item (UseType 0), matching spend_item's contract. Missing or
+    // non-currency cost ids fail closed before any debit or state mutation.
+    if total_cost == 0 || pt.item(cur).is_none() || pt.item_use_type(cur) != 0 {
+        return error(4);
+    }
     let mut st = ctx.state.clone();
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
@@ -623,9 +656,7 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
     if p.max_draws != 0 && ps.total_draws.saturating_add(draws) > p.max_draws {
         return error(6);
     }
-    let Some(&cur) = p.currencies.first() else { return error(4) };
-    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
-    if !spend_item(pt, &mut items, cur, total_cost, &mut frames) {
+    if pg::bag_count(&items, cur) < total_cost {
         return error(7);
     }
 
@@ -658,7 +689,11 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
         } else {
             pick_weighted(p, &mut rng, |_| true)
         };
-        let Some(rew) = reward else { continue };
+        // Fail closed: never debit a pull whose outcome cannot be resolved.
+        let Some(rew) = reward else { return error(4) };
+        if !item_grants_something(pt, rew.item, 1) {
+            return error(4);
+        }
         if rew.tier != "r" {
             sr_or_better = true;
         }
@@ -676,6 +711,9 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
     // Ten-pull guarantee: at least one SR-or-better result.
     if is_mult && !sr_or_better {
         if let Some(rew) = pick_weighted(p, &mut rng, |x| x.tier == "sr") {
+            if !item_grants_something(pt, rew.item, 1) {
+                return error(4);
+            }
             if let Some(last) = chosen.last_mut() {
                 *last = rew.item;
             }
@@ -701,20 +739,35 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
     } else {
         Vec::new()
     };
+    let extras_grantable =
+        |extras: &[(u32, u32)]| extras.iter().all(|&(eid, ec)| item_grants_something(pt, eid, ec));
     for item in chosen {
         let ut = pt.item_use_type(item);
         match ut {
             6 => {
                 let cid = pt.item_param(item).first().copied().unwrap_or(0);
-                if cid != 0 && sim_roster.contains(&cid) {
+                if cid == 0 || pt.character(cid).is_none() {
+                    return error(4);
+                }
+                if !extras_grantable(&char_extra) {
+                    return error(4);
+                }
+                if sim_roster.contains(&cid) {
                     let mut repeat = Vec::new();
                     let base = p.duplicate.character.constellation_base;
                     if base != 0 {
                         let conv = base.saturating_add(cid.saturating_sub(1000));
-                        if conv != 0 && pt.item(conv).is_some() {
-                            repeat.push((conv, 1));
-                            final_rewards.push((conv, 1));
+                        if conv == 0 || pt.item(conv).is_none() || !item_grants_something(pt, conv, 1) {
+                            return error(4);
                         }
+                        repeat.push((conv, 1));
+                        final_rewards.push((conv, 1));
+                    }
+                    if repeat.is_empty() && char_extra.is_empty() {
+                        // Duplicate conversion is local-default policy, but a
+                        // duplicate draw must never debit currency and grant
+                        // nothing.
+                        return error(4);
                     }
                     for &(eid, ec) in &char_extra {
                         final_rewards.push((eid, ec));
@@ -726,10 +779,8 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
                         extra_items: char_extra.clone(),
                     });
                 } else {
-                    if cid != 0 {
-                        sim_roster.insert(cid);
-                        new_chars.push(cid);
-                    }
+                    sim_roster.insert(cid);
+                    new_chars.push(cid);
                     final_rewards.push((item, 1));
                     for &(eid, ec) in &char_extra {
                         final_rewards.push((eid, ec));
@@ -744,10 +795,11 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
             }
             7 => {
                 let mid = pt.item_param(item).first().copied().unwrap_or(0);
-                let is_new = mid != 0 && !sim_motives.contains(&mid);
-                if mid != 0 {
-                    sim_motives.insert(mid);
+                if mid == 0 || pt.motive(mid).is_none() || !extras_grantable(&motive_extra) {
+                    return error(4);
                 }
+                let is_new = !sim_motives.contains(&mid);
+                sim_motives.insert(mid);
                 final_rewards.push((item, 1));
                 for &(eid, ec) in &motive_extra {
                     final_rewards.push((eid, ec));
@@ -757,6 +809,21 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
                     is_new,
                     repeat_convert: Vec::new(),
                     extra_items: motive_extra.clone(),
+                });
+            }
+            13 => {
+                let eid = pt.item_param(item).first().copied().unwrap_or(0);
+                let valid = eid != 0
+                    && (pt.main_equipment(eid).is_some() || pt.sub_equipment(eid).is_some());
+                if !valid {
+                    return error(4);
+                }
+                final_rewards.push((item, 1));
+                precious.push(proto::PreciousAwardEntry {
+                    item_id: item,
+                    is_new: false,
+                    repeat_convert: Vec::new(),
+                    extra_items: Vec::new(),
                 });
             }
             _ => {
@@ -769,6 +836,12 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
                 });
             }
         }
+    }
+    // Only debit after every draw has resolved to at least one real grant;
+    // failures above return a nonzero error with zero mutation/frames.
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if !spend_item(pt, &mut items, cur, total_cost, &mut frames) {
+        return error(7);
     }
     pg::grant_items(pt, &mut st, &mut items, &mut roster, &final_rewards, 18, 1, &mut frames);
     // 10206 drives the gacha ceremony/result screen on the client; it must
@@ -1944,3 +2017,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "systems_gacha_integrity_tests.rs"]
+mod integrity_tests;
