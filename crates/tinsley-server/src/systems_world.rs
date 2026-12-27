@@ -1974,25 +1974,62 @@ fn talent_level_up(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 }
 
 
-fn urban_memory_info(ctx: &Ctx) -> Vec<u8> {
+// c_urbanmemorytable currently carries the single authored memory 1001.
+const URBAN_MEMORY_ID: u32 = 1001;
+
+/// Persisted Urban Recollections progress shared by the 10810 query reply and
+/// the 10812 observation push so re-entry renders the same frozen snapshot.
+struct UrbanMemoryProgress {
+    level: u32,
+    experience: u32,
+    /// Fresh accounts keep the captured first-login shape (id-only entry);
+    /// once anything is persisted the stored level/EXP must be sent.
+    has_progress: bool,
+    observe: Vec<(u32, u32)>,
+}
+
+fn urban_memory_progress(st: &State) -> UrbanMemoryProgress {
+    let mut observe: Vec<(u32, u32)> = st
+        .observe_collection
+        .iter()
+        .filter(|(_, &state)| state != 0)
+        .map(|(&id, &state)| (id, state))
+        .collect();
+    observe.sort_unstable();
+    let has_progress =
+        !observe.is_empty() || st.urban_memory_level > 1 || st.urban_memory_exp > 0;
+    UrbanMemoryProgress {
+        level: st.urban_memory_level.max(1),
+        experience: st.urban_memory_exp,
+        has_progress,
+        observe,
+    }
+}
+
+fn urban_memory_info_payload(st: &State) -> Vec<u8> {
+    let snapshot = urban_memory_progress(st);
     let mut out = Vec::new();
-    // c_urbanmemorytable currently carries the single authored memory 1001.
     let mut um = Vec::new();
-    put_varint_field(&mut um, 1, 1001);
+    put_varint_field(&mut um, 1, URBAN_MEMORY_ID as u64);
+    if snapshot.has_progress {
+        // Wire spec: UrbanMemoryInfo.id#1, level#2, experience#3, rewards#4.
+        // level_rewards is left absent until reward-claim state is evidenced;
+        // emitting rows here would invent unearned/claimed reward flags.
+        put_varint_field(&mut um, 2, snapshot.level as u64);
+        put_varint_field(&mut um, 3, snapshot.experience as u64);
+    }
     put_bytes_field_always(&mut out, 2, &um);
-    let mut ids: Vec<u32> = ctx.state.observe_collection.keys().copied().collect();
-    ids.sort_unstable();
-    for id in ids {
-        let state = ctx.state.observe_collection.get(&id).copied().unwrap_or(0);
-        if state == 0 {
-            continue;
-        }
+    for (id, state) in snapshot.observe {
         let mut e = Vec::new();
         put_varint_field(&mut e, 1, id as u64);
         put_varint_field(&mut e, 2, state as u64);
         put_bytes_field_always(&mut out, 3, &e);
     }
     out
+}
+
+fn urban_memory_info(ctx: &Ctx) -> Vec<u8> {
+    urban_memory_info_payload(&ctx.state)
 }
 
 fn urban_memory_observe(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
@@ -2047,23 +2084,7 @@ fn urban_memory_observe(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
             pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 67, 1, &mut frames);
         }
     }
-    let info = {
-        let mut tmp = Vec::new();
-        let mut um = Vec::new();
-        put_varint_field(&mut um, 1, 1001);
-        put_bytes_field_always(&mut tmp, 2, &um);
-        let mut ids: Vec<u32> = st.observe_collection.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            let state = st.observe_collection.get(&id).copied().unwrap_or(0);
-            if state == 0 { continue; }
-            let mut e = Vec::new();
-            put_varint_field(&mut e, 1, id as u64);
-            put_varint_field(&mut e, 2, state as u64);
-            put_bytes_field_always(&mut tmp, 3, &e);
-        }
-        tmp
-    };
+    let info = urban_memory_info_payload(&st);
     frames.push((proto::CMD_SC_10811, info));
     let final_level = st.urban_memory_level;
     let final_exp = st.urban_memory_exp;
@@ -3182,7 +3203,7 @@ mod tests {
         handle(cmd, body, &mut ctx).expect("handled cmd")
     }
 
-    fn world_cmd(
+    fn world_cmd_frames(
         dir: &std::path::Path,
         account: &str,
         cmd: u32,
@@ -3190,7 +3211,7 @@ mod tests {
         state: &mut State,
         items: &mut Vec<(u32, u32)>,
         roster: &mut Vec<u32>,
-    ) -> (u32, Vec<u8>) {
+    ) -> (u32, Vec<u8>, Vec<(u32, Vec<u8>)>) {
         let task = None;
         let mut extra = Vec::new();
         let mut ctx = Ctx {
@@ -3207,7 +3228,21 @@ mod tests {
             engine: None,
             extra: &mut extra,
         };
-        handle(cmd, body, &mut ctx).expect("handled cmd")
+        let (cmd, resp) = handle(cmd, body, &mut ctx).expect("handled cmd");
+        (cmd, resp, extra)
+    }
+
+    fn world_cmd(
+        dir: &std::path::Path,
+        account: &str,
+        cmd: u32,
+        body: &[u8],
+        state: &mut State,
+        items: &mut Vec<(u32, u32)>,
+        roster: &mut Vec<u32>,
+    ) -> (u32, Vec<u8>) {
+        let (cmd, resp, _frames) = world_cmd_frames(dir, account, cmd, body, state, items, roster);
+        (cmd, resp)
     }
 
     fn field_u32(n: u32) -> Vec<u8> {
@@ -3881,6 +3916,168 @@ mod tests {
         assert_eq!(v.red_stage, 1);
         assert!(v.items.is_empty(), "row 3 is not unlocked at level 2");
         assert!(extra.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Decode 10811 body into (result, [(memory_id, level, exp, reward_rows)],
+    /// [(observe_cfg_id, observe_state)]). Missing optional fields stay None so
+    /// the fresh id-only response shape is distinguishable from persisted rows.
+    fn decode_urban_memory_body(
+        body: &[u8],
+    ) -> (
+        u64,
+        Vec<(u32, Option<u32>, Option<u32>, usize)>,
+        Vec<(u32, u32)>,
+    ) {
+        let f = parse_fields(body);
+        let result = field_varint(&f, 1).unwrap_or(0);
+        let mut memories = Vec::new();
+        let mut observes = Vec::new();
+        for fl in &f {
+            match fl {
+                Field::Bytes(2, b) => {
+                    let ef = parse_fields(b);
+                    let id = field_varint(&ef, 1).unwrap_or(0) as u32;
+                    let level = field_varint(&ef, 2).map(|v| v as u32);
+                    let exp = field_varint(&ef, 3).map(|v| v as u32);
+                    let rewards =
+                        ef.iter().filter(|x| matches!(x, Field::Bytes(4, _))).count();
+                    memories.push((id, level, exp, rewards));
+                }
+                Field::Bytes(3, b) => {
+                    let ef = parse_fields(b);
+                    observes.push((
+                        field_varint(&ef, 1).unwrap_or(0) as u32,
+                        field_varint(&ef, 2).unwrap_or(0) as u32,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        (result, memories, observes)
+    }
+
+    #[test]
+    fn urban_memory_reentry_reports_persisted_progress_without_duplicate_award() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("urban_reentry");
+        let acct = "u_urban_reentry";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Fresh account query matches the captured first-login response: only
+        // the authored memory id is emitted (no invented level/EXP/rewards).
+        let (cmd, fresh) =
+            world_cmd(&dir, acct, 10810, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 10811);
+        let (result, memories, observes) = decode_urban_memory_body(&fresh);
+        assert_eq!(result, 0);
+        assert_eq!(memories, vec![(1001u32, None, None, 0)]);
+        assert!(observes.is_empty());
+
+        // First observation commits progress, reward, and a refreshed 10811.
+        let observe_body = field_u32(1010077);
+        let (cmd, resp, frames) = world_cmd_frames(
+            &dir,
+            acct,
+            10812,
+            &observe_body,
+            &mut state,
+            &mut items,
+            &mut roster,
+        );
+        assert_eq!(cmd, 10813);
+        let rf = parse_fields(&resp);
+        assert_eq!(field_varint(&rf, 1).unwrap_or(0), 0);
+        assert_eq!(field_varint(&rf, 2), Some(1010077));
+        assert_eq!(field_varint(&rf, 3), Some(2));
+        let new_level = field_varint(&rf, 4).expect("10813 carries new_level");
+        let new_exp = field_varint(&rf, 5).expect("10813 carries new_experience");
+        assert_eq!(new_level, 2);
+        assert_eq!(new_exp, 100);
+        assert_eq!(state.observe_collection.get(&1010077), Some(&2));
+        assert_eq!(state.urban_memory_level, 2);
+        assert_eq!(state.urban_memory_exp, 100);
+        // RewardItem 21100008=1000 routes to wallet/money type 17.
+        assert_eq!(state.wallet(17), 1000);
+
+        let push = frames
+            .iter()
+            .find(|(c, _)| *c == proto::CMD_SC_10811)
+            .expect("observe pushes refreshed 10811");
+        let (presult, pmemories, pobserves) = decode_urban_memory_body(&push.1);
+        assert_eq!(presult, 0);
+        assert_eq!(
+            pmemories,
+            vec![(1001u32, Some(new_level as u32), Some(new_exp as u32), 0)]
+        );
+        assert_eq!(pobserves, vec![(1010077u32, 2)]);
+
+        // Reconnect from persisted state: query must equal the committed push.
+        let mut loaded = State::load(&dir, acct).expect("state persisted");
+        assert_eq!(loaded.urban_memory_level, new_level as u32);
+        assert_eq!(loaded.urban_memory_exp, new_exp as u32);
+        assert_eq!(loaded.observe_collection.get(&1010077), Some(&2));
+        assert_eq!(loaded.wallet(17), 1000);
+        let prog = crate::progress::Progress::load_for(&dir, acct).expect("bag persisted");
+        let mut reloaded_items: Vec<(u32, u32)> = prog.items;
+        let mut reloaded_roster = roster.clone();
+        let (cmd, query) = world_cmd(
+            &dir,
+            acct,
+            10810,
+            &[],
+            &mut loaded,
+            &mut reloaded_items,
+            &mut reloaded_roster,
+        );
+        assert_eq!(cmd, 10811);
+        assert_eq!(query, push.1, "reconnect query must match observe push");
+        let (qresult, qmemories, qobserves) = decode_urban_memory_body(&query);
+        assert_eq!(qresult, 0);
+        assert_eq!(qmemories, pmemories);
+        assert_eq!(qobserves, pobserves);
+
+        // Re-observing an already-observed row returns the same persisted
+        // progress and awards nothing a second time.
+        let state_before = std::fs::read(pg::state_file(&dir, acct)).expect("state file");
+        let (cmd, dup_resp, dup_frames) = world_cmd_frames(
+            &dir,
+            acct,
+            10812,
+            &observe_body,
+            &mut loaded,
+            &mut reloaded_items,
+            &mut reloaded_roster,
+        );
+        assert_eq!(cmd, 10813);
+        let df = parse_fields(&dup_resp);
+        assert_eq!(field_varint(&df, 1).unwrap_or(0), 0);
+        assert_eq!(field_varint(&df, 2), Some(1010077));
+        assert_eq!(field_varint(&df, 3), Some(2));
+        assert_eq!(field_varint(&df, 4), Some(new_level));
+        assert_eq!(field_varint(&df, 5), Some(new_exp));
+        assert!(dup_frames.is_empty(), "duplicate observe must not push frames");
+        assert_eq!(loaded.wallet(17), 1000, "reward must not be granted twice");
+        assert_eq!(
+            std::fs::read(pg::state_file(&dir, acct)).expect("state file"),
+            state_before,
+            "duplicate observe must not rewrite persisted state"
+        );
+        let (_, requery) = world_cmd(
+            &dir,
+            acct,
+            10810,
+            &[],
+            &mut loaded,
+            &mut reloaded_items,
+            &mut reloaded_roster,
+        );
+        assert_eq!(requery, query, "duplicate observe must not distort the snapshot");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
