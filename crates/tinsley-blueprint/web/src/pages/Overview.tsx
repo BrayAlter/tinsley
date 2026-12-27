@@ -143,6 +143,10 @@ export function OverviewPage() {
 
   const maintenance = data.maintenance;
   const healthy = healthyCount(data.services);
+  const lifecycleStates = data.services.map(serviceLifecycle);
+  const attentionCount = lifecycleStates.filter((s) => s === 'failed' || s === 'degraded').length;
+  const stoppedCount = lifecycleStates.filter((s) => s === 'stopped').length;
+  const unknownCount = lifecycleStates.filter((s) => s === 'unknown').length;
   const total = data.services.length;
   const overall = overallPosture(data);
   const backupUnavailable = data.last_backup === null;
@@ -294,9 +298,11 @@ export function OverviewPage() {
             sub={
               total === 0
                 ? 'No services reported'
-                : healthy === total
-                  ? 'All supervised processes healthy'
-                  : `${total - healthy} need${total - healthy === 1 ? 's' : ''} attention`
+                : attentionCount > 0
+                  ? `${attentionCount} need${attentionCount === 1 ? 's' : ''} attention`
+                  : healthy === total
+                    ? 'All supervised processes healthy'
+                    : `${stoppedCount} stopped · ${unknownCount} unknown`
             }
           />
           <Instrument
@@ -565,30 +571,62 @@ export function OverviewPage() {
 
 type PostureTone = 'ok' | 'warn' | 'bad' | 'muted';
 
+function serviceLifecycle(svc: ServiceStatus): string {
+  const s = (svc.lifecycle_state ?? '').trim().toLowerCase();
+  if (s) return s;
+  return svc.healthy ? 'running' : 'unknown';
+}
+
+const LIFECYCLE_LABELS: Record<string, string> = {
+  running: 'Running',
+  stopped: 'Stopped',
+  starting: 'Starting',
+  stopping: 'Stopping',
+  degraded: 'Degraded',
+  failed: 'Failed',
+  unknown: 'Unknown',
+};
+
+const LIFECYCLE_TONES: Record<string, 'ok' | 'warn' | 'danger' | 'muted'> = {
+  running: 'ok',
+  stopped: 'muted',
+  starting: 'warn',
+  stopping: 'warn',
+  degraded: 'warn',
+  failed: 'danger',
+  unknown: 'muted',
+};
+
+function lifecycleLabel(svc: ServiceStatus): string {
+  const s = serviceLifecycle(svc);
+  return LIFECYCLE_LABELS[s] ?? s;
+}
+
+function lifecycleTone(svc: ServiceStatus): 'ok' | 'warn' | 'danger' | 'muted' {
+  return LIFECYCLE_TONES[serviceLifecycle(svc)] ?? 'muted';
+}
+
 function overallPosture(data: Overview): { tone: PostureTone; headline: string; detail: string } {
   const total = data.services.length;
-  const healthy = healthyCount(data.services);
-  const unhealthy = total - healthy;
+  const states = data.services.map(serviceLifecycle);
+  const running = states.filter((s) => s === 'running').length;
+  const stopped = states.filter((s) => s === 'stopped').length;
+  const neutral = states.filter((s) => s === 'stopped' || s === 'unknown').length;
+  const attention = states.filter((s) => s === 'failed' || s === 'degraded').length;
+  const starting = states.filter((s) => s === 'starting' || s === 'stopping').length;
 
   if (data.maintenance.enabled) {
     return {
       tone: 'warn',
       headline: 'Maintenance mode is active',
-      detail: total > 0 ? `${healthy} of ${total} supervised services report healthy while maintenance is on.` : 'The control plane reports an active maintenance window.',
+      detail: total > 0 ? `${running} of ${total} supervised services report running while maintenance is on.` : 'The control plane reports an active maintenance window.',
     };
   }
-  if (unhealthy > 0) {
+  if (attention > 0) {
     return {
       tone: 'bad',
-      headline: `${unhealthy} service${unhealthy === 1 ? '' : 's'} need attention`,
-      detail: `${healthy} of ${total} supervised services report healthy. Review service health before taking further action.`,
-    };
-  }
-  if (!data.recorder.healthy) {
-    return {
-      tone: 'bad',
-      headline: 'Recorder is unhealthy',
-      detail: 'The capture recorder reports unhealthy even though supervised services are responding.',
+      headline: `${attention} service${attention === 1 ? '' : 's'} need attention`,
+      detail: `${running} of ${total} supervised services are running; ${attention} report a failed or degraded lifecycle state.`,
     };
   }
   if (total === 0) {
@@ -598,10 +636,36 @@ function overallPosture(data: Overview): { tone: PostureTone; headline: string; 
       detail: 'The backend returned an empty service list. Service health cannot be summarised.',
     };
   }
+  if (neutral === total) {
+    return {
+      tone: 'muted',
+      headline: stopped > 0 ? `${stopped} service${stopped === 1 ? '' : 's'} stopped` : 'Service state is unknown',
+      detail: stopped > 0
+        ? 'Stopped states were recorded by operator control or isolated shutdown. No unexpected termination is indicated.'
+        : 'No listener responded and no desired state was recorded, so a failure cannot be inferred from the missing listener alone.',
+    };
+  }
+  if (starting > 0) {
+    return {
+      tone: 'warn',
+      headline: `${running} running, ${starting} transitioning`,
+      detail: 'A control action is in progress; lifecycle state refreshes with the next bounded probe.',
+    };
+  }
+  if (running === total && !data.recorder.healthy && serviceLifecycle(data.services.find((s) => s.id === 'recorder_gateway') ?? data.services[0]) === 'running') {
+    return {
+      tone: 'bad',
+      headline: 'Recorder is unhealthy',
+      detail: 'The capture recorder reports unhealthy even though supervised services are responding.',
+    };
+  }
+  const cold = total - running;
   return {
     tone: 'ok',
-    headline: 'All supervised services operational',
-    detail: `${total} supervised ${total === 1 ? 'service reports' : 'services report'} healthy, and the recorder is capturing.`,
+    headline: cold === 0 ? 'All supervised services operational' : 'Blueprint operational; local game services idle',
+    detail: cold === 0
+      ? `${running} supervised ${running === 1 ? 'service reports' : 'services report'} running.`
+      : `${running} of ${total} services are running; ${stopped} intentionally stopped, ${neutral - stopped} unknown. Blueprint remains available independently.`,
   };
 }
 
@@ -667,11 +731,11 @@ function Topology({ services }: { services: ServiceStatus[] }) {
           <div className="ws-endpoint" key={svc.id}>
             <div className="ws-endpoint-head">
               <span className="ws-endpoint-name">
-                <span className={cx('status-dot', svc.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+                <span className={cx('status-dot', serviceLifecycle(svc) === 'running' ? 'is-ok' : serviceLifecycle(svc) === 'failed' || serviceLifecycle(svc) === 'degraded' ? 'is-bad' : '')} aria-hidden="true" />
                 {svc.label}
               </span>
-              <Pill tone={svc.healthy ? 'ok' : 'danger'} dot>
-                {svc.healthy ? 'Healthy' : 'Down'}
+              <Pill tone={lifecycleTone(svc)} dot title={svc.lifecycle_reason ?? undefined}>
+                {lifecycleLabel(svc)}
               </Pill>
             </div>
             <div className="ws-endpoint-meta">
@@ -679,6 +743,7 @@ function Topology({ services }: { services: ServiceStatus[] }) {
               <span>PID <span className="mono">{svc.pid ?? '—'}</span></span>
               <span>Ownership <span className="mono">{svc.ownership || 'not_running'}</span></span>
             </div>
+            {svc.desired_state ? <div className="ws-endpoint-detail">Desired state: <span className="mono">{svc.desired_state}</span>{svc.lifecycle_reason ? ` · ${svc.lifecycle_reason}` : ''}</div> : null}
             {text(svc.detail) ? <div className="ws-endpoint-detail">{text(svc.detail)}</div> : null}
           </div>
         ))}
@@ -691,7 +756,7 @@ function ServiceLedgerRow({ svc }: { svc: ServiceStatus }) {
   const detail = text(svc.detail);
   return (
     <li className="ws-service-row">
-      <span className={cx('status-dot', svc.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+      <span className={cx('status-dot', serviceLifecycle(svc) === 'running' ? 'is-ok' : serviceLifecycle(svc) === 'failed' || serviceLifecycle(svc) === 'degraded' ? 'is-bad' : '')} aria-hidden="true" />
       <div className="ws-service-row-main">
         <div className="ws-service-row-name">
           {svc.label} <span className="mono svc-id">{svc.id}</span>
@@ -702,6 +767,12 @@ function ServiceLedgerRow({ svc }: { svc: ServiceStatus }) {
           PID <span className="mono">{svc.pid ?? '—'}</span>
           <span className="sep">·</span>
           Ownership <span className="mono">{svc.ownership || 'not_running'}</span>
+          {svc.desired_state ? (
+            <>
+              <span className="sep">·</span>
+              Desired <span className="mono">{svc.desired_state}</span>
+            </>
+          ) : null}
           {detail ? (
             <>
               <span className="sep">·</span>
@@ -710,8 +781,8 @@ function ServiceLedgerRow({ svc }: { svc: ServiceStatus }) {
           ) : null}
         </div>
       </div>
-      <Pill tone={svc.healthy ? 'ok' : 'danger'} dot>
-        {svc.healthy ? 'Healthy' : 'Unhealthy'}
+      <Pill tone={lifecycleTone(svc)} dot title={svc.lifecycle_reason ?? undefined}>
+        {lifecycleLabel(svc)}
       </Pill>
     </li>
   );
@@ -1074,7 +1145,7 @@ function TechnicalDetails({ data }: { data: Overview }) {
       <div className="ov-technical-body">
         <dl className="kv kv-compact">
           <div className="kv-row">
-            <dt>Commit</dt>
+            <dt>Build commit (embedded at build)</dt>
             <dd>{data.build.commit ? <MonoValue value={data.build.commit} display={shortSha(data.build.commit)} copyLabel="commit" /> : <span className="dv-empty">—</span>}</dd>
           </div>
           <div className="kv-row">
@@ -1140,7 +1211,7 @@ function TechnicalDetails({ data }: { data: Overview }) {
 /* ------------------------------------------------------------------ */
 
 function healthyCount(services: ServiceStatus[]): number {
-  return services.filter((s) => s.healthy).length;
+  return services.filter((s) => serviceLifecycle(s) === 'running' && s.healthy).length;
 }
 
 function AuditMiniTable({ entries }: { entries: AuditEntry[] }) {

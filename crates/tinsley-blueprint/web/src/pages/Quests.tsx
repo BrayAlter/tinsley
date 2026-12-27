@@ -365,6 +365,15 @@ function QuestView({ data }: { data: QuestInspect }) {
   const mainStatusLabel = mainCompleted ? 'Completed' : mainStatus === 'active' || main ? 'In progress' : null;
   const locationLabel = data.location?.display_name || data.map_name || null;
   const mainObjectives = main?.objectives && main.objectives.length > 0 ? main.objectives : main?.objective ? [main.objective] : [];
+  const selectionLabels: Record<string, string> = {
+    tracked_active: 'Tracked active quest',
+    active_main: 'Active main progression',
+    active_side: 'Active side quest',
+    available_progression: 'Available progression',
+    completed_history: 'Completed quest history',
+    none: 'No recorded progression',
+  };
+  const selectionLabel = data.primary_selection ? selectionLabels[data.primary_selection.category] ?? data.primary_selection.category : 'Main story cursor';
   const activeQuests = data.quests?.active ?? [];
   const trackedQuests = data.quests?.tracked ?? [];
   const acceptedQuests = data.quests?.accepted ?? [];
@@ -387,7 +396,7 @@ function QuestView({ data }: { data: QuestInspect }) {
               <span className="fq-hero-kicker-mark" aria-hidden="true" />
               <span>Quest inspector</span>
               <span className="fq-hero-kicker-sep" aria-hidden="true">/</span>
-              <span>Main story cursor</span>
+              <span>{selectionLabel}</span>
             </div>
             {main ? (
               <div className="fq-hero-title-row">
@@ -653,6 +662,26 @@ function QuestView({ data }: { data: QuestInspect }) {
             </p>
 
             <div className="fq-active-quests">
+              {data.primary_selection ? (
+                <div className="fq-inset" aria-label="Quest prioritization">
+                  <span className="mini-label">Inspector priority</span>
+                  <div className="pill-row">
+                    <Pill tone="gold">{selectionLabel}</Pill>
+                    <span className="muted-text small">{data.primary_selection.reason}</span>
+                  </div>
+                  {data.persisted_pointer && data.persisted_pointer.task_id ? (
+                    <p className="muted-text small" style={{ margin: '4px 0 0' }}>
+                      Persisted task pointer: #{text(data.persisted_pointer.task_id)} · {data.persisted_pointer.completed ? 'completed' : 'active'}
+                      {data.persisted_pointer.completed && data.primary_selection.category !== 'completed_history'
+                        ? ' - historical pointer, not presented as the current objective.'
+                        : ''}
+                    </p>
+                  ) : null}
+                  <p className="muted-text small" style={{ margin: '4px 0 0' }}>
+                    Priority: {data.primary_selection.priority_order.map((p) => selectionLabels[p] ?? p.replace(/_/g, ' ')).join(' → ')}
+                  </p>
+                </div>
+              ) : null}
               <h3 className="fq-tech-title">Active quests</h3>
               {activeQuests.length === 0 ? (
                 <p className="muted-text small">No active tracked or side quests reported.</p>

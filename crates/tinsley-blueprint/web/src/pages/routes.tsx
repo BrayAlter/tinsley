@@ -3,6 +3,7 @@ import { OverviewPage } from './Overview';
 import { PlayersPage } from './Players';
 import { CatalogPage } from './Catalog';
 import { SparrowPage } from './Sparrow';
+import { WelcomeMailPage } from './WelcomeMail';
 import { RewardsPage } from './Rewards';
 import { QuestsPage } from './Quests';
 import { ClockworkPage } from './Clockwork';
@@ -21,7 +22,7 @@ export function PageRouter({ route }: { route: Route }) {
     case 'catalog':
       return <CatalogPage route={route} />;
     case 'sparrow':
-      return <SparrowPage route={route} />;
+      return route.path[0] === 'welcome' ? <WelcomeMailPage /> : <SparrowPage route={route} />;
     case 'quests':
       return <QuestsPage route={route} />;
     case 'rewards':

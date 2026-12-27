@@ -334,3 +334,31 @@ modified by Blueprint; they remain readable clone sources.
 
 - `GET /api/audit?limit=&actor=&action=&q=` -> `{entries:[{id,ts_ms,actor,role,action,
     target,result,detail,correlation_id}]}` (newest first; secrets excluded).
+
+
+## Final acceptance correction endpoints (Phase II closure)
+
+Canonical catalog (authenticated read-only):
+- `GET /api/catalog/entities?q=&category=&kind=&rarity=&sort=&limit=&offset=&full=` — canonical entities with variants, counts and `matched_variant`; searching a raw ID resolves its canonical entity.
+- `GET /api/catalog/entities/{id}` — full canonical entity detail (variants, technical, provenance, raw IDs).
+- `GET /api/catalog/raw` — generated artifact provenance, 22 icon corrections, unresolved raw record index.
+- `GET /api/catalog/raw/{id}` — raw record plus canonical entity and variant relationship.
+- `POST /api/catalog/sets/resolve` — `{entity_id, rarity?, equipment_level?}` resolves every set piece to exactly one authored variant, or returns `ok:false` with per-piece errors. No partial set is returned.
+- `GET /api/catalog/meta` — now also includes `canonical` artifact metadata and `raw_catalog_records`.
+
+Sparrow Post reward validation:
+- `POST /api/mail/preview` and `POST /api/mail/send` accept optional attachment metadata `entity_id`, `rarity`, `equipment_level`, `variant_label` in addition to `item_id` and `count`. The backend validates exact variant match, catalog existence, grantability, hold limit, character acquisition quantity/mapping, duplicate character ownership across recipients (all owners → 400, partial → warning) and protected-item warnings. Preview returns `warnings` and enriched `attachments_resolved` (entity, rarity, level, reward class, icon, character id, special acquisition). Send re-runs the same validation.
+
+Welcome Mail (GM+ for reads/draft/test; typed confirmation required for state changes):
+- `GET /api/mail/welcome` — template state, active revision, draft, revision history, automatic ledger entries and test history statistics, audit entries, persistence boundary note.
+- `PUT /api/mail/welcome/draft` — `{sender, subject, body, attachments}` validates and saves draft only; never mutates active.
+- `POST /api/mail/welcome/activate` — `{confirm:"ACTIVATE WELCOME MAIL"}` creates immutable revision and enables automatic delivery.
+- `POST /api/mail/welcome/disable` — `{confirm:"DISABLE WELCOME MAIL"}`.
+- `POST /api/mail/welcome/enable` — `{confirm:"ENABLE WELCOME MAIL"}` re-enables active revision.
+- `POST /api/mail/welcome/test` — `{account, confirm:"SEND TEST WELCOME MAIL", source:"draft"|"active"}` validates against the tester account and writes a normal admin mail with `[Test] ` prefix + `welcome_test_*` batch id. Never creates an automatic entitlement.
+
+Quest Inspector (`GET /api/quests/inspect`): adds `primary_selection` (`category`, `reason`, `task_id`, `step_idx`, priority order) and `persisted_pointer` (`task_id`, `step_idx`, `completed`). `main_task` reflects the selected priority quest. Priority: tracked_active → active_main → active_side → available_progression → completed_history.
+
+Services (`/api/services`): each service status now includes `lifecycle_state` (`running|stopped|starting|stopping|degraded|failed|unknown`), `desired_state`, `last_transition_ms`, `lifecycle_reason`. Desired state is recorded by Blueprint start/stop actions in `bp/service_lifecycle.json`.
+
+Build provenance: `/api/overview`, `/api/foundry/summary` and diagnostic bundles add `commit_short`, `commit_source:"embedded_at_build"`, `repo_head`, `working_tree_dirty`, `build_time_ms`; `commit` is now the compile-time embedded commit, never runtime repository HEAD.

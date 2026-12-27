@@ -4,6 +4,7 @@
 use crate::auth::AuthUser;
 use crate::catalog::load_catalog;
 use crate::data;
+use crate::entities::{load_entities, owned_roster, validate_reward_item, SelectionExpectation};
 use crate::error::{ApiError, ApiResult};
 use crate::util::{now_ms, random_hex, read_json};
 use crate::AppState;
@@ -20,6 +21,17 @@ pub struct MailAttachment {
     #[serde(deserialize_with = "crate::util::de_id")]
     pub item_id: String,
     pub count: u64,
+    /// Optional canonical selector metadata. Validated independently on the
+    /// backend; a mismatch between selected entity/rarity/level and the exact
+    /// variant item id is rejected.
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    #[serde(default)]
+    pub rarity: Option<u32>,
+    #[serde(default)]
+    pub equipment_level: Option<u32>,
+    #[serde(default)]
+    pub variant_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,10 +108,7 @@ pub struct DeliveryFile {
     pub deliveries: Vec<Delivery>,
 }
 
-pub async fn options(
-    State(st): State<Arc<AppState>>,
-    auth: AuthUser,
-) -> ApiResult<Json<Value>> {
+pub async fn options(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let _ = auth;
     let accounts = data::discover_accounts(&st.cfg.data_dir);
     let mut list: Vec<String> = vec!["all".to_string()];
@@ -190,15 +199,83 @@ fn resolve_recipients(st: &AppState, v: &Value) -> Result<ResolvedRecipients, Ap
 struct PreviewOutcome {
     resolved: ResolvedRecipients,
     attachments_resolved: Vec<Value>,
+    attachment_warnings: Vec<String>,
+    resolved_names: Vec<String>,
     errors: Vec<String>,
     subject: String,
     body: String,
     expires_at_ms: Option<i64>,
 }
 
+fn legacy_reward_resolution(
+    st: &AppState,
+    a: &MailAttachment,
+) -> Option<crate::entities::RewardCheck> {
+    let catalog = load_catalog(&st.cfg);
+    let item = catalog.by_id.get(&a.item_id).map(|i| &catalog.items[*i])?;
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    if a.item_id.parse::<u64>().is_err() {
+        errors.push(format!("attachment item_id '{}' is not numeric", a.item_id));
+    }
+    if a.count == 0 || a.count > 9999 {
+        errors.push(format!("attachment {} count must be 1..=9999", a.item_id));
+    }
+    let grantable = match item.show_type {
+        Some(30) => false,
+        _ => matches!(
+            item.use_type,
+            None | Some(0) | Some(6) | Some(7) | Some(9) | Some(13)
+        ),
+    };
+    if !grantable {
+        errors.push(format!(
+            "attachment item {} uses unsupported reward path show_type={:?} use_type={:?}",
+            a.item_id, item.show_type, item.use_type
+        ));
+    }
+    if let Some(limit) = item.hold_limit {
+        if limit > 0 && a.count > limit {
+            errors.push(format!(
+                "attachment {} count {} exceeds authored hold limit {}",
+                a.item_id, a.count, limit
+            ));
+        }
+    }
+    let reward_class = match item.use_type {
+        Some(6) => "character_acquisition",
+        Some(13) => "equipment",
+        Some(9) => "currency",
+        Some(7) => "motive",
+        Some(0) | None => "normal_inventory",
+        _ => "special_use_preview_only",
+    }
+    .to_string();
+    warnings.push("Validated through legacy catalog fallback (no canonical entity record staged for this fixture id)".into());
+    Some(crate::entities::RewardCheck {
+        item_id: a.item_id.clone(),
+        entity_id: None,
+        entity_name: None,
+        variant_name: Some(item.name.clone()),
+        display_name: item.name.clone(),
+        icon_url: item.icon_url.clone(),
+        category: Some(item.category.clone()),
+        rarity: item.rarity,
+        equipment_level: None,
+        slot_label: None,
+        reward_class,
+        count: a.count,
+        grantable,
+        character_id: None,
+        warnings,
+        errors,
+    })
+}
+
 fn build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
     let mut resolved = resolve_recipients(st, &req.recipients)?;
     let mut errors = std::mem::take(&mut resolved.errors);
+    let mut warnings: Vec<String> = Vec::new();
     let subject = req.subject.trim().to_string();
     if subject.is_empty() {
         errors.push("subject is required".into());
@@ -216,32 +293,96 @@ fn build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
             errors.push("expires_at_ms must be in the future".into());
         }
     }
-    let catalog = load_catalog(&st.cfg);
+    let entities = load_entities(&st.cfg);
+    let protected = crate::api_rewards::protected_item_ids(&st.store);
     let mut attachments_resolved = Vec::new();
+    let mut resolved_names = Vec::new();
     for a in &req.attachments {
-        if a.count == 0 || a.count > 9999 {
-            errors.push(format!("attachment {} count must be 1..=9999", a.item_id));
+        let check = if entities.raw(&a.item_id).is_some() {
+            let exp = SelectionExpectation {
+                entity_id: a.entity_id.as_deref(),
+                rarity: a.rarity,
+                equipment_level: a.equipment_level,
+            };
+            let mut check = validate_reward_item(&entities, &a.item_id, a.count, &exp, &protected);
+            if let Some(vl) = a.variant_label.as_deref() {
+                let actual = check.display_name.as_str();
+                if !vl.trim().is_empty() && !actual.eq_ignore_ascii_case(vl.trim()) {
+                    check.warnings.push(format!(
+                        "Variant label '{}' normalized to exact authored variant '{}'",
+                        vl, actual
+                    ));
+                }
+            }
+            check
+        } else {
+            match legacy_reward_resolution(st, a) {
+                Some(check) => check,
+                None => {
+                    errors.push(format!(
+                        "attachment item {} does not exist in progression.json or canonical entities",
+                        a.item_id
+                    ));
+                    continue;
+                }
+            }
+        };
+        errors.extend(check.errors.iter().cloned());
+        warnings.extend(check.warnings.iter().cloned());
+        // Duplicate-owned-character handling across the selected recipients.
+        if let Some(cid) = check.character_id.as_deref() {
+            let cid_num = cid.parse::<u32>().unwrap_or(0);
+            let mut owners = Vec::new();
+            if cid_num != 0 {
+                for acct in &resolved.accounts {
+                    if owned_roster(&st.cfg.data_dir, acct).contains(&cid_num) {
+                        owners.push(acct.clone());
+                    }
+                }
+            }
+            if !owners.is_empty() && !resolved.accounts.is_empty() {
+                if owners.len() == resolved.accounts.len() {
+                    errors.push(format!(
+                        "recipient(s) already own character {cid} ({}); duplicate character dispatch is refused",
+                        check.display_name
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "{} of {} recipient(s) already own character {} ({}); claim is idempotent and will not add duplicate roster entries",
+                        owners.len(),
+                        resolved.accounts.len(),
+                        cid,
+                        check.display_name
+                    ));
+                }
+            }
         }
-        if a.item_id.parse::<u64>().is_err() {
-            errors.push(format!("attachment item_id '{}' is not numeric", a.item_id));
-            continue;
-        }
-        match catalog.by_id.get(&a.item_id).map(|i| &catalog.items[*i]) {
-            Some(item) => attachments_resolved.push(json!({
-                "item_id": a.item_id,
-                "name": item.name,
-                "category": item.category,
-                "count": a.count,
-            })),
-            None => errors.push(format!(
-                "attachment item {} does not exist in progression.json",
-                a.item_id
-            )),
-        }
+        resolved_names.push(check.display_name.clone());
+        attachments_resolved.push(json!({
+            "item_id": check.item_id,
+            "name": check.display_name,
+            "entity_id": check.entity_id,
+            "entity_name": check.entity_name,
+            "variant_name": check.variant_name,
+            "category": check.category.clone().unwrap_or_else(|| "other".into()),
+            "count": check.count,
+            "rarity": check.rarity,
+            "equipment_level": check.equipment_level,
+            "slot_label": check.slot_label,
+            "reward_class": check.reward_class,
+            "grantable": check.grantable,
+            "icon_url": check.icon_url,
+            "character_id": check.character_id,
+            "special_acquisition": check.reward_class == "character_acquisition",
+            "warnings": check.warnings,
+            "errors": check.errors,
+        }));
     }
     Ok(PreviewOutcome {
         resolved,
         attachments_resolved,
+        attachment_warnings: warnings,
+        resolved_names,
         errors,
         subject,
         body: req.body.clone(),
@@ -260,6 +401,7 @@ pub async fn preview(
         "recipient_count": out.resolved.accounts.len(),
         "recipients": out.resolved.accounts,
         "attachments_resolved": out.attachments_resolved,
+        "warnings": out.attachment_warnings,
         "errors": out.errors,
     })))
 }
@@ -363,8 +505,13 @@ pub async fn send(
         attachments: req
             .attachments
             .iter()
-            .map(|a| {
-                let name = catalog_name(&st, &a.item_id);
+            .enumerate()
+            .map(|(idx, a)| {
+                let name = out
+                    .resolved_names
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| catalog_name(&st, &a.item_id));
                 DeliveryAttachment {
                     item_id: a.item_id.clone(),
                     count: a.count,
@@ -387,7 +534,11 @@ pub async fn send(
             .as_deref()
             .map(|r| format!("; reason: {r}"))
             .unwrap_or_default(),
-        if out.resolved.broadcast { "; broadcast account=*" } else { "" }
+        if out.resolved.broadcast {
+            "; broadcast account=*"
+        } else {
+            ""
+        }
     );
     st.store.append_audit(
         &auth.username,
@@ -419,10 +570,7 @@ fn mail_state_lists(data_dir: &std::path::Path, account: &str) -> (Vec<u64>, Vec
     (st.claimed, st.deleted, st.delivered)
 }
 
-pub async fn list(
-    State(st): State<Arc<AppState>>,
-    auth: AuthUser,
-) -> ApiResult<Json<Value>> {
+pub async fn list(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
     let deliv_file: DeliveryFile =
         read_json(&st.store.bp_path("mail_deliveries.json")).unwrap_or_default();
@@ -430,12 +578,19 @@ pub async fn list(
     for d in deliv_file.deliveries.iter().rev() {
         let mut claims = Vec::new();
         if d.broadcast {
-            let ids = if d.mail_ids.is_empty() { vec![0] } else { d.mail_ids.clone() };
+            let ids = if d.mail_ids.is_empty() {
+                vec![0]
+            } else {
+                d.mail_ids.clone()
+            };
             let mut accounts: Vec<String> = Vec::new();
             if let Ok(rd) = fs::read_dir(&st.cfg.data_dir) {
                 for e in rd.flatten() {
                     let name = e.file_name().to_string_lossy().into_owned();
-                    if let Some(acct) = name.strip_prefix("mail_").and_then(|s| s.strip_suffix(".json")) {
+                    if let Some(acct) = name
+                        .strip_prefix("mail_")
+                        .and_then(|s| s.strip_suffix(".json"))
+                    {
                         accounts.push(acct.to_string());
                     }
                 }
@@ -444,7 +599,9 @@ pub async fn list(
             for acct in accounts {
                 let (claimed, deleted, delivered) = mail_state_lists(&st.cfg.data_dir, &acct);
                 for id in &ids {
-                    if *id != 0 && (claimed.contains(id) || deleted.contains(id) || delivered.contains(id)) {
+                    if *id != 0
+                        && (claimed.contains(id) || deleted.contains(id) || delivered.contains(id))
+                    {
                         claims.push(json!({
                             "account": acct,
                             "mail_id": id,

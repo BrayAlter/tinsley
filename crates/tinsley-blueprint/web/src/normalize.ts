@@ -116,6 +116,10 @@ export function normalizeServices(raw: unknown): ServiceStatus[] {
         detail: r.detail ?? null,
         ownership: nullableStr(r.ownership),
         owned: typeof r.owned === 'boolean' ? r.owned : null,
+        lifecycle_state: nullableStr(r.lifecycle_state),
+        desired_state: nullableStr(r.desired_state),
+        last_transition_ms: toNum(r.last_transition_ms),
+        lifecycle_reason: nullableStr(r.lifecycle_reason),
       } satisfies ServiceStatus;
     })
     .filter((s) => s.id !== '');
@@ -274,7 +278,12 @@ export function normalizeOverview(raw: unknown): import('./types').Overview {
     environment: normalizeEnvironment(o.environment),
     build: {
       commit: str(build.commit),
+      commit_short: str(build.commit_short),
+      commit_source: str(build.commit_source),
       branch: str(build.branch),
+      repo_head: str(build.repo_head),
+      working_tree_dirty: typeof build.working_tree_dirty === 'boolean' ? build.working_tree_dirty : null,
+      build_time_ms: toNum(build.build_time_ms) ?? undefined,
       client_version: str(build.client_version),
       dataset_version: str(build.dataset_version),
       binary_sha256: str(build.binary_sha256),
@@ -901,6 +910,24 @@ export function normalizeQuestInspect(raw: unknown): import('./types').QuestInsp
         }
       : null,
     quest: normalizeResolvedQuest(r.quest),
+    primary_selection:
+      r.primary_selection && typeof r.primary_selection === 'object'
+        ? {
+            category: str(rec(r.primary_selection).category, 'none'),
+            reason: str(rec(r.primary_selection).reason),
+            task_id: idOrNull(rec(r.primary_selection).task_id),
+            step_idx: toNum(rec(r.primary_selection).step_idx),
+            priority_order: asArray<unknown>(rec(r.primary_selection).priority_order).map((x) => text(x)).filter(Boolean),
+          }
+        : null,
+    persisted_pointer:
+      r.persisted_pointer && typeof r.persisted_pointer === 'object'
+        ? {
+            task_id: idOrNull(rec(r.persisted_pointer).task_id),
+            step_idx: toNum(rec(r.persisted_pointer).step_idx),
+            completed: Boolean(rec(r.persisted_pointer).completed),
+          }
+        : null,
     quests: questsRaw
       ? {
           main: normalizeResolvedQuest(questsRaw.main),

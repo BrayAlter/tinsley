@@ -63,7 +63,12 @@ export interface CapabilitiesResponse {
 
 export interface BuildInfo {
   commit: string;
+  commit_short?: string;
+  commit_source?: string;
   branch: string;
+  repo_head?: string;
+  working_tree_dirty?: boolean | null;
+  build_time_ms?: number;
   client_version: string;
   dataset_version: string;
   binary_sha256: string;
@@ -79,6 +84,10 @@ export interface ServiceStatus {
   detail: unknown;
   ownership?: string | null;
   owned?: boolean | null;
+  lifecycle_state?: string | null;
+  desired_state?: string | null;
+  last_transition_ms?: number | null;
+  lifecycle_reason?: string | null;
 }
 
 export interface ProcessSnapshot {
@@ -443,6 +452,12 @@ export interface CatalogPage {
 export interface MailAttachment {
   item_id: Id;
   count: number;
+  entity_id?: string;
+  rarity?: number | null;
+  equipment_level?: number | null;
+  variant_label?: string;
+  display_name?: string;
+  icon_url?: string | null;
 }
 
 export interface MailPayload {
@@ -584,6 +599,18 @@ export interface QuestInspect {
     objective_resolved?: boolean | null;
   } | null;
   quest?: ResolvedQuest | null;
+  primary_selection?: {
+    category: string;
+    reason: string;
+    task_id: Id | null;
+    step_idx: number | null;
+    priority_order: string[];
+  } | null;
+  persisted_pointer?: {
+    task_id: Id | null;
+    step_idx: number | null;
+    completed: boolean;
+  } | null;
   quests?: {
     main: ResolvedQuest | null;
     tracked: ResolvedQuest[];

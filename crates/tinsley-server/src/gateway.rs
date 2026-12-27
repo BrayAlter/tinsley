@@ -2174,6 +2174,21 @@ fn mail_available(data_dir: &std::path::Path, account: &str, st: &MailState) -> 
         .filter(|m| !st.deleted.contains(&m.id))
         .collect();
     out.extend(admin_mails_for(data_dir, account, st, now_ms));
+    // Welcome Mail (automatic new-account onboarding) deliveries come from the
+    // server-owned durable entitlement ledger. Snapshots are immutable.
+    out.extend(
+        crate::welcome_mail::mail_items_for(data_dir, account, &st.deleted, now_ms)
+            .into_iter()
+            .map(|(id, items, title, body, sender, sent_at_secs, expires_at_secs)| MailItem {
+                id,
+                items,
+                title,
+                body,
+                sender,
+                sent_at_secs,
+                expires_at_secs,
+            }),
+    );
     out
 }
 
@@ -2273,6 +2288,7 @@ fn claim_mail_items(
     }
     if !newly.is_empty() {
         save_mail_state(data_dir, account, st);
+        crate::welcome_mail::mark_claimed(data_dir, &newly);
         *wallet = pstate.wallet(1);
         if let Err(e) = pstate.save(data_dir, account) {
             tracing::warn!("mail: progression save failed: {e}");
@@ -5460,6 +5476,17 @@ async fn session(
                                                             current_map = 0;
                                                             task_state = None;
                                                             info!("#{n} account '{account}' has no progress: fresh role");
+                                                            // New-account registration boundary: create the
+                                                            // durable Welcome Mail entitlement (if an active,
+                                                            // enabled template exists) exactly once.
+                                                            if let Some(mid) =
+                                                                crate::welcome_mail::ensure_entitlement_for_new_account(
+                                                                    &cfg.data_dir,
+                                                                    &account,
+                                                                )
+                                                            {
+                                                                info!("#{n} welcome mail entitlement created: account='{account}' mail_id={mid}");
+                                                            }
                                                         }
                                                     }
                                                     if let (Some(engine), Some(st)) = (

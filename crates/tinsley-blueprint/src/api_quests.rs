@@ -46,7 +46,9 @@ fn blocked_predicate(a: &ActionDef) -> Option<String> {
         23 | 37 | 33 | 43 => Some(format!(
             "type{stt} scene predicate completion event is evidence-blocked"
         )),
-        34 => Some("type34/case34 predicate is evidence-blocked (case stage/advance evidence)".into()),
+        34 => {
+            Some("type34/case34 predicate is evidence-blocked (case stage/advance evidence)".into())
+        }
         _ => None,
     }
 }
@@ -95,7 +97,10 @@ fn classify_action(
         return ("unsupported".into(), reason);
     }
     if task_completed {
-        return ("verified".into(), "task is marked completed in player save".into());
+        return (
+            "verified".into(),
+            "task is marked completed in player save".into(),
+        );
     }
     if let Some(c) = player_progress.get(&action_id) {
         if *c > 0 {
@@ -108,7 +113,8 @@ fn classify_action(
     if a.server_target_type == 54 && a.server_param3 == "1" {
         return (
             "verified".into(),
-            "type54 p3=1 referenced-task-finished wait is implemented (official capture proven)".into(),
+            "type54 p3=1 referenced-task-finished wait is implemented (official capture proven)"
+                .into(),
         );
     }
     if a.server_target_type == 17 && a.server_param2 != "2" {
@@ -167,7 +173,9 @@ fn classify_action(
 
 fn step_actions(tables: Option<&TasksTables>, step_id: Option<&str>) -> Vec<(u64, ActionDef)> {
     let Some(t) = tables else { return Vec::new() };
-    let Some(sid) = step_id else { return Vec::new() };
+    let Some(sid) = step_id else {
+        return Vec::new();
+    };
     let Some(step) = t.steps.get(sid) else {
         return Vec::new();
     };
@@ -189,10 +197,14 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
     let progress_opt = data::load_progress(&st.cfg.data_dir, account);
     let prog = data::load_prog(&st.cfg.data_dir, account);
     if progress_opt.is_none() && prog.is_none() {
-        return Err(ApiError::not_found(format!("account '{account}' not found")));
+        return Err(ApiError::not_found(format!(
+            "account '{account}' not found"
+        )));
     }
     if !data::account_exists(&st.cfg.data_dir, account) {
-        return Err(ApiError::not_found(format!("account '{account}' not found")));
+        return Err(ApiError::not_found(format!(
+            "account '{account}' not found"
+        )));
     }
     let progress = progress_opt
         .clone()
@@ -207,33 +219,133 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
         .join("docs")
         .join("EVIDENCE-BLOCKER-REGISTRY.md");
     if !registry_path.is_file() {
-        blockers.push("docs/EVIDENCE-BLOCKER-REGISTRY.md not found; using built-in static predicate set".into());
+        blockers.push(
+            "docs/EVIDENCE-BLOCKER-REGISTRY.md not found; using built-in static predicate set"
+                .into(),
+        );
     }
 
     let ptask = progress.get("task");
-    let task_id = ptask
+    let pointer_task_id = ptask
         .and_then(|t| t.get("task_id"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let step_idx = ptask
+    let pointer_step_idx = ptask
         .and_then(|t| t.get("step_idx"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as usize;
     let map_id = progress.get("map_id").and_then(|v| v.as_u64()).unwrap_or(0);
 
+    let completed_set: HashSet<u64> = semantic::completed_set(progress_opt.as_ref(), prog.as_ref());
+    let quest_state = semantic::resolve_player_quests(
+        meta,
+        tables.as_ref(),
+        progress_opt.as_ref(),
+        prog.as_ref(),
+    );
+    let pointer_completed = pointer_task_id != 0 && completed_set.contains(&pointer_task_id);
+    let active_quest = |q: &&Value| {
+        q.get("status").and_then(|s| s.as_str()) == Some("active")
+            && q.get("task_id").and_then(|v| v.as_u64()).unwrap_or(0) != 0
+    };
+    // Priority: active tracked quests > active main progression > active side
+    // quests > accepted/relevant progression > completed/historical pointer.
+    let (mut task_id, mut step_idx, selection_category, selection_reason) = if let Some(q) =
+        quest_state.tracked.iter().find(active_quest)
+    {
+        (
+            q.get("task_id").and_then(|v| v.as_u64()).unwrap_or(0),
+            q.get("step_idx").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+            "tracked_active",
+            "a currently tracked active quest takes priority over the historical persisted task pointer",
+        )
+    } else if quest_state.main.get("status").and_then(|s| s.as_str()) == Some("active") {
+        (
+            pointer_task_id,
+            pointer_step_idx,
+            "active_main",
+            "the persisted main quest pointer is active and no active tracked quest is present",
+        )
+    } else if let Some(q) = quest_state
+        .active_side_tasks
+        .iter()
+        .find(|q| active_quest(q) && q.get("tracked").and_then(|x| x.as_bool()) != Some(true))
+    {
+        (
+            q.get("task_id").and_then(|v| v.as_u64()).unwrap_or(0),
+            q.get("step_idx").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+            "active_side",
+            "an active side quest with recorded progress is prioritized over a completed pointer",
+        )
+    } else if let Some(q) = quest_state.accepted.iter().find(active_quest) {
+        (
+            q.get("task_id").and_then(|v| v.as_u64()).unwrap_or(0),
+            q.get("step_idx").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+            "available_progression",
+            "an accepted active quest is the highest-priority relevant progression",
+        )
+    } else if pointer_task_id != 0 {
+        (
+            pointer_task_id,
+            pointer_step_idx,
+            if pointer_completed {
+                "completed_history"
+            } else {
+                "active_main"
+            },
+            if pointer_completed {
+                "no active tracked, main, side or accepted quest exists; showing the last persisted pointer as historical context"
+            } else {
+                "persisted main quest pointer is the only recorded progression"
+            },
+        )
+    } else {
+        (
+            0,
+            0,
+            "none",
+            "no persisted task pointer or active quest is recorded",
+        )
+    };
+    if task_id == 0 && pointer_task_id != 0 {
+        task_id = pointer_task_id;
+        step_idx = pointer_step_idx;
+    }
+
     let mut player_progress: HashMap<u64, u32> = HashMap::new();
-    if let Some(arr) = ptask.and_then(|t| t.get("progress")).and_then(|v| v.as_array()) {
+    let progress_source: Option<&Vec<Value>> = if selection_category == "tracked_active"
+        || selection_category == "active_side"
+        || selection_category == "available_progression"
+    {
+        prog.as_ref()
+            .and_then(|p| p.get("side_tasks"))
+            .and_then(|s| s.get(&task_id.to_string()))
+            .and_then(|t| t.get("progress"))
+            .and_then(|v| v.as_array())
+    } else {
+        ptask
+            .and_then(|t| t.get("progress"))
+            .and_then(|v| v.as_array())
+    };
+    if let Some(arr) = progress_source {
         for p in arr {
             if let Some(a) = p.as_array() {
-                if let (Some(aid), Some(cnt)) = (a.first().and_then(|v| v.as_u64()), a.get(1).and_then(|v| v.as_u64())) {
+                if let (Some(aid), Some(cnt)) = (
+                    a.first().and_then(|v| v.as_u64()),
+                    a.get(1).and_then(|v| v.as_u64()),
+                ) {
                     player_progress.insert(aid, cnt as u32);
                 }
             }
         }
     }
-    let completed_set: HashSet<u64> = semantic::completed_set(progress_opt.as_ref(), prog.as_ref());
     let task_completed = task_id != 0 && completed_set.contains(&task_id);
-    let task_status = if task_completed { "completed" } else { "active" };
+    let task_status = if task_completed {
+        "completed"
+    } else {
+        "active"
+    };
+    let _ = &mut step_idx;
 
     let task_def = tables
         .as_ref()
@@ -244,7 +356,10 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
         .as_ref()
         .and_then(|d| d.steps.get(step_idx).cloned());
     if task_def.is_none() && task_id != 0 {
-        blockers.push(format!("task {} is not present in data/tasks.json", task_id));
+        blockers.push(format!(
+            "task {} is not present in data/tasks.json",
+            task_id
+        ));
     }
     if total_steps > 0 && step_idx >= total_steps {
         blockers.push(format!(
@@ -273,10 +388,7 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
     }
     if let Some(sid) = &step_id {
         if acts.is_empty() {
-            let step_missing_in_tables = tables
-                .as_ref()
-                .and_then(|t| t.steps.get(sid))
-                .is_none();
+            let step_missing_in_tables = tables.as_ref().and_then(|t| t.steps.get(sid)).is_none();
             conditions.push(json!({
                 "kind": format!("step:{sid}"),
                 "status": if step_missing_in_tables { "missing_evidence" } else { "verified" },
@@ -361,19 +473,8 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
         .as_ref()
         .map(|d| serde_json::to_value(&d.next).unwrap_or(json!([])))
         .unwrap_or(json!([]));
-    let quest_state = semantic::resolve_player_quests(
-        meta,
-        tables.as_ref(),
-        progress_opt.as_ref(),
-        prog.as_ref(),
-    );
-    let resolved_quest = semantic::resolve_quest(
-        meta,
-        tables.as_ref(),
-        task_id,
-        step_idx,
-        task_status,
-    );
+    let resolved_quest =
+        semantic::resolve_quest(meta, tables.as_ref(), task_id, step_idx, task_status);
     let location = semantic::resolve_location(meta, map_id);
     let quest_meta = meta.quest(&task_id.to_string());
 
@@ -406,6 +507,24 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
             "objective_resolved": step_objectives.first().is_some(),
         },
         "quest": resolved_quest,
+        "primary_selection": {
+            "category": selection_category,
+            "reason": selection_reason,
+            "task_id": task_id,
+            "step_idx": step_idx,
+            "priority_order": [
+                "tracked_active",
+                "active_main",
+                "active_side",
+                "available_progression",
+                "completed_history"
+            ],
+        },
+        "persisted_pointer": {
+            "task_id": pointer_task_id,
+            "step_idx": pointer_step_idx,
+            "completed": pointer_completed,
+        },
         "quests": {
             "main": quest_state.main,
             "tracked": quest_state.tracked,

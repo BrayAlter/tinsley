@@ -17,12 +17,12 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub use tinsley_policy::{
-    evaluate_policy as evaluate_policy_shared, PerItem, PolicyLimits, PolicyStore, PolicyVersion,
-    PreviewResponse, Replacement, RewardAmount, RewardPolicy, SourcePolicy, GlobalMultipliers,
-    DEFAULT_PROTECTED,
-};
 use tinsley_policy::EvalContext;
+pub use tinsley_policy::{
+    evaluate_policy as evaluate_policy_shared, GlobalMultipliers, PerItem, PolicyLimits,
+    PolicyStore, PolicyVersion, PreviewResponse, Replacement, RewardAmount, RewardPolicy,
+    SourcePolicy, DEFAULT_PROTECTED,
+};
 
 fn policy_path(store: &Store) -> std::path::PathBuf {
     store.bp_path("reward_policy.json")
@@ -35,6 +35,13 @@ pub fn ensure_policy_file(store: &Store) {
     }
     let file = PolicyStore::identity(1, now_ms());
     let _ = store.write_json(&path, &file);
+}
+
+pub fn protected_item_ids(store: &Store) -> std::collections::HashSet<String> {
+    let file = load_policy_store(store);
+    file.current
+        .map(|v| v.policy.protected_item_ids.into_iter().collect())
+        .unwrap_or_default()
 }
 
 fn load_policy_store(store: &Store) -> PolicyStore {
@@ -166,7 +173,11 @@ pub async fn put_policy(
         "rewards.policy_update",
         "reward_policy",
         "ok",
-        &format!("version {} applied; reason: {}", v.version, req.reason.trim()),
+        &format!(
+            "version {} applied; reason: {}",
+            v.version,
+            req.reason.trim()
+        ),
     );
     Ok(Json(PolicyView::from(&v)))
 }

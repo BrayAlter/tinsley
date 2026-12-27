@@ -31,9 +31,7 @@ pub const DATASET_FILES: [&str; 14] = [
 ];
 
 pub fn parse_blockers(repo_root: &Path) -> Vec<Value> {
-    let path = repo_root
-        .join("docs")
-        .join("EVIDENCE-BLOCKER-REGISTRY.md");
+    let path = repo_root.join("docs").join("EVIDENCE-BLOCKER-REGISTRY.md");
     let Ok(raw) = fs::read_to_string(&path) else {
         return Vec::new();
     };
@@ -54,10 +52,10 @@ pub fn parse_blockers(repo_root: &Path) -> Vec<Value> {
         if cells[0].eq_ignore_ascii_case("severity") {
             continue;
         }
-        if cells
-            .iter()
-            .all(|c| c.chars().all(|ch| ch == '-' || ch == ':' || ch.is_whitespace()))
-        {
+        if cells.iter().all(|c| {
+            c.chars()
+                .all(|ch| ch == '-' || ch == ':' || ch.is_whitespace())
+        }) {
             continue;
         }
         out.push(json!({
@@ -142,8 +140,12 @@ fn recordings_list(cfg: &crate::config::Config) -> Vec<Value> {
     out.sort_by(|a, b| {
         let ma = a["modified_ms"].as_i64().unwrap_or(0);
         let mb = b["modified_ms"].as_i64().unwrap_or(0);
-        mb.cmp(&ma)
-            .then_with(|| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")))
+        mb.cmp(&ma).then_with(|| {
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["name"].as_str().unwrap_or(""))
+        })
     });
     out
 }
@@ -177,10 +179,7 @@ fn docs_list(cfg: &crate::config::Config) -> Vec<String> {
     out
 }
 
-pub async fn summary(
-    State(st): State<Arc<AppState>>,
-    auth: AuthUser,
-) -> ApiResult<Json<Value>> {
+pub async fn summary(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let _ = auth;
     let recordings: Vec<Value> = recordings_list(&st.cfg)
         .into_iter()
@@ -200,7 +199,12 @@ pub async fn summary(
     let compat = compat_report(&st.cfg);
     Ok(Json(json!({
         "commit": st.build.commit,
+        "commit_short": st.build.commit_short,
+        "commit_source": st.build.commit_source,
         "branch": st.build.branch,
+        "repo_head": st.build.repo_head,
+        "working_tree_dirty": st.build.working_tree_dirty,
+        "build_time_ms": st.build.build_time_ms,
         "datasets": dataset_list(&st.cfg),
         "compat": if compat.is_null() { Value::Null } else { compat },
         "recordings": recordings,
@@ -209,10 +213,7 @@ pub async fn summary(
     })))
 }
 
-pub async fn blockers(
-    State(st): State<Arc<AppState>>,
-    auth: AuthUser,
-) -> ApiResult<Json<Value>> {
+pub async fn blockers(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let _ = auth;
     let list = parse_blockers(&st.cfg.repo_root);
     Ok(Json(json!({
@@ -222,10 +223,7 @@ pub async fn blockers(
     })))
 }
 
-pub async fn recordings(
-    State(st): State<Arc<AppState>>,
-    auth: AuthUser,
-) -> ApiResult<Json<Value>> {
+pub async fn recordings(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let _ = auth;
     Ok(Json(json!({"recordings": recordings_list(&st.cfg)})))
 }
@@ -246,7 +244,12 @@ pub async fn build_bundle(st: &Arc<AppState>, limit: usize) -> ApiResult<Value> 
         "generated_at_ms": now_ms(),
         "build": {
             "commit": st.build.commit,
+            "commit_short": st.build.commit_short,
+            "commit_source": st.build.commit_source,
             "branch": st.build.branch,
+            "repo_head": st.build.repo_head,
+            "working_tree_dirty": st.build.working_tree_dirty,
+            "build_time_ms": st.build.build_time_ms,
             "client_version": st.build.client_version,
             "dataset_version": st.build.dataset_version,
             "binary_sha256": st.build.binary_sha256,

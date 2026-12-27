@@ -111,3 +111,15 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
   transactions across game save files.
 - Capability gaps are explicit: no account creation/password reset/kick/ban/unban routes,
   no build deployment/rollback automation, no economy scheduler.
+
+
+## Final acceptance corrections — security notes
+
+- Canonical catalog endpoints and raw record inspection are authenticated read-only; no player-save writes occur during metadata enrichment.
+- Mail and Welcome Mail treat all frontend IDs, entity/rarity/level selections and quantities as untrusted: preview, send and test delivery independently resolve the exact variant, reject unresolved/non-grantable records, enforce quantity/hold limits, lock character acquisition quantity to 1 and refuse all-recipient duplicate character ownership. Send/test re-run validation without trusting prior preview.
+- Welcome Mail state changes require GM-or-higher and exact typed confirmations (`ACTIVATE WELCOME MAIL`, `DISABLE WELCOME MAIL`, `ENABLE WELCOME MAIL`, `SEND TEST WELCOME MAIL`); every change is audit-logged as `mail.welcome_*`.
+- Welcome Mail template lives under `<data_dir>/blueprint/welcome_mail.json`; the server-owned entitlement ledger is `<data_dir>/blueprint/welcome_deliveries.json`. Delivery snapshots are immutable, once per account, and never auto-granted to existing save-bearing accounts.
+- File persistence is atomic per file, not a multi-file database transaction. Phase III must wrap registration+entitlement, delivery+mailbox and claim+grant progression in shared transactions. See FINAL-OWNER-ACCEPTANCE-CORRECTIONS.md §12 and §17.
+- Service lifecycle intent is persisted in `bp/service_lifecycle.json`; a missing listener alone is never classified as an intentional stop or a failure.
+- Build provenance is embedded at compile time by `crates/tinsley-blueprint/build.rs`; runtime repository HEAD is exposed only as comparison data.
+- Git hygiene audit: current HEAD tracks no saves, credentials, recordings, captures or screenshots. Earlier `.webp` screenshots remain recoverable from history (commits between 2d4320a and 04a837b) and must be handled before public distribution; no history rewrite was performed.

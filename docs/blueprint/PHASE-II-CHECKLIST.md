@@ -134,3 +134,18 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 - Blueprint state (`data/blueprint/*` except explicitly committed
   `catalog_enrichment.json` and `metadata.json`), artwork under `assets/`/`brand/`,
   local screenshots and checkpoints remain gitignored runtime state.
+
+
+## Final owner acceptance corrections & closure (2026-12-27)
+
+- [x] Canonical entities artifact generated deterministically (`entities.json`, schema 1, source client version 1.0.1.21); 3,511 raw records accounted for, 1,922 canonical entities, 9 unresolved raw records.
+- [x] Canonical catalog + Technical & raw records UI; Characters/Epiphanies/Implements Pieces+Sets; Epiphany hover/focus/touch details.
+- [x] Unified canonical selector integrated in Catalog/Sparrow/Welcome/Implement Set Explorer prefill (Rewards & Developer Mode picker consolidation remains Phase III).
+- [x] Sparrow Post backend reward validation, duplicate character ownership handling, idempotent character acquisition claim.
+- [x] Welcome Mail master template: draft/revisions/activation/disable/enable/test delivery, server ledger and claim tracking.
+- [x] Extended rarity/status design tokens applied consistently; build provenance embedded at compile time; old Foundry discrepancy explained and fixed.
+- [x] Quest Inspector prioritization and service lifecycle states.
+- [x] Drift tooling and official patch-aware metadata foundation.
+- [ ] Git history screenshot exposure decision (22 earlier `.webp` screenshots recoverable from history; owner approval required before any rewrite).
+- [ ] Phase III shared persistence/database transaction boundaries.
+- [x] Automated tests, frontend build, isolated preview and final owner acceptance handover recorded.

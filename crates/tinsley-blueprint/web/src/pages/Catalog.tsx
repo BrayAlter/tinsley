@@ -1,1241 +1,876 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, api, toApiError } from '../api';
-import { useAsync, useDebounced } from '../hooks';
-import { normalizeCatalogItemDetail, normalizeCatalogMeta, normalizeCatalogPage, normalizeServices } from '../normalize';
-import { deriveGateway, gatewayBlockReason } from '../dev';
-import { rememberItems } from '../names';
-import type { CatalogItem, CatalogItemDetail, CatalogMeta, CatalogPage, Id, ServiceStatus } from '../types';
-import { navigate, routeHref } from '../router';
+import { useEffect, useMemo, useState } from 'react';
+import { api, toApiError } from '../api';
+import type { ApiError } from '../api';
+import { useDebounced } from '../hooks';
+import { cx, fmtNumber, text, toNum } from '../format';
+import { navigate } from '../router';
 import type { Route } from '../router';
-import { isAdminRole, isStaffRole, useCapability, useSession } from '../session';
-import { cx, fmtDateTime, fmtNumber, text, titleCase } from '../format';
 import { Icon } from '../components/Icons';
-import type { IconName } from '../components/Icons';
-import { ItemIcon, RarityPill, rarityLabel, rarityTone, safeIconUrl } from '../components/CatalogBits';
 import { Modal } from '../components/Modal';
-import { NumberField } from '../components/NumberField';
-import { DataValue } from '../components/DataValue';
-import { DevGrantDialog } from '../components/DevGrantDialog';
-import type { GrantItem } from '../components/DevGrantDialog';
 import {
-  CapabilityNotice,
-  Card,
-  CopyButton,
-  EmptyState,
-  ErrorState,
-  InlineAlert,
-  Pagination,
-  Segmented,
-  Skeleton,
-} from '../components/ui';
+  EntityThumb,
+  RarityTag,
+  titleCategory,
+  statRows,
+} from '../components/EntitySelector';
+import type { EntityRecord, EntityVariant } from '../components/EntitySelector';
+import { PageHeader, Segmented } from '../components/ui';
 
 const PAGE_SIZE = 48;
+const CATEGORIES = [
+  ['', 'All'],
+  ['characters', 'Characters'],
+  ['epiphanies', 'Epiphanies'],
+  ['implements', 'Implements'],
+  ['motives', 'Motives'],
+  ['currencies', 'Currencies'],
+  ['consumables', 'Consumables'],
+  ['materials', 'Materials'],
+  ['catalysts', 'Catalysts'],
+  ['quest_items', 'Quest items'],
+  ['other', 'Other'],
+] as const;
 
-interface SelectionEntry {
-  item: CatalogItem;
-  count: number;
+interface ListResponse {
+  total?: number;
+  entities?: EntityRecord[];
+  counts?: Record<string, unknown>;
+  raw_record_count?: number;
+  canonical_entity_count?: number;
+  schema?: number;
+  matched_variant?: string | null;
 }
 
-interface CatalogGroup {
-  key: string;
-  name: string;
-  items: CatalogItem[];
+interface RawResponse {
+  raw?: Record<string, unknown>;
+  entity?: EntityRecord | null;
+  variant?: EntityVariant | null;
 }
 
-const CATEGORY_ICONS: Record<string, IconName> = {
-  characters: 'user',
-  motives: 'diamond',
-  implements: 'package',
-  epiphanies: 'eye',
-  catalysts: 'activity',
-  equipment: 'shield',
-  materials: 'layers',
-  consumables: 'plus',
-  currencies: 'coins',
-  quest_items: 'scroll',
-  other: 'grid',
-};
-
-function categoryIcon(id: string): IconName {
-  return CATEGORY_ICONS[id] ?? 'package';
+function baseName(e: EntityRecord): string {
+  return (e.display_name || e.name || `Item #${e.id}`).toString();
 }
 
-/** Placeholder names ("Item #123", "Character 101") are never treated as variant groups. */
-function isGroupableName(name: string): boolean {
-  const n = name.trim();
-  if (!n) return false;
-  if (/^item\s+#?\s*\d+$/i.test(n)) return false;
-  if (/^character\s+\d+$/i.test(n)) return false;
-  return true;
+function variantName(e: EntityRecord, v: EntityVariant): string {
+  return (v.display_name || v.name || baseName(e)).toString();
 }
 
-function compareIds(a: Id, b: Id): number {
-  const sa = text(a);
-  const sb = text(b);
-  if (/^\d+$/.test(sa) && /^\d+$/.test(sb)) return Number(sa) - Number(sb);
-  return sa.localeCompare(sb);
+function cleanSummary(s: string | null | undefined): string {
+  return (s ?? '').replace(/\s+/g, ' ').trim();
 }
 
-function groupItems(items: CatalogItem[], group: boolean): CatalogGroup[] {
-  if (!group) return items.map((it) => ({ key: text(it.id), name: it.name || `Item #${text(it.id)}`, items: [it] }));
-  const map = new Map<string, CatalogItem[]>();
-  for (const it of items) {
-    const name = (it.name ?? '').trim();
-    const key = isGroupableName(name) ? `n:${name}` : `id:${text(it.id)}`;
-    const list = map.get(key);
-    if (list) list.push(it);
-    else map.set(key, [it]);
+function entityPrefill(e: EntityRecord, v: EntityVariant, count = 1) {
+  return {
+    item_id: text(v.item_id),
+    count,
+    entity_id: e.id,
+    rarity: toNum(v.rarity),
+    equipment_level: toNum(v.equipment_level),
+    variant_label: variantName(e, v),
+    display_name: variantName(e, v),
+    icon_url: v.icon_url ?? e.icon_url ?? null,
+  };
+}
+
+function prepareInSparrow(attachments: unknown[], note?: string) {
+  try {
+    window.sessionStorage.setItem(
+      'bp.sparrow.prefill',
+      JSON.stringify({ attachments, note: note ?? '', ts: Date.now() }),
+    );
+  } catch {
+    /* storage unavailable */
   }
-  return Array.from(map.values()).map((list) => ({
-    key: text(list[0].id),
-    name: list[0].name || `Item #${text(list[0].id)}`,
-    items: [...list].sort((a, b) => compareIds(a.id, b.id)),
-  }));
+  navigate('/sparrow');
 }
 
 export function CatalogPage({ route }: { route: Route }) {
-  const { user } = useSession();
-  const admin = isAdminRole(user.role);
-  const staff = isStaffRole(user.role);
-  const { blocked: catalogBlocked } = useCapability('catalog');
-  const { feature: devFeature, blocked: devBlocked } = useCapability('developer_mode');
-
-  const itemId = route.path[0] === 'item' ? (route.path[1] ?? '') : '';
-
-  /* ----------------------------- filters ----------------------------- */
+  const [mode, setMode] = useState<'canonical' | 'technical'>('canonical');
   const [query, setQuery] = useState('');
-  const debouncedQuery = useDebounced(query.trim(), 320);
+  const debounced = useDebounced(query.trim(), 280);
   const [category, setCategory] = useState('');
-  const [rarity, setRarity] = useState('');
-  const [sort, setSort] = useState<'name' | 'id' | 'rarity'>('name');
-  const [view, setView] = useState<'grid' | 'list'>('grid');
-  // Grouping is opt-in: by default every loaded item gets its own card so the grid is full.
-  const [groupVariants, setGroupVariants] = useState(false);
-
-  /* ----------------------------- listing ----------------------------- */
-  const [items, setItems] = useState<CatalogItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [implMode, setImplMode] = useState<'pieces' | 'sets'>('pieces');
+  const [rarity, setRarityFilter] = useState('');
+  const [sort, setSort] = useState<'name' | 'rarity' | 'id'>('name');
   const [offset, setOffset] = useState(0);
+  const [data, setData] = useState<ListResponse | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiError | null>(null);
-  const [pageError, setPageError] = useState<ApiError | null>(null);
-  const seqRef = useRef(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<EntityRecord | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<ApiError | null>(null);
+  const [variantId, setVariantId] = useState<string | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [rawId, setRawId] = useState('');
+  const [rawResult, setRawResult] = useState<RawResponse | null>(null);
+  const [rawError, setRawError] = useState<ApiError | null>(null);
+  const [rawIndex, setRawIndex] = useState<Record<string, unknown> | null>(null);
+  const [setRarity, setSetRarity] = useState<number | null>(null);
+  const [setLevel, setSetLevel] = useState<number | null>(null);
+  const [setResolve, setSetResolve] = useState<Record<string, unknown> | null>(null);
+  const [setErrors, setSetErrors] = useState<string[]>([]);
 
-  const metaState = useAsync<CatalogMeta>((signal) => api<CatalogMeta>('/api/catalog/meta', { signal }).then(normalizeCatalogMeta), []);
+  const kindFilter = category === 'implements' ? (implMode === 'sets' ? 'implement_set' : 'implement_piece') : '';
 
-  const servicesState = useAsync<ServiceStatus[]>(
-    (signal) => (admin ? api<unknown>('/api/services', { signal }).then(normalizeServices) : Promise.resolve([])),
-    [admin],
-  );
-  const gateway = useMemo(() => deriveGateway(servicesState.data), [servicesState.data]);
-  const gatewayUnknown = servicesState.error !== null || (servicesState.data !== null && servicesState.data.length > 0 && !gateway.known);
-
-  const buildQuery = useCallback(
-    (offset: number) => {
-      const params = new URLSearchParams();
-      params.set('limit', String(PAGE_SIZE));
-      params.set('offset', String(offset));
-      if (debouncedQuery) params.set('q', debouncedQuery);
-      if (category) params.set('category', category);
-      if (rarity !== '') params.set('rarity', rarity);
-      params.set('sort', sort);
-      return `/api/catalog?${params.toString()}`;
-    },
-    // refreshTick/offset are deliberate dependencies: changing them re-runs the page load.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [debouncedQuery, category, rarity, sort, offset, refreshTick],
-  );
-
-  // A new filter or sort resets to the first page.
   useEffect(() => {
     setOffset(0);
-  }, [debouncedQuery, category, rarity, sort]);
+  }, [debounced, category, kindFilter, rarity, sort]);
 
   useEffect(() => {
-    const seq = ++seqRef.current;
+    if (mode !== 'canonical') return;
+    let cancelled = false;
+    const ctrl = new AbortController();
     setLoading(true);
     setError(null);
-    setPageError(null);
-    api<CatalogPage>(buildQuery(offset))
-      .then((raw) => {
-        if (seq !== seqRef.current) return;
-        const page = normalizeCatalogPage(raw);
-        rememberItems(page.items);
-        setItems(page.items);
-        setTotal(page.total);
-        setLoading(false);
-        if (page.items.length === 0 && offset > 0 && page.total > 0) {
-          setOffset(Math.max(0, Math.floor((page.total - 1) / PAGE_SIZE) * PAGE_SIZE));
+    const params = new URLSearchParams();
+    if (debounced) params.set('q', debounced);
+    if (category) params.set('category', category);
+    if (kindFilter) params.set('kind', kindFilter);
+    if (rarity) params.set('rarity', rarity);
+    params.set('sort', sort);
+    params.set('limit', String(PAGE_SIZE));
+    params.set('offset', String(offset));
+    api<ListResponse>(`/api/catalog/entities?${params.toString()}`, { signal: ctrl.signal })
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        const ae = toApiError(e);
+        if (ae.code !== 'aborted') setError(ae);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [mode, debounced, category, kindFilter, rarity, sort, offset]);
+
+  useEffect(() => {
+    if (mode !== 'technical' || rawIndex) return;
+    api<Record<string, unknown>>('/api/catalog/raw')
+      .then(setRawIndex)
+      .catch(() => setRawIndex({}));
+  }, [mode, rawIndex]);
+
+  // Deep link #/catalog/item/<raw id> resolves via raw lookup and opens entity.
+  useEffect(() => {
+    if (route.path[0] !== 'item' || !route.path[1]) return;
+    const id = route.path[1];
+    setRawId(id);
+    api<RawResponse>(`/api/catalog/raw/${encodeURIComponent(id)}`)
+      .then((r) => {
+        setRawResult(r);
+        if (r.entity) {
+          setSelectedId(r.entity.id);
+          if (r.variant) setVariantId(text(r.variant.item_id));
         }
       })
-      .catch((err: unknown) => {
-        if (seq !== seqRef.current) return;
-        setError(toApiError(err));
-        setItems([]);
-        setTotal(0);
-        setLoading(false);
-      });
-  }, [buildQuery, offset]);
-
-  /* ----------------------------- options ----------------------------- */
-  const categoryOptions = useMemo(() => {
-    const fromMeta = metaState.data?.categories ?? [];
-    if (fromMeta.length > 0) return fromMeta;
-    const seen = new Map<string, number>();
-    for (const it of items) seen.set(it.category, (seen.get(it.category) ?? 0) + 1);
-    return Array.from(seen.entries()).map(([id, count]) => ({ id, label: titleCase(id), count }));
-  }, [metaState.data, items]);
-
-  const categoryNav = useMemo(() => {
-    const fromMeta = metaState.data?.categories ?? [];
-    if (fromMeta.length > 0) {
-      // Every category reported by the backend stays reachable, including zero-count ones,
-      // so the rail reconciles with the catalog total.
-      return fromMeta.map((c) => ({ id: c.id, label: c.label || titleCase(c.id), count: c.count }));
-    }
-    return categoryOptions;
-  }, [metaState.data, categoryOptions]);
-
-  const rarityOptions = useMemo(() => {
-    const fromMeta = metaState.data?.rarities ?? [];
-    if (fromMeta.length > 0) return [...fromMeta].sort((a, b) => a - b);
-    const seen = new Set<number>();
-    for (const it of items) if (it.rarity !== null) seen.add(it.rarity);
-    return Array.from(seen).sort((a, b) => a - b);
-  }, [metaState.data, items]);
-
-  const filtersActive = Boolean(debouncedQuery || category || rarity !== '' || sort !== 'name');
-
-  const clearFilters = () => {
-    setQuery('');
-    setCategory('');
-    setRarity('');
-    setSort('name');
-  };
-
-  /* ----------------------------- selection ---------------------------- */
-  const [selected, setSelected] = useState<Map<string, SelectionEntry>>(new Map());
-  const [grantItems, setGrantItems] = useState<GrantItem[] | null>(null);
-
-  const toggleSelect = (item: CatalogItem) => {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      const key = text(item.id);
-      if (next.has(key)) next.delete(key);
-      else next.set(key, { item, count: 1 });
-      return next;
-    });
-  };
-  const setSelectedCount = (key: string, count: number) => {
-    setSelected((prev) => {
-      const cur = prev.get(key);
-      if (!cur) return prev;
-      const next = new Map(prev);
-      next.set(key, { ...cur, count });
-      return next;
-    });
-  };
-  const removeSelected = (key: string) => {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      next.delete(key);
-      return next;
-    });
-  };
-  const toggleGroupSelect = (group: CatalogGroup) => {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      const allSelected = group.items.every((it) => next.has(text(it.id)));
-      if (allSelected) {
-        for (const it of group.items) next.delete(text(it.id));
-      } else {
-        for (const it of group.items) {
-          const key = text(it.id);
-          if (!next.has(key)) next.set(key, { item: it, count: 1 });
-        }
-      }
-      return next;
-    });
-  };
-
-  const selectionList = useMemo(() => Array.from(selected.entries()), [selected]);
-  const selectionUnits = selectionList.reduce((sum, [, s]) => sum + (s.count || 0), 0);
-  const selectedKeys = useMemo(() => new Set(selected.keys()), [selected]);
-
-  const sendSelection = () => {
-    const encoded = selectionList.map(([key, s]) => `${key}:${s.count}`).join(',');
-    navigate(`sparrow?items=${encodeURIComponent(encoded)}`);
-  };
-
-  const grantBlockedReason = !admin
-    ? 'Direct grants require an owner or admin role.'
-    : devBlocked
-      ? `${devFeature?.label ?? 'Developer Mode'}: ${devFeature?.note || 'unavailable in this build'}.`
-      : !user.developer_mode
-        ? 'Enable Developer Mode in the top bar to grant items directly.'
-        : gateway.known && gateway.running
-          ? gatewayBlockReason(gateway) || 'A gateway is running — stop both gateways in Services & Builds before direct grants.'
-          : '';
-  const canGrant = grantBlockedReason === '';
-
-  const grantSelection = () => {
-    setGrantItems(selectionList.map(([, s]) => ({ id: s.item.id, name: s.item.name, count: s.count, category: s.item.category, rarity: s.item.rarity, icon_url: s.item.icon_url })));
-  };
-
-  /* ----------------------------- groups ------------------------------- */
-  const groups = useMemo(() => groupItems(items, groupVariants && view === 'grid'), [items, groupVariants, view]);
-  const groupedVariants = useMemo(() => groups.reduce((sum, g) => sum + (g.items.length > 1 ? g.items.length - 1 : 0), 0), [groups]);
-
-  /* ----------------------------- drawer ------------------------------- */
-  const detailState = useAsync<CatalogItemDetail | null>(
-    (signal) => {
-      if (!itemId) return Promise.resolve(null);
-      return api<CatalogItemDetail>(`/api/catalog/${encodeURIComponent(itemId)}`, { signal })
-        .then(normalizeCatalogItemDetail)
-        .then((detail) => {
-          rememberItems([detail]);
-          return detail;
-        });
-    },
-    [itemId],
-  );
-  const detail = itemId ? detailState.data : null;
-
-  const openItem = (id: Id) => navigate(`catalog/item/${encodeURIComponent(text(id))}`);
-  const closeDrawer = () => navigate('catalog');
-
-  const [drawerQty, setDrawerQty] = useState<number | null>(1);
-  useEffect(() => {
-    setDrawerQty(1);
-  }, [itemId]);
-
-  const drawerQtyValue = drawerQty ?? 0;
-  const drawerSend = () => {
-    navigate(`sparrow?items=${encodeURIComponent(`${itemId}:${drawerQtyValue}`)}`);
-  };
-  const drawerGrant = () => {
-    if (!detail) return;
-    setGrantItems([{ id: detail.id, name: detail.name, count: drawerQtyValue, category: detail.category, rarity: detail.rarity, icon_url: detail.icon_url }]);
-  };
-
-  const totalFromMeta = metaState.data?.total ?? null;
-  const allCount = totalFromMeta ?? (filtersActive ? null : total);
-  const refetch = () => {
-    setRefreshTick((t) => t + 1);
-    metaState.reload(false);
-  };
-
-  return (
-    <div className="catalog-page gw-cat">
-      <header className="gw-cat-mast">
-        <div className="gw-cat-mast-main">
-          <h1 className="gw-cat-title">Game Catalog</h1>
-          <p className="gw-cat-sub">Browse authored items and characters, inspect every variant, then send or grant them.</p>
-        </div>
-        <div className="gw-cat-mast-side">
-          {totalFromMeta !== null ? (
-            <div className="gw-cat-total">
-              <strong>{fmtNumber(totalFromMeta, true)}</strong>
-              <span>items indexed</span>
-            </div>
-          ) : null}
-          <details className="cat-disclosure catalog-prov gw-cat-prov">
-            <summary>
-              <Icon name="database" size={14} />
-              Catalog source &amp; assets
-            </summary>
-            <div className="cat-disclosure-body">
-              {metaState.data?.provenance ? (
-                <dl className="cat-prov-grid">
-                  <dt>Source</dt>
-                  <dd className="mono">{metaState.data.provenance.source}</dd>
-                  <dt>Generated</dt>
-                  <dd>{fmtDateTime(metaState.data.provenance.generated_at_ms)}</dd>
-                  <dt>Extracted assets</dt>
-                  <dd>{metaState.data.provenance.assets_extracted ? 'available — icons served from /api/catalog/assets' : 'not extracted yet — every item shows its fallback tile'}</dd>
-                </dl>
-              ) : (
-                <p className="fine-print">No provenance metadata was reported by this build.</p>
-              )}
-              {metaState.error ? <p className="fine-print fine-warn">Catalog metadata unavailable: {metaState.error.message}</p> : null}
-              {metaState.data?.provenance && metaState.data.provenance.notes.length > 0 ? (
-                <ul className="note-list">
-                  {metaState.data.provenance.notes.map((n, i) => (
-                    <li key={i}>{n}</li>
-                  ))}
-                </ul>
-              ) : null}
-              <button type="button" className="link-btn" onClick={refetch}>
-                <Icon name="refresh" size={13} /> Reload catalog metadata
-              </button>
-            </div>
-          </details>
-        </div>
-      </header>
-
-      <CapabilityNotice id="catalog" />
-      {catalogBlocked ? (
-        <InlineAlert tone="warn" icon="ban" compact title="Catalog capability unavailable">
-          The backend reports the catalog capability as unavailable in this build.
-        </InlineAlert>
-      ) : null}
-
-      <nav className="gw-cat-rail" aria-label="Catalog categories">
-        <button
-          type="button"
-          className={cx('gw-cat-pill', category === '' && 'is-active')}
-          aria-pressed={category === ''}
-          onClick={() => setCategory('')}
-        >
-          <Icon name="grid" size={14} />
-          <span className="gw-cat-pill-label">All items</span>
-          <span className="gw-cat-pill-count">{allCount !== null ? fmtNumber(allCount, true) : '—'}</span>
-        </button>
-        {categoryNav.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            className={cx('gw-cat-pill', c.count === 0 && 'is-zero', category === c.id && 'is-active')}
-            aria-pressed={category === c.id}
-            onClick={() => setCategory(category === c.id ? '' : c.id)}
-            title={`${c.label} — ${fmtNumber(c.count, true)} item${c.count === 1 ? '' : 's'}${c.count === 0 ? ' (no items in this build)' : ''}`}
-          >
-            <Icon name={categoryIcon(c.id)} size={14} />
-            <span className="gw-cat-pill-label">{c.label}</span>
-            <span className="gw-cat-pill-count">{fmtNumber(c.count, true)}</span>
-          </button>
-        ))}
-      </nav>
-
-      <div className="gw-cat-bar">
-        <div className="search-input search-input-lg gw-cat-search">
-          <Icon name="search" size={16} />
-          <input
-            className="input"
-            type="search"
-            placeholder="Search by name, description or item ID…"
-            aria-label="Search catalog by name or item ID"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-          />
-          {query ? (
-            <button type="button" className="search-clear" onClick={() => setQuery('')} aria-label="Clear catalog search">
-              <Icon name="close" size={13} />
-            </button>
-          ) : null}
-        </div>
-
-        <div className="gw-cat-filters">
-          <label className="filter-select gw-cat-select">
-            <span className="sr-only">Rarity</span>
-            <select className="select" value={rarity} onChange={(e) => setRarity(e.target.value)}>
-              <option value="">All rarities</option>
-              {rarityOptions.map((r) => (
-                <option key={r} value={String(r)}>
-                  {rarityLabel(r)}
-                </option>
-              ))}
-              {rarity !== '' && !rarityOptions.some((r) => String(r) === rarity) ? <option value={rarity}>{rarityLabel(Number(rarity))}</option> : null}
-            </select>
-            <Icon name="chevronDown" size={14} className="select-caret" />
-          </label>
-
-          <label className="filter-select gw-cat-select">
-            <span className="sr-only">Sort order</span>
-            <select className="select" value={sort} onChange={(e) => setSort(e.target.value as 'name' | 'id' | 'rarity')}>
-              <option value="name">Sort: Name (A–Z)</option>
-              <option value="id">Sort: Item ID</option>
-              <option value="rarity">Sort: Rarity</option>
-            </select>
-            <Icon name="chevronDown" size={14} className="select-caret" />
-          </label>
-
-          {view === 'grid' ? (
-            <button
-              type="button"
-              className={cx('gw-cat-toggle', groupVariants && 'is-on')}
-              aria-pressed={groupVariants}
-              onClick={() => setGroupVariants((v) => !v)}
-              title="Group same-name items on this page into one card (1 base item + additional variants). Every item ID stays selectable in the card and the drawer. Pagination remains item-based."
-            >
-              <Icon name="layers" size={14} />
-              <span>Group variants</span>
-              <span className="gw-cat-toggle-state">{groupVariants ? 'On' : 'Off'}</span>
-            </button>
-          ) : null}
-
-          <div className="gw-cat-view">
-            <Segmented
-              ariaLabel="Catalog layout"
-              value={view}
-              onChange={setView}
-              options={[
-                { value: 'grid', label: 'Cards', icon: 'grid' },
-                { value: 'list', label: 'List', icon: 'list' },
-              ]}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="gw-cat-resultbar">
-        <span className="gw-cat-result-count">
-          {loading ? (
-            'Loading catalog…'
-          ) : (
-            <>
-              Showing <strong>{fmtNumber(items.length, true)}</strong> of <strong>{fmtNumber(total, true)}</strong> items
-              {view === 'grid' && groupVariants ? (
-                <>
-                  {' '}· <strong>{fmtNumber(groups.length, true)}</strong> group{groups.length === 1 ? '' : 's'} covering{' '}
-                  <strong>{fmtNumber(items.length, true)}</strong> items
-                  {groupedVariants > 0 ? (
-                    <>
-                      {' '}· <strong>{fmtNumber(groupedVariants, true)}</strong> additional variant{groupedVariants === 1 ? '' : 's'} folded in
-                    </>
-                  ) : null}
-                </>
-              ) : null}
-            </>
-          )}
-        </span>
-        {filtersActive ? (
-          <button type="button" className="gw-cat-clear" onClick={clearFilters}>
-            <Icon name="close" size={12} /> Clear filters
-          </button>
-        ) : null}
-      </div>
-
-      {!loading && !error && view === 'grid' && groupVariants ? (
-        <p className="gw-cat-note">
-          <Icon name="info" size={13} />
-          Grouping only combines same-name items on the current page. Pagination stays item-based ({PAGE_SIZE} individual items per page), so a group can continue on the next page.
-        </p>
-      ) : null}
-
-      {loading ? (
-        view === 'grid' ? (
-          <div className="gw-cat-grid" aria-hidden="true">
-            {Array.from({ length: 12 }, (_, i) => (
-              <div className="gw-card gw-card-skeleton" key={i}>
-                <div className="gw-card-art">
-                  <Skeleton className="sk-fill" />
-                </div>
-                <div className="gw-card-info">
-                  <Skeleton className="sk-w-70 sk-h-12" />
-                  <Skeleton className="sk-w-40 sk-h-10 sk-mt-sm" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <Card flush>
-            <div className="skeleton-rows" aria-hidden="true">
-              {Array.from({ length: 8 }, (_, i) => (
-                <div className="skeleton-row" key={i}>
-                  <Skeleton className="sk-w-40" />
-                  <Skeleton className="sk-w-20" />
-                  <Skeleton className="sk-w-25" />
-                  <Skeleton className="sk-w-15" />
-                </div>
-              ))}
-            </div>
-          </Card>
-        )
-      ) : error ? (
-        <ErrorState error={error} onRetry={() => setRefreshTick((t) => t + 1)} title="Could not load the catalog" />
-      ) : items.length === 0 ? (
-        <div className="card gw-cat-empty">
-          <EmptyState
-            icon="book"
-            title="No catalog items match these filters"
-            hint={filtersActive ? 'Try a different search term, category or rarity.' : 'The catalog endpoint returned no items. Check that the dataset is present on the server.'}
-            action={
-              filtersActive ? (
-                <button type="button" className="btn btn-sm" onClick={clearFilters}>
-                  Clear filters
-                </button>
-              ) : undefined
-            }
-          />
-        </div>
-      ) : view === 'grid' ? (
-        <div className="gw-cat-grid">
-          {groups.map((group) => {
-            const base = group.items[0];
-            const variantCount = group.items.length;
-            const cover = group.items.find((it) => safeIconUrl(it.icon_url) !== null) ?? base;
-            const key = text(base.id);
-            const selectedInGroup = group.items.filter((it) => selected.has(text(it.id))).length;
-            const allSelected = selectedInGroup === variantCount;
-            const someSelected = selectedInGroup > 0 && !allSelected;
-            const isPortrait = base.category === 'characters';
-            const name = group.name;
-            const tone = rarityTone(base.rarity);
-            const grouped = variantCount > 1;
-            return (
-              <article
-                className={cx(
-                  'gw-card',
-                  `rarity-${tone}`,
-                  isPortrait && 'is-portrait',
-                  grouped && 'is-grouped',
-                  allSelected && 'is-selected',
-                  someSelected && 'is-partial',
-                )}
-                key={group.key}
-              >
-                <div className="gw-card-art">
-                  <button
-                    type="button"
-                    className="gw-card-art-btn"
-                    onClick={() => openItem(base.id)}
-                    aria-label={`Open details for ${name}`}
-                    title={base.description ? `${name} — ${base.description}` : name}
-                  >
-                    <ItemIcon item={cover} size="lg" portrait={isPortrait} className="gw-card-icon" />
-                  </button>
-
-                  <span className="gw-card-rarity" title={`${rarityLabel(base.rarity)}${base.name ? ` · ${name}` : ''}`}>
-                    <span className="rarity-diamond" aria-hidden="true" />
-                    {rarityLabel(base.rarity)}
-                  </span>
-
-                  <div className="gw-card-check">
-                    <TriCheckbox
-                      checked={allSelected}
-                      indeterminate={someSelected}
-                      onChange={() => toggleGroupSelect(group)}
-                      label={grouped ? `Select all ${variantCount} items named ${name}` : `Select ${name}`}
-                      title={
-                        grouped
-                          ? allSelected
-                            ? `Remove all ${variantCount} items in this group from selection`
-                            : `Add all ${variantCount} items in this group to selection`
-                          : allSelected
-                            ? 'Remove from selection'
-                            : 'Add to selection'
-                      }
-                    />
-                  </div>
-
-                  {allSelected ? (
-                    <span className="gw-card-state">
-                      <Icon name="check" size={11} /> Selected
-                    </span>
-                  ) : someSelected ? (
-                    <span className="gw-card-state is-partial" title={`${selectedInGroup} of ${variantCount} items in this group are selected`}>
-                      {selectedInGroup} of {variantCount}
-                    </span>
-                  ) : null}
-
-                  {grouped ? (
-                    <span
-                      className="gw-card-variants"
-                      title={`${variantCount} items in this group — 1 base item + ${variantCount - 1} additional variant${variantCount - 1 === 1 ? '' : 's'} with these IDs: ${group.items.map((it) => `#${text(it.id)}`).join(', ')}`}
-                    >
-                      <Icon name="layers" size={11} />
-                      {variantCount} items
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="gw-card-info">
-                  <button
-                    type="button"
-                    className="gw-card-name"
-                    onClick={() => openItem(base.id)}
-                    title={base.description ? `${name} — ${base.description}` : name}
-                  >
-                    {name}
-                  </button>
-                  <div className="gw-card-meta">
-                    <span className="gw-card-cat" title={categoryLabel(base.category, categoryOptions)}>
-                      {categoryLabel(base.category, categoryOptions)}
-                    </span>
-                    <span className="gw-card-id mono" title={`Item ID #${key}`}>
-                      #{key}
-                    </span>
-                  </div>
-                  {grouped ? (
-                    <div className="gw-card-foot">
-                      <span
-                        className="gw-card-varids mono"
-                        title={`Item IDs in this group: ${group.items.map((it) => `#${text(it.id)}`).join(', ')}`}
-                      >
-                        {group.items
-                          .slice(0, 4)
-                          .map((it) => `#${text(it.id)}`)
-                          .join(' · ')}
-                        {variantCount > 4 ? ` +${variantCount - 4}` : ''}
-                      </span>
-                      <button
-                        type="button"
-                        className="gw-card-open"
-                        onClick={() => openItem(base.id)}
-                        title={`Open item #${key} and its variant selector`}
-                      >
-                        Inspect all <Icon name="arrowRight" size={12} />
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      ) : (
-        <Card flush className="gw-cat-listcard">
-          <div className="table-wrap">
-            <table className="table table-hover gw-cat-table">
-              <thead>
-                <tr>
-                  <th scope="col" className="col-check">
-                    <span className="sr-only">Select</span>
-                  </th>
-                  <th scope="col">Item</th>
-                  <th scope="col">Category</th>
-                  <th scope="col">Rarity</th>
-                  <th scope="col">Show type</th>
-                  <th scope="col">Use type</th>
-                  <th scope="col" className="num">Hold limit</th>
-                  <th scope="col"><span className="sr-only">Open</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item) => {
-                  const key = text(item.id);
-                  const isSelected = selected.has(key);
-                  return (
-                    <tr key={key} className={cx(isSelected && 'is-selected')}>
-                      <td className="col-check">
-                        <input type="checkbox" className="checkbox" checked={isSelected} onChange={() => toggleSelect(item)} aria-label={`Select ${item.name || `Item #${key}`}`} />
-                      </td>
-                      <td>
-                        <span className="cell-item">
-                          <ItemIcon item={item} size="sm" />
-                          <span className="gw-cat-cell-text">
-                            <button type="button" className="row-link gw-cat-row-link" onClick={() => openItem(item.id)}>
-                              {item.name || `Item #${key}`}
-                            </button>
-                            <span className="cell-sub mono">#{key}</span>
-                          </span>
-                        </span>
-                      </td>
-                      <td>{categoryLabel(item.category, categoryOptions)}</td>
-                      <td>
-                        <RarityPill rarity={item.rarity} />
-                      </td>
-                      <td className="mono small">{item.show_type !== null ? item.show_type : '—'}</td>
-                      <td className="mono small">{item.use_type !== null ? item.use_type : '—'}</td>
-                      <td className="num mono">{item.hold_limit !== null ? fmtNumber(item.hold_limit, true) : '—'}</td>
-                      <td className="cell-action">
-                        <button type="button" className="icon-btn" onClick={() => openItem(item.id)} aria-label={`Open details for ${item.name || `Item #${key}`}`} title="Open details">
-                          <Icon name="arrowUpRight" size={16} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
-
-      {selected.size > 0 ? (
-        <section className="tray catalog-tray gw-tray" aria-label="Selected catalog items" aria-live="polite">
-          <div className="tray-head gw-tray-head">
-            <div className="tray-head-text">
-              <span className="tray-title gw-tray-title">
-                Selection <span className="tray-count gw-tray-count">{selected.size}</span>
-              </span>
-              <span className="tray-sub gw-tray-sub">
-                {selected.size} distinct item{selected.size === 1 ? '' : 's'} selected · {fmtNumber(selectionUnits, true)} unit{selectionUnits === 1 ? '' : 's'} for the next action
-              </span>
-            </div>
-            <div className="tray-actions gw-tray-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={sendSelection}
-                disabled={!staff}
-                title={!staff ? 'Sending mail requires an owner, admin or game master role.' : 'Prefill Sparrow Post with these items'}
-              >
-                <Icon name="send" size={14} />
-                Send via Sparrow Post
-              </button>
-              <button type="button" className="btn btn-sm" onClick={grantSelection} disabled={!canGrant} title={grantBlockedReason || 'Grant these items directly to an offline player'}>
-                <Icon name="gift" size={14} />
-                Grant selected (Dev Mode)
-              </button>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelected(new Map())}>
-                <Icon name="trash" size={14} />
-                Clear
-              </button>
-            </div>
-          </div>
-          <ul className="tray-list gw-tray-list">
-            {selectionList.map(([key, sel]) => (
-              <li key={key} className="tray-row gw-tray-row">
-                <ItemIcon item={sel.item} size="xs" />
-                <span className="tray-name gw-tray-name">
-                  {sel.item.name || `Item #${key}`}
-                  <span className="mono tray-id gw-tray-id" title={`Item ID #${key}`}> #{key}</span>
-                </span>
-                <NumberField
-                  size="sm"
-                  value={sel.count}
-                  onChange={(v) => setSelectedCount(key, v ?? 1)}
-                  integer
-                  min={1}
-                  max={9999}
-                  ariaLabel={`Quantity for ${sel.item.name || `Item #${key}`}`}
-                />
-                <button type="button" className="icon-btn gw-tray-remove" onClick={() => removeSelected(key)} aria-label={`Remove ${sel.item.name || `Item #${key}`} from selection`}>
-                  <Icon name="close" size={14} />
-                </button>
-              </li>
-            ))}
-          </ul>
-          {!staff || !canGrant ? (
-            <div className="tray-hints gw-tray-hints">
-              {!staff ? <span className="tray-hint">Mail requires owner, admin or game master.</span> : null}
-              {staff && !canGrant ? <span className="tray-hint">{grantBlockedReason}</span> : null}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
-
-      {!loading && !error && total > 0 ? (
-        <div className="catalog-pagination gw-cat-pagination">
-          {pageError ? (
-            <InlineAlert tone="warn" compact>
-              {pageError.message}
-            </InlineAlert>
-          ) : null}
-          <Pagination
-            offset={offset}
-            limit={PAGE_SIZE}
-            total={total}
-            onOffset={(next) => {
-              setOffset(Math.max(0, next));
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            busy={loading}
-          />
-        </div>
-      ) : null}
-
-      <ItemDrawer
-        open={Boolean(itemId)}
-        itemId={itemId}
-        detail={detail}
-        loading={detailState.loading}
-        error={detailState.error}
-        onRetry={() => detailState.reload(false)}
-        onClose={closeDrawer}
-        categoryOptions={categoryOptions}
-        staff={staff}
-        admin={admin}
-        qty={drawerQty}
-        onQty={setDrawerQty}
-        onSend={drawerSend}
-        onGrant={drawerGrant}
-        grantBlockedReason={grantBlockedReason}
-        onRelated={(id) => openItem(id)}
-        selectedKeys={selectedKeys}
-        onToggleItem={toggleSelect}
-        onOpenItem={openItem}
-        selectedCount={selected.get(itemId)?.count ?? null}
-        onToggleSelect={() => {
-          if (detail) toggleSelect(detail);
-        }}
-        isSelected={selected.has(itemId)}
-      />
-
-      {grantItems ? (
-        <DevGrantDialog
-          items={grantItems}
-          gateway={gateway}
-          gatewayUnknown={gatewayUnknown}
-          onClose={() => setGrantItems(null)}
-          onDone={() => {
-            /* direct mutations change player saves, not the catalog; nothing to reload here */
-          }}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function categoryLabel(id: string, options: { id: string; label: string }[]): string {
-  const found = options.find((o) => o.id === id);
-  return found ? found.label : titleCase(id || 'uncategorized');
-}
-
-function TriCheckbox({
-  checked,
-  indeterminate,
-  onChange,
-  label,
-  title,
-}: {
-  checked: boolean;
-  indeterminate: boolean;
-  onChange: () => void;
-  label: string;
-  title: string;
-}) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = indeterminate;
-  }, [indeterminate]);
-  return (
-    <label className="cat-check gw-check" title={title} onClick={(e) => e.stopPropagation()}>
-      <input ref={ref} type="checkbox" checked={checked} onChange={onChange} aria-label={label} />
-      <span className="cat-check-box gw-check-box" aria-hidden="true">
-        {indeterminate ? <span className="cat-check-dash" /> : <Icon name="check" size={12} />}
-      </span>
-    </label>
-  );
-}
-
-/* ================================================================== */
-/* Detail drawer                                                       */
-/* ================================================================== */
-
-/** Same-name variants discovered from the live catalog (exact display-name match only). */
-function useNameVariants(detail: CatalogItemDetail | null): CatalogItem[] {
-  const [variants, setVariants] = useState<CatalogItem[]>([]);
-  const name = detail?.name ?? '';
-  const detailId = detail ? text(detail.id) : '';
+      .catch(() => {});
+  }, [route.path]);
 
   useEffect(() => {
-    let cancelled = false;
-    if (!detail || !isGroupableName(name)) {
-      setVariants([]);
+    if (!selectedId) {
+      setDetail(null);
       return;
     }
-    api<CatalogPage>(`/api/catalog?q=${encodeURIComponent(name.trim())}&limit=200&sort=id`)
-      .then((raw) => {
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+    api<EntityRecord>(`/api/catalog/entities/${encodeURIComponent(selectedId)}`)
+      .then((res) => {
         if (cancelled) return;
-        const page = normalizeCatalogPage(raw);
-        const same = page.items.filter((it) => (it.name ?? '').trim() === name.trim());
-        if (!same.some((it) => text(it.id) === detailId)) same.unshift(detail);
-        same.sort((a, b) => compareIds(a.id, b.id));
-        rememberItems(same);
-        setVariants(same);
+        setDetail(res);
+        const grantable = (res.variants ?? []).filter((v) => v.grantable);
+        if (!grantable.some((v) => text(v.item_id) === variantId)) {
+          setVariantId(grantable[0] ? text(grantable[0].item_id) : (res.variants?.[0] ? text(res.variants[0].item_id) : null));
+        }
+        setSetResolve(null);
+        setSetErrors([]);
       })
-      .catch(() => {
-        if (!cancelled) setVariants([detail]);
+      .catch((e) => {
+        if (!cancelled) setDetailError(toApiError(e));
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [detail, name, detailId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
 
-  return variants;
-}
+  const entitiesMap = useMemo(() => {
+    const m = new Map<string, EntityRecord>();
+    for (const e of data?.entities ?? []) m.set(e.id, e);
+    if (detail) m.set(detail.id, detail);
+    return m;
+  }, [data, detail]);
 
-function ItemDrawer({
-  open,
-  itemId,
-  detail,
-  loading,
-  error,
-  onRetry,
-  onClose,
-  categoryOptions,
-  staff,
-  admin,
-  qty,
-  onQty,
-  onSend,
-  onGrant,
-  grantBlockedReason,
-  onRelated,
-  selectedKeys,
-  onToggleItem,
-  onOpenItem,
-  selectedCount,
-  onToggleSelect,
-  isSelected,
-}: {
-  open: boolean;
-  itemId: string;
-  detail: CatalogItemDetail | null;
-  loading: boolean;
-  error: ApiError | null;
-  onRetry: () => void;
-  onClose: () => void;
-  categoryOptions: { id: string; label: string }[];
-  staff: boolean;
-  admin: boolean;
-  qty: number | null;
-  onQty: (v: number | null) => void;
-  onSend: () => void;
-  onGrant: () => void;
-  grantBlockedReason: string;
-  onRelated: (id: Id) => void;
-  selectedKeys: Set<string>;
-  onToggleItem: (item: CatalogItem) => void;
-  onOpenItem: (id: Id) => void;
-  selectedCount: number | null;
-  onToggleSelect: () => void;
-  isSelected: boolean;
-}) {
-  const qtyValue = qty ?? 0;
-  const qtyValid = Number.isInteger(qtyValue) && qtyValue >= 1;
-  const iconMissing = detail ? safeIconUrl(detail.icon_url) === null : false;
-  const variants = useNameVariants(detail);
-  const variantGroup = variants.length > 1 ? variants : [];
-  const isPortrait = detail?.category === 'characters';
-  const allVariantsSelected = variantGroup.length > 0 && variantGroup.every((v) => selectedKeys.has(text(v.id)));
+  const variants = useMemo(() => (detail?.variants ?? []).filter((v) => v.grantable), [detail]);
+  const chosen = useMemo(() => {
+    const pool = variants.length > 0 ? variants : detail?.variants ?? [];
+    return pool.find((v) => text(v.item_id) === variantId) ?? pool[0] ?? null;
+  }, [variants, detail, variantId]);
+
+  const rarityOptions = useMemo(() => {
+    const set = new Set<number>();
+    for (const v of variants) {
+      const r = toNum(v.rarity);
+      if (r !== null) set.add(r);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [variants]);
+  const levelOptions = useMemo(() => {
+    const set = new Set<number>();
+    for (const v of variants) {
+      const l = toNum(v.equipment_level);
+      if (l !== null) set.add(l);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [variants]);
+
+  // Set attachment resolution via backend (only valid combinations returned).
+  const resolveSet = async () => {
+    if (!detail || detail.kind !== 'implement_set') return;
+    setSetErrors([]);
+    setSetResolve(null);
+    try {
+      const res = await api<Record<string, unknown>>('/api/catalog/sets/resolve', {
+        method: 'POST',
+        body: { entity_id: detail.id, rarity: setRarity, equipment_level: setLevel },
+      });
+      setSetResolve(res);
+      const errs = Array.isArray(res.errors) ? (res.errors as unknown[]).map(String) : [];
+      if (res.ok !== true) setSetErrors(errs.length ? errs : ['This selection is not available for every piece.']);
+    } catch (e) {
+      setSetErrors([toApiError(e).message]);
+    }
+  };
+
+  const total = data?.total ?? 0;
+  const counts = (data?.counts ?? {}) as Record<string, unknown>;
+  const canonicalCount = toNum(data?.canonical_entity_count ?? counts.canonical_entities) ?? 0;
+  const rawCount = toNum(data?.raw_record_count ?? counts.raw_catalog_records) ?? 0;
+
+  const lookupRaw = async () => {
+    const id = rawId.trim();
+    if (!id) return;
+    setRawError(null);
+    setRawResult(null);
+    try {
+      const res = await api<RawResponse>(`/api/catalog/raw/${encodeURIComponent(id)}`);
+      setRawResult(res);
+    } catch (e) {
+      setRawError(toApiError(e));
+    }
+  };
+
+  const openEntity = (id: string) => {
+    setSelectedId(id);
+    setVariantId(null);
+  };
+
+  const list = data?.entities ?? [];
+  const technicalUnresolved = (rawIndex?.unresolved ?? {}) as Record<string, unknown>;
+  const technicalCorrections = Array.isArray(rawIndex?.corrections) ? (rawIndex?.corrections as unknown[]) : [];
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      variant="drawer"
-      size="xl"
-      bodyClassName="catalog-drawer-body gw-dossier-body"
-      eyebrow={detail ? `${categoryLabel(detail.category, categoryOptions)} · Item #${text(detail.id)}` : 'Catalog item'}
-      title={detail ? detail.name || `Item #${text(detail.id)}` : loading ? 'Loading item…' : `Item #${itemId}`}
-      footer={
-        detail ? (
-          <>
-            <span className="drawer-foot-note">
-              {!staff ? 'Sending mail requires owner, admin or game master.' : !admin ? 'Direct grants require owner or admin.' : grantBlockedReason || 'Developer Mode actions are available.'}
-            </span>
-            <button type="button" className="btn" onClick={onSend} disabled={!staff || !qtyValid} title={!staff ? 'Requires owner, admin or game master' : 'Prefill Sparrow Post with this item'}>
-              <Icon name="send" size={15} />
-              Send via Sparrow Post
-            </button>
-            <button type="button" className="btn btn-primary" onClick={onGrant} disabled={!qtyValid || grantBlockedReason !== ''} title={grantBlockedReason || 'Grant this item directly to an offline player'}>
-              <Icon name="gift" size={15} />
-              Grant item (Dev Mode)
-            </button>
-          </>
-        ) : undefined
-      }
-    >
-      {loading && !detail ? (
-        <div className="gw-dossier" aria-hidden="true">
-          <div className="gw-dossier-hero">
-            <div className="gw-plate gw-plate-skeleton">
-              <Skeleton className="sk-fill" />
+    <div className="catalog-page gw-page canon-page">
+      <PageHeader
+        eyebrow="World"
+        title="Game Catalog"
+        description="Canonical characters, Epiphanies, Implements and items — grouped only from authored relationships, with every raw record preserved."
+        meta={
+          <span className="canon-counts">
+            {fmtNumber(canonicalCount, true)} canonical entities · {fmtNumber(rawCount, true)} raw records
+          </span>
+        }
+      />
+
+      <div className="canon-tabs">
+        <Segmented
+          ariaLabel="Catalog view"
+          value={mode}
+          onChange={(v) => setMode(v)}
+          options={[
+            { value: 'canonical', label: 'Canonical catalog', icon: 'grid' },
+            { value: 'technical', label: 'Technical & raw records', icon: 'terminal' },
+          ]}
+        />
+      </div>
+
+      {mode === 'canonical' ? (
+        <>
+          <div className="canon-toolbar">
+            <div className="canon-search">
+              <Icon name="search" size={15} />
+              <input
+                className="input"
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search canonical name or raw ID (e.g. 11041004, 72400006)"
+                aria-label="Search canonical catalog"
+              />
             </div>
-            <div className="gw-dossier-facts">
-              <Skeleton className="sk-w-50 sk-h-20" />
-              <Skeleton className="sk-w-80 sk-h-12 sk-mt" />
-              <Skeleton className="sk-w-70 sk-h-12 sk-mt-sm" />
-              <Skeleton className="sk-w-60 sk-h-12 sk-mt-sm" />
-            </div>
+            <select className="input" value={rarity} onChange={(e) => setRarityFilter(e.target.value)} aria-label="Filter rarity">
+              <option value="">Any rarity</option>
+              {[1, 2, 3, 4, 5].map((r) => (
+                <option key={r} value={r}>Rarity {r}</option>
+              ))}
+            </select>
+            <select className="input" value={sort} onChange={(e) => setSort(e.target.value as 'name' | 'rarity' | 'id')} aria-label="Sort">
+              <option value="name">Sort: Name</option>
+              <option value="rarity">Sort: Rarity</option>
+              <option value="id">Sort: Entity ID</option>
+            </select>
           </div>
-          <Skeleton className="sk-h-32" />
-          <Skeleton className="sk-h-12" />
-          <Skeleton className="sk-h-12" />
-        </div>
-      ) : error && !detail ? (
-        <ErrorState error={error} onRetry={onRetry} title="Could not load this item" />
-      ) : detail ? (
-        <div className="gw-dossier">
-          {error ? (
-            <InlineAlert tone="warn" compact>
-              Refresh failed: {error.message}
-            </InlineAlert>
+          <div className="canon-chips" role="group" aria-label="Catalog categories">
+            {CATEGORIES.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className="canon-chip"
+                aria-pressed={category === id}
+                onClick={() => {
+                  setCategory(id);
+                  if (id !== 'implements') setImplMode('pieces');
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {category === 'implements' ? (
+            <div className="canon-toolbar">
+              <Segmented
+                ariaLabel="Implements browsing mode"
+                value={implMode}
+                onChange={(v) => setImplMode(v)}
+                options={[
+                  { value: 'pieces', label: 'Pieces', icon: 'shield' },
+                  { value: 'sets', label: 'Sets', icon: 'layers' },
+                ]}
+              />
+              <span className="canon-muted">
+                {implMode === 'sets'
+                  ? 'Browse verified equipment sets and send a complete set to Sparrow Post.'
+                  : 'Browse individual equipment pieces; each piece links to its authored set.'}
+              </span>
+            </div>
           ) : null}
 
-          <div className={cx('gw-dossier-hero', isPortrait && 'is-portrait', `rarity-${rarityTone(detail.rarity)}`)}>
-            <figure className="gw-plate">
-              <div className="gw-plate-frame">
-                <ItemIcon item={detail} size="xl" portrait={isPortrait} className="gw-plate-icon" />
+          {error ? (
+            <div className="inline-alert warn" role="alert">
+              Could not load the canonical catalog: {error.message}
+            </div>
+          ) : null}
+          {loading && list.length === 0 ? <span className="canon-muted">Loading canonical entities…</span> : null}
+          {!error && !loading && list.length === 0 ? (
+            <div className="canon-section">
+              <p className="canon-muted" style={{ margin: 0 }}>
+                No canonical entities matched. Try a different name, category or raw item ID.
+              </p>
+            </div>
+          ) : null}
+
+          <div className="canon-grid" aria-busy={loading}>
+            {list.map((e) => {
+              const gv = (e.variants ?? []).filter((v) => v.grantable);
+              const summary = cleanSummary(e.summary);
+              const isEpiphany = e.kind === 'epiphany';
+              const showPop = isEpiphany && hoverId === e.id;
+              const first = gv[0] ?? e.variants?.[0];
+              return (
+                <div
+                  key={e.id}
+                  className={cx('eph-hover-card', `rarity-${toNum(e.rarity) ?? 0}`)}
+                  onMouseEnter={() => isEpiphany && setHoverId(e.id)}
+                  onMouseLeave={() => isEpiphany && setHoverId((cur) => (cur === e.id ? null : cur))}
+                >
+                  <button
+                    type="button"
+                    className={cx('canon-card', `rarity-${toNum(e.rarity) ?? 0}`)}
+                    onClick={() => openEntity(e.id)}
+                    onFocus={() => isEpiphany && setHoverId(e.id)}
+                    onBlur={() => isEpiphany && setHoverId((cur) => (cur === e.id ? null : cur))}
+                    aria-label={`Open ${baseName(e)} details`}
+                  >
+                    <span className="canon-card-head">
+                      <EntityThumb
+                        iconUrl={e.icon_url}
+                        name={baseName(e)}
+                        rarity={e.rarity}
+                        tall={e.category === 'characters'}
+                      />
+                      <span style={{ flex: 1, minWidth: 0 }}>
+                        <span className="canon-name" style={{ display: 'block' }}>{baseName(e)}</span>
+                        <span className="canon-sub" style={{ display: 'block' }}>
+                          {titleCategory(e)}
+                          {e.subtitle ? ` · ${e.subtitle}` : ''}
+                        </span>
+                      </span>
+                      <RarityTag rarity={e.rarity} />
+                    </span>
+                    {summary ? <span className="canon-summary">{summary}</span> : null}
+                    <span className="canon-card-foot">
+                      <span>
+                        {e.kind === 'implement_set'
+                          ? `${e.pieces?.length ?? 0} pieces`
+                          : `${gv.length || (e.variants ?? []).length} variant${(gv.length || (e.variants ?? []).length) === 1 ? '' : 's'}`}
+                      </span>
+                      <span className="mono">{e.character_id ? `#${e.character_id}` : e.id}</span>
+                    </span>
+                  </button>
+                  {showPop && first ? (
+                    <div className="eph-pop" role="tooltip">
+                      <strong>Epiphany details</strong>
+                      {cleanSummary(first.description_resolved || first.description_preview || first.description) ? (
+                        <p style={{ margin: '0 0 4px' }}>{cleanSummary(first.description_resolved || first.description_preview || first.description)}</p>
+                      ) : (
+                        <p style={{ margin: '0 0 4px' }}>No authored effect text for this variant.</p>
+                      )}
+                      <div>Rarity variants: {Array.from(new Set((e.variants ?? []).map((v) => toNum(v.rarity)).filter((n): n is number => n !== null))).sort().join(', ') || '—'}</div>
+                      {first.drop_level || first.equipment_level ? <div>Level: {first.drop_level ?? first.equipment_level}</div> : null}
+                      {statRows(first).slice(0, 3).map((s, i) => (
+                        <div key={`${s.label}-${i}`}>{s.label}: {s.value}</div>
+                      ))}
+                      <div className="canon-muted" style={{ marginTop: 4 }}>Click to open full details and variant selector.</div>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="canon-pagination">
+            <span className="canon-counts">
+              Showing {list.length === 0 ? 0 : offset + 1}–{Math.min(offset + list.length, total)} of {fmtNumber(total, true)}
+              {debounced ? ` · search "${debounced}"` : ''}
+            </span>
+            <div className="canon-actions">
+              <button type="button" className="btn btn-ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>
+                Previous
+              </button>
+              <button type="button" className="btn btn-ghost" disabled={offset + PAGE_SIZE >= total} onClick={() => setOffset(offset + PAGE_SIZE)}>
+                Next
+              </button>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="canon-detail">
+          <div className="canon-section">
+            <h4>Raw record lookup</h4>
+            <div className="canon-toolbar">
+              <div className="canon-search">
+                <Icon name="search" size={15} />
+                <input
+                  className="input"
+                  value={rawId}
+                  onChange={(e) => setRawId(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void lookupRaw()}
+                  placeholder="Enter an exact raw item ID (e.g. 72405065)"
+                  aria-label="Raw item ID"
+                />
               </div>
-              <figcaption className="gw-plate-cap">
-                <span className="gw-plate-rar">
-                  <span className="rarity-diamond" aria-hidden="true" />
-                  {rarityLabel(detail.rarity)}
-                </span>
-                <span className="gw-plate-id mono">#{text(detail.id)}</span>
-              </figcaption>
-            </figure>
-
-            <div className="gw-dossier-facts">
-              <dl className="gw-facts">
-                <div className="gw-fact">
-                  <dt>Category</dt>
-                  <dd>{categoryLabel(detail.category, categoryOptions)}</dd>
-                </div>
-                <div className="gw-fact">
-                  <dt>Rarity</dt>
-                  <dd>
-                    <RarityPill rarity={detail.rarity} />
-                  </dd>
-                </div>
-                {detail.show_type !== null ? (
-                  <div className="gw-fact">
-                    <dt>Show type</dt>
-                    <dd className="mono">{detail.show_type}</dd>
-                  </div>
-                ) : null}
-                {detail.use_type !== null ? (
-                  <div className="gw-fact">
-                    <dt>Use type</dt>
-                    <dd className="mono">{detail.use_type}</dd>
-                  </div>
-                ) : null}
-                {detail.hold_limit !== null ? (
-                  <div className="gw-fact">
-                    <dt>Hold limit</dt>
-                    <dd className="mono">{fmtNumber(detail.hold_limit, true)}</dd>
-                  </div>
-                ) : null}
-                <div className="gw-fact">
-                  <dt>Item ID</dt>
-                  <dd className="gw-fact-id">
-                    <span className="mono">#{text(detail.id)}</span>
-                    <CopyButton value={text(detail.id)} label="item ID" />
-                  </dd>
-                </div>
-              </dl>
-
-              <p className="gw-dossier-desc">{detail.description || 'No description is recorded for this item in the authored or enriched data.'}</p>
-              {iconMissing ? (
-                <p className="fine-print gw-icon-note">
-                  <Icon name="info" size={13} /> No extracted icon asset is mapped to this item — the fallback tile is shown deliberately.
-                </p>
-              ) : null}
+              <button type="button" className="btn btn-primary" onClick={() => void lookupRaw()}>Inspect raw record</button>
             </div>
+            {rawError ? <p className="canon-muted" role="alert">Raw record lookup failed: {rawError.message}</p> : null}
+            {rawResult ? (
+              <div className="canon-detail">
+                <div className="canon-actions">
+                  <span className="status-token is-info">Raw ID {rawId}</span>
+                  {rawResult.entity ? (
+                    <button type="button" className="btn btn-ghost" onClick={() => openEntity(rawResult.entity!.id)}>
+                      Open canonical entity · {baseName(rawResult.entity)}
+                    </button>
+                  ) : (
+                    <span className="status-token is-warning">No canonical entity · unresolved raw record</span>
+                  )}
+                </div>
+                <div className="canon-table-wrap">
+                  <pre className="canon-desc" style={{ margin: 0, fontSize: 11.5 }}>{JSON.stringify(rawResult.raw ?? {}, null, 2)}</pre>
+                </div>
+                {rawResult.variant ? (
+                  <div className="canon-section">
+                    <h4>Variant relationship</h4>
+                    <dl className="canon-kv">
+                      <dt>Variant ID</dt><dd className="mono">{text(rawResult.variant.variant_id)}</dd>
+                      <dt>Record type</dt><dd>{rawResult.variant.record_type ?? '—'}</dd>
+                      <dt>Reward class</dt><dd>{rawResult.variant.reward_class ?? '—'}</dd>
+                      <dt>Grantable</dt><dd>{rawResult.variant.grantable ? 'Yes' : 'No'}</dd>
+                      <dt>Icon resolution</dt><dd>{rawResult.variant.icon_resolution ?? '—'}</dd>
+                    </dl>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
-          <div className="gw-dossier-actions">
-            <div className="gw-qty">
-              <label className="field-label" htmlFor="drawer-qty">
-                Quantity
-              </label>
-              <NumberField id="drawer-qty" size="sm" value={qty} onChange={onQty} integer min={1} max={9999} />
-            </div>
-            <button type="button" className={cx('btn btn-sm gw-selbtn', isSelected && 'btn-active')} onClick={onToggleSelect} aria-pressed={isSelected}>
-              <Icon name={isSelected ? 'check' : 'plus'} size={14} />
-              {isSelected ? `In selection${selectedCount ? ` (${selectedCount})` : ''}` : 'Add to selection'}
-            </button>
-            <span className="gw-qty-hint">Quantity applies to Send and Grant.</span>
+          <div className="canon-section">
+            <h4>Generated catalog provenance</h4>
+            <dl className="canon-kv">
+              <dt>Schema</dt><dd>{text(rawIndex?.schema ?? '—')}</dd>
+              <dt>Generated by</dt><dd className="mono">{text(rawIndex?.generated_by ?? '—')}</dd>
+              <dt>Canonical entities</dt><dd>{fmtNumber(toNum((counts as Record<string, unknown>).canonical_entities) ?? 0, true)}</dd>
+              <dt>Raw records</dt><dd>{fmtNumber(rawCount, true)}</dd>
+              <dt>Variants total</dt><dd>{fmtNumber(toNum((counts as Record<string, unknown>).variants_total) ?? 0, true)}</dd>
+              <dt>Icon corrections</dt><dd>{fmtNumber(technicalCorrections.length, true)}</dd>
+              <dt>Unresolved raw records</dt><dd>{fmtNumber(Object.keys(technicalUnresolved).length, true)}</dd>
+            </dl>
           </div>
 
-          {variantGroup.length > 1 ? (
-            <section className="gw-variants" aria-label="Items sharing this name">
-              <div className="gw-variants-head">
-                <div>
-                  <h3 className="gw-section-title">Items sharing this name</h3>
-                  <p className="gw-section-sub">
-                    {variantGroup.length} distinct item IDs share the exact display name “{detail.name}” — 1 base item and {variantGroup.length - 1} additional
-                    variant{variantGroup.length - 1 === 1 ? '' : 's'}. Opening one inspects that exact item; each ID can be selected separately.
-                  </p>
-                </div>
+          {technicalCorrections.length > 0 ? (
+            <div className="canon-section">
+              <h4>Artwork mapping corrections (before / after)</h4>
+              <div className="canon-table-wrap">
+                <table className="canon-raw-table">
+                  <thead>
+                    <tr>
+                      <th>Entity</th>
+                      <th>Raw variant</th>
+                      <th>Before</th>
+                      <th>After</th>
+                      <th>Evidence</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {technicalCorrections.map((c, i) => {
+                      const rec = (c ?? {}) as Record<string, unknown>;
+                      return (
+                        <tr key={i}>
+                          <td>{text(rec.entity_name ?? rec.entity ?? '—')}</td>
+                          <td className="mono">{text(rec.item_id ?? rec.variant_id ?? '—')}</td>
+                          <td className="mono">{text(rec.before_icon ?? rec.icon_before ?? '—')}</td>
+                          <td className="mono">{text(rec.after_icon ?? rec.icon_after ?? rec.icon ?? '—')}</td>
+                          <td>{text(rec.evidence ?? rec.reason ?? rec.rule ?? 'authored sibling consensus')}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="canon-section">
+            <h4>Unresolved and ambiguous raw records</h4>
+            {Object.keys(technicalUnresolved).length === 0 ? (
+              <p className="canon-muted" style={{ margin: 0 }}>No unresolved raw records are reported in this dataset.</p>
+            ) : (
+              <div className="canon-table-wrap">
+                <table className="canon-raw-table">
+                  <thead>
+                    <tr><th>Raw ID</th><th>Reason / record</th></tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(technicalUnresolved).slice(0, 100).map(([id, rec]) => (
+                      <tr key={id}>
+                        <td className="mono">{id}</td>
+                        <td className="mono" style={{ fontSize: 11 }}>{typeof rec === 'string' ? rec : JSON.stringify(rec)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="canon-muted" style={{ marginTop: 8 }}>
+              Unresolved records remain visible here and are never grantable through Sparrow Post. Raw lookup accepts any underlying item ID and resolves its canonical entity and variant.
+            </p>
+          </div>
+        </div>
+      )}
+
+      <Modal
+        open={selectedId !== null}
+        onClose={() => { setSelectedId(null); setDetail(null); setVariantId(null); }}
+        title={detail ? baseName(detail) : 'Catalog entity'}
+        eyebrow={detail ? `${titleCategory(detail)} · ${detail.id}` : 'Canonical entity'}
+        size="xl"
+        footer={
+          detail ? (
+            <div className="canon-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => { setSelectedId(null); setDetail(null); setVariantId(null); }}>Close</button>
+              {detail.kind === 'implement_set' ? null : detail.kind === 'character' ? (
                 <button
                   type="button"
-                  className={cx('gw-cat-toggle gw-cat-toggle-sm', allVariantsSelected && 'is-on')}
-                  aria-pressed={allVariantsSelected}
+                  className="btn btn-primary"
+                  disabled={!(detail.acquisition?.item_ids ?? []).length}
                   onClick={() => {
-                    const anyMissing = variantGroup.some((v) => !selectedKeys.has(text(v.id)));
-                    if (anyMissing) {
-                      for (const v of variantGroup) if (!selectedKeys.has(text(v.id))) onToggleItem(v);
-                    } else {
-                      for (const v of variantGroup) if (selectedKeys.has(text(v.id))) onToggleItem(v);
-                    }
+                    const itemId = detail.acquisition?.item_ids?.[0];
+                    if (!itemId) return;
+                    prepareInSparrow([
+                      {
+                        item_id: itemId,
+                        count: 1,
+                        entity_id: detail.id,
+                        variant_label: baseName(detail),
+                        display_name: baseName(detail),
+                      },
+                    ], `Character acquisition item for ${baseName(detail)} (quantity locked to 1)`);
                   }}
                 >
-                  <Icon name={allVariantsSelected ? 'check' : 'plus'} size={13} />
-                  {allVariantsSelected ? 'All selected' : `Select all ${variantGroup.length} items`}
+                  <Icon name="send" size={14} /> Prepare character in Sparrow Post
                 </button>
-              </div>
-              <ul className="gw-variant-list">
-                {variantGroup.map((v) => {
-                  const vKey = text(v.id);
-                  const current = vKey === text(detail.id);
-                  const vSelected = selectedKeys.has(vKey);
-                  return (
-                    <li key={vKey} className={cx('gw-variant', current && 'is-current')}>
-                      <button
-                        type="button"
-                        className="gw-variant-main"
-                        onClick={() => onOpenItem(v.id)}
-                        aria-current={current ? 'true' : undefined}
-                        title={`Inspect item #${vKey}`}
-                      >
-                        <ItemIcon item={v} size="xs" />
-                        <span className="gw-variant-id mono">#{vKey}</span>
-                        <span className="gw-variant-desc">{v.description || 'No description recorded for this variant.'}</span>
-                        <RarityPill rarity={v.rarity} />
-                        {current ? <span className="gw-variant-here">Viewing</span> : <Icon name="chevronRight" size={14} />}
-                      </button>
-                      <button
-                        type="button"
-                        className={cx('gw-variant-sel', vSelected && 'is-on')}
-                        aria-pressed={vSelected}
-                        aria-label={vSelected ? `Remove variant #${vKey} from selection` : `Add variant #${vKey} to selection`}
-                        title={vSelected ? 'Remove this variant from selection' : 'Add this variant to selection'}
-                        onClick={() => onToggleItem(v)}
-                      >
-                        <Icon name={vSelected ? 'check' : 'plus'} size={14} />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ) : null}
-
-          {detail.related.length > 0 ? (
-            <section className="gw-dossier-section">
-              <h3 className="gw-section-title">Related items</h3>
-              <div className="gw-related">
-                {detail.related.map((rel, i) => (
-                  <button type="button" className="gw-related-chip" key={`${text(rel.id)}-${i}`} onClick={() => onRelated(rel.id)}>
-                    <Icon name="arrowUpRight" size={12} />
-                    <span className="gw-related-name">{rel.name || `Item #${text(rel.id)}`}</span>
-                    <span className="mono gw-related-id">#{text(rel.id)}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          <section className="gw-dossier-section">
-            <h3 className="gw-section-title">Provenance &amp; asset resolution</h3>
-            <div className="gw-record-body">
-              {detail.provenance === null || detail.provenance === undefined || detail.provenance === '' ? (
-                <span className="dv-empty">No provenance metadata is recorded for this item.</span>
-              ) : (
-                <DataValue value={detail.provenance} />
-              )}
+              ) : chosen && chosen.grantable ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => prepareInSparrow([entityPrefill(detail, chosen)], `Selected variant ${variantName(detail, chosen)}`)}
+                >
+                  <Icon name="send" size={14} /> Prepare in Sparrow Post
+                </button>
+              ) : null}
             </div>
-          </section>
-
-          <details className="cat-disclosure gw-disc">
-            <summary>
-              <Icon name="layers" size={14} />
-              Recorded fields
-            </summary>
-            <div className="cat-disclosure-body gw-disc-body">
-              <DataValue value={detail.fields} empty="No extended fields are recorded for this item." />
+          ) : null
+        }
+      >
+        {detailLoading ? <p className="canon-muted">Loading entity details…</p> : null}
+        {detailError ? <p className="canon-muted" role="alert">Could not load details: {detailError.message}</p> : null}
+        {detail ? (
+          <div className="canon-detail">
+            <div className="canon-detail-head">
+              <div className={cx('canon-detail-icon', `rarity-${toNum(detail.rarity) ?? 0}`)}>
+                <EntityThumb iconUrl={detail.icon_url} name={baseName(detail)} rarity={detail.rarity} size="lg" tall={detail.category === 'characters'} />
+              </div>
+              <div style={{ flex: 1, minWidth: 220 }}>
+                <div className="canon-name" style={{ fontSize: 17 }}>{baseName(detail)}</div>
+                <div className="canon-badges" style={{ marginTop: 6 }}>
+                  <RarityTag rarity={detail.rarity} />
+                  <span className="status-token is-info">{titleCategory(detail)}</span>
+                  {detail.unresolved ? <span className="status-token is-warning">Fallback/placeholder name</span> : null}
+                  {detail.variants.some((v) => v.icon_resolution === 'sibling_consensus') ? (
+                    <span className="status-token is-warning" title="Raw icon path retained in technical details">Artwork corrected from canonical siblings</span>
+                  ) : null}
+                </div>
+                {detail.subtitle ? <p className="canon-muted" style={{ margin: '8px 0 0' }}>{detail.subtitle}</p> : null}
+                {detail.kind === 'character' ? (
+                  <dl className="canon-kv" style={{ marginTop: 8 }}>
+                    <dt>Character ID</dt><dd className="mono">{detail.character_id}</dd>
+                    <dt>Acquisition</dt><dd>{detail.acquisition?.mechanism ?? 'not configured'}</dd>
+                    <dt>Acquisition item IDs</dt><dd className="mono">{(detail.acquisition?.item_ids ?? []).join(', ') || '—'}</dd>
+                    <dt>Duplicate ownership</dt><dd>{detail.acquisition?.duplicate_policy ?? 'not documented'}</dd>
+                  </dl>
+                ) : null}
+              </div>
             </div>
-          </details>
 
-          <div className="drawer-foot-links gw-dossier-links">
-            <a className="link-btn" href={routeHref('players')} onClick={onClose}>
-              <Icon name="users" size={13} /> Players
-            </a>
-            <a className="link-btn" href={routeHref('sparrow')} onClick={onClose}>
-              <Icon name="send" size={13} /> Sparrow Post
-            </a>
+            {detail.kind === 'implement_set' ? (
+              <div className="canon-section">
+                <h4>Equipment set</h4>
+                <p className="canon-desc" style={{ marginTop: 0 }}>{cleanSummary(detail.summary) || 'No set summary is authored for this set.'}</p>
+                <div className="canon-table-wrap">
+                  <table className="canon-raw-table">
+                    <thead>
+                      <tr><th>Piece entity</th><th>Slot</th><th>Variants</th></tr>
+                    </thead>
+                    <tbody>
+                      {(detail.pieces ?? []).map((pid) => {
+                        const piece = entitiesMap.get(pid);
+                        const first = piece?.variants?.[0];
+                        return (
+                          <tr key={pid}>
+                            <td>
+                              <button type="button" className="btn btn-ghost" onClick={() => openEntity(pid)}>
+                                {piece ? baseName(piece) : pid}
+                              </button>
+                            </td>
+                            <td>{first?.slot_label ?? '—'}</td>
+                            <td>{piece?.variants?.length ?? '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="esel-fields" style={{ marginTop: 10 }}>
+                  <label>
+                    Set rarity
+                    <select
+                      value={setRarity ?? ''}
+                      onChange={(e) => setSetRarity(e.target.value ? Number(e.target.value) : null)}
+                    >
+                      <option value="">Any rarity (one variant per piece)</option>
+                      {[1, 2, 3, 4, 5].map((r) => <option key={r} value={r}>Rarity {r}</option>)}
+                    </select>
+                  </label>
+                  <label>
+                    Equipment level
+                    <select
+                      value={setLevel ?? ''}
+                      onChange={(e) => setSetLevel(e.target.value ? Number(e.target.value) : null)}
+                    >
+                      <option value="">Any level</option>
+                      {[10, 20, 30, 40, 50, 60, 70, 80].map((l) => <option key={l} value={l}>Level {l}</option>)}
+                    </select>
+                  </label>
+                </div>
+                <div className="canon-actions" style={{ marginTop: 8 }}>
+                  <button type="button" className="btn btn-ghost" onClick={() => void resolveSet()}>Resolve full set</button>
+                  {setResolve && setResolve.ok === true ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        const atts = Array.isArray(setResolve.attachments) ? (setResolve.attachments as Record<string, unknown>[]) : [];
+                        const prepared = atts.map((a) => ({
+                          item_id: a.item_id,
+                          count: 1,
+                          entity_id: a.piece_entity_id,
+                          rarity: a.rarity,
+                          equipment_level: a.equipment_level,
+                          variant_label: a.display_name,
+                          display_name: a.display_name,
+                          icon_url: a.icon_url,
+                        }));
+                        prepareInSparrow(prepared, `Full set: ${baseName(detail)} — ${prepared.length} pieces resolved individually`);
+                      }}
+                    >
+                      <Icon name="send" size={14} /> Prepare full set in Sparrow Post
+                    </button>
+                  ) : null}
+                  <span className="canon-send-note">Every piece is resolved to its own authored variant before dispatch; incompatible selections list errors instead of substituting pieces.</span>
+                </div>
+                {setErrors.length > 0 ? (
+                  <ul className="canon-muted" role="alert" style={{ marginTop: 8 }}>
+                    {setErrors.map((e) => <li key={e}>{e}</li>)}
+                  </ul>
+                ) : null}
+                {setResolve && setResolve.ok === true && Array.isArray(setResolve.attachments) ? (
+                  <div className="canon-variants" style={{ marginTop: 8 }}>
+                    {(setResolve.attachments as Record<string, unknown>[]).map((a, i) => (
+                      <div className="canon-variant" key={i}>
+                        <strong>{text(a.display_name)}</strong>
+                        <small>Raw {text(a.item_id)} · Rarity {text(a.rarity)} · Lv {text(a.equipment_level)}</small>
+                        <small>{text(a.slot_label ?? '')}</small>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {chosen ? (
+              <>
+                {variants.length > 0 ? (
+                  <div className="canon-section">
+                    <h4>Variants ({variants.length})</h4>
+                    <div className="canon-variants" role="group" aria-label="Grantable variants">
+                      {variants.map((v) => (
+                        <button
+                          key={text(v.item_id)}
+                          type="button"
+                          className={cx('canon-variant', `rarity-${toNum(v.rarity) ?? 0}`)}
+                          aria-pressed={text(v.item_id) === text(chosen.item_id)}
+                          onClick={() => setVariantId(text(v.item_id))}
+                        >
+                          <strong>{variantName(detail, v)}</strong>
+                          <small>Rarity {v.rarity ?? '—'}{v.equipment_level !== null && v.equipment_level !== undefined ? ` · Lv ${v.equipment_level}` : ''}{v.slot_label ? ` · ${v.slot_label}` : ''}</small>
+                          <small className="mono">Raw {text(v.item_id)}</small>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="canon-muted" style={{ marginTop: 6 }}>
+                      Rarity options present: {rarityOptions.map((r) => `R${r}`).join(', ') || '—'}
+                      {levelOptions.length > 0 ? ` · Equipment levels: ${levelOptions.join(', ')}` : ''}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="canon-section">
+                    <p className="canon-muted" style={{ margin: 0 }}>
+                      This entity has no grantable variant; it is retained for inspection and cannot be sent as a reward.
+                    </p>
+                  </div>
+                )}
+
+                <div className="canon-section">
+                  <h4>Selected variant · {variantName(detail, chosen)}</h4>
+                  <div className="canon-detail-head" style={{ marginBottom: 8 }}>
+                    <EntityThumb iconUrl={chosen.icon_url ?? detail.icon_url} name={variantName(detail, chosen)} rarity={chosen.rarity} size="lg" />
+                    <div style={{ flex: 1, minWidth: 200 }}>
+                      <div className="canon-badges">
+                        <RarityTag rarity={chosen.rarity} />
+                        {chosen.equipment_level !== null && chosen.equipment_level !== undefined ? <span className="status-token is-stopped">Level {chosen.equipment_level}</span> : null}
+                        {chosen.slot_label ? <span className="status-token is-stopped">{chosen.slot_label}</span> : null}
+                        {chosen.drop_level !== null && chosen.drop_level !== undefined ? <span className="status-token is-stopped">Drop level {chosen.drop_level}</span> : null}
+                      </div>
+                      <div className="canon-muted" style={{ marginTop: 6 }}>
+                        Technical ID <span className="mono">{text(chosen.item_id)}</span>
+                        {chosen.reward_class ? ` · ${chosen.reward_class}` : ''}
+                        {chosen.grantable ? ' · grantable' : ''}
+                      </div>
+                    </div>
+                  </div>
+                  {chosen.description_status === 'resolved' && chosen.description_resolved ? (
+                    <p className="canon-desc">{chosen.description_resolved}</p>
+                  ) : chosen.description_preview || chosen.description ? (
+                    <>
+                      <p className="canon-desc">{chosen.description_resolved || chosen.description_preview || chosen.description}</p>
+                      <p className="canon-muted">Some authored placeholders remain unresolved; raw text is shown honestly without invented values.</p>
+                    </>
+                  ) : (
+                    <p className="canon-muted">No authored description is available for this variant.</p>
+                  )}
+                  {statRows(chosen).length > 0 ? (
+                    <dl className="canon-kv" style={{ marginTop: 8 }}>
+                      {statRows(chosen).map((row, i) => (
+                        <div key={`${row.label}-${i}`} style={{ display: 'contents' }}>
+                          <dt>{row.label}</dt>
+                          <dd className="mono">{row.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="canon-muted" style={{ marginTop: 8 }}>No structured statistics are authored for this variant.</p>
+                  )}
+                  {(chosen.warnings ?? []).length > 0 ? (
+                    <ul className="canon-muted" style={{ marginTop: 8 }}>
+                      {(chosen.warnings ?? []).map((w) => <li key={w}>{w}</li>)}
+                    </ul>
+                  ) : null}
+                </div>
+              </>
+            ) : null}
+
+            {detail.summary && detail.kind !== 'implement_set' ? (
+              <div className="canon-section">
+                <h4>Summary</h4>
+                <p className="canon-desc">{cleanSummary(detail.summary)}</p>
+              </div>
+            ) : null}
+
+            {(detail.kind === 'epiphany' || detail.kind === 'implement_piece') && (detail.variants.find((v) => v.description_resolved)?.description_resolved) ? (
+              <div className="canon-section">
+                <h4>{detail.kind === 'epiphany' ? 'Epiphany effect' : 'Set effect'}</h4>
+                <p className="canon-desc">{detail.variants.find((v) => v.description_resolved)?.description_resolved}</p>
+              </div>
+            ) : null}
+
+            <div className="canon-section">
+              <h4>Technical details</h4>
+              <dl className="canon-kv">
+                <dt>Canonical entity ID</dt><dd className="mono">{detail.id}</dd>
+                <dt>Kind</dt><dd>{detail.kind ?? '—'}</dd>
+                <dt>Raw record IDs</dt><dd className="mono">{(detail.raw_record_ids ?? []).join(', ') || '—'}</dd>
+                <dt>Selected raw item ID</dt><dd className="mono">{chosen ? text(chosen.item_id) : '—'}</dd>
+                <dt>Variant ID</dt><dd className="mono">{chosen?.variant_id ?? '—'}</dd>
+                <dt>Description params</dt><dd className="mono">{(chosen?.description_params ?? []).join(', ') || '—'}</dd>
+                <dt>Icon raw path</dt><dd className="mono">{chosen?.icon_raw_path ?? chosen?.icon ?? '—'}</dd>
+                <dt>Provenance</dt><dd className="mono">{detail.provenance ? JSON.stringify(detail.provenance) : '—'}</dd>
+              </dl>
+              <details style={{ marginTop: 8 }}>
+                <summary className="canon-muted">Raw technical object</summary>
+                <pre className="canon-desc" style={{ fontSize: 11, marginTop: 6 }}>{JSON.stringify({ technical: detail.technical, variant_raw: chosen?.raw }, null, 2)}</pre>
+              </details>
+            </div>
           </div>
-        </div>
-      ) : null}
-    </Modal>
+        ) : null}
+      </Modal>
+    </div>
   );
 }

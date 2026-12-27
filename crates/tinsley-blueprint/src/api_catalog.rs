@@ -22,6 +22,9 @@ pub async fn meta(
 ) -> ApiResult<Json<serde_json::Value>> {
     require_any(&auth)?;
     let cat = load_catalog(&st.cfg);
+    let canonical = crate::entities::load_entities(&st.cfg);
+    let meta = canonical.meta();
+    let total = cat.items.len();
     let categories: Vec<serde_json::Value> = crate::catalog::CATEGORY_IDS
         .iter()
         .map(|(id, label)| {
@@ -35,7 +38,10 @@ pub async fn meta(
     Ok(Json(json!({
         "categories": categories,
         "rarities": cat.rarities,
-        "total": cat.items.len(),
+        "total": total,
+        "raw_catalog_records": total,
+        "canonical_entities": meta.get("counts").and_then(|c| c.get("canonical_entities")),
+        "canonical": meta,
         "provenance": cat.provenance,
     })))
 }

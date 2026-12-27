@@ -547,7 +547,7 @@ export function FoundryPage() {
       {/* Build posture */}
       <section className="fnd-posture" aria-label="Build posture">
         <div className="fnd-posture-cell fnd-posture-commit">
-          <span className="fnd-posture-label">Build commit</span>
+          <span className="fnd-posture-label">Build commit (embedded at build)</span>
           <span className="fnd-posture-value is-mono">
             {summary.commit ? (
               <>

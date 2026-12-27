@@ -28,6 +28,7 @@ mod tasks;
 mod temp_team_state;
 mod tmp_teams;
 mod unlock;
+mod welcome_mail;
 
 use config::Config;
 use tracing_subscriber::EnvFilter;

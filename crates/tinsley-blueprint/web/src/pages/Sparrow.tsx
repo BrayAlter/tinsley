@@ -13,6 +13,8 @@ import { clampInt, cx, fmtDateTime, fmtNumber, fmtRelative, localInputToMs, msTo
 import { Icon } from '../components/Icons';
 import { AccountPicker } from '../components/AccountPicker';
 import { ItemIcon, ItemPicker, RarityPill, rarityLabel, rarityTone } from '../components/CatalogBits';
+import { EntitySelector } from '../components/EntitySelector';
+import type { EntitySelection } from '../components/EntitySelector';
 import { NumberField } from '../components/NumberField';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Modal } from '../components/Modal';
@@ -464,6 +466,60 @@ export function SparrowPage({ route }: { route: Route }) {
   const prefillRef = useRef('');
   const [prefillNote, setPrefillNote] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [selectorOpen, setSelectorOpen] = useState(false);
+
+  /* ---------------- canonical prefill from Catalog/Welcome ---------------- */
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem('bp.sparrow.prefill');
+      if (!raw) return;
+      window.sessionStorage.removeItem('bp.sparrow.prefill');
+      const parsed = JSON.parse(raw) as { attachments?: MailAttachment[]; note?: string };
+      if (Array.isArray(parsed.attachments) && parsed.attachments.length > 0) {
+        setAttachments((prev) => {
+          const next = [...prev];
+          for (const entry of parsed.attachments ?? []) {
+            if (!entry || entry.item_id === undefined) continue;
+            const existing = next.findIndex((a) => text(a.item_id) === text(entry.item_id));
+            if (existing >= 0) next[existing] = { ...next[existing], ...entry };
+            else next.push({ ...entry, count: Math.max(1, Math.floor(Number(entry.count) || 1)) });
+          }
+          return next;
+        });
+        const note = parsed.note || 'Canonical selection prefilled.';
+        setPrefillNote(`Prefilled: ${note}. Review the server preview before dispatch.`);
+        toast.push(note, 'info', 'Canonical selection prefilled');
+      }
+    } catch {
+      /* ignore malformed prefill */
+    }
+  }, [toast]);
+
+  const onSelectCanonical = (sel: EntitySelection) => {
+    setAttachments((prev) => {
+      const next = [...prev];
+      const entry: MailAttachment = {
+        item_id: sel.item_id,
+        count: sel.special_acquisition ? 1 : sel.count,
+        entity_id: sel.entity_id,
+        rarity: sel.rarity ?? null,
+        equipment_level: sel.equipment_level ?? null,
+        variant_label: sel.variant_label,
+        display_name: sel.display_name,
+        icon_url: sel.icon_url ?? null,
+      };
+      const i = next.findIndex((a) => text(a.item_id) === text(sel.item_id));
+      if (i >= 0) next[i] = { ...next[i], ...entry };
+      else next.push(entry);
+      return next;
+    });
+    setSelectorOpen(false);
+    toast.push(
+      `${sel.display_name} (${sel.special_acquisition ? 'character acquisition' : `raw ${sel.item_id}`}) attached.`,
+      'ok',
+      'Canonical attachment added',
+    );
+  };
 
   /* ----------------------------- prefill ----------------------------- */
   useEffect(() => {
@@ -788,10 +844,15 @@ export function SparrowPage({ route }: { route: Route }) {
       description="Compose in-game mail, check the delivery preview, and send with a typed confirmation. Every dispatch is audited and tracked to claim status."
       actions={
         staff ? (
-          <button type="button" className="btn btn-sm" onClick={() => history.reload(true)} disabled={history.loading || capabilityBlocked}>
-            <Icon name="refresh" size={15} />
-            {history.loading && history.data ? 'Refreshing…' : 'Refresh history'}
-          </button>
+          <div className="canon-actions">
+            <button type="button" className="btn btn-sm" onClick={() => navigate('sparrow/welcome')}>
+              <Icon name="mail" size={15} /> Welcome Mail
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => history.reload(true)} disabled={history.loading || capabilityBlocked}>
+              <Icon name="refresh" size={15} />
+              {history.loading && history.data ? 'Refreshing…' : 'Refresh history'}
+            </button>
+          </div>
         ) : undefined
       }
     />
@@ -922,10 +983,14 @@ export function SparrowPage({ route }: { route: Route }) {
                   meta={<span className="field-count" title={`${attachments.length} attached`}>{attachments.length}</span>}
                 >
                   <span className="sp-optional">Optional</span>
-                  <button type="button" className="btn btn-sm sp-browse-btn" onClick={openPicker}>
-                    <Icon name="grid" size={14} />
-                    Browse catalog
-                  </button>
+                  <div className="canon-actions">
+                    <button type="button" className="btn btn-sm sp-browse-btn" onClick={openPicker}>
+                      <Icon name="grid" size={14} /> Browse catalog
+                    </button>
+                    <button type="button" className="btn btn-sm sp-browse-btn" onClick={() => setSelectorOpen(true)}>
+                      <Icon name="eye" size={14} /> Canonical selector
+                    </button>
+                  </div>
                 </BlockHead>
 
                 {attachments.length === 0 ? (
@@ -1431,6 +1496,13 @@ export function SparrowPage({ route }: { route: Route }) {
           </div>
         ) : null}
       </ConfirmDialog>
+
+      <EntitySelector
+        open={selectorOpen}
+        onClose={() => setSelectorOpen(false)}
+        onSelect={onSelectCanonical}
+        title="Add canonical item or character to Sparrow Post"
+      />
     </div>
   );
 }

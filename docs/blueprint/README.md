@@ -182,3 +182,17 @@ Rules for safe operation:
   distribution because captures include private catalog/character artwork).
 - `docs/architecture/PHASE-II-AUDIT.md` and `ARCHITECTURE-DECISIONS.md`: baseline audit and
   ADRs.
+
+
+## Final acceptance corrections (Phase II closure)
+
+See `FINAL-OWNER-ACCEPTANCE-CORRECTIONS.md` for the complete record of the
+final owner review milestone: canonical entity catalog (1,922 entities from
+3,511 raw records), unified selector, backend reward validation, Welcome Mail
+automatic onboarding, rarity/status tokens, Quest Inspector prioritization,
+service lifecycle states, embedded build provenance and patch-aware metadata
+drift tooling. Key new endpoints and fields are listed in `API-CONTRACT.md`;
+new verification evidence is in `VERIFICATION.md`.
+
+Phase II is feature-frozen pending owner acceptance; Phase III (persistence
+and core architecture) has not been started.

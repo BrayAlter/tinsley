@@ -89,9 +89,7 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         crate::services::collect_services(&st.cfg),
         crate::services::system_metrics(st.cfg.probe_system, st.cfg.game_gate_port)
     );
-    let gateway_up = services
-        .iter()
-        .any(|s| s.id == "game_gateway" && s.healthy);
+    let gateway_up = services.iter().any(|s| s.id == "game_gateway" && s.healthy);
     let (online_players, online_source) = if !gateway_up {
         (
             None,
@@ -119,9 +117,7 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
             }
             Ok(None) => (
                 None,
-                format!(
-                    "session registry not written yet by the game gateway"
-                ),
+                format!("session registry not written yet by the game gateway"),
             ),
             Err(e) => (None, format!("session registry unreadable: {e}")),
         }
@@ -133,7 +129,10 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
     }
     for info in &accounts {
         let (class, _) = crate::api_players::classify_account(&info.account);
-        let cur = class_counts.get(class).and_then(|v| v.as_u64()).unwrap_or(0);
+        let cur = class_counts
+            .get(class)
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         class_counts.insert(class.to_string(), json!(cur + 1));
     }
     let last_backup = st
@@ -181,7 +180,12 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         "server_time_ms": now,
         "build": {
             "commit": st.build.commit,
+            "commit_short": st.build.commit_short,
+            "commit_source": st.build.commit_source,
             "branch": st.build.branch,
+            "repo_head": st.build.repo_head,
+            "working_tree_dirty": st.build.working_tree_dirty,
+            "build_time_ms": st.build.build_time_ms,
             "client_version": st.build.client_version,
             "dataset_version": st.build.dataset_version,
             "binary_sha256": st.build.binary_sha256,
@@ -244,10 +248,7 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
     }))
 }
 
-pub async fn overview(
-    State(st): State<Arc<AppState>>,
-    auth: AuthUser,
-) -> ApiResult<Json<Value>> {
+pub async fn overview(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let _ = auth;
     Ok(Json(overview_value(&st).await?))
 }
@@ -288,7 +289,11 @@ fn scan_binaries(cfg: &crate::config::Config) -> Vec<Value> {
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("exe")) != Some(true) {
+            if p.extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("exe"))
+                != Some(true)
+            {
                 continue;
             }
             if !p.is_file() {
@@ -311,17 +316,16 @@ fn scan_binaries(cfg: &crate::config::Config) -> Vec<Value> {
     out
 }
 
-pub async fn builds(
-    State(st): State<Arc<AppState>>,
-    auth: AuthUser,
-) -> ApiResult<Json<Value>> {
+pub async fn builds(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let _ = auth;
     let baseline = crate::services::load_verified_baseline(&st.cfg.repo_root);
-    let verified_baseline_binary_sha256 = baseline
-        .as_ref()
-        .map(|(_, sha)| sha.clone())
-        .or_else(|| {
-            let dir = st.cfg.repo_root.join("target").join("verified-pre-blueprint");
+    let verified_baseline_binary_sha256 =
+        baseline.as_ref().map(|(_, sha)| sha.clone()).or_else(|| {
+            let dir = st
+                .cfg
+                .repo_root
+                .join("target")
+                .join("verified-pre-blueprint");
             fs::read_dir(dir).ok().and_then(|rd| {
                 rd.flatten().find_map(|e| {
                     let n = e.file_name().to_string_lossy().into_owned();

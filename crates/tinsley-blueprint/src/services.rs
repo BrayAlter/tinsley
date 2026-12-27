@@ -31,6 +31,90 @@ pub struct ServiceStatus {
     /// `blueprint_child`, `configured_binary`, `unverified` or `not_running`.
     pub ownership: String,
     pub owned: bool,
+    /// Observed runtime state combined with recorded desired-state intent:
+    /// `running`, `stopped`, `starting`, `stopping`, `degraded`, `failed` or
+    /// `unknown` (insufficient evidence to distinguish intentional stop).
+    pub lifecycle_state: String,
+    pub desired_state: Option<String>,
+    pub last_transition_ms: Option<i64>,
+    pub lifecycle_reason: String,
+}
+
+fn lifecycle_path(cfg: &Config) -> std::path::PathBuf {
+    cfg.bp_dir.join("service_lifecycle.json")
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct LifecycleEntry {
+    desired: Option<String>,
+    observed_running: bool,
+    last_seen_running_ms: Option<i64>,
+    last_transition_ms: Option<i64>,
+    last_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct LifecycleFile {
+    #[serde(default)]
+    schema: u32,
+    #[serde(default)]
+    services: HashMap<String, LifecycleEntry>,
+}
+
+fn lifecycle_lock() -> &'static StdMutex<()> {
+    static LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| StdMutex::new(()))
+}
+
+fn load_lifecycle(cfg: &Config) -> HashMap<String, LifecycleEntry> {
+    let raw = std::fs::read(lifecycle_path(cfg)).ok();
+    let file: LifecycleFile = raw
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if file.schema != 0 && file.schema != 1 {
+        return HashMap::new();
+    }
+    file.services
+}
+
+fn save_lifecycle(cfg: &Config, services: &HashMap<String, LifecycleEntry>) {
+    let file = LifecycleFile {
+        schema: 1,
+        services: services.clone(),
+    };
+    if let Some(parent) = lifecycle_path(cfg).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
+        let tmp = lifecycle_path(cfg).with_extension(format!("json.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            if std::fs::rename(&tmp, lifecycle_path(cfg)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+/// Record operator-intended desired state after a control action.
+pub fn record_desired(cfg: &Config, id: ServiceId, desired: &str, reason: &str) {
+    let _g = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_lifecycle(cfg);
+    let entry = map.entry(id.as_str().to_string()).or_default();
+    let now = now_ms();
+    entry.desired = Some(desired.to_string());
+    entry.last_reason = Some(reason.to_string());
+    entry.last_transition_ms = Some(now);
+    if desired == "stopped" {
+        entry.observed_running = false;
+    }
+    save_lifecycle(cfg, &map);
+}
+
+fn control_service_for(service_id: &str) -> &'static str {
+    match service_id {
+        "recorder_gateway" | "recorder_http" => "recorder_gateway",
+        _ => "game_gateway",
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -278,18 +362,24 @@ pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
     );
 
     let mut out = Vec::new();
-    let mut push = |id: &str, label: &str, port: u16, healthy: bool, detail_ok: String, detail_no: String| {
-        out.push(ServiceStatus {
-            id: id.to_string(),
-            label: label.to_string(),
-            port,
-            healthy,
-            pid: None,
-            detail: if healthy { detail_ok } else { detail_no },
-            ownership: "not_running".to_string(),
-            owned: false,
-        });
-    };
+    let mut push =
+        |id: &str, label: &str, port: u16, healthy: bool, detail_ok: String, detail_no: String| {
+            out.push(ServiceStatus {
+                id: id.to_string(),
+                label: label.to_string(),
+                port,
+                healthy,
+                pid: None,
+                detail: if healthy { detail_ok } else { detail_no },
+                ownership: "not_running".to_string(),
+                owned: false,
+                lifecycle_state: "unknown".to_string(),
+                desired_state: None,
+                last_transition_ms: None,
+                lifecycle_reason: "no listener observed yet; desired state is not recorded"
+                    .to_string(),
+            });
+        };
     push(
         "game_gateway",
         "Game Gateway",
@@ -304,7 +394,10 @@ pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
         cfg.game_http_port,
         game_http_ok,
         format!("/server_info OK on port {}", cfg.game_http_port),
-        format!("HTTP /server_info unavailable on port {}", cfg.game_http_port),
+        format!(
+            "HTTP /server_info unavailable on port {}",
+            cfg.game_http_port
+        ),
     );
     push(
         "recorder_gateway",
@@ -345,11 +438,9 @@ pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
                         .unwrap_or(false);
                     let tracked_ok = tracked
                         .as_ref()
-                        .map(|c| {
-                            match (c.creation_time_ms, info.creation_time_ms) {
-                                (Some(a), Some(b)) => (a - b).abs() <= 2000,
-                                _ => true,
-                            }
+                        .map(|c| match (c.creation_time_ms, info.creation_time_ms) {
+                            (Some(a), Some(b)) => (a - b).abs() <= 2000,
+                            _ => true,
                         })
                         .unwrap_or(false);
                     if verified && tracked_ok && tracked.is_some() {
@@ -368,6 +459,95 @@ pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
                 }
             }
         }
+    }
+    // Derive meaningful lifecycle states. A missing listener alone is never
+    // treated as an intentional stop or a failure: operator intent is recorded
+    // on start/stop/restart, and an unexpected disappearance is detected only
+    // when the service was previously observed running under desired=running.
+    let now = now_ms();
+    let mut lifecycle = {
+        let _g = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
+        load_lifecycle(cfg)
+    };
+    let mut dirty = false;
+    for svc in out.iter_mut() {
+        let control_id = control_service_for(&svc.id);
+        // Both processes that form one controlled service share desired state,
+        // but each endpoint's observation is tracked under its own service id.
+        let shared = lifecycle.get(control_id).cloned();
+        let entry = lifecycle.entry(svc.id.clone()).or_default();
+        let running = svc.healthy && svc.ownership != "unverified";
+        if entry.observed_running != running {
+            entry.observed_running = running;
+            if running {
+                entry.last_seen_running_ms = Some(now);
+            }
+            dirty = true;
+        }
+        let desired = entry
+            .desired
+            .clone()
+            .or_else(|| shared.as_ref().and_then(|s| s.desired.clone()));
+        let last_transition = entry
+            .last_transition_ms
+            .or_else(|| shared.as_ref().and_then(|s| s.last_transition_ms));
+        if entry.desired.is_none() {
+            if let Some(d) = &desired {
+                entry.desired = Some(d.clone());
+                entry.last_transition_ms = last_transition;
+                entry.last_reason = shared.as_ref().and_then(|s| s.last_reason.clone());
+                dirty = true;
+            }
+        }
+        let (state, reason) = if svc.healthy && svc.ownership == "unverified" {
+            (
+                "degraded",
+                "a listener responded but process ownership could not be verified".to_string(),
+            )
+        } else if svc.healthy {
+            ("running", "bounded port probe is healthy".to_string())
+        } else if desired.as_deref() == Some("stopped") {
+            (
+                "stopped",
+                entry
+                    .last_reason
+                    .clone()
+                    .unwrap_or_else(|| "operator requested stop".to_string()),
+            )
+        } else if desired.as_deref() == Some("running") {
+            if entry.observed_running || entry.last_seen_running_ms.is_some() {
+                (
+                    "failed",
+                    "service was previously running and is no longer listening".to_string(),
+                )
+            } else if last_transition
+                .map(|t| now.saturating_sub(t) < 45_000)
+                .unwrap_or(false)
+            {
+                (
+                    "starting",
+                    "start was requested; waiting for the listener".to_string(),
+                )
+            } else {
+                (
+                    "failed",
+                    "start was requested but no listener became available".to_string(),
+                )
+            }
+        } else {
+            (
+                "unknown",
+                "no listener observed and no desired state recorded; intentional stop cannot be inferred".to_string(),
+            )
+        };
+        svc.lifecycle_state = state.to_string();
+        svc.desired_state = desired;
+        svc.last_transition_ms = last_transition;
+        svc.lifecycle_reason = reason;
+    }
+    if dirty {
+        let _g = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
+        save_lifecycle(cfg, &lifecycle);
     }
     out
 }
@@ -428,7 +608,12 @@ fn norm_path(s: &str) -> String {
 
 /// Verify that a PID belongs to the exact configured service binary before any
 /// control operation. No name-only or repository-wide fallback is allowed.
-pub fn verify_pid_ownership(cfg: &Config, id: ServiceId, pid: u32, info: &ProcInfo) -> Result<(), String> {
+pub fn verify_pid_ownership(
+    cfg: &Config,
+    id: ServiceId,
+    pid: u32,
+    info: &ProcInfo,
+) -> Result<(), String> {
     let bin = id.bin(cfg);
     let bin_norm = norm_path(&bin.to_string_lossy());
     let bin_canon = std::fs::canonicalize(bin)
@@ -476,20 +661,38 @@ pub async fn stop_service(cfg: &Config, id: ServiceId) -> ApiResult<String> {
     let _guard = control_lock().lock().await;
     let port = id.port(cfg);
     let Some(pid) = owned_pid(cfg, id).await? else {
-        return Ok(format!("{} already stopped (port {} free)", id.as_str(), port));
+        record_desired(
+            cfg,
+            id,
+            "stopped",
+            "stop requested; service was already stopped",
+        );
+        return Ok(format!(
+            "{} already stopped (port {} free)",
+            id.as_str(),
+            port
+        ));
     };
     let info = process_info(pid).await;
     let expected_creation = info.as_ref().and_then(|i| i.creation_time_ms);
     tokio::task::spawn_blocking(move || winprobe::terminate(pid, expected_creation))
         .await
         .map_err(|e| ApiError::internal(format!("termination task failed: {e}")))?
-        .map_err(|e| ApiError::internal(format!("failed to stop {} PID {pid}: {e}", id.as_str())))?;
+        .map_err(|e| {
+            ApiError::internal(format!("failed to stop {} PID {pid}: {e}", id.as_str()))
+        })?;
     owned_children()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&pid);
     for _ in 0..50 {
         if !tcp_open(port).await {
+            record_desired(
+                cfg,
+                id,
+                "stopped",
+                &format!("stopped intentionally via Blueprint control (PID {pid})"),
+            );
             return Ok(format!("{} stopped (PID {pid})", id.as_str()));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -589,6 +792,12 @@ pub async fn start_service(cfg: &Config, id: ServiceId) -> ApiResult<Option<u32>
                 creation_time_ms,
             },
         );
+    record_desired(
+        cfg,
+        id,
+        "running",
+        &format!("start requested via Blueprint control (PID {pid})"),
+    );
     Ok(Some(pid))
 }
 
@@ -637,7 +846,8 @@ mod tests {
     #[test]
     fn native_probe_reads_current_process() {
         let pid = std::process::id();
-        let info = winprobe::process_info(pid).expect("current process must be inspectable natively");
+        let info =
+            winprobe::process_info(pid).expect("current process must be inspectable natively");
         assert!(!info.0.is_empty());
         assert!(info.1.is_some(), "image path should be readable");
         assert!(info.2.unwrap_or(0) > 0, "creation time should be readable");
@@ -652,7 +862,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let table = winprobe::ports_pids();
         let pid = table.get(&port).copied();
-        assert_eq!(pid, Some(std::process::id()), "listener port should map to this PID");
+        assert_eq!(
+            pid,
+            Some(std::process::id()),
+            "listener port should map to this PID"
+        );
     }
 
     #[test]
@@ -667,7 +881,10 @@ mod tests {
         let pid = std::process::id();
         let info = process_info_sync(pid);
         let res = verify_pid_ownership(&cfg, ServiceId::GameGateway, pid, &info);
-        assert!(res.is_err(), "blueprint binary must not own game service PID");
+        assert!(
+            res.is_err(),
+            "blueprint binary must not own game service PID"
+        );
     }
 
     fn process_info_sync(pid: u32) -> ProcInfo {

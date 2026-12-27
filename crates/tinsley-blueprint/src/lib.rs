@@ -6,6 +6,7 @@ pub mod api_auth;
 pub mod api_brand;
 pub mod api_catalog;
 pub mod api_economy;
+pub mod api_entities;
 pub mod api_foundry;
 pub mod api_mail;
 pub mod api_misc;
@@ -14,10 +15,12 @@ pub mod api_players;
 pub mod api_quests;
 pub mod api_rewards;
 pub mod api_services;
+pub mod api_welcome;
 pub mod auth;
 pub mod catalog;
 pub mod config;
 pub mod data;
+pub mod entities;
 pub mod error;
 pub mod metadata;
 pub mod semantic;
@@ -37,21 +40,34 @@ use axum::routing::{get, post, put};
 use axum::Router;
 use config::Config;
 use error::ApiError;
-use store::Store;
+use sha256::sha256_hex;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use sha256::sha256_hex;
+use store::Store;
 use util::{now_ms, random_hex, read_json};
 
 #[derive(Clone, Debug)]
 pub struct BuildMeta {
+    /// Commit the binary was compiled from (embedded at build time).
     pub commit: String,
+    pub commit_short: String,
+    /// Branch checked out at build time.
     pub branch: String,
+    /// Current repository HEAD at runtime (for comparison only, never
+    /// presented as the binary's build commit).
+    pub repo_head: String,
+    pub commit_source: String,
+    pub working_tree_dirty: Option<bool>,
+    pub build_time_ms: u64,
     pub client_version: String,
     pub dataset_version: String,
     pub binary_sha256: String,
     pub verified_tag: String,
+}
+
+pub mod build_info {
+    include!(concat!(env!("OUT_DIR"), "/build_info.rs"));
 }
 
 #[derive(Clone, Debug)]
@@ -140,12 +156,19 @@ fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn compute_build(cfg: &Config) -> BuildMeta {
-    let commit = git_out(&cfg.repo_root, &["rev-parse", "--short", "HEAD"])
-        .unwrap_or_else(|| "unknown".into());
-    let branch = git_out(&cfg.repo_root, &["branch", "--show-current"])
+    // Build commit comes from the compile-time embedded value, never from the
+    // repository's current HEAD. Runtime git is only recorded separately as
+    // repository state for comparison.
+    let commit = build_info::BUILD_COMMIT.to_string();
+    let branch = build_info::BUILD_BRANCH.to_string();
+    let repo_head = git_out(&cfg.repo_root, &["rev-parse", "HEAD"])
+        .or_else(|| git_out(&cfg.repo_root, &["rev-parse", "--short", "HEAD"]))
         .unwrap_or_else(|| "unknown".into());
     let tags = git_out(&cfg.repo_root, &["tag", "--list"]).unwrap_or_default();
-    let verified_tag = if tags.lines().any(|t| t.trim() == "pre-blueprint-verified-7779935") {
+    let verified_tag = if tags
+        .lines()
+        .any(|t| t.trim() == "pre-blueprint-verified-7779935")
+    {
         "pre-blueprint-verified-7779935".to_string()
     } else if let Some(desc) = git_out(&cfg.repo_root, &["describe", "--tags", "--always"]) {
         desc
@@ -191,7 +214,12 @@ fn compute_build(cfg: &Config) -> BuildMeta {
     };
     BuildMeta {
         commit,
+        commit_short: build_info::BUILD_COMMIT_SHORT.to_string(),
         branch,
+        repo_head,
+        commit_source: "embedded_at_build".to_string(),
+        working_tree_dirty: build_info::BUILD_WORKING_TREE_DIRTY,
+        build_time_ms: build_info::BUILD_TIME_MS,
         client_version,
         dataset_version,
         binary_sha256,
@@ -293,7 +321,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/brand/status", get(api_brand::status))
         .route("/api/brand/login-art", get(api_brand::login_art))
         // Admins
-        .route("/api/admins", get(api_auth::list_admins).post(api_auth::create_admin))
+        .route(
+            "/api/admins",
+            get(api_auth::list_admins).post(api_auth::create_admin),
+        )
         .route(
             "/api/admins/{username}",
             axum::routing::patch(api_auth::patch_admin).delete(api_auth::delete_admin),
@@ -307,14 +338,34 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Players
         .route("/api/players", get(api_players::list_players))
         .route("/api/players/{account}", get(api_players::get_player))
-        .route("/api/players/{account}/dev/items", post(api_players::dev_items))
-        .route("/api/players/{account}/dev/wallet", post(api_players::dev_wallet))
+        .route(
+            "/api/players/{account}/dev/items",
+            post(api_players::dev_items),
+        )
+        .route(
+            "/api/players/{account}/dev/wallet",
+            post(api_players::dev_wallet),
+        )
         // Catalog
         .route("/api/catalog/meta", get(api_catalog::meta))
+        .route("/api/catalog/entities", get(api_entities::list))
+        .route("/api/catalog/entities/{id}", get(api_entities::detail))
+        .route("/api/catalog/raw", get(api_entities::raw_index))
+        .route("/api/catalog/raw/{id}", get(api_entities::raw))
+        .route("/api/catalog/sets/resolve", post(api_entities::resolve_set))
         .route("/api/catalog", get(api_catalog::list))
         .route("/api/catalog/assets/{name}", get(api_catalog::asset))
         .route("/api/catalog/{id}", get(api_catalog::detail))
         // Mail
+        .route("/api/mail/welcome", get(api_welcome::get_state))
+        .route(
+            "/api/mail/welcome/draft",
+            axum::routing::put(api_welcome::save_draft),
+        )
+        .route("/api/mail/welcome/activate", post(api_welcome::activate))
+        .route("/api/mail/welcome/disable", post(api_welcome::disable))
+        .route("/api/mail/welcome/enable", post(api_welcome::enable))
+        .route("/api/mail/welcome/test", post(api_welcome::test_send))
         .route("/api/mail/options", get(api_mail::options))
         .route("/api/mail/preview", post(api_mail::preview))
         .route("/api/mail/send", post(api_mail::send))
@@ -332,7 +383,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(api_economy::list).post(api_economy::create),
         )
         .route("/api/economy/profiles/{id}", put(api_economy::update))
-        .route("/api/economy/profiles/{id}/activate", post(api_economy::activate))
+        .route(
+            "/api/economy/profiles/{id}/activate",
+            post(api_economy::activate),
+        )
         .route(
             "/api/economy/profiles/{id}/deactivate",
             post(api_economy::deactivate),
@@ -361,7 +415,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/foundry/summary", get(api_foundry::summary))
         .route("/api/foundry/blockers", get(api_foundry::blockers))
         .route("/api/foundry/recordings", get(api_foundry::recordings))
-        .route("/api/foundry/diagnostic-bundle", post(api_foundry::diagnostic_bundle))
+        .route(
+            "/api/foundry/diagnostic-bundle",
+            post(api_foundry::diagnostic_bundle),
+        )
         // Services
         .route("/api/services", get(api_services::list))
         .route("/api/services/{id}/start", post(api_services::start))
@@ -464,7 +521,9 @@ async fn static_fallback(State(st): State<Arc<AppState>>, req: Request) -> Respo
         decoded.clone()
     };
     // Reject traversal components.
-    let safe = !rel.split(['/', '\\']).any(|c| c == ".." || c.is_empty() && rel.len() > 1);
+    let safe = !rel
+        .split(['/', '\\'])
+        .any(|c| c == ".." || c.is_empty() && rel.len() > 1);
     if safe {
         let candidate = dist.join(rel.replace('\\', "/"));
         if candidate.is_file() {
@@ -481,7 +540,18 @@ async fn static_fallback(State(st): State<Arc<AppState>>, req: Request) -> Respo
             .map(|e| {
                 matches!(
                     e.to_ascii_lowercase().as_str(),
-                    "js" | "css" | "png" | "jpg" | "jpeg" | "svg" | "ico" | "webp" | "woff" | "woff2" | "map" | "json" | "txt"
+                    "js" | "css"
+                        | "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "svg"
+                        | "ico"
+                        | "webp"
+                        | "woff"
+                        | "woff2"
+                        | "map"
+                        | "json"
+                        | "txt"
                 )
             })
             .unwrap_or(false);

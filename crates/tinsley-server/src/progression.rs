@@ -1981,15 +1981,18 @@ pub fn grant_items(
                 if cid != 0 && tb.character(cid).is_some() {
                     let inst = owned_inst_id(cid);
                     st.ensure_char(inst);
+                    // Duplicate acquisition is idempotent: an already owned
+                    // character is never added to the roster twice and no
+                    // duplicate newcomer unlock/push is emitted.
                     if !roster.contains(&cid) {
                         roster.push(cid);
+                        if !st.red_points.new_chars.contains(&inst) {
+                            st.red_points.new_chars.push(inst);
+                        }
+                        st.red_points.dynamic_read.retain(|&(pid, bid)| !(pid == 11001 && bid == inst));
+                        redpoint_new_chars.push(inst);
+                        frames.push((CMD_SC_CHARACTER_NEWCOMER, sc_character_newcomer(cid, inst, 1)));
                     }
-                    if !st.red_points.new_chars.contains(&inst) {
-                        st.red_points.new_chars.push(inst);
-                    }
-                    st.red_points.dynamic_read.retain(|&(pid, bid)| !(pid == 11001 && bid == inst));
-                    redpoint_new_chars.push(inst);
-                    frames.push((CMD_SC_CHARACTER_NEWCOMER, sc_character_newcomer(cid, inst, 1)));
                 }
             }
             7 => {
@@ -3102,6 +3105,40 @@ mod tests {
         assert_eq!(bag_count(&items, 770003), 2);
         assert!(st.stamina.is_none(), "AddStamina grant must not mutate Vitality");
         assert_eq!(st.stamina_fulltime_ms, 0);
+    }
+
+    #[test]
+    fn duplicate_character_acquisition_is_idempotent() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        let mut acq = None;
+        for iid in 11041000u32..=11060000 {
+            if tb.item_use_type(iid) == 6 {
+                let cid = tb.item_param(iid).first().copied().unwrap_or(0);
+                if cid != 0 && tb.character(cid).is_some() {
+                    acq = Some((iid, cid));
+                    break;
+                }
+            }
+        }
+        let Some((iid, cid)) = acq else { eprintln!("skip: no character acquisition item in tables"); return };
+        let mut st = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = Vec::new();
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        grant_items(&tb, &mut st, &mut items, &mut roster, &[(iid, 1)], 9, 2, &mut frames);
+        assert_eq!(roster.iter().filter(|x| **x == cid).count(), 1);
+        let first_newcomers = frames.iter().filter(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER).count();
+        assert!(first_newcomers <= 1);
+        let mut frames2: Vec<(u32, Vec<u8>)> = Vec::new();
+        grant_items(&tb, &mut st, &mut items, &mut roster, &[(iid, 1)], 9, 2, &mut frames2);
+        // Second grant never duplicates the roster entry and emits no duplicate
+        // newcomer unlock frame.
+        assert_eq!(roster.iter().filter(|x| **x == cid).count(), 1);
+        assert_eq!(
+            frames2.iter().filter(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER).count(),
+            0,
+            "already-owned character must not emit a second newcomer frame"
+        );
     }
 
     #[test]
