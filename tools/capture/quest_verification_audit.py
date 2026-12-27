@@ -40,6 +40,13 @@ the driver (which imports server/protocol test helpers).  It has two jobs:
        never applied retroactively to ``9b2cdc1``/``de48504`` rows.  Baseline
        harness setup and setup-only fixtures (side task activation, map
        position) are still reported separately.
+       For the explicitly verified ordered item hand-in task (``31015``), a
+       natural claim additionally requires observed
+       ``item_handin_driver = ordered_type1_type2`` provenance whose
+       cost/grant/step/spend evidence matches the authored type1 reward grants
+       and type2 hand-in action, whose baseline records the absent-inventory
+       ``inventory_handin_seed`` marker, and whose pinned inputs include
+       ``progression.json``; missing or tampered evidence stays unknown.
    ``protocol_fixture_assisted``
        Passed with explicit fixture provenance (declared seeded prerequisites,
        ``fixture_assisted: true``, or a non-empty ``completion_fixtures`` list),
@@ -97,6 +104,16 @@ Two evidence paths are kept distinct:
   currently only task ``31081``) and whose authored shape passes the same
   planning rules as the driver.  Historical ``9b2cdc1``/``de48504`` sweep
   categories therefore do not change.
+* Static item hand-in audit mirrors ``plan_item_handin_events`` only for the
+  explicit verified allowlist (``ORDERED_ITEM_HANDIN_TASKS``, currently only
+  task ``31015``) and only when the runtime row carries the baseline
+  ``inventory_handin_seed`` absent marker; when that marker is absent the
+  legacy ``pre_seeded_inventory_type2_3`` category is preserved.  Validated
+  ordered evidence covers real earlier type1 grant acks/frames (10303/10304,
+  10212 reason-10 bag grant, 10217 source-10 award), the type2 hand-in ack and
+  10212 reason-31 zero-count spend frames, 10302 step advance, persisted empty
+  cost bag, row-level reconnect flags, and progression.json in the pinned
+  report dataset mapping.
 
 Explicit fixture declarations from the report are honored regardless of commit
 basis because they are report-provided provenance, not an audit inference.
@@ -184,6 +201,37 @@ as ``ordered_world_time_provenance_conflict``); every non-31081 type26 task or
 fallback shape keeps the legacy seeded fixture model.  Report entries for
 these tasks carry a ``world_time_provenance`` object with expected mode/waits,
 reported driver/waits, problems and verification status.
+
+Ordered item hand-in rows (verified task ``31015`` only): the driver emits
+``item_handin_driver = "ordered_type1_type2"`` (or ``"legacy_seed_fallback"``
+with ``item_handin_fallback_reason``), ``item_handin_waits`` with
+one evidence object per driven type2 hand-in: ``action_id``, ``owner``,
+``role``, ``request_cmd`` (10303), ``cost`` (``[[item_id,count],...]``),
+``wait_step_id``, ``wait_step_idx``, ``next_step_id``, ``grant_events``
+(each: ``action_id``, ``items``, ``step_id``, ``step_idx``, ``ack_10304``,
+``ack_result`` (0), ``ack_progress`` (>=1), ``bag_change_10212``,
+``award_10217``), ``seeded_cost_items`` (must be empty),
+``cost_items_pre_seeded`` (must be false), ``ack_10304``, ``ack_result`` (0),
+``ack_progress`` (>=1), ``spend_frame_10212``, ``spend_observed``
+(``[[item_id,0],...]`` zero-count reason-31 spend frames),
+``row_task_updates``, ``row_task_update_actions``, ``step_advanced_in_row``,
+``persisted_finished``, ``persisted_past_wait``, ``persisted_cost_items``,
+``persisted_cost_items_zero``, ``persisted_step_idx`` (and
+``persisted_task_id`` for main tasks).  The audit re-derives expected
+action/owner/cost/grants/step positions from ``tasks.json`` and
+``progression.json`` item ``use_type``, requires row-level ``finish`` /
+``persisted_finish`` / ``reconnect_checked`` / ``reconnect_unchanged`` true
+and ``reconnect_duplicate_finish`` false, baseline ``inventory_handin_seed =
+"absent (items_default []); ordered real type1 grants and type2 hand-in
+events"`` and no ``pre_seeded_inventory_type2_3`` write, plus the
+``progression.json`` dataset in the pinned report inputs.  Missing or
+tampered evidence keeps the row in ``protocol_unknown_unverified``
+(``ordered_item_handin_evidence_missing`` /
+``ordered_item_handin_evidence_invalid`` / contradictory declarations as
+``ordered_item_handin_provenance_conflict``); legacy rows (marker absent)
+keep the seeded fixture and historical categories.  Report entries for
+these tasks carry an ``item_handin_provenance`` object with expected
+mode/events, reported driver/events, problems and verification status.
 Blocked rows: ``task_id``, ``status`` (``not_eligible_for_client_driver`` or
 ``not_drivable``), ``reason``.
 
@@ -197,6 +245,7 @@ Re-auditing saved reports: run
       --results <saved-results.json> --compat <compat.json> \\
       --tasks <staged>/tasks.json --case-catalog <staged>/case_catalog.json \\
       --npcs <staged>/npcs.json --gameplay <staged>/gameplay.json \\
+      --progression <staged>/progression.json \\
       --json-out <audit.json> --md-out <audit.md>
 
 Pass the same staged data files the pinned sweep used, especially
@@ -236,6 +285,7 @@ DEFAULT_TASKS = ROOT / "data/tasks.json"
 DEFAULT_CATALOG = ROOT / "data/case_catalog.json"
 DEFAULT_NPCS = ROOT / "data/npcs.json"
 DEFAULT_GAMEPLAY = ROOT / "data/gameplay.json"
+DEFAULT_PROGRESSION = ROOT / "data/progression.json"
 
 SCHEMA_VERSION = 2
 RUNTIME_PROVENANCE_SCHEMA_VERSION = 1
@@ -282,7 +332,21 @@ WORLD_TIME_SEED_ABSENT_MARKER = (
     "absent (server default 401); ordered real 20012 events"
 )
 WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES = 30
+# Ordered item hand-in driver (mirrors quest_progression_framework.py).  Only
+# the explicitly end-to-end verified quest 31015 retires the seeded inventory
+# fixture; every other type2/3 shape keeps the legacy
+# pre_seeded_inventory_type2_3 path.  The historical static model
+# (9b2cdc1/de48504) never enables this mode, so historical categories do not
+# change when the baseline inventory_handin_seed marker is absent.
+ORDERED_ITEM_HANDIN_TASKS = frozenset({"31015"})
+ITEM_HANDIN_DRIVER_ORDERED = "ordered_type1_type2"
+ITEM_HANDIN_DRIVER_LEGACY = "legacy_seed_fallback"
+ITEM_HANDIN_REQUEST_CMD = 10303
+ITEM_HANDIN_SEED_ABSENT_MARKER = (
+    "absent (items_default []); ordered real type1 grants and type2 hand-in events"
+)
 AUTO_WAIT_TYPES = {3, 6, 18, 20, 41, 50, 52, 54}
+SIDE_AUTO_TYPES = {3, 6, 18, 20, 31, 36, 41, 44, 50, 52, 54}
 NATURAL_CATEGORIES = {"natural_driver", "natural", "natural_sequential", "sequential_natural"}
 FIXTURE_CATEGORIES = {"seeded_prerequisite", "seeded_fixture", "fixture_assisted"}
 
@@ -404,10 +468,10 @@ FRAMEWORK_FIXTURE_AUDIT = {
         },
         {
             "kind": "pre_seeded_inventory_type2_3",
-            "trigger": "server_target_type 2 or 3 with p1",
-            "write": "appends [item_id, count] to progress.items for each 'id#count' or bare 'id' token split on '|'",
+            "trigger": "server_target_type 2 or 3 with p1 in legacy seed mode: the historical 9b2cdc1/de48504 static model, every non-31015 task, or a 31015 fallback shape (type3 action, multiple/non-driven type2 hand-ins, malformed cost, missing progression item use_type, non-bag use_type, or missing/mismatched earlier type1 reward grants)",
+            "write": "appends [item_id, count] to progress.items for each 'id#count' or bare 'id' token split on '|'; never written for verified task 31015 when ordered_type1_type2 planning succeeds",
             "completion_affecting": True,
-            "source": "seed lines 261-269, 305",
+            "source": "seed lines 523-530, 630 (legacy guard)",
         },
         {
             "kind": "pre_seeded_team_level_type6",
@@ -466,6 +530,7 @@ FRAMEWORK_FIXTURE_AUDIT = {
         "the 21001 bridge does not seed letter delivery/read/reply state or completed_tasks; it activates only authored Event=3 trigger task 11010 at step 0 as a completion-affecting fixture and still requires the server's real 23002 delivery plus the 23003 read.",
         "no seed write for type37/23/etc. unsupported waits; those quests fail eligibility/drivability checks before seed",
         "verified task 31081 (single valid type26 wait, target 1140, no letter wait) is driven by an ordered real 20012 request after seed with no prog.world_time write; its baseline records world_time_seed='absent (server default 401); ordered real 20012 events' (no world_time_default) and the row records world_time_driver='ordered_20012' plus verified world_time_waits evidence. Every other type26 task/shape keeps the legacy seed write.",
+        "verified task 31015 (single valid type2 hand-in action 310152000, cost 21400001#1|21400002#1|21400003#1|21400004#1, each granted earlier by real type1 reward actions 310150600/310151000/310151400/310151700, no letter wait) is driven without the seeded inventory fixture: seed writes no items, baseline records inventory_handin_seed='absent (items_default []); ordered real type1 grants and type2 hand-in events', and the row records item_handin_driver='ordered_type1_type2', item_handin_fallback_reason=null and item_handin_waits evidence (real 10303/10304 acks, 10212 reason-10 bag grants and reason-31 zero-count spends, 10217 source-10 awards, 10302 step advance, persisted empty cost bag, reconnect idempotence). Every other type2/3 task/shape keeps the legacy seed write.",
     ],
     "optional_fallbacks": [
         {
@@ -505,6 +570,12 @@ FRAMEWORK_FIXTURE_AUDIT = {
             "source": "plan_world_time_events 250-289; driver 1572-1577",
         },
         {
+            "path": "ordered item hand-in planning fallback",
+            "behavior": "plan_item_handin_events applies ordered_type1_type2 only when the owning task is in ORDERED_ITEM_HANDIN_TASKS (31015), there is exactly one driven type2 hand-in, no type3 action exists, every type2/3 action in seed_actions is that hand-in, the cost parses as a non-empty item list whose items exist in progression.json with bag-owned use_type (not 6/7/9/10/13), and every cost component is granted with exact counts earlier in the same authored owner sequence by real type1 reward actions (no extra granted items)",
+            "effect": "otherwise drive_item_handin is false, seed writes pre_seeded_inventory_type2_3, baseline keeps items_default [] without inventory_handin_seed, and the row reports item_handin_driver='legacy_seed_fallback' with item_handin_fallback_reason",
+            "source": "plan_item_handin_events 372-462; seed 523-530, 627-630",
+        },
+        {
             "path": "type31 instance-local authored NPC",
             "behavior": "when action map_id > 100, driver suppresses map requests and interacts in current instance",
             "effect": "no map transition is sent for that action; seed map_id still uses the type31-derived target",
@@ -538,6 +609,7 @@ FRAMEWORK_FIXTURE_AUDIT = {
         "41012 chain uses its special fixture-assisted driver (start cursor 11002, active side tasks 91001/91003, pre-finished case stage 1002103, real 23005 letter reply for 41005) rather than the generic seed path; its runtime provenance is emitted explicitly.",
         "Post-9b2cdc1 runtime rows may emit the completion-affecting pre_activated_event3_trigger_task fixture (21001: 11010 for letter 31150092), its fixture key event3_trigger_task:11010, and baseline trigger_tasks_activated/letters_read_default. Legacy 9b2cdc1 rows do not require trigger activation; new rows are validated against the authored Event=3 TriggerIntArgs/action relation.",
         "Post-de48504 runtime rows for verified task 31081 emit world_time_driver='ordered_20012', world_time_fallback_reason=null, world_time_waits evidence, baseline world_time_seed marker (no world_time_default), and no pre_seeded_world_time_type26 write. The audit validates target/step/action/clock/reconnect evidence against tasks.json and requires an intact report-level build/input pin; missing or tampered evidence stays unknown. Legacy 9b2cdc1/de48504 rows retain the seeded fixture and historical categories.",
+        "Post-handin runtime rows for verified task 31015 emit item_handin_driver='ordered_type1_type2', item_handin_fallback_reason=null, item_handin_waits evidence (grant_events with 10304 ack + 10212 reason-10 bag + 10217 source-10 award; hand-in 10304 ack + 10212 reason-31 zero-count spends; 10302 step advance; persisted empty cost bag; reconnect row flags), baseline inventory_handin_seed marker, and no pre_seeded_inventory_type2_3 write. The audit re-derives cost/grants/step positions from tasks.json + progression.json item use_type, requires the progression.json dataset in the pinned report inputs, and validates row-level reconnect flags; missing or tampered evidence stays unknown. Legacy rows (marker absent) retain pre_seeded_inventory_type2_3 and historical categories.",
     ],
 }
 
@@ -850,6 +922,249 @@ def plan_world_time_events(tid, seq, side_specs, seed_actions, letter_plans=None
     return plan, True, None
 
 
+def _parse_item_cost(param):
+    """Strict 'itemId#count|...' parser mirroring driver/server item cost."""
+    raw = str(param or "").strip()
+    if not raw:
+        return None, "empty item cost"
+    total = collections.OrderedDict()
+    for part in raw.split("|"):
+        part = part.strip()
+        if not part:
+            continue
+        if part.count("#") != 1:
+            return None, f"malformed item pair {part!r}"
+        iid_s, cnt_s = part.split("#", 1)
+        iid_s = iid_s.strip()
+        cnt_s = cnt_s.strip()
+        if not iid_s.isdigit() or not cnt_s.isdigit():
+            return None, f"malformed item pair {part!r}"
+        iid = int(iid_s)
+        cnt = int(cnt_s)
+        if iid == 0 or cnt == 0:
+            return None, f"zero item pair {part!r}"
+        total[iid] = total.get(iid, 0) + cnt
+    if not total:
+        return None, "empty item cost"
+    return sorted(total.items()), None
+
+
+def _parse_task_reward_items(param):
+    """Strict type1 authored reward list ('itemId#count' separated by |;,) ."""
+    raw = str(param or "").strip()
+    if not raw:
+        return [], None
+    out = []
+    for part in raw.replace(";", "|").replace(",", "|").split("|"):
+        part = part.strip()
+        if not part:
+            continue
+        bits = part.split("#")
+        if len(bits) > 2:
+            return [], f"malformed reward pair {part!r}"
+        iid_s = bits[0].strip()
+        cnt_s = bits[1].strip() if len(bits) == 2 else "1"
+        if not iid_s.isdigit() or not cnt_s.isdigit():
+            return [], f"malformed reward pair {part!r}"
+        iid = int(iid_s)
+        cnt = int(cnt_s)
+        if iid == 0 or cnt == 0:
+            return [], f"zero reward pair {part!r}"
+        out.append((iid, cnt))
+    return out, None
+
+
+def progression_item_use_types(progression_doc):
+    """Extract authored progression.json items -> use_type (driver-compatible)."""
+    out = {}
+    if not isinstance(progression_doc, dict):
+        return out
+    items = progression_doc.get("items")
+    if not isinstance(items, dict):
+        return out
+    for key, value in items.items():
+        if not isinstance(value, dict):
+            continue
+        try:
+            iid = int(value.get("id", key))
+            use_type = int(value.get("use_type") or 0)
+        except (TypeError, ValueError):
+            continue
+        out[iid] = use_type
+    return out
+
+
+def load_progression_item_use_types(data_dir):
+    """Load authored item use_type map from progression.json (fail-soft)."""
+    out = {}
+    try:
+        doc = json.loads(
+            (Path(data_dir) / "progression.json").read_text(encoding="utf-8")
+        )
+    except Exception:  # noqa: BLE001 - mirrors framework optional loader
+        return out
+    return progression_item_use_types(doc)
+
+
+def load_pinned_progression_fallback(results_doc):
+    """Load DEFAULT_PROGRESSION only when its bytes match the report pin.
+
+    ``run_isolated_quest_sweep.verify_partial_report`` / ``verify_merged_report``
+    do not pass ``progression_doc`` to this audit, so ordered item hand-in rows
+    would otherwise have no item use_type table and fall back to the legacy
+    static seed model.  Accept the repo's authored progression.json only when
+    its SHA-256 equals the digest pinned in the report's provenance datasets;
+    any missing, malformed or mismatched file returns None so the row stays
+    conservatively unknown instead of being upgraded on an unpinned table.
+    """
+    if not isinstance(results_doc, dict):
+        return None
+    prov = results_doc.get("provenance")
+    if not isinstance(prov, dict):
+        return None
+    datasets = prov.get("datasets")
+    if not isinstance(datasets, dict):
+        return None
+    value = datasets.get("progression.json")
+    digest = value.get("sha256") if isinstance(value, dict) else value
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest.strip()):
+        return None
+    try:
+        raw = DEFAULT_PROGRESSION.read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(raw).hexdigest() != digest.strip().lower():
+        return None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception:  # noqa: BLE001 - malformed pinned file stays unusable
+        return None
+
+
+def plan_item_handin_events(tid, seq, side_specs, seed_actions, item_use_types=None):
+    """Mirror the driver's ordered 10303 hand-in planning for the verified task.
+
+    Returns (plan, has_item_seed_action, fallback_reason).  A plan is produced
+    only when the owning task is in ORDERED_ITEM_HANDIN_TASKS (31015), the
+    driven sequences contain exactly one type2 hand-in, no type3 action exists,
+    every type2/3 action in seed_actions is that hand-in, the cost parses as a
+    non-empty item list of bag-owned progression items, and every cost
+    component is granted with exact counts earlier in the same authored owner
+    sequence by real type1 reward actions.  Any other shape keeps the legacy
+    seeded pre_seeded_inventory_type2_3 path, exactly like the driver.
+    """
+    seed_item = [
+        (str(aid), ad) for aid, ad in seed_actions
+        if (_int_or_none(ad.get("server_target_type")) or 0) in (2, 3)
+    ]
+    if not seed_item:
+        return {}, False, None
+    if any(
+        (_int_or_none(ad.get("server_target_type")) or 0) == 3
+        for _, ad in seed_item
+    ):
+        return {}, True, "type3 ownership waits keep the legacy seeded inventory path"
+    driven = []
+    for aid, ad in seq:
+        driven.append((str(aid), str(tid), "main", ad))
+    for p, _pt, pseq in side_specs:
+        for aid, ad in pseq:
+            driven.append((str(aid), str(p), "side", ad))
+    handins = [
+        (aid, owner, role, ad) for aid, owner, role, ad in driven
+        if (_int_or_none(ad.get("server_target_type")) or 0) == 2
+    ]
+    if len(handins) != 1:
+        return {}, True, (
+            "expected exactly one type2 hand-in in driven sequences, "
+            f"found {len(handins)}"
+        )
+    aid, owner, role, ad = handins[0]
+    if {a for a, _ in seed_item} != {aid}:
+        return {}, True, (
+            f"item action(s) {sorted({a for a, _ in seed_item})} include "
+            "non-driven/extra hand-in actions"
+        )
+    if str(owner) not in ORDERED_ITEM_HANDIN_TASKS:
+        return {}, True, (
+            f"task {owner} is not an explicitly verified ordered type1-grant/type2-handin case "
+            f"{sorted(ORDERED_ITEM_HANDIN_TASKS)}; keeping legacy seeded inventory path"
+        )
+    if 2 in AUTO_WAIT_TYPES or 2 in SIDE_AUTO_TYPES:
+        return {}, True, "type2 hand-in action is auto-waited by the driver"
+    cost, err = _parse_item_cost(ad.get("server_param1"))
+    if err:
+        return {}, True, f"hand-in action {aid}: {err}"
+    if not isinstance(item_use_types, dict) or not item_use_types:
+        return {}, True, (
+            f"hand-in action {aid}: progression item table unavailable for use_type validation"
+        )
+    for iid, _cnt in cost:
+        if iid not in item_use_types:
+            return {}, True, f"hand-in action {aid}: item {iid} missing from progression items"
+        use_type = item_use_types[iid]
+        if use_type in (6, 7, 9, 10, 13):
+            return {}, True, (
+                f"hand-in action {aid}: item {iid} use_type {use_type} is not bag-owned"
+            )
+    if role == "main":
+        owner_seq = [(str(a), d) for a, d in seq]
+    else:
+        owner_seq = None
+        for p, _pt, pseq in side_specs:
+            if str(p) == str(owner):
+                owner_seq = [(str(a), d) for a, d in pseq]
+                break
+    if not owner_seq:
+        return {}, True, f"hand-in action {aid}: owner sequence not found"
+    hidx = next(
+        (i for i, (a, _d) in enumerate(owner_seq) if a == aid), None
+    )
+    if hidx is None:
+        return {}, True, f"hand-in action {aid}: missing from owner sequence"
+    if 1 in AUTO_WAIT_TYPES or 1 in SIDE_AUTO_TYPES:
+        return {}, True, "type1 grant actions are auto-waited by the driver"
+    cost_map = dict(cost)
+    granted = {iid: 0 for iid in cost_map}
+    grants = []
+    for gaid, gad in owner_seq[:hidx]:
+        if (_int_or_none(gad.get("server_target_type")) or 0) != 1:
+            continue
+        items, gerr = _parse_task_reward_items(gad.get("server_param1"))
+        if gerr:
+            return {}, True, f"grant action {gaid}: {gerr}"
+        relevant = []
+        for iid, cnt in items:
+            if iid not in cost_map:
+                return {}, True, (
+                    f"grant action {gaid}: grants item {iid} not in hand-in cost "
+                    f"{sorted(cost_map)}"
+                )
+            granted[iid] = granted.get(iid, 0) + cnt
+            relevant.append([iid, cnt])
+        if relevant:
+            grants.append({"action_id": gaid, "items": relevant})
+    if not grants:
+        return {}, True, f"hand-in action {aid}: no earlier type1 grant actions in owner sequence"
+    for iid, need in cost_map.items():
+        if granted.get(iid, 0) != need:
+            return {}, True, (
+                f"hand-in action {aid}: item {iid} needs {need} but earlier type1 grants "
+                f"provide {granted.get(iid, 0)}"
+            )
+    plan = {
+        aid: {
+            "action_id": aid,
+            "owner": owner,
+            "role": role,
+            "request_cmd": ITEM_HANDIN_REQUEST_CMD,
+            "cost": [[iid, cnt] for iid, cnt in cost],
+            "grants": grants,
+        }
+    }
+    return plan, True, None
+
+
 def _world_time_step_position(task_def, steps, acts, aid):
     """Authored (step_id, step_idx) containing action aid, or (None, None)."""
     step_id = str((acts.get(str(aid)) or {}).get("step_id") or "")
@@ -866,7 +1181,8 @@ def _world_time_step_position(task_def, steps, acts, aid):
 
 def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=None,
                      activate_event3_triggers=True, event3_fixture_map=None,
-                     drive_world_time=False):
+                     drive_world_time=False, drive_item_handin=False,
+                     item_use_types=None):
     """Replicate chosen_actions + seed() setup writes for one task.
 
     Returns a dict with fixture writes; does not perform network/protocol work.
@@ -1127,6 +1443,72 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
         ),
     }
 
+    # Ordered item hand-in mode (verified task 31015 only) replaces the legacy
+    # pre_seeded_inventory_type2_3 fixture with real type1 reward grants and a
+    # real type2 hand-in action after seed.  The historical static model
+    # (drive_item_handin=False) always keeps the seed write; the mode is never
+    # applied retroactively when the baseline inventory_handin_seed marker is
+    # absent from a runtime row.
+    if drive_item_handin:
+        ih_plan, ih_has_item, ih_fallback_reason = plan_item_handin_events(
+            tid, seq, side_specs, seed_actions, item_use_types
+        )
+    else:
+        ih_plan = {}
+        ih_has_item = any(
+            (_int_or_none(ad.get("server_target_type")) or 0) in (2, 3)
+            for _, ad in seed_actions
+        )
+        ih_fallback_reason = None
+    ih_ordered = bool(ih_plan)
+    ih_expected_events = []
+    if ih_ordered:
+        for aid, info in sorted(ih_plan.items()):
+            owner = str(info["owner"])
+            tdef = tasks.get(owner) or {}
+            step_id, step_idx = _world_time_step_position(tdef, steps, acts, aid)
+            step_list = [str(s) for s in (tdef.get("steps") or [])]
+            next_step_id = None
+            if step_idx is not None and step_idx + 1 < len(step_list):
+                next_step_id = step_list[step_idx + 1]
+            grants = []
+            for g in sorted(
+                info.get("grants") or [], key=lambda x: str(x.get("action_id"))
+            ):
+                gaid = str(g["action_id"])
+                gstep_id, gstep_idx = _world_time_step_position(
+                    tdef, steps, acts, gaid
+                )
+                grants.append({
+                    "action_id": gaid,
+                    "items": [[int(i), int(c)] for i, c in g["items"]],
+                    "step_id": gstep_id,
+                    "step_idx": gstep_idx,
+                })
+            ih_expected_events.append({
+                "action_id": str(info["action_id"]),
+                "owner": owner,
+                "role": str(info["role"]),
+                "request_cmd": int(info.get("request_cmd", ITEM_HANDIN_REQUEST_CMD)),
+                "cost": [[int(i), int(c)] for i, c in info["cost"]],
+                "wait_step_id": step_id,
+                "wait_step_idx": step_idx,
+                "next_step_id": next_step_id,
+                "grants": grants,
+            })
+    out["item_handin"] = {
+        "has_item_action": bool(ih_has_item),
+        "mode": (
+            ITEM_HANDIN_DRIVER_ORDERED if ih_ordered
+            else (ITEM_HANDIN_DRIVER_LEGACY if ih_has_item else None)
+        ),
+        "fallback_reason": ih_fallback_reason,
+        "events": ih_expected_events,
+        "baseline_item_handin_seed": (
+            ITEM_HANDIN_SEED_ABSENT_MARKER if ih_ordered else None
+        ),
+    }
+
     fixtures = out["fixtures"]
 
     def add_fixture(kind, action_id=None, detail=None):
@@ -1202,12 +1584,13 @@ def audit_task_setup(tid, tasks, steps, acts, catalog, npc_maps, gameplay_doc=No
                     team_level = int(p1)
                     add_fixture("pre_seeded_team_level_type6", aid, {"team_level": team_level})
             elif st in (2, 3) and p1:
-                for part in p1.split("|"):
-                    if "#" in part:
-                        iid, cnt = part.split("#", 1)
-                        add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(iid), "count": int(cnt)})
-                    elif part.strip().isdigit():
-                        add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(part.strip()), "count": 1})
+                if not ih_ordered:
+                    for part in p1.split("|"):
+                        if "#" in part:
+                            iid, cnt = part.split("#", 1)
+                            add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(iid), "count": int(cnt)})
+                        elif part.strip().isdigit():
+                            add_fixture("pre_seeded_inventory_type2_3", aid, {"item_id": int(part.strip()), "count": 1})
             elif st == 52 and p1:
                 add_fixture("pre_seeded_shop_purchase_type52", aid, {"shop_id": p1})
             elif st == 26 and int(p1):
@@ -1717,6 +2100,11 @@ def inspect_runtime_provenance(row):
                     problems.append("baseline world_time_seed is not the ordered 20012 absent marker")
                 if "world_time_default" in baseline:
                     problems.append("baseline has both world_time_seed marker and world_time_default")
+            if "inventory_handin_seed" in baseline:
+                if baseline.get("inventory_handin_seed") != ITEM_HANDIN_SEED_ABSENT_MARKER:
+                    problems.append(
+                        "baseline inventory_handin_seed is not the ordered hand-in absent marker"
+                    )
 
         prov_writes = prov.get("fixture_writes")
         if not isinstance(prov_writes, list):
@@ -1812,6 +2200,65 @@ def inspect_runtime_provenance(row):
             problems.append("ordered_20012 world_time_driver must not have a fallback reason")
     elif baseline is not None and "world_time_seed" in baseline and row_wt_driver != WORLD_TIME_DRIVER_ORDERED:
         problems.append("baseline world_time_seed marker requires world_time_driver ordered_20012")
+
+    row_ih_driver = row.get("item_handin_driver")
+    if (
+        "item_handin_driver" in row
+        and row_ih_driver is not None
+        and not isinstance(row_ih_driver, str)
+    ):
+        problems.append("row item_handin_driver is not a string")
+    elif isinstance(row_ih_driver, str) and row_ih_driver not in (
+        ITEM_HANDIN_DRIVER_ORDERED, ITEM_HANDIN_DRIVER_LEGACY,
+    ):
+        problems.append(f"row item_handin_driver {row_ih_driver!r} is unsupported")
+    if "item_handin_fallback_reason" in row:
+        ih_reason = row.get("item_handin_fallback_reason")
+        if ih_reason is not None and not isinstance(ih_reason, str):
+            problems.append("row item_handin_fallback_reason is not a string/null")
+        elif row_ih_driver is None and ih_reason not in (None, ""):
+            problems.append(
+                "row item_handin_fallback_reason present without item_handin_driver"
+            )
+    if (
+        "item_handin_waits" in row
+        and row.get("item_handin_waits") is not None
+        and not isinstance(row.get("item_handin_waits"), list)
+    ):
+        problems.append("row item_handin_waits is not a list")
+    if row_ih_driver == ITEM_HANDIN_DRIVER_LEGACY:
+        legacy_reason = row.get("item_handin_fallback_reason")
+        if not isinstance(legacy_reason, str) or not legacy_reason.strip():
+            problems.append(
+                "legacy item hand-in driver requires a non-empty item_handin_fallback_reason"
+            )
+    if row_ih_driver == ITEM_HANDIN_DRIVER_ORDERED:
+        if str(row.get("task_id")) not in ORDERED_ITEM_HANDIN_TASKS:
+            problems.append("ordered item hand-in driver is not verified for this task")
+        if baseline is not None:
+            if baseline.get("inventory_handin_seed") != ITEM_HANDIN_SEED_ABSENT_MARKER:
+                problems.append(
+                    "ordered item hand-in driver requires baseline inventory_handin_seed marker"
+                )
+        else:
+            problems.append("ordered item hand-in driver requires baseline_defaults")
+        if any(
+            isinstance(w, dict) and w.get("kind") == "pre_seeded_inventory_type2_3"
+            for w in good_writes
+        ):
+            problems.append(
+                "ordered item hand-in driver contradicts pre_seeded_inventory_type2_3 write"
+            )
+        if row.get("item_handin_fallback_reason") not in (None, ""):
+            problems.append("ordered item hand-in driver must not have a fallback reason")
+    elif (
+        baseline is not None
+        and "inventory_handin_seed" in baseline
+        and row_ih_driver != ITEM_HANDIN_DRIVER_ORDERED
+    ):
+        problems.append(
+            "baseline inventory_handin_seed marker requires item_handin_driver ordered_type1_type2"
+        )
 
     # start_task must be an integer/string task id.  The single documented
     # exception is a main_task_as_side setup: the producer stores progress.task
@@ -2247,6 +2694,7 @@ def evaluate_build_input_association(results_doc, tasks_doc, compat_doc):
         "source_clean": False,
         "fresh_build": False,
         "datasets_verified": False,
+        "dataset_names": [],
         "tasks_digest_verified": False,
         "compat_ids_match": None,
     }
@@ -2333,6 +2781,7 @@ def evaluate_build_input_association(results_doc, tasks_doc, compat_doc):
                 bad.append(str(name))
                 continue
             normalized[name] = digest.strip().lower()
+        info["dataset_names"] = sorted(normalized)
         if bad:
             problems.append("report provenance datasets with invalid digest: " + ",".join(sorted(bad)[:10]))
         if "tasks.json" not in normalized:
@@ -2876,6 +3325,518 @@ def validate_ordered_world_time_evidence(row, runtime, audit_result):
     }
 
 
+def _normalize_pair_list(value):
+    """Normalize a list of [id, count] pairs to int tuples, or None if malformed."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for entry in value:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            return None
+        a, b = entry
+        if isinstance(a, bool) or isinstance(b, bool):
+            return None
+        if not isinstance(a, int) or not isinstance(b, int):
+            return None
+        out.append((a, b))
+    return out
+
+
+def validate_item_handin_evidence(row, runtime, audit_result):
+    """Validate observed ordered_type1_type2 item hand-in evidence against authored data.
+
+    Re-derives the expected hand-in action identity, cost, earlier type1 reward
+    grants, wait step and next step from the independent static mirror and
+    checks row-level item_handin_driver/item_handin_waits, grant and
+    spend evidence (10304 ack, 10212 reason-10 grant / reason-31 zero-count
+    spend, 10217 source-10 award), 10302 step advance, persisted empty cost
+    bag, row finish/reconnect flags, baseline inventory_handin_seed marker and
+    absence of a legacy seed write.  Returns a dict with problems,
+    missing/invalid flags, expected mode/events and verification result.
+    Missing or tampered evidence is never accepted as natural.
+    """
+    missing = []
+    invalid = []
+    ih_info = audit_result.get("item_handin") if isinstance(audit_result, dict) else None
+    expected_events = []
+    if not isinstance(ih_info, dict) or ih_info.get("mode") != ITEM_HANDIN_DRIVER_ORDERED:
+        invalid.append("static audit does not derive ordered item hand-in mode for this task")
+        ih_info = {}
+    else:
+        expected_events = [
+            e for e in (ih_info.get("events") or []) if isinstance(e, dict)
+        ]
+        if not expected_events:
+            invalid.append("static audit has no expected ordered item hand-in event")
+
+    if not isinstance(row, dict):
+        missing.append("result row unavailable")
+        row = {}
+    driver = row.get("item_handin_driver")
+    if "item_handin_driver" not in row or driver in (None, ""):
+        missing.append("row item_handin_driver missing")
+    elif driver != ITEM_HANDIN_DRIVER_ORDERED:
+        invalid.append(
+            f"row item_handin_driver {driver!r} is not {ITEM_HANDIN_DRIVER_ORDERED!r}"
+        )
+    if row.get("item_handin_fallback_reason") not in (None, ""):
+        invalid.append(
+            "row item_handin_fallback_reason must be null/empty in ordered item "
+            f"hand-in mode, got {row.get('item_handin_fallback_reason')!r}"
+        )
+
+    raw_events = row.get("item_handin_waits")
+    if "item_handin_waits" not in row or raw_events is None:
+        missing.append("row item_handin_waits missing")
+        events = []
+    elif not isinstance(raw_events, list):
+        invalid.append("row item_handin_waits is not a list")
+        events = []
+    else:
+        events = raw_events
+        if not events:
+            missing.append("row item_handin_waits empty")
+    if events and expected_events and len(events) != len(expected_events):
+        invalid.append(
+            f"row item_handin_waits count {len(events)} != expected {len(expected_events)}"
+        )
+
+    for field, expected in (
+        ("finish", True),
+        ("persisted_finish", True),
+        ("reconnect_checked", True),
+        ("reconnect_unchanged", True),
+        ("reconnect_duplicate_finish", False),
+    ):
+        if field not in row:
+            missing.append(f"row {field} missing")
+        elif row.get(field) is not expected:
+            invalid.append(
+                f"row {field} is {row.get(field)!r}, expected {expected!r}"
+            )
+
+    baseline = runtime.get("baseline_defaults") if isinstance(runtime, dict) else None
+    if not isinstance(baseline, dict):
+        missing.append("baseline_defaults unavailable for ordered item hand-in provenance")
+    else:
+        if "inventory_handin_seed" not in baseline:
+            missing.append("baseline inventory_handin_seed marker missing")
+        elif baseline.get("inventory_handin_seed") != ITEM_HANDIN_SEED_ABSENT_MARKER:
+            invalid.append(
+                "baseline inventory_handin_seed is not the ordered hand-in absent marker "
+                f"({baseline.get('inventory_handin_seed')!r})"
+            )
+    if isinstance(runtime, dict):
+        for write in runtime.get("writes") or []:
+            if isinstance(write, dict) and write.get("kind") == "pre_seeded_inventory_type2_3":
+                invalid.append(
+                    "ordered item hand-in row contains a pre_seeded_inventory_type2_3 fixture write"
+                )
+                break
+
+    expected_by_key = {
+        (str(e.get("owner")), str(e.get("action_id"))): e
+        for e in expected_events
+    }
+    matched_expected = set()
+    for idx, ev in enumerate(events):
+        if not isinstance(ev, dict):
+            invalid.append(f"item_handin_waits[{idx}] is not an object")
+            continue
+        for field in ("action_id", "owner", "role"):
+            if field not in ev or ev.get(field) in (None, ""):
+                missing.append(f"item_handin_waits[{idx}].{field} missing")
+        key = (str(ev.get("owner")), str(ev.get("action_id")))
+        exp = expected_by_key.get(key)
+        if exp is None:
+            invalid.append(
+                f"item_handin_waits[{idx}] action {ev.get('action_id')!r} owner "
+                f"{ev.get('owner')!r} does not match authored ordered hand-in"
+            )
+            exp = expected_events[0] if len(expected_events) == 1 else None
+        else:
+            matched_expected.add(key)
+        if exp is not None:
+            if "role" in ev and str(ev.get("role")) != str(exp.get("role")):
+                invalid.append(
+                    f"item_handin_waits[{idx}].role {ev.get('role')!r} != "
+                    f"expected {exp.get('role')!r}"
+                )
+            for field in ("request_cmd", "wait_step_idx"):
+                if field not in ev:
+                    missing.append(f"item_handin_waits[{idx}].{field} missing")
+                    continue
+                val = ev.get(field)
+                expv = exp.get(field)
+                if not _is_int_value(val) or val != expv:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].{field} {val!r} != expected {expv!r}"
+                    )
+            for field in ("wait_step_id", "next_step_id"):
+                if field not in ev:
+                    missing.append(f"item_handin_waits[{idx}].{field} missing")
+                    continue
+                if ev.get(field) != exp.get(field):
+                    invalid.append(
+                        f"item_handin_waits[{idx}].{field} {ev.get(field)!r} != "
+                        f"expected {exp.get(field)!r}"
+                    )
+            if "cost" not in ev:
+                missing.append(f"item_handin_waits[{idx}].cost missing")
+            else:
+                ev_cost = _normalize_pair_list(ev.get("cost"))
+                exp_cost = _normalize_pair_list(exp.get("cost"))
+                if ev_cost is None or exp_cost is None or ev_cost != exp_cost:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].cost {ev.get('cost')!r} != "
+                        f"expected {exp.get('cost')!r}"
+                    )
+
+            # Earlier type1 reward grant evidence (real 10303/10304 ack plus
+            # 10212 reason-10 bag grant and 10217 source-10 award frames).
+            raw_grants = ev.get("grant_events")
+            if "grant_events" not in ev or raw_grants is None:
+                missing.append(f"item_handin_waits[{idx}].grant_events missing")
+                raw_grants = []
+            elif not isinstance(raw_grants, list):
+                invalid.append(f"item_handin_waits[{idx}].grant_events is not a list")
+                raw_grants = []
+            exp_grants = exp.get("grants") if isinstance(exp, dict) else []
+            if not isinstance(exp_grants, list):
+                exp_grants = []
+            if raw_grants and exp_grants and len(raw_grants) != len(exp_grants):
+                invalid.append(
+                    f"item_handin_waits[{idx}].grant_events count {len(raw_grants)} "
+                    f"!= expected {len(exp_grants)}"
+                )
+            expected_grants_by_id = {
+                str(g.get("action_id")): g
+                for g in exp_grants if isinstance(g, dict)
+            }
+            matched_grants = set()
+            for gidx, ge in enumerate(raw_grants):
+                if not isinstance(ge, dict):
+                    invalid.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}] is not an object"
+                    )
+                    continue
+                gaid = ge.get("action_id")
+                if gaid in (None, ""):
+                    missing.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].action_id missing"
+                    )
+                gexp = expected_grants_by_id.get(str(gaid))
+                if gexp is None:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}] action "
+                        f"{gaid!r} does not match an authored earlier type1 grant"
+                    )
+                    continue
+                matched_grants.add(str(gaid))
+                if "items" not in ge:
+                    missing.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].items missing"
+                    )
+                else:
+                    ge_items = _normalize_pair_list(ge.get("items"))
+                    gexp_items = _normalize_pair_list(gexp.get("items"))
+                    if ge_items is None or gexp_items is None or ge_items != gexp_items:
+                        invalid.append(
+                            f"item_handin_waits[{idx}].grant_events[{gidx}].items "
+                            f"{ge.get('items')!r} != expected {gexp.get('items')!r}"
+                        )
+                if "step_id" not in ge:
+                    missing.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].step_id missing"
+                    )
+                elif ge.get("step_id") != gexp.get("step_id"):
+                    invalid.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].step_id "
+                        f"{ge.get('step_id')!r} != expected {gexp.get('step_id')!r}"
+                    )
+                if "step_idx" not in ge:
+                    missing.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].step_idx missing"
+                    )
+                elif not _is_int_value(ge.get("step_idx")) or ge.get("step_idx") != gexp.get("step_idx"):
+                    invalid.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].step_idx "
+                        f"{ge.get('step_idx')!r} != expected {gexp.get('step_idx')!r}"
+                    )
+                if "ack_result" not in ge:
+                    missing.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].ack_result missing"
+                    )
+                elif not _is_int_value(ge.get("ack_result")) or ge.get("ack_result") != 0:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].ack_result "
+                        f"{ge.get('ack_result')!r} != 0"
+                    )
+                if "ack_progress" not in ge:
+                    missing.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].ack_progress missing"
+                    )
+                elif not _is_int_value(ge.get("ack_progress")) or ge.get("ack_progress") < 1:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].grant_events[{gidx}].ack_progress "
+                        f"{ge.get('ack_progress')!r} < 1"
+                    )
+                for flag in ("ack_10304", "bag_change_10212", "award_10217"):
+                    if flag not in ge:
+                        missing.append(
+                            f"item_handin_waits[{idx}].grant_events[{gidx}].{flag} missing"
+                        )
+                    elif ge.get(flag) is not True:
+                        invalid.append(
+                            f"item_handin_waits[{idx}].grant_events[{gidx}].{flag} is not true"
+                        )
+            for gaid in expected_grants_by_id:
+                if gaid not in matched_grants:
+                    missing.append(
+                        f"item_handin_waits[{idx}].grant_events missing authored grant action {gaid}"
+                    )
+
+        for flag in (
+            "ack_10304", "spend_frame_10212", "step_advanced_in_row",
+            "persisted_finished", "persisted_past_wait", "persisted_cost_items_zero",
+        ):
+            if flag not in ev:
+                missing.append(f"item_handin_waits[{idx}].{flag} missing")
+            elif ev.get(flag) is not True:
+                invalid.append(f"item_handin_waits[{idx}].{flag} is not true")
+        for field in ("ack_result",):
+            if field not in ev:
+                missing.append(f"item_handin_waits[{idx}].{field} missing")
+            elif not _is_int_value(ev.get(field)) or ev.get(field) != 0:
+                invalid.append(
+                    f"item_handin_waits[{idx}].{field} {ev.get(field)!r} != 0"
+                )
+        if "ack_progress" not in ev:
+            missing.append(f"item_handin_waits[{idx}].ack_progress missing")
+        elif not _is_int_value(ev.get("ack_progress")) or ev.get("ack_progress") < 1:
+            invalid.append(
+                f"item_handin_waits[{idx}].ack_progress {ev.get('ack_progress')!r} < 1"
+            )
+        for field in (
+            "row_task_updates", "row_task_update_actions", "spend_observed",
+            "seeded_cost_items", "persisted_cost_items",
+        ):
+            if field not in ev:
+                missing.append(f"item_handin_waits[{idx}].{field} missing")
+            elif not isinstance(ev.get(field), list):
+                invalid.append(f"item_handin_waits[{idx}].{field} is not a list")
+
+        # No cost item may be pre-seeded; ordered mode requires the real grant
+        # pipeline to supply and the real hand-in to consume every cost item.
+        if "cost_items_pre_seeded" not in ev:
+            missing.append(f"item_handin_waits[{idx}].cost_items_pre_seeded missing")
+        elif ev.get("cost_items_pre_seeded") is not False:
+            invalid.append(
+                f"item_handin_waits[{idx}].cost_items_pre_seeded is not false"
+            )
+        if isinstance(ev.get("seeded_cost_items"), list) and ev.get("seeded_cost_items"):
+            invalid.append(
+                f"item_handin_waits[{idx}].seeded_cost_items is non-empty "
+                f"({ev.get('seeded_cost_items')!r})"
+            )
+
+        exp_cost = None
+        if isinstance(exp, dict):
+            exp_cost = _normalize_pair_list(exp.get("cost"))
+
+        # Actual 10212 reason-31 spend frames: every cost item must appear with
+        # zero remaining count (proto3 omits zero counts as 0).
+        if isinstance(ev.get("spend_observed"), list):
+            spend_obs = _normalize_pair_list(ev.get("spend_observed"))
+            if spend_obs is None:
+                invalid.append(
+                    f"item_handin_waits[{idx}].spend_observed contains malformed entries"
+                )
+            elif exp_cost is not None:
+                cost_counts = dict(exp_cost)
+                for iid, _cnt in exp_cost:
+                    if (iid, 0) not in spend_obs:
+                        invalid.append(
+                            f"item_handin_waits[{idx}].spend_observed missing "
+                            f"zero-count reason-31 spend frame for item {iid}"
+                        )
+                for iid, cnt in spend_obs:
+                    if iid in cost_counts and cnt != 0:
+                        invalid.append(
+                            f"item_handin_waits[{idx}].spend_observed item {iid} "
+                            f"shows count {cnt}, expected 0"
+                        )
+
+        # Persisted bag must contain every cost item at zero count.
+        if isinstance(ev.get("persisted_cost_items"), list) and exp_cost is not None:
+            persisted_items = _normalize_pair_list(ev.get("persisted_cost_items"))
+            if persisted_items is None:
+                invalid.append(
+                    f"item_handin_waits[{idx}].persisted_cost_items malformed"
+                )
+            else:
+                persisted_map = {}
+                for iid, cnt in persisted_items:
+                    persisted_map[iid] = persisted_map.get(iid, 0) + cnt
+                if set(persisted_map) != {iid for iid, _ in exp_cost}:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].persisted_cost_items "
+                        f"{ev.get('persisted_cost_items')!r} does not match cost items "
+                        f"{[[i, c] for i, c in exp_cost]!r}"
+                    )
+                for iid, _cnt in exp_cost:
+                    if persisted_map.get(iid) != 0:
+                        invalid.append(
+                            f"item_handin_waits[{idx}].persisted_cost_items item "
+                            f"{iid} is not zero ({persisted_map.get(iid)!r})"
+                        )
+
+        # 10302 step advance must be evidenced by the reported owner updates.
+        if isinstance(ev.get("row_task_updates"), list):
+            owner = str(ev.get("owner") or (exp or {}).get("owner") or "")
+            next_step = (exp or {}).get("next_step_id")
+            valid_upds = []
+            malformed = False
+            for u in ev.get("row_task_updates"):
+                if not isinstance(u, (list, tuple)) or len(u) < 3:
+                    malformed = True
+                    continue
+                valid_upds.append(u)
+            if malformed:
+                invalid.append(
+                    f"item_handin_waits[{idx}].row_task_updates contains malformed entries"
+                )
+            else:
+                owner_upds = [u for u in valid_upds if str(u[0]) == owner]
+                advanced = any(_int_or_none(u[2]) == 2 for u in owner_upds) or (
+                    next_step is not None
+                    and any(str(u[1]) == str(next_step) for u in owner_upds)
+                )
+                if not advanced:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].row_task_updates do not show a "
+                        "10302 step advance/FINISH for the owner"
+                    )
+        if isinstance(ev.get("row_task_update_actions"), list):
+            for t in ev.get("row_task_update_actions"):
+                if not isinstance(t, (list, tuple)) or len(t) < 3 or not isinstance(t[2], list):
+                    invalid.append(
+                        f"item_handin_waits[{idx}].row_task_update_actions contains malformed entries"
+                    )
+                    break
+
+        if "persisted_step_idx" not in ev:
+            missing.append(f"item_handin_waits[{idx}].persisted_step_idx missing")
+        elif ev.get("persisted_step_idx") is not None and not _is_int_value(ev.get("persisted_step_idx")):
+            invalid.append(
+                f"item_handin_waits[{idx}].persisted_step_idx is not an integer/null"
+            )
+        exp_role = (exp or {}).get("role")
+        if exp_role == "main" and "persisted_task_id" not in ev:
+            missing.append(f"item_handin_waits[{idx}].persisted_task_id missing")
+        if "persisted_task_id" in ev:
+            ptid = ev.get("persisted_task_id")
+            if ptid is not None and not isinstance(ptid, (str, int)):
+                invalid.append(
+                    f"item_handin_waits[{idx}].persisted_task_id invalid"
+                )
+            elif isinstance(ptid, bool):
+                invalid.append(
+                    f"item_handin_waits[{idx}].persisted_task_id invalid"
+                )
+
+        # Persisted progression must be internally coherent: a row that claims
+        # past-wait without finish must show a later step or a task switch.
+        if exp is not None:
+            finished_flag = ev.get("persisted_finished") is True
+            past_flag = ev.get("persisted_past_wait") is True
+            if past_flag and not finished_flag:
+                step_idx_val = ev.get("persisted_step_idx")
+                wait_idx = exp.get("wait_step_idx")
+                advanced_by_step = (
+                    _is_int_value(step_idx_val) and _is_int_value(wait_idx)
+                    and step_idx_val > wait_idx
+                )
+                task_id_val = ev.get("persisted_task_id")
+                advanced_by_task = (
+                    exp.get("role") == "main" and task_id_val is not None
+                    and str(task_id_val) != str(exp.get("owner"))
+                )
+                if not (advanced_by_step or advanced_by_task):
+                    invalid.append(
+                        f"item_handin_waits[{idx}].persisted_past_wait claimed "
+                        "without finish, later persisted step, or task switch"
+                    )
+
+        # Reconnect evidence emitted by the driver: the re-login row must not
+        # re-acknowledge the hand-in, re-emit a reason-31 spend frame, or
+        # reintroduce cost items, and persisted cost items stay zero.
+        for flag in ("reconnect_checked", "reconnect_state_unchanged", "reconnect_cost_items_zero"):
+            if flag not in ev:
+                missing.append(f"item_handin_waits[{idx}].{flag} missing")
+            elif ev.get(flag) is not True:
+                invalid.append(f"item_handin_waits[{idx}].{flag} is not true")
+        if "reconnect_cost_items" not in ev:
+            missing.append(f"item_handin_waits[{idx}].reconnect_cost_items missing")
+        elif not isinstance(ev.get("reconnect_cost_items"), list):
+            invalid.append(f"item_handin_waits[{idx}].reconnect_cost_items is not a list")
+        else:
+            reconnect_items = _normalize_pair_list(ev.get("reconnect_cost_items"))
+            if reconnect_items is None:
+                invalid.append(f"item_handin_waits[{idx}].reconnect_cost_items malformed")
+            elif exp_cost is not None:
+                reconnect_map = {}
+                for iid, cnt in reconnect_items:
+                    reconnect_map[iid] = reconnect_map.get(iid, 0) + cnt
+                if set(reconnect_map) != {iid for iid, _ in exp_cost}:
+                    invalid.append(
+                        f"item_handin_waits[{idx}].reconnect_cost_items "
+                        f"{ev.get('reconnect_cost_items')!r} does not match cost items "
+                        f"{[[i, c] for i, c in exp_cost]!r}"
+                    )
+                for iid, _cnt in exp_cost:
+                    if reconnect_map.get(iid) != 0:
+                        invalid.append(
+                            f"item_handin_waits[{idx}].reconnect_cost_items item "
+                            f"{iid} is not zero ({reconnect_map.get(iid)!r})"
+                        )
+        if "reconnect_ack_10304_count" not in ev:
+            missing.append(f"item_handin_waits[{idx}].reconnect_ack_10304_count missing")
+        elif not _is_int_value(ev.get("reconnect_ack_10304_count")) or ev.get("reconnect_ack_10304_count") != 0:
+            invalid.append(
+                f"item_handin_waits[{idx}].reconnect_ack_10304_count "
+                f"{ev.get('reconnect_ack_10304_count')!r} != 0"
+            )
+        if "reconnect_spend_frame_10212" not in ev:
+            missing.append(f"item_handin_waits[{idx}].reconnect_spend_frame_10212 missing")
+        elif ev.get("reconnect_spend_frame_10212") is not False:
+            invalid.append(
+                f"item_handin_waits[{idx}].reconnect_spend_frame_10212 "
+                f"{ev.get('reconnect_spend_frame_10212')!r} is not false"
+            )
+
+    if expected_events:
+        for key in expected_by_key:
+            if key not in matched_expected:
+                missing.append(
+                    f"item_handin_waits missing authored hand-in action {key[1]} owner {key[0]}"
+                )
+
+    problems = missing + invalid
+    return {
+        "problems": problems,
+        "present": bool(problems),
+        "missing": bool(missing),
+        "invalid": bool(invalid),
+        "verified": not problems,
+        "expected_mode": ih_info.get("mode"),
+        "expected_events": expected_events,
+        "reported_driver": driver,
+        "reported_events": events,
+        "reported_fallback_reason": row.get("item_handin_fallback_reason"),
+    }
+
+
 def verify_report(
     results_doc,
     compat_doc=None,
@@ -2886,6 +3847,7 @@ def verify_report(
     results_label="quest-executable-results.json",
     audit_basis_commit=None,
     gameplay_doc=None,
+    progression_doc=None,
 ):
     """Verify a quest results report and return accounting + integrity details."""
     errors = []
@@ -2944,6 +3906,15 @@ def verify_report(
                         pass
 
     evidence_types = derive_evidence_types(compat_doc)
+    progression_source = "argument" if progression_doc is not None else None
+    if progression_doc is None:
+        progression_doc = load_pinned_progression_fallback(results_doc)
+        if progression_doc is not None:
+            progression_source = "pinned_default"
+    item_use_types = (
+        progression_item_use_types(progression_doc)
+        if progression_doc is not None else {}
+    )
     verified_rc, failed_rc, _ = normalize_real_client_ledger(real_client_doc, errors, warnings)
     build_assoc = evaluate_build_input_association(results_doc, tasks_doc, compat_doc)
     scope_info = evaluate_partial_scope(results_doc, tasks_doc, compat_doc)
@@ -3085,6 +4056,10 @@ def verify_report(
         "ordered_world_time_observed_natural": 0,
         "ordered_world_time_evidence_invalid": 0,
         "ordered_world_time_legacy_fixture": 0,
+        "ordered_item_handin_rows": 0,
+        "ordered_item_handin_observed_natural": 0,
+        "ordered_item_handin_evidence_invalid": 0,
+        "ordered_item_handin_legacy_fixture": 0,
     }
     dispositions = collections.Counter()
     mislabeled_ids = []
@@ -3095,7 +4070,8 @@ def verify_report(
     runtime_observed_any = False
     runtime_inferred_any = False
 
-    def audit_for(tid, activate_event3_triggers=False, drive_world_time=False):
+    def audit_for(tid, activate_event3_triggers=False, drive_world_time=False,
+                  drive_item_handin=False):
         if not isinstance(tasks_doc, dict) or not tasks:
             return None
         return audit_task_setup(
@@ -3103,6 +4079,8 @@ def verify_report(
             gameplay_doc=gameplay_doc,
             activate_event3_triggers=activate_event3_triggers,
             drive_world_time=drive_world_time,
+            drive_item_handin=drive_item_handin,
+            item_use_types=item_use_types,
         )
 
     for tid in sorted(universe, key=lambda x: (len(x), x)):
@@ -3115,6 +4093,7 @@ def verify_report(
                 tid,
                 activate_event3_triggers=bool(runtime and runtime["present"]),
                 drive_world_time=bool(runtime and runtime["present"]),
+                drive_item_handin=bool(runtime and runtime["present"]),
             )
             if row and status == "passed"
             else None
@@ -3149,6 +4128,11 @@ def verify_report(
         world_time_invalid = False
         world_time_summary = None
         world_time_verified = False
+        inventory_handin_problems = []
+        inventory_handin_missing = False
+        inventory_handin_invalid = False
+        inventory_handin_summary = None
+        inventory_handin_verified = False
 
         if tid in verified_rc:
             category = "real_client_verified"
@@ -3225,6 +4209,38 @@ def verify_report(
                 )
                 world_time_problems = [detail]
                 world_time_invalid = True
+            elif (
+                tid in ORDERED_ITEM_HANDIN_TASKS
+                and runtime_present
+                and (
+                    (
+                        row.get("item_handin_driver") == ITEM_HANDIN_DRIVER_ORDERED
+                        and (
+                            declared_fixture_kinds or declared_seeded
+                            or declared_vc in FIXTURE_CATEGORIES
+                        )
+                    )
+                    or (
+                        "item_handin_driver" in row
+                        and row.get("item_handin_driver") not in (
+                            None, ITEM_HANDIN_DRIVER_ORDERED, ITEM_HANDIN_DRIVER_LEGACY,
+                        )
+                    )
+                )
+            ):
+                meta["ordered_item_handin_evidence_invalid"] += 1
+                category = "protocol_unknown_unverified"
+                subcategory = "ordered_item_handin_provenance_conflict"
+                disposition = "incoherent_provenance"
+                detail = (
+                    "ordered 10303 item hand-in row has contradictory driver/fixture "
+                    f"provenance: item_handin_driver={row.get('item_handin_driver')!r}, "
+                    f"fixture_assisted={row.get('fixture_assisted')!r}, "
+                    f"declared_seeded={declared_seeded!r}, "
+                    f"declared_completion_fixtures={declared_fixture_kinds!r}"
+                )
+                inventory_handin_problems = [detail]
+                inventory_handin_invalid = True
             elif declared_vc in NATURAL_CATEGORIES and declared_seeded:
                 category = "protocol_fixture_assisted"
                 subcategory = "contradictory_metadata"
@@ -3323,6 +4339,10 @@ def verify_report(
                             meta["ordered_world_time_evidence_invalid"] += 1
                             world_time_problems = list(runtime["problems"]) or [detail]
                             world_time_missing = True
+                        if tid in ORDERED_ITEM_HANDIN_TASKS:
+                            meta["ordered_item_handin_evidence_invalid"] += 1
+                            inventory_handin_problems = list(runtime["problems"]) or [detail]
+                            inventory_handin_missing = True
                     elif identity_problems:
                         meta["runtime_identity_mismatch"] += 1
                         category = "protocol_unknown_unverified"
@@ -3384,6 +4404,52 @@ def verify_report(
                             entry_audit_basis = "runtime_provenance_observed"
                             runtime_observed_any = True
                             world_time_verified = True
+                    elif tid in ORDERED_ITEM_HANDIN_TASKS:
+                        if "progression.json" not in (build_assoc.get("dataset_names") or []):
+                            meta["runtime_build_association_unverified"] += 1
+                            category = "protocol_unknown_unverified"
+                            subcategory = "unverified_build_input_association"
+                            disposition = "unknown"
+                            detail = (
+                                "ordered item hand-in requires progression.json in the "
+                                "pinned report datasets"
+                            )
+                            inventory_handin_problems = [detail]
+                            inventory_handin_missing = True
+                        else:
+                            ih_check = validate_item_handin_evidence(row, runtime, audit)
+                            inventory_handin_summary = ih_check
+                            inventory_handin_problems = list(ih_check["problems"])
+                            inventory_handin_missing = bool(ih_check["missing"])
+                            inventory_handin_invalid = bool(ih_check["invalid"])
+                            if inventory_handin_problems:
+                                meta["ordered_item_handin_evidence_invalid"] += 1
+                                category = "protocol_unknown_unverified"
+                                if inventory_handin_missing and not inventory_handin_invalid:
+                                    subcategory = "ordered_item_handin_evidence_missing"
+                                    disposition = "incomplete_provenance"
+                                else:
+                                    subcategory = "ordered_item_handin_evidence_invalid"
+                                    disposition = "incoherent_provenance"
+                                detail = (
+                                    "ordered 10303 item hand-in evidence invalid: "
+                                    + "; ".join(inventory_handin_problems[:8])
+                                )
+                            else:
+                                meta["runtime_observed_natural"] += 1
+                                meta["ordered_item_handin_observed_natural"] += 1
+                                category = "protocol_natural_pass"
+                                fixture_kinds = []
+                                setup_kinds = list(runtime["setup_fixture_kinds"])
+                                if setup_kinds:
+                                    meta["runtime_setup_only_passes"] += 1
+                                    subcategory = "observed_setup_fixtures_reported"
+                                else:
+                                    subcategory = "observed_clean_natural"
+                                disposition = "observed_natural"
+                                entry_audit_basis = "runtime_provenance_observed"
+                                runtime_observed_any = True
+                                inventory_handin_verified = True
                     else:
                         meta["runtime_observed_natural"] += 1
                         category = "protocol_natural_pass"
@@ -3536,6 +4602,10 @@ def verify_report(
                 meta["ordered_world_time_rows"] += 1
                 if category == "protocol_fixture_assisted":
                     meta["ordered_world_time_legacy_fixture"] += 1
+            if tid in ORDERED_ITEM_HANDIN_TASKS:
+                meta["ordered_item_handin_rows"] += 1
+                if category == "protocol_fixture_assisted":
+                    meta["ordered_item_handin_legacy_fixture"] += 1
 
         if fixture_kinds:
             for k in fixture_kinds:
@@ -3554,6 +4624,15 @@ def verify_report(
             and detail is not None
         ):
             world_time_problems = [
+                detail if isinstance(detail, str) else str(detail)
+            ]
+        if (
+            tid in ORDERED_ITEM_HANDIN_TASKS
+            and category == "protocol_unknown_unverified"
+            and not inventory_handin_problems
+            and detail is not None
+        ):
+            inventory_handin_problems = [
                 detail if isinstance(detail, str) else str(detail)
             ]
         if tid in PROVISIONAL_TASKS:
@@ -3607,6 +4686,33 @@ def verify_report(
                 "problems": list(world_time_problems),
                 "missing": bool(world_time_missing),
                 "invalid": bool(world_time_invalid),
+            }
+        ih_audit_info = (
+            audit.get("item_handin")
+            if isinstance(audit, dict) and isinstance(audit.get("item_handin"), dict)
+            else None
+        )
+        if (
+            tid in ORDERED_ITEM_HANDIN_TASKS
+            or (isinstance(row, dict) and row.get("item_handin_driver") is not None)
+            or (ih_audit_info and ih_audit_info.get("has_item_action"))
+        ):
+            entry["item_handin_provenance"] = {
+                "verified_ordered_task": tid in ORDERED_ITEM_HANDIN_TASKS,
+                "expected_mode": ih_audit_info.get("mode") if ih_audit_info else None,
+                "expected_events": list(ih_audit_info.get("events") or []) if ih_audit_info else [],
+                "expected_fallback_reason": ih_audit_info.get("fallback_reason") if ih_audit_info else None,
+                "reported_driver": row.get("item_handin_driver") if isinstance(row, dict) else None,
+                "reported_fallback_reason": row.get("item_handin_fallback_reason") if isinstance(row, dict) else None,
+                "reported_events": (
+                    list(row.get("item_handin_waits"))
+                    if isinstance(row, dict) and isinstance(row.get("item_handin_waits"), list)
+                    else None
+                ),
+                "evidence_verified": bool(inventory_handin_verified),
+                "problems": list(inventory_handin_problems),
+                "missing": bool(inventory_handin_missing),
+                "invalid": bool(inventory_handin_invalid),
             }
         if row_provisional:
             entry["provisional_compatibility"] = row_provisional
@@ -3747,6 +4853,8 @@ def verify_report(
             "gameplay_letter_tables_available": bool(
                 isinstance(gameplay_doc, dict) and any(letter_tables_from_gameplay(gameplay_doc))
             ),
+            "progression_item_table_available": bool(item_use_types),
+            "progression_dataset_source": progression_source,
             "real_client_ledger_entries": len(verified_rc) + len(failed_rc),
             "build_input_association": {
                 "ok": build_assoc["ok"],
@@ -3756,12 +4864,14 @@ def verify_report(
                 "source_clean": build_assoc["source_clean"],
                 "fresh_build": build_assoc["fresh_build"],
                 "datasets_verified": build_assoc["datasets_verified"],
+                "dataset_names": list(build_assoc.get("dataset_names") or []),
                 "tasks_digest_verified": build_assoc["tasks_digest_verified"],
                 "compat_ids_match": build_assoc["compat_ids_match"],
             },
             "runtime_provenance_passed_rows": meta["runtime_provenance_passed_present"],
             "runtime_observed_natural": meta["runtime_observed_natural"],
             "ordered_world_time_tasks": sorted(ORDERED_WORLD_TIME_TASKS),
+            "ordered_item_handin_tasks": sorted(ORDERED_ITEM_HANDIN_TASKS),
         },
         "total": total,
         "scope": {
@@ -3808,6 +4918,13 @@ def verify_report(
             "observed_ordered_natural": meta["ordered_world_time_observed_natural"],
             "evidence_invalid": meta["ordered_world_time_evidence_invalid"],
             "legacy_seed_fixture_rows": meta["ordered_world_time_legacy_fixture"],
+        },
+        "item_handin_provenance": {
+            "verified_ordered_tasks": sorted(ORDERED_ITEM_HANDIN_TASKS),
+            "ordered_rows": meta["ordered_item_handin_rows"],
+            "observed_ordered_natural": meta["ordered_item_handin_observed_natural"],
+            "evidence_invalid": meta["ordered_item_handin_evidence_invalid"],
+            "legacy_seed_fixture_rows": meta["ordered_item_handin_legacy_fixture"],
         },
         "build_input_association": build_assoc,
         "provisional_compatibility": provisional_compatibility,
@@ -3948,6 +5065,10 @@ def format_report_text(report):
         "ordered_world_time_observed_natural",
         "ordered_world_time_evidence_invalid",
         "ordered_world_time_legacy_fixture",
+        "ordered_item_handin_rows",
+        "ordered_item_handin_observed_natural",
+        "ordered_item_handin_evidence_invalid",
+        "ordered_item_handin_legacy_fixture",
     ):
         lines.append(f"  {k:<42} {m.get(k, 0):>5}")
     if report["fixture_kind_quests"]:
@@ -3998,6 +5119,7 @@ def build_arg_parser():
     ap.add_argument("--case-catalog", default=str(DEFAULT_CATALOG), help="data/case_catalog.json path")
     ap.add_argument("--npcs", default=str(DEFAULT_NPCS), help="data/npcs.json path")
     ap.add_argument("--gameplay", default=str(DEFAULT_GAMEPLAY), help="data/gameplay.json path (p_letters/p_letter_replycontent for letter waits)")
+    ap.add_argument("--progression", default=str(DEFAULT_PROGRESSION), help="data/progression.json path (items/use_type for ordered item hand-in planning)")
     ap.add_argument("--real-client", default="", help="optional real-client verification ledger JSON")
     ap.add_argument("--json-out", default="", help="write full audit JSON to this path")
     ap.add_argument("--md-out", default="", help="write summary text/markdown to this path")
@@ -4028,6 +5150,7 @@ def main(argv=None):
     catalog_doc = load_json_file(args.case_catalog, errors, "case catalog", required=False)
     npcs_doc = load_json_file(args.npcs, errors, "npcs data", required=False)
     gameplay_doc = load_json_file(args.gameplay, errors, "gameplay data", required=False)
+    progression_doc = load_json_file(args.progression, errors, "progression data", required=False)
     real_client_doc = None
     if args.real_client:
         real_client_doc = load_json_file(args.real_client, errors, "real-client ledger", required=True)
@@ -4042,6 +5165,7 @@ def main(argv=None):
         results_label=str(args.results),
         audit_basis_commit=args.audit_basis_commit or None,
         gameplay_doc=gameplay_doc,
+        progression_doc=progression_doc,
     )
     if errors:
         report["integrity"]["errors"] = errors + report["integrity"]["errors"]

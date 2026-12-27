@@ -32,6 +32,15 @@ and legitimate gameplay events. Current reusable drivers:
     type26 shape (including 11017 and tasks that also have a type41/50 letter
     wait, multiple type26 waits, or an invalid target) keeps the legacy seeded
     `pre_seeded_world_time_type26` path.
+  * item hand-in waits (type2): only the explicitly end-to-end verified quest
+    31015 is driven without the seeded inventory fixture. Every cost item of
+    its single type2 hand-in action is granted earlier in the same authored
+    sequence by a real type1 reward action reported via 10303. The driver
+    verifies the grant 10212/10217 reward responses, the hand-in 10304
+    acknowledgement and 10212 reason-31 spend frame, the 10302 step advance,
+    the persisted empty cost-item bag, task finish, reconnect idempotence and
+    empty seed items; every other type2/3 action keeps the legacy seeded
+    `pre_seeded_inventory_type2_3` path.
   * fixture-assisted affinity chain for 41012: starts at task 11002 step 0 and
     traverses 11002 -> 11003 -> 41005 -> 41012 through authored actions, a real
     10402 shop purchase, a real 23005 letter reply, type53 quota preparation at
@@ -72,6 +81,10 @@ WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES=30
 # Explicit end-to-end verified allowlist for retiring the seeded world_time
 # fixture. Everything else with a type26 action keeps the legacy seed write.
 ORDERED_WORLD_TIME_TASKS=frozenset({'31081'})
+# Explicit end-to-end verified allowlist for retiring the seeded inventory
+# fixture with ordered real type1 grants and a real type2 hand-in report.
+# Everything else with type2/3 actions keeps the legacy seed write.
+ORDERED_ITEM_HANDIN_TASKS=frozenset({'31015'})
 
 # Fixture kinds mirror tools/capture/quest_verification_audit.py.
 EVENT3_TRIGGER_FIXTURE_KIND = 'pre_activated_event3_trigger_task'
@@ -289,7 +302,166 @@ def plan_world_time_events(tid, seq, side_specs, seed_actions, letter_plans=None
  return plan,True,None
 
 
-def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None, drive_world_time=False):
+def _parse_item_cost(param):
+ """Strict 'itemId#count|...' parser mirroring server item_spend::parse_cost."""
+ raw=str(param or '').strip()
+ if not raw:
+  return None,'empty item cost'
+ total=collections.OrderedDict()
+ for part in raw.split('|'):
+  part=part.strip()
+  if not part: continue
+  if part.count('#')!=1:
+   return None,f'malformed item pair {part!r}'
+  iid_s,cnt_s=part.split('#',1)
+  iid_s=iid_s.strip(); cnt_s=cnt_s.strip()
+  if not iid_s.isdigit() or not cnt_s.isdigit():
+   return None,f'malformed item pair {part!r}'
+  iid=int(iid_s); cnt=int(cnt_s)
+  if iid==0 or cnt==0:
+   return None,f'zero item pair {part!r}'
+  total[iid]=total.get(iid,0)+cnt
+ if not total:
+  return None,'empty item cost'
+ return sorted(total.items()),None
+
+
+def _parse_task_reward_items(param):
+ """Strict type1 authored reward list ('itemId#count' separated by |;,)."""
+ raw=str(param or '').strip()
+ if not raw:
+  return [],None
+ out=[]
+ for part in raw.replace(';','|').replace(',','|').split('|'):
+  part=part.strip()
+  if not part: continue
+  bits=part.split('#')
+  if len(bits)>2:
+   return [],f'malformed reward pair {part!r}'
+  iid_s=bits[0].strip(); cnt_s=bits[1].strip() if len(bits)==2 else '1'
+  if not iid_s.isdigit() or not cnt_s.isdigit():
+   return [],f'malformed reward pair {part!r}'
+  iid=int(iid_s); cnt=int(cnt_s)
+  if iid==0 or cnt==0:
+   return [],f'zero reward pair {part!r}'
+  out.append((iid,cnt))
+ return out,None
+
+
+def load_progression_item_use_types(data_dir):
+ """Load authored item use_type map from progression.json (fail-soft empty)."""
+ out={}
+ try:
+  prog=json.loads((Path(data_dir)/'progression.json').read_text())
+  items=prog.get('items') if isinstance(prog,dict) else None
+  if not isinstance(items,dict):
+   return out
+  for k,v in items.items():
+   if not isinstance(v,dict):
+    continue
+   try:
+    iid=int(v.get('id',k)); ut=int(v.get('use_type') or 0)
+   except Exception:
+    continue
+   out[iid]=ut
+ except Exception:
+  pass
+ return out
+
+
+def plan_item_handin_events(tid, seq, side_specs, seed_actions, item_use_types=None):
+ """Plan retirement of the seeded inventory fixture for one verified hand-in.
+
+ Returns (plan, has_item_seed_action, fallback_reason). plan maps the single
+ driven type2 hand-in action id to {action_id, owner, role, request_cmd, cost,
+ grants}; it is populated only when the owning task is in
+ ORDERED_ITEM_HANDIN_TASKS (currently only the end-to-end verified task 31015),
+ the task has exactly one driven type2 hand-in, every type2/3 action in the
+ seed set is that hand-in, the cost is a valid non-empty item list of bag-owned
+ items, and every cost component is granted earlier in the same authored
+ sequence by real type1 reward actions with exact counts. Any other shape keeps
+ the legacy seeded `pre_seeded_inventory_type2_3` path.
+ """
+ seed_item=[(str(aid),ad) for aid,ad in seed_actions
+            if int(ad.get('server_target_type') or 0) in (2,3)]
+ if not seed_item:
+  return {},False,None
+ if any(int(ad.get('server_target_type') or 0)==3 for _,ad in seed_item):
+  return {},True,'type3 ownership waits keep the legacy seeded inventory path'
+ driven=[]
+ for aid,ad in seq:
+  driven.append((str(aid),str(tid),'main',ad))
+ for p,_pt,pseq in side_specs:
+  for aid,ad in pseq:
+   driven.append((str(aid),str(p),'side',ad))
+ handins=[(aid,owner,role,ad) for aid,owner,role,ad in driven
+          if int(ad.get('server_target_type') or 0)==2]
+ if len(handins)!=1:
+  return {},True,f'expected exactly one type2 hand-in in driven sequences, found {len(handins)}'
+ aid,owner,role,ad=handins[0]
+ if {a for a,_ in seed_item}!={aid}:
+  return {},True,f'item action(s) {sorted({a for a,_ in seed_item})} include non-driven/extra hand-in actions'
+ if str(owner) not in ORDERED_ITEM_HANDIN_TASKS:
+  return {},True,(f'task {owner} is not an explicitly verified ordered type1-grant/type2-handin case '
+                  f'{sorted(ORDERED_ITEM_HANDIN_TASKS)}; keeping legacy seeded inventory path')
+ if 2 in AUTO_WAIT_TYPES or 2 in SIDE_AUTO_TYPES:
+  return {},True,'type2 hand-in action is auto-waited by the driver'
+ cost,err=_parse_item_cost(ad.get('server_param1'))
+ if err:
+  return {},True,f'hand-in action {aid}: {err}'
+ if not isinstance(item_use_types,dict) or not item_use_types:
+  return {},True,f'hand-in action {aid}: progression item table unavailable for use_type validation'
+ for iid,_cnt in cost:
+  if iid not in item_use_types:
+   return {},True,f'hand-in action {aid}: item {iid} missing from progression items'
+  ut=item_use_types[iid]
+  if ut in (6,7,9,10,13):
+   return {},True,f'hand-in action {aid}: item {iid} use_type {ut} is not bag-owned'
+ if role=='main':
+  owner_seq=[(str(a),d) for a,d in seq]
+ else:
+  owner_seq=None
+  for p,_pt,pseq in side_specs:
+   if str(p)==str(owner):
+    owner_seq=[(str(a),d) for a,d in pseq]
+    break
+ if not owner_seq:
+  return {},True,f'hand-in action {aid}: owner sequence not found'
+ hidx=next((i for i,(a,_d) in enumerate(owner_seq) if a==aid),None)
+ if hidx is None:
+  return {},True,f'hand-in action {aid}: missing from owner sequence'
+ if 1 in AUTO_WAIT_TYPES or 1 in SIDE_AUTO_TYPES:
+  return {},True,'type1 grant actions are auto-waited by the driver'
+ cost_map=dict(cost)
+ granted={iid:0 for iid in cost_map}
+ grants=[]
+ for gaid,gad in owner_seq[:hidx]:
+  if int(gad.get('server_target_type') or 0)!=1:
+   continue
+  items,gerr=_parse_task_reward_items(gad.get('server_param1'))
+  if gerr:
+   return {},True,f'grant action {gaid}: {gerr}'
+  relevant=[]
+  for iid,cnt in items:
+   if iid not in cost_map:
+    return {},True,f'grant action {gaid}: grants item {iid} not in hand-in cost {sorted(cost_map)}'
+   granted[iid]=granted.get(iid,0)+cnt
+   relevant.append([iid,cnt])
+  if relevant:
+   grants.append({'action_id':gaid,'items':relevant})
+ if not grants:
+  return {},True,f'hand-in action {aid}: no earlier type1 grant actions in owner sequence'
+ for iid,need in cost_map.items():
+  if granted.get(iid,0)!=need:
+   return {},True,(f'hand-in action {aid}: item {iid} needs {need} but earlier type1 grants '
+                   f'provide {granted.get(iid,0)}')
+ plan={aid:{'action_id':aid,'owner':owner,'role':role,'request_cmd':10303,
+            'cost':[[iid,cnt] for iid,cnt in cost],
+            'grants':grants}}
+ return plan,True,None
+
+
+def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None, drive_world_time=False, drive_item_handin=False):
  conflict=None
  rid=base.role_id_for(acct)
  map_id=101001001001
@@ -348,13 +520,14 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
      team=int(p1)
      fixture_writes.append(_fixture_write('pre_seeded_team_level_type6',True,{'team_level':team},action_id=aid,file=prog_file))
    elif st in (2,3) and p1:
-    for part in p1.split('|'):
-     if '#' in part:
-      iid,cnt=part.split('#',1); items.append([int(iid),int(cnt)])
-      fixture_writes.append(_fixture_write('pre_seeded_inventory_type2_3',True,{'item_id':int(iid),'count':int(cnt)},action_id=aid,file=progress_file))
-     elif part.strip().isdigit():
-      items.append([int(part.strip()),1])
-      fixture_writes.append(_fixture_write('pre_seeded_inventory_type2_3',True,{'item_id':int(part.strip()),'count':1},action_id=aid,file=progress_file))
+    if not drive_item_handin:
+     for part in p1.split('|'):
+      if '#' in part:
+       iid,cnt=part.split('#',1); items.append([int(iid),int(cnt)])
+       fixture_writes.append(_fixture_write('pre_seeded_inventory_type2_3',True,{'item_id':int(iid),'count':int(cnt)},action_id=aid,file=progress_file))
+      elif part.strip().isdigit():
+       items.append([int(part.strip()),1])
+       fixture_writes.append(_fixture_write('pre_seeded_inventory_type2_3',True,{'item_id':int(part.strip()),'count':1},action_id=aid,file=progress_file))
    elif st==52 and p1:
     shops[p1]=1
     fixture_writes.append(_fixture_write('pre_seeded_shop_purchase_type52',True,{'shop_id':p1},action_id=aid,file=prog_file))
@@ -451,6 +624,10 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
   baseline['world_time_seed']='absent (server default 401); ordered real 20012 events'
  else:
   baseline['world_time_default']=0
+ if drive_item_handin:
+  # No inventory item is seeded; the authored type1 reward actions grant the
+  # exact hand-in cost through the real server reward pipeline.
+  baseline['inventory_handin_seed']='absent (items_default []); ordered real type1 grants and type2 hand-in events'
  provenance=_build_provenance(acct,[progress_file,prog_file],baseline,fixture_writes,warnings)
  return conflict,provenance
 
@@ -1443,6 +1620,245 @@ def _world_time_evidence(plan_info, row, tasks, steps, acts, pr, prg):
     return ev, problems
 
 
+def _decoded_bag_changes(row):
+    out = []
+    for c, b in row.get('decoded', []):
+        if c != 10212:
+            continue
+        f = base.parse_fields(b)
+        reason = base.get_var_from(f, 1)
+        for fn, wt, v in f:
+            if fn == 2 and wt == 2:
+                inf = base.parse_fields(v)
+                iid = base.get_var_from(inf, 1)
+                cnt = base.get_var_from(inf, 2)
+                out.append({'reason': reason, 'item_id': iid, 'count': 0 if cnt is None else cnt})
+    return out
+
+
+def _decoded_awards(row):
+    out = []
+    for c, b in row.get('decoded', []):
+        if c != 10217:
+            continue
+        f = base.parse_fields(b)
+        show = base.get_var_from(f, 2)
+        src = base.get_var_from(f, 3)
+        for fn, wt, v in f:
+            if fn == 1 and wt == 2:
+                inf = base.parse_fields(v)
+                out.append({
+                    'item_id': base.get_var_from(inf, 1),
+                    'count': base.get_var_from(inf, 2),
+                    'show_type': show,
+                    'source': src,
+                })
+    return out
+
+
+def _find_ack_row(rows, L, aid):
+    for row in rows[L:]:
+        for b in base.replies_of(row, 10304):
+            if base.get_var(b, 2) == int(aid):
+                return row, b
+    return None, None
+
+
+def _frames_before_ack(row, aid):
+    decoded = row.get('decoded', [])
+    for i, (c, b) in enumerate(decoded):
+        if c == 10304 and base.get_var(b, 2) == int(aid):
+            return {'decoded': decoded[:i]}
+    return row
+
+
+def _handin_ack_tail(row, aid):
+    decoded = row.get('decoded', [])
+    for i, (c, b) in enumerate(decoded):
+        if c == 10304 and base.get_var(b, 2) == int(aid):
+            tail = []
+            for c2, b2 in decoded[i + 1:]:
+                if c2 == 10304:
+                    break
+                tail.append((c2, b2))
+            return tail
+    return []
+
+
+def _bag_count_map(items):
+    out = {}
+    for entry in items or []:
+        try:
+            iid, cnt = int(entry[0]), int(entry[1])
+        except Exception:
+            continue
+        out[iid] = out.get(iid, 0) + cnt
+    return out
+
+
+def _item_handin_evidence(plan_info, rows, L, tasks, steps, acts, pr, prg, seed_items):
+    """Validate ordered real type1 grant -> type2 hand-in events for one row.
+
+    Requires every grant's 10303 ack result 0/progress 1 plus 10212 reason-10
+    bag grant and 10217 source-10 award frames, the hand-in 10304 ack result
+    0/progress 1 plus 10212 reason-31 zero-count spend frames, a same-row 10302
+    step advance/FINISH, persisted task past the wait step, persisted zero cost
+    items, and no pre-seeded cost item in the seed bag.
+    """
+    aid = str(plan_info['action_id'])
+    owner = str(plan_info['owner'])
+    role = plan_info['role']
+    cost = [(int(i), int(c)) for i, c in plan_info['cost']]
+    tdef = tasks.get(str(owner)) or {}
+    step_id, step_idx = _world_time_step_position(tdef, steps, acts, aid)
+    step_list = [str(s) for s in (tdef.get('steps') or [])]
+    next_step_id = None
+    if step_idx is not None and step_idx + 1 < len(step_list):
+        next_step_id = step_list[step_idx + 1]
+    ev = {
+        'action_id': aid, 'owner': owner, 'role': role,
+        'request_cmd': int(plan_info.get('request_cmd', 10303)),
+        'cost': [[i, c] for i, c in cost],
+        'wait_step_id': step_id, 'wait_step_idx': step_idx,
+        'next_step_id': next_step_id, 'grant_events': [],
+    }
+    problems = []
+    seeded = _bag_count_map(seed_items)
+    seeded_cost = [[i, seeded.get(i, 0)] for i, _c in cost if seeded.get(i, 0)]
+    ev['seeded_cost_items'] = seeded_cost
+    ev['cost_items_pre_seeded'] = bool(seeded_cost)
+    if seeded_cost:
+        problems.append(f'item hand-in {owner} action {aid}: cost item(s) pre-seeded {seeded_cost}')
+    for g in plan_info.get('grants', []):
+        gaid = str(g['action_id'])
+        gitems = [(int(i), int(c)) for i, c in g['items']]
+        gstep_id, gstep_idx = _world_time_step_position(tdef, steps, acts, gaid)
+        gev = {
+            'action_id': gaid, 'items': [[i, c] for i, c in gitems],
+            'step_id': gstep_id, 'step_idx': gstep_idx,
+            'ack_10304': False, 'ack_result': None, 'ack_progress': None,
+            'bag_change_10212': False, 'award_10217': False,
+        }
+        grow, ack = _find_ack_row(rows, L, gaid)
+        if ack is None:
+            problems.append(f'item hand-in {owner}: grant action {gaid} missing 10304 ack')
+        else:
+            res = base.get_var(ack, 1)
+            gev['ack_10304'] = True
+            gev['ack_result'] = 0 if res is None else res
+            gev['ack_progress'] = base.get_var(ack, 4) or 0
+            if gev['ack_result'] != 0 or gev['ack_progress'] < 1:
+                problems.append(
+                    f'item hand-in {owner}: grant action {gaid} ack result={gev["ack_result"]} '
+                    f'progress={gev["ack_progress"]}'
+                )
+            pre = _frames_before_ack(grow, gaid)
+            bags = _decoded_bag_changes(pre)
+            awards = _decoded_awards(pre)
+            bag_ok = all(
+                any(x['reason'] == 10 and x['item_id'] == iid and x['count'] >= cnt for x in bags)
+                for iid, cnt in gitems
+            )
+            gev['bag_change_10212'] = bag_ok
+            if not bag_ok:
+                problems.append(
+                    f'item hand-in {owner}: grant action {gaid} missing 10212 reason-10 bag grant '
+                    f'{gitems} (saw {bags})'
+                )
+            award_ok = all(
+                any(x['item_id'] == iid and x['source'] == 10 and (x['count'] or 0) >= cnt for x in awards)
+                for iid, cnt in gitems
+            )
+            gev['award_10217'] = award_ok
+            if not award_ok:
+                problems.append(
+                    f'item hand-in {owner}: grant action {gaid} missing 10217 source-10 award '
+                    f'{gitems} (saw {awards})'
+                )
+        ev['grant_events'].append(gev)
+    hrow, hack = _find_ack_row(rows, L, aid)
+    ev.update({
+        'ack_10304': bool(hack), 'ack_result': None, 'ack_progress': None,
+        'spend_frame_10212': False, 'spend_observed': [],
+        'row_task_updates': [], 'row_task_update_actions': [],
+        'step_advanced_in_row': False, 'persisted_finished': False,
+        'persisted_past_wait': False, 'persisted_cost_items_zero': False,
+    })
+    if hack is None:
+        problems.append(f'item hand-in {owner} action {aid}: missing 10304 ack')
+    else:
+        res = base.get_var(hack, 1)
+        ev['ack_result'] = 0 if res is None else res
+        ev['ack_progress'] = base.get_var(hack, 4) or 0
+        if ev['ack_result'] != 0 or ev['ack_progress'] < 1:
+            problems.append(
+                f'item hand-in {owner} action {aid}: ack result={ev["ack_result"]} '
+                f'progress={ev["ack_progress"]}'
+            )
+        pre = _frames_before_ack(hrow, aid)
+        bags = _decoded_bag_changes(pre)
+        ev['spend_observed'] = [[x['item_id'], x['count']] for x in bags if x['reason'] == 31]
+        spend_ok = all(
+            any(x['reason'] == 31 and x['item_id'] == iid and x['count'] == 0 for x in bags)
+            for iid, _cnt in cost
+        )
+        ev['spend_frame_10212'] = spend_ok
+        if not spend_ok:
+            problems.append(
+                f'item hand-in {owner} action {aid}: missing 10212 reason-31 zero-count spend '
+                f'for {cost} (saw {bags})'
+            )
+        tail = _handin_ack_tail(hrow, aid)
+        tail_row = {'decoded': tail}
+        upds = [u for u in base.task_updates(tail_row) if u[0] is not None and int(u[0]) == int(owner)]
+        tact = [t for t in base.task_update_actions(tail_row) if t[0] is not None and int(t[0]) == int(owner)]
+        ev['row_task_updates'] = [list(u) for u in upds]
+        ev['row_task_update_actions'] = [[t[0], t[1], [list(x) for x in t[2]]] for t in tact]
+        advanced = any(int(u[2]) == 2 for u in upds) or (
+            next_step_id is not None and any(str(u[1]) == str(next_step_id) for u in upds)
+        )
+        ev['step_advanced_in_row'] = bool(advanced)
+        if not advanced:
+            problems.append(f'item hand-in {owner} action {aid}: no 10302 step advance/FINISH ({upds})')
+    finished = task_finished(pr, prg, owner)
+    ev['persisted_finished'] = bool(finished)
+    if role == 'side':
+        side = (prg.get('side_tasks') or {}).get(str(owner))
+        if side:
+            sidx = side.get('step_idx')
+            persisted_past = bool(finished) or (
+                sidx is not None and step_idx is not None and int(sidx) > step_idx
+            )
+            ev['persisted_step_idx'] = sidx
+        else:
+            persisted_past = bool(finished)
+            ev['persisted_step_idx'] = None
+    else:
+        task = pr.get('task') or {}
+        tid_now = task.get('task_id')
+        persisted_past = bool(finished)
+        if not persisted_past and tid_now is not None and int(tid_now) != int(owner):
+            persisted_past = True
+        if not persisted_past and step_idx is not None:
+            persisted_past = int(task.get('step_idx', 0)) > step_idx
+        ev['persisted_task_id'] = tid_now
+        ev['persisted_step_idx'] = task.get('step_idx')
+    ev['persisted_past_wait'] = bool(persisted_past)
+    if not persisted_past:
+        problems.append(
+            f'item hand-in {owner} action {aid}: persisted task did not advance past wait step {step_id}'
+        )
+    final_bag = _bag_count_map(pr.get('items'))
+    cost_counts = [[i, final_bag.get(i, 0)] for i, _c in cost]
+    ev['persisted_cost_items'] = cost_counts
+    ev['persisted_cost_items_zero'] = all(c == 0 for _i, c in cost_counts)
+    if not ev['persisted_cost_items_zero']:
+        problems.append(
+            f'item hand-in {owner} action {aid}: persisted cost items not consumed {cost_counts}'
+        )
+    return ev, problems
+
+
 def main():
  ap=argparse.ArgumentParser()
  ap.add_argument('--port',type=int,default=41000)
@@ -1571,16 +1987,25 @@ def main():
    for p,pt,pseq in side_specs: seed_actions.extend(pseq)
    wt_plan,wt_has_type26,wt_fallback_reason=plan_world_time_events(tid,seq,side_specs,seed_actions,letter_plans)
    drive_world_time=bool(wt_plan)
+   item_use_types=load_progression_item_use_types(data)
+   ih_plan,ih_has_item,ih_fallback_reason=plan_item_handin_events(tid,seq,side_specs,seed_actions,item_use_types)
+   drive_item_handin=bool(ih_plan)
    trigger_specs=delivery_trigger_specs(letter_plans,tasks)
    # Trigger task actions are deliberately NOT added to seed_actions/alltask/reqs:
    # only its step-0 activation is seeded, as a completion-affecting fixture.
-   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs,drive_world_time=drive_world_time)
+   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs,drive_world_time=drive_world_time,drive_item_handin=drive_item_handin)
    if conflict:
     conflict_cls=_fixture_classification(seed_provenance)
     results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict,
       "fixture_assisted":conflict_cls['fixture_assisted'],"fixture_writes":seed_provenance['fixture_writes'],
       "fixture_provenance":seed_provenance})
     counts['not_drivable']+=1; cleanup_account(data,acct); continue
+   seeded_items=[]
+   if drive_item_handin:
+    try:
+     seeded_items=list((json.loads((data/f'progress_{acct}.json').read_text()).get('items') or []))
+    except Exception:
+     seeded_items=[]
    reqs=[]; meta=[]
    rid=base.role_id_for(acct)
    for p,pt,pseq in side_specs:
@@ -1742,24 +2167,39 @@ def main():
     ev,probs=_world_time_evidence(info,time_rows.get(aid),tasks,steps,acts,pr,prg)
     wt_evidence.append(ev); wt_errors.extend(probs)
    errs.extend(wt_errors)
+   ih_evidence=[]; ih_errors=[]
+   for aid,info in sorted(ih_plan.items()):
+    ev,probs=_item_handin_evidence(info,rows,L,tasks,steps,acts,pr,prg,seeded_items)
+    ih_evidence.append(ev); ih_errors.extend(probs)
+   errs.extend(ih_errors)
    re_ok=True; dup_finish=False; reconnect_checked=False
-   snap_before=_state_snapshot(data,acct) if drive_world_time else None
+   ordered_driver=drive_world_time or drive_item_handin
+   snap_before=_state_snapshot(data,acct) if ordered_driver else None
    pr2=pr; prg2=prg
+   ih_reconnect_acks=0; ih_reconnect_spend=0
    if not errs:
     reconnect_checked=True
     rows2=rp.run(acct,base.login(acct))
     for r in rows2:
      for u in base.task_updates(r):
       if int(u[0])==int(tid) and u[2]==2: dup_finish=True
+     for c,b in r.get('decoded',[]):
+      if c==10304 and any(base.get_var(b,2)==int(a) for a in ih_plan):
+       ih_reconnect_acks+=1
+      if c==10212 and any(x['reason']==31 for x in _decoded_bag_changes(r)):
+       ih_reconnect_spend+=1
     pr2=json.loads((data/f'progress_{acct}.json').read_text())
     prg2=json.loads((data/f'prog_{acct}.json').read_text())
     done2=(int(tid) in prg2.get('completed_tasks',[])) if as_side_main else task_finished(pr2,prg2,tid)
     if done2!=done_state: re_ok=False
     if dup_finish: errs.append('reconnect duplicated FINISH')
-   snap_after=_state_snapshot(data,acct) if (drive_world_time and reconnect_checked) else None
-   wt_reconnect_state_unchanged=(snap_before is not None and snap_after==snap_before)
-   if reconnect_checked and drive_world_time and not wt_reconnect_state_unchanged:
+   snap_after=_state_snapshot(data,acct) if (ordered_driver and reconnect_checked) else None
+   state_reconnect_unchanged=(snap_before is not None and snap_after==snap_before)
+   wt_reconnect_state_unchanged=state_reconnect_unchanged
+   if reconnect_checked and drive_world_time and not state_reconnect_unchanged:
     errs.append('reconnect changed persisted state for ordered world-time row')
+   if reconnect_checked and drive_item_handin and not state_reconnect_unchanged:
+    errs.append('reconnect changed persisted state for ordered item hand-in row')
    for ev in wt_evidence:
     ev['reconnect_checked']=bool(reconnect_checked)
     ev['reconnect_state_unchanged']=bool(wt_reconnect_state_unchanged) if drive_world_time else None
@@ -1774,6 +2214,20 @@ def main():
      ev['reconnect_clock_safe']=False
     if reconnect_checked and not ev['reconnect_clock_safe']:
      errs.append(f"time {ev['owner']} action {ev['action_id']}: reconnect clock {wt2!r} not within {WORLD_TIME_RECONNECT_DRIFT_LIMIT_MINUTES}m forward of target {ev['target_minute']}")
+   for ev in ih_evidence:
+    ev['reconnect_checked']=bool(reconnect_checked)
+    ev['reconnect_state_unchanged']=bool(state_reconnect_unchanged) if drive_item_handin else None
+    ev['reconnect_cost_items']=[[i,_bag_count_map(pr2.get('items')).get(i,0)] for i,_c in ev['cost']]
+    ev['reconnect_cost_items_zero']=all(c==0 for _i,c in ev['reconnect_cost_items'])
+    ev['reconnect_ack_10304_count']=ih_reconnect_acks
+    ev['reconnect_spend_frame_10212']=bool(ih_reconnect_spend)
+    if reconnect_checked and drive_item_handin:
+     if not ev['reconnect_cost_items_zero']:
+      errs.append(f"item hand-in {ev['owner']} action {ev['action_id']}: reconnect cost items not empty {ev['reconnect_cost_items']}")
+     if ih_reconnect_acks:
+      errs.append(f"item hand-in {ev['owner']} action {ev['action_id']}: reconnect re-emitted {ih_reconnect_acks} 10304 ack frame(s)")
+     if ih_reconnect_spend:
+      errs.append(f"item hand-in {ev['owner']} action {ev['action_id']}: reconnect re-emitted 10212 reason-31 spend frame")
    if not finish: errs.append('no 10302 FINISH observed')
    if not done_state: errs.append('task not finished in persisted state')
    if not re_ok: errs.append('persistence changed on reconnect')
@@ -1796,6 +2250,8 @@ def main():
      "fixture_notes":_fixture_notes(seed_provenance),"letter_waits":letter_waits,
      "world_time_driver":"ordered_20012" if drive_world_time else ("legacy_seed_fallback" if wt_has_type26 else None),
      "world_time_fallback_reason":wt_fallback_reason,"world_time_waits":wt_evidence,
+     "item_handin_driver":"ordered_type1_type2" if drive_item_handin else ("legacy_seed_fallback" if ih_has_item else None),
+     "item_handin_fallback_reason":ih_fallback_reason,"item_handin_waits":ih_evidence,
      "delivery_trigger_tasks":sorted({str(s['task_id']) for s in trigger_specs}),
      "delivery_trigger_fixture_kind":EVENT3_TRIGGER_FIXTURE_KIND if trigger_specs else None,
      "letter_23002_login_ids":sorted(delivered_ids),
@@ -1831,7 +2287,7 @@ def main():
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",
   f"Generated {time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())} against port {a.port} using isolated seeded accounts (protocol-level simulation; not real-client verification).","",
-  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason; the only automatic trigger fixture is the explicit proved mapping 21001/31150092/11010: 21001 activates authored predecessor 11010 at step 0 as an explicit completion-affecting fixture `pre_activated_event3_trigger_task`, labeled seeded_prerequisite/fixture-assisted while still requiring the real 23002/23003; no other pair guesses a trigger, unproved rows keep the exact deferral reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). A single-wait type26 row is retired only for the explicitly verified quest 31081 (no letter wait): a real ordered 20012 request at the wait step with no seeded world_time; every other type26 row (including 11017 and rows combining type26 with a letter wait) keeps the legacy seeded fixture. Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
+  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason; the only automatic trigger fixture is the explicit proved mapping 21001/31150092/11010: 21001 activates authored predecessor 11010 at step 0 as an explicit completion-affecting fixture `pre_activated_event3_trigger_task`, labeled seeded_prerequisite/fixture-assisted while still requiring the real 23002/23003; no other pair guesses a trigger, unproved rows keep the exact deferral reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). A single-wait type26 row is retired only for the explicitly verified quest 31081 (no letter wait): a real ordered 20012 request at the wait step with no seeded world_time; every other type26 row (including 11017 and rows combining type26 with a letter wait) keeps the legacy seeded fixture. A single type2 hand-in row is retired only for the explicitly verified quest 31015: ordered real type1 reward actions grant its exact cost items and the real type2 10303 report spends them, with no seeded inventory; every other type2/3 row keeps the legacy seeded inventory fixture. Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
   "| Status | Quests |","|---|---:|"]
  for k,v in sorted(by_status.items()): lines.append(f"| {k} | {v} |")
  fails=[r for r in results if r['status'] in ('failed','error')]
