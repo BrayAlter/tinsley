@@ -1574,12 +1574,33 @@ pub fn sc_player_level_data(before: (u32, u32, u32, u32), after: (u32, u32, u32,
     b
 }
 
-/// 10319: one task entry, reusing the task data the progress frames use.
+/// 10319: task detail reply. Each requested task is one `tasks` entry whose
+/// `task` submessage (field 2) is the same TaskData the progress frames use.
+/// Never emit an entry for an empty task payload: a zero-length Task decodes
+/// as task_id 0 and the client crashes/black-screens when re-resolving a
+/// tracked side task (QA-009).
 pub fn sc_task_get_rsp(task_data: &[u8]) -> Vec<u8> {
+    if task_data.is_empty() {
+        return Vec::new();
+    }
     let mut entry = Vec::new();
     put_bytes_field_always(&mut entry, 2, task_data);
     let mut b = Vec::new();
     put_bytes_field_always(&mut b, 2, &entry);
+    b
+}
+
+/// 10319: multiple task entries in request order, skipping empty payloads.
+pub fn sc_task_get_rsp_many(tasks: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for task_data in tasks {
+        if task_data.is_empty() {
+            continue;
+        }
+        let mut entry = Vec::new();
+        put_bytes_field_always(&mut entry, 2, task_data);
+        put_bytes_field_always(&mut b, 2, &entry);
+    }
     b
 }
 
@@ -3147,6 +3168,52 @@ mod map_ready_tests {
         let subs = bytes_field(&regions[0], 2);
         assert_eq!(subs.len(), 2);
         assert_eq!(field_varint(&parse_fields(&subs[0]), 1), Some(100_001_001_002));
+    }
+}
+
+#[cfg(test)]
+mod task_get_rsp_tests {
+    use super::*;
+
+    #[test]
+    fn empty_task_data_emits_empty_body_not_zero_length_entry() {
+        assert!(sc_task_get_rsp(&[]).is_empty());
+        assert_eq!(sc_task_get_rsp(&[]), Vec::<u8>::new());
+        assert_ne!(sc_task_get_rsp(&[]), vec![0x12, 0x02, 0x12, 0x00]);
+    }
+
+    #[test]
+    fn non_empty_task_keeps_entry_and_task_field_shape() {
+        let b = sc_task_get_rsp(&[0x08, 0x99, 0xf2, 0x01]);
+        // outer tasks#2 -> entry{ task#2 -> task_data }
+        assert_eq!(
+            b,
+            vec![0x12, 0x06, 0x12, 0x04, 0x08, 0x99, 0xf2, 0x01]
+        );
+        let outer = parse_fields(&b);
+        let entry = field_bytes(&outer, 2).expect("tasks entry");
+        let entry_fields = parse_fields(entry);
+        assert_eq!(field_bytes(&entry_fields, 2), Some(&[0x08, 0x99, 0xf2, 0x01][..]));
+    }
+
+    #[test]
+    fn many_skips_empty_payloads_and_preserves_order() {
+        let a = vec![0x08, 0x01];
+        let b = vec![0x08, 0x02];
+        let many = sc_task_get_rsp_many(&[Vec::new(), a.clone(), Vec::new(), b.clone()]);
+        let outer = parse_fields(&many);
+        let entries: Vec<&[u8]> = outer
+            .iter()
+            .filter_map(|f| match f {
+                Field::Bytes(2, data) => Some(*data),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(field_bytes(&parse_fields(entries[0]), 2), Some(a.as_slice()));
+        assert_eq!(field_bytes(&parse_fields(entries[1]), 2), Some(b.as_slice()));
+        assert!(sc_task_get_rsp_many(&[Vec::new(), Vec::new()]).is_empty());
+        assert!(sc_task_get_rsp_many(&[]).is_empty());
     }
 }
 

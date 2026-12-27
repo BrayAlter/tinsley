@@ -5813,24 +5813,21 @@ async fn session(
                                                     ))
                                                 }
                                                 proto::CMD_CS_TASK_GET => {
-                                                    let f = proto::parse_fields(env.body);
-                                                    let mut want = 0u32;
-                                                    if let Some(b) = proto::field_bytes(&f, 1) {
-                                                        let tf = proto::parse_fields(b);
-                                                        want = proto::field_varint(&tf, 1).unwrap_or(0) as u32;
-                                                    }
-                                                    let body = match (
-                                                        TASK_ENGINE.get().and_then(|o| o.as_ref()),
-                                                        task_state.as_ref(),
-                                                    ) {
-                                                        (Some(engine), Some(st))
-                                                            if want == 0 || st.task_id == want =>
-                                                        {
-                                                            proto::sc_task_get_rsp(&st.encode_task_data(&engine.tables))
+                                                    let requests = parse_task_get_requests(env.body);
+                                                    let (body, found) = match TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        Some(engine) => {
+                                                            let payloads = resolve_task_get_payloads(
+                                                                engine,
+                                                                task_state.as_ref(),
+                                                                &pstate,
+                                                                &requests,
+                                                            );
+                                                            let found = payloads.len();
+                                                            (proto::sc_task_get_rsp_many(&payloads), found)
                                                         }
-                                                        _ => proto::sc_task_get_rsp(&[]),
+                                                        None => (Vec::new(), 0),
                                                     };
-                                                    info!("#{n} task get {want}");
+                                                    info!("#{n} task get {requests:?} found={found}");
                                                     Some((proto::CMD_SC_TASK_GET, body))
                                                 }
                                                 proto::CMD_CS_EXPOSE_MONSTER_LIST => {
@@ -8525,6 +8522,7 @@ fn finalize_finished_tasks(
             }
         }
         pstate.task_finish_claimed.push(tid);
+        prune_tracked_finished(pstate, tid);
         start_parallel_successors(
             engine,
             task_state,
@@ -9247,6 +9245,75 @@ fn evaluate_case_action(
         }
         _ => Err(format!("unsupported case action type {}", def.server_target_type)),
     }
+}
+
+/// Parse every repeated `task` entry (field 1: task_id field 1, task_type
+/// field 2) from CS_TASK_GET. An empty request keeps the legacy meaning of
+/// asking for the active main task.
+fn parse_task_get_requests(body: &[u8]) -> Vec<(u32, u32)> {
+    let f = proto::parse_fields(body);
+    let mut requests: Vec<(u32, u32)> = Vec::new();
+    for fl in &f {
+        if let proto::Field::Bytes(1, b) = fl {
+            let tf = proto::parse_fields(b);
+            let task_id = proto::field_varint(&tf, 1).unwrap_or(0) as u32;
+            let task_type = proto::field_varint(&tf, 2).unwrap_or(0) as u32;
+            requests.push((task_id, task_type));
+        }
+    }
+    if requests.is_empty() {
+        requests.push((0, 0));
+    }
+    requests
+}
+
+/// Resolve each requested task against the active main task or the persisted
+/// side tasks, returning encoded TaskData payloads in request order. Unknown
+/// ids (or a mismatched explicit task_type) yield no payload; finished or
+/// unresolvable tasks are never represented as an empty Task submessage.
+fn resolve_task_get_payloads(
+    engine: &TaskEngine,
+    main: Option<&TaskState>,
+    pstate: &crate::progression::State,
+    requests: &[(u32, u32)],
+) -> Vec<Vec<u8>> {
+    let mut payloads: Vec<Vec<u8>> = Vec::new();
+    for &(want, want_type) in requests {
+        let mut data: Option<Vec<u8>> = None;
+        if let Some(st) = main {
+            if (want == 0 || st.task_id == want) && (want_type == 0 || st.task_type == want_type) {
+                data = Some(st.encode_task_data(&engine.tables));
+            }
+        }
+        if data.is_none() && want != 0 {
+            if let Some(saved) = pstate.side_tasks.get(&want.to_string()) {
+                if want_type == 0 || saved.task_type == want_type {
+                    data = Some(saved.to_state().encode_task_data(&engine.tables));
+                }
+            }
+        }
+        if let Some(d) = data {
+            if !d.is_empty() {
+                payloads.push(d);
+            }
+        }
+    }
+    payloads
+}
+
+fn task_get_reply(
+    engine: &TaskEngine,
+    main: Option<&TaskState>,
+    pstate: &crate::progression::State,
+    requests: &[(u32, u32)],
+) -> Vec<u8> {
+    proto::sc_task_get_rsp_many(&resolve_task_get_payloads(engine, main, pstate, requests))
+}
+
+/// Drop a finished task from persisted tracking so relogin does not restore
+/// a stale SC_TASK_TRACK_DATA_RSP entry (e.g. finished 11002).
+fn prune_tracked_finished(pstate: &mut crate::progression::State, tid: u32) {
+    pstate.tracked_tasks.retain(|t| t.0 != tid);
 }
 
 fn encode_player_task_data_with_side(
@@ -10233,5 +10300,130 @@ mod achievement_reconcile_tests {
         for id in [20104, 30307, 50114, 50116] {
             assert!(ach.completed.contains(&id), "achievement {id} should complete");
         }
+    }
+}
+
+#[cfg(test)]
+mod task_get_handler_tests {
+    use super::*;
+
+    fn engine() -> TaskEngine {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        TaskEngine::load(&root).expect("data/tasks.json must load")
+    }
+
+    fn side_state(engine: &TaskEngine) -> crate::progression::State {
+        let mut pstate = crate::progression::State::default();
+        let ts = TaskState::start(&engine.tables, 31017).expect("side task 31017");
+        pstate.side_tasks.insert(
+            "31017".to_string(),
+            crate::progression::SideTask::from_state(&ts),
+        );
+        pstate
+    }
+
+    fn task_entries(body: &[u8]) -> Vec<Vec<u8>> {
+        proto::parse_fields(body)
+            .iter()
+            .filter_map(|f| match f {
+                proto::Field::Bytes(2, entry) => {
+                    let ef = proto::parse_fields(entry);
+                    Some(proto::field_bytes(&ef, 2).unwrap_or(&[]).to_vec())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parses_all_repeated_task_get_entries() {
+        let mut body = Vec::new();
+        for (id, tt) in [(31017u64, 1u64), (31001, 1)] {
+            let mut e = Vec::new();
+            proto::put_varint_field(&mut e, 1, id);
+            proto::put_varint_field(&mut e, 2, tt);
+            proto::put_bytes_field(&mut body, 1, &e);
+        }
+        assert_eq!(
+            parse_task_get_requests(&body),
+            vec![(31017, 1), (31001, 1)]
+        );
+        // No requested entry keeps the legacy "active main task" request.
+        assert_eq!(parse_task_get_requests(&[]), vec![(0, 0)]);
+    }
+
+    #[test]
+    fn side_task_31017_returns_real_snapshot_not_empty_entry() {
+        let engine = engine();
+        let main = TaskState::start(&engine.tables, 31001).expect("main 31001");
+        let pstate = side_state(&engine);
+        let body = task_get_reply(&engine, Some(&main), &pstate, &[(31017, 1)]);
+        let entries = task_entries(&body);
+        assert_eq!(entries.len(), 1, "one task entry for the side task");
+        let tf = proto::parse_fields(&entries[0]);
+        assert_eq!(proto::field_varint(&tf, 1), Some(31017));
+        assert_eq!(proto::field_varint(&tf, 2), Some(1));
+        let step_b = proto::field_bytes(&tf, 3).expect("current_step");
+        let sf = proto::parse_fields(step_b);
+        assert_eq!(proto::field_varint(&sf, 1), Some(31017001));
+        let acts: Vec<u64> = sf
+            .iter()
+            .filter_map(|f| match f {
+                proto::Field::Bytes(2, b) => proto::field_varint(&proto::parse_fields(b), 1),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acts, vec![3101700100]);
+    }
+
+    #[test]
+    fn unknown_or_type_mismatched_id_returns_empty_body() {
+        let engine = engine();
+        let main = TaskState::start(&engine.tables, 31001).expect("main 31001");
+        let pstate = side_state(&engine);
+        let unknown = task_get_reply(&engine, Some(&main), &pstate, &[(999999, 0)]);
+        assert!(unknown.is_empty());
+        assert_ne!(unknown, vec![0x12, 0x02, 0x12, 0x00]);
+        let wrong_type = task_get_reply(&engine, Some(&main), &pstate, &[(31017, 2)]);
+        assert!(wrong_type.is_empty());
+        // A main task requested with a mismatched explicit type is not emitted.
+        let main_wrong_type = task_get_reply(&engine, Some(&main), &pstate, &[(31001, 2)]);
+        assert!(main_wrong_type.is_empty());
+    }
+
+    #[test]
+    fn mixed_request_returns_only_found_tasks_in_request_order() {
+        let engine = engine();
+        let main = TaskState::start(&engine.tables, 31001).expect("main 31001");
+        let pstate = side_state(&engine);
+        let body = task_get_reply(
+            &engine,
+            Some(&main),
+            &pstate,
+            &[(31017, 0), (999999, 0), (0, 0)],
+        );
+        let entries = task_entries(&body);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(proto::field_varint(&proto::parse_fields(&entries[0]), 1), Some(31017));
+        assert_eq!(proto::field_varint(&proto::parse_fields(&entries[1]), 1), Some(31001));
+        // Empty request defaults to the active main task when task_state is present.
+        let default_body = task_get_reply(&engine, Some(&main), &pstate, &[(0, 0)]);
+        let default_entries = task_entries(&default_body);
+        assert_eq!(default_entries.len(), 1);
+        assert_eq!(
+            proto::field_varint(&proto::parse_fields(&default_entries[0]), 1),
+            Some(31001)
+        );
+    }
+
+    #[test]
+    fn finished_task_is_pruned_from_tracked_tasks() {
+        let mut pstate = crate::progression::State::default();
+        pstate.tracked_tasks = vec![
+            (11002, 1, proto::WORLD_MAP_ID),
+            (31017, 1, proto::WORLD_MAP_ID),
+        ];
+        prune_tracked_finished(&mut pstate, 11002);
+        assert_eq!(pstate.tracked_tasks, vec![(31017, 1, proto::WORLD_MAP_ID)]);
     }
 }
