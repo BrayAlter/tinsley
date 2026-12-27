@@ -48,15 +48,15 @@ times: `docs/qa/QA-session-timeline.md`. Headline path:
 
 | ID | Reported issue | Proven cause | Disposition |
 |---|---|---|---|
-| QA-001 (P1) | Crime temporary character Alf missing | Map `213001001001` default team 10 (single 1004001) was used because map entry hard-coded task context 0 and the resumed session at step 11004041 never sent `10132` for override `11004029` → team 8 (1008001/1008002/1008003). Official capture shows in-session 10132 activating team 8. | **Fixed** `29dd684`: map-entry context derives from the active main task step in authored order, preserves a persisted valid override source, and keys map allocations by full source. Tests: 6 new; package 231 pass. |
+| QA-001 (P1) | Crime temporary character Alf missing | Map `213001001001` default team 10 (single 1004001) was used because map entry hard-coded task context 0 and the resumed session at step 11004041 never sent `10132` for override `11004029` → team 8 (1008001/1008002/1008003). Official capture shows in-session 10132 activating team 8. | **Fixed** `29dd684`: map-entry context derives from the active main task step in authored order, preserves a persisted valid override source, and keys map allocations by full source. Tests: 6 new; package 231 pass. **Real-client verification pending** (not exercised in the 14:32 acceptance smoke). |
 | QA-002 (P1) | Next objective delayed until teleport | The post-battle action `1100404100` is client-reported (type 1013); client sent it 4,077 ms after victory, official shows the same ~4.2 s gap. Final step `11004073` is an authored map-enter wait (type 46, map 100001001001). | **Expected behavior**, no code change. Minor ordering nuance: type 46 acceptance is not map-authenticated, so 11004 finished ~14 ms before `SC_RES_ENTER_MAP`; left unchanged. |
 | QA-003 (P1) | Puzzle completed without reward | Two type-0 puzzles completed. 11214601's reward chest 105043 (`unlock_type 2`, `unlock_param 1121460104`) was unlocked on the step's fail_action at 835,279 ms and paid at 846,877 ms. 11421104 (task 9013) maps to no authored reward anywhere in local tables. | **Evidence-blocked** for 11421104 (`p_puzzleinstancetable` not extracted; no official frame). Fail-action unlock ordering documented, left unchanged. No reward invented. |
 | QA-004 (P1) | Powerful Adversary dungeon had no enemies | `CS_GET_BATTLE_DATA` key 47 for play 11210901 requested battle attribute 102, absent from `battle_attributes.json` (41 rows). Server correctly refused with result 1 (`gateway.rs` battle-row lookup); client still entered an empty arena. | **Evidence-blocked**: authored attr-102 fight row / wave tables missing; encounter 11210901 added to blocker registry. No sibling row cloned. |
 | QA-005 (P2) | Challenger's Lockbox unusable | Two systems separated: Constabulary working lockbox is the client-local Safe/Puzzle (task-persistent row `91004` → PuzzleID `10004502` → instance `910040166`, no Safe packet). The 16 hub lockboxes are `CollectUnlockType=3` LockPicking objects (lock ids 30001–30015); server handles only 23960 with hardcoded 23961, no 23962/23963 handler, no `P_LockInstanceTable`, no unlock path for type 3. "Challenger's Lockbox" text `1831300008` sits in the Safe block but maps to no extracted table. | **Evidence-blocked / partial**: precise object identity and lock/puzzle tables need recording/data (addendum). No passcode or handler invented. |
-| QA-006 (P1) | Reactor Catalyst could not be equipped | `CS_REQ_CHARACTER_UPDATE_TEAM` (10108) carried `gem_slots` for 10 attempts (Golden Topaz 21501028, slot 1, member 1) and 1 more (Asphaltnium 21501037, member 3). Handler ignored member field 4, persisted only slot/members, and echoed members without gems; client rebuilt empty gem state and reverted. Occurred during task 11006 step 11006012; the items had been granted at 1,905,574 ms. | **Fixed** `a115068`: parse/validate/persist/echo `gem_slots` (slots 1..3 unique, owned team, gem item exists, bag count ≥ 1, valid state, no duplicate gem across team; error EnmTextCode without mutation); backward-compatible team save; leave cost/element tables (not extracted) client-side. 8 new tests; package 239 pass. |
+| QA-006 (P1) | Reactor Catalyst could not be equipped | `CS_REQ_CHARACTER_UPDATE_TEAM` (10108) carried `gem_slots` for 10 attempts (Golden Topaz 21501028, slot 1, member 1) and 1 more (Asphaltnium 21501037, member 3). Handler ignored member field 4, persisted only slot/members, and echoed members without gems; client rebuilt empty gem state and reverted. Occurred during task 11006 step 11006012; the items had been granted at 1,905,574 ms. | **Fixed** `a115068`: parse/validate/persist/echo `gem_slots` (slots 1..3 unique, owned team, gem item exists, bag count ≥ 1, valid state, no duplicate gem across team; error EnmTextCode without mutation); backward-compatible team save; leave cost/element tables (not extracted) client-side. 8 new tests; package 239 pass. **Real-client PASS 2026-12-27** (equip, replace, unequip, persistence; see §9). |
 | QA-007 (P2) | Perceived chest interaction delay (~500–1000 ms) | Server reply latency 1,861 request→reply pairs: p50 2.8 ms, p95 47 ms, p99 83 ms, max 92 ms, 0 unanswered. Chest open 2–4 ms; reward-bearing claims 23–43 ms (persistence); child claims/rewards follow client cadence 1.2–5 s later. | **No server fix warranted**; latency breakdown preserved in `docs/qa/QA-007-latency-and-anomalies.md`. |
-| QA-008 (P1) | Side-quest waypoints missing (e.g. 31017) | Successor activation emits 10302 updateType=1 only; `CS_TASK_GET_REQ 31017` returned `12 02 12 00` — a `SC_TASK_GET_RSP` with a zero-length Task entry — and side tasks were never resolved. Server never sends placed-object locations (20104/20101 carry only uniq/status); waypoint rendering for type 27/29/32 first steps remains unproven client behavior. | **Server defect fixed** by `a528542`; waypoint visibility for those step types stays an observation item. |
-| QA-009 (P1) | Black screen after untrack/re-track, reconnect needed | Proven protocol defect immediately before both client failures: malformed `SC_TASK_GET_RSP` (`12021200`) for side tasks; untrack/track echoed; reconnect repeated empty GET reply. Duplicate `31001` updateType-1 frames also observed at 2,744,823 ms. | **Fixed** `a528542`: `CMD_CS_TASK_GET` resolves main and persisted side tasks, returns real `task_data`, never emits a zero-length Task; empty body when none found; finished tasks pruned from tracked list. Duplicate 31001 push traced to stale main snapshot in `start_parallel_successors`; left unchanged as separate follow-up. |
+| QA-008 (P1) | Side-quest waypoints missing (e.g. 31017) | Successor activation emits 10302 updateType=1 only; `CS_TASK_GET_REQ 31017` returned `12 02 12 00` — a `SC_TASK_GET_RSP` with a zero-length Task entry — and side tasks were never resolved. Server never sends placed-object locations (20104/20101 carry only uniq/status); waypoint rendering for type 27/29/32 first steps remains unproven client behavior. | **Server defect fixed** by `a528542`; **Real-client PASS 2026-12-27** for the tested side quests (Doctor's Orders 496 m waypoint, A Thousand Whys 29 m waypoint; see §9). Waypoint visibility for type 27/29/32 first steps without placed-object data stays an observation item. |
+| QA-009 (P1) | Black screen after untrack/re-track, reconnect needed | Proven protocol defect immediately before both client failures: malformed `SC_TASK_GET_RSP` (`12021200`) for side tasks; untrack/track echoed; reconnect repeated empty GET reply. Duplicate `31001` updateType-1 frames also observed at 2,744,823 ms. | **Fixed** `a528542`: `CMD_CS_TASK_GET` resolves main and persisted side tasks, returns real `task_data`, never emits a zero-length Task; empty body when none found; finished tasks pruned from tracked list. Duplicate 31001 push traced to stale main snapshot in `start_parallel_successors`; left unchanged as separate follow-up. **Real-client PASS 2026-12-27** (no black screen during tracking/untracking/retracking; see §9). |
 
 ## 4. Additional anomalies observed (not user-reported)
 
@@ -116,10 +116,13 @@ times: `docs/qa/QA-session-timeline.md`. Headline path:
   config), QA-006 cost/element rules remain evidence-blocked as described; no rewards,
   stats, passcodes or formulas were fabricated.
 - Single-file atomic replacement is unchanged; no multi-file crash consistency is claimed.
-- Real-client verification of the new fixes has **not** been performed yet; the
-  acceptance checklist is `docs/qa/REAL-CLIENT-ACCEPTANCE-CHECKLIST.md`. Automated
-  sweeps and Rust/loopback tests are not a claim of official conformance or shared
-  deployment.
+- Real-client verification: QA-006, QA-008 (tested side quests), and QA-009 passed the
+  targeted tester5 acceptance session on the deployed candidate (§9); QA-001 remains
+  pending targeted real-client verification; QA-002 is expected authored behavior;
+  QA-003/004/005 remain evidence-blocked as described. Automated sweeps, Rust tests and
+  this targeted session are not a claim of full official conformance or shared
+  deployment. Combat-effect semantics of reactor catalysts remain unverified/unclaimed
+  (client-side only); acceptance checklist: `docs/qa/REAL-CLIENT-ACCEPTANCE-CHECKLIST.md`.
 
 ## 7. Final pinned verification (7779935)
 
@@ -139,7 +142,8 @@ Completed 2026-12-27 (pinned job `proc_d37f30d8a01a`; detached worktree with cop
 Comparison with the pre-QA baseline `ec6a286`: identical counts (807/45/58, audit
 648/159/103/0) and identical dataset set and integrity status; only the pin commit and
 row provenance hashes changed (other than the isolated retry IDs, which differ by load).
-These automated results do not replace real-client verification of the three fixes.
+These automated results do not replace real-client verification; the targeted
+real-client acceptance session for `7779935` is recorded in §9.
 
 ## 8. Private gameplay test server deployment (2026-12-27 14:22 +08)
 
@@ -169,3 +173,37 @@ These automated results do not replace real-client verification of the three fix
 - Residual note: an older scratch test server process (PID 51508, from 03:17, scratch
   data dir, ports 8523/41523) is unrelated to the deployed listeners and was left
   untouched.
+
+## 9. Real-client acceptance result (2026-12-27)
+
+Targeted real-client smoke test on the deployed candidate `7779935` (binary SHA-256
+`de527f7a…`, code `a115068`), account `tester5` UID `3012015833`, client 1.0.1.16, run
+by the user from 14:32:33 +08 onward. Five screenshots on the user's side are the visual
+evidence (not committed). Server and recorder logs were reviewed to corroborate:
+`data/logs/mitm-1798353153-2.log` (recorder capture, reviewed through 14:43 +08),
+`recon/server_ps.log` and `data/recorder.log`. A protected evidence copy is at
+`data/checkpoints/tester5_real_client_acceptance_20261227/` (tester5 saves, capture log,
+recorder log, server log, SHA-256 manifest).
+
+| Area | User-observed result | Log corroboration | Status |
+|---|---|---|---|
+| Login and persistence | PASS: Reputation Level 19, EXP 135/1050, Crisis Level 1 and existing progression preserved | Login task list `task=41012 step=41012006 finished=6 side=295` at 06:32:42 UTC; persisted `prog_tester5.json` team_level 19, world_level 1, 45 completed tasks, 5 tracked tasks; no reset | **Real-client PASS** |
+| QA-006 Reactor Catalyst equipment | PASS: equip, replacement, unequip, persistence; Asphaltnium on first team member, Heavy Black Lead on third, Equipped status and Power Limit 1/1 | 12 × `10108` → 12 × `10109`; 8 gem-bearing `10108` requests (6 × Asphaltnium `21501037`, 2 × Heavy Black Lead `21501022`); server log shows `team updated: ... gems`; persisted `progress_tester5_team.json` holds member `7362406472674001503` with `[[1, 21501037, 1]]` | **Real-client PASS** (equip/replace/unequip/persistence); combat-effect semantics remain unverified and unclaimed |
+| QA-008 Side-quest waypoints | PASS: Doctor's Orders shows "Go to The Corner Clinic" with 496 m waypoint; A Thousand Whys shows "Observe the notebook on the desk" with 29 m waypoint | `10322` tracks for `31001` (06:32:43, re-track 06:35:07) and `31017` (06:33:00); `10318` task-detail GETs all `found=1`; three 29-byte `10319` replies with non-empty task data (task id, type, step, actions, activated flag) | **Real-client PASS** for the tested side quests; type 27/29/32 placed-object waypoint caveat unchanged |
+| QA-009 Side-quest tracking | PASS: untracking and retracking no longer reproduces the black screen during the tested session | Three `10322` track requests (`31001` → `31017` → `31001`), three valid `10318`→`10319` exchanges, no zero-length Task reply and no abnormal disconnect; session continued normally | **Real-client PASS**; note: no explicit `10324` cancel-track packet appears in this capture (untrack was UI-side/track switch here), so the packet-level untrack echo is covered by prior protocol tests, not this session |
+| QA-001 Temporary character Alf | Not exercised | — | **Pending** targeted real-client verification |
+| QA-002 delayed objective | Not re-exercised | — | Expected authored behavior (no code change) |
+| QA-003 puzzle reward | Not re-exercised | — | Evidence-blocked unchanged |
+| QA-004 Powerful Adversary | Not re-exercised | — | Evidence-blocked unchanged |
+| QA-005 Challenger's Lockbox | Not re-exercised | — | Evidence-blocked unchanged |
+| QA-007 chest latency | Not re-exercised | — | No server fix (client cadence) |
+
+Notes:
+- The merged task-detail fix (`a528542`) is now confirmed by both automated tests and
+  real client for waypoints and no black screen; the earlier malformed
+  `12 02 12 00` reply was not produced (all three `10319` bodies were full 29-byte
+  records).
+- Verified gameplay baseline tagged `pre-blueprint-verified-7779935` on commit
+  `7779935` (annotated); acceptance documentation is committed separately.
+- **Pre-Blueprint stabilization milestone complete.** Architecture refactoring and
+  Blueprint dashboard development are not started; waiting for the next master directive.
