@@ -101,6 +101,7 @@ export function WelcomeMailPage() {
   const [attachments, setAttachments] = useState<WmAttachment[]>([]);
   const [resolved, setResolved] = useState<Record<string, ResolvedAttachment>>({});
   const [selectorOpen, setSelectorOpen] = useState(false);
+  const [capError, setCapError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [accounts, setAccounts] = useState<string[]>([]);
@@ -192,46 +193,93 @@ export function WelcomeMailPage() {
     };
   }, [attachments, resolved]);
 
-  const onSelectAttachment = (sel: EntitySelection) => {
-    const entry: WmAttachment = {
-      item_id: sel.item_id,
-      count: sel.special_acquisition ? 1 : sel.count,
-      entity_id: sel.entity_id,
-      rarity: sel.rarity ?? null,
-      equipment_level: sel.equipment_level ?? null,
-      variant_label: sel.variant_label,
-      display_name: sel.display_name,
-      icon_url: sel.icon_url ?? null,
-      category: sel.category ?? (sel.special_acquisition ? 'character_acquisition' : null),
-    };
+  const selectionToWmAttachment = (sel: EntitySelection): WmAttachment => ({
+    item_id: sel.item_id,
+    count: sel.special_acquisition ? 1 : sel.count,
+    entity_id: sel.entity_id,
+    rarity: sel.rarity ?? null,
+    equipment_level: sel.equipment_level ?? null,
+    variant_label: sel.variant_label,
+    display_name: sel.display_name,
+    icon_url: sel.icon_url ?? null,
+    category: sel.category ?? (sel.special_acquisition ? 'character_acquisition' : null),
+  });
+
+  const mergeWmAttachments = (entries: WmAttachment[], selections: EntitySelection[]) => {
     setAttachments((prev) => {
-      const i = prev.findIndex((a) => text(a.item_id) === text(sel.item_id));
-      if (i >= 0) {
-        const next = [...prev];
-        next[i] = { ...next[i], ...entry };
-        return next;
+      const next = [...prev];
+      for (const entry of entries) {
+        const i = next.findIndex((a) => text(a.item_id) === text(entry.item_id));
+        if (i >= 0) next[i] = { ...next[i], ...entry };
+        else next.push(entry);
       }
-      return [...prev, entry];
+      return next;
     });
-    setResolved((prev) => ({
-      ...prev,
-      [sel.item_id]: {
-        name: sel.display_name,
-        icon_url: sel.icon_url ?? null,
-        rarity: sel.rarity ?? null,
-        equipment_level: sel.equipment_level ?? null,
-        reward_class: sel.reward_class ?? null,
-        category: sel.category ?? null,
-        special_acquisition: sel.special_acquisition,
-      },
-    }));
+    setResolved((prev) => {
+      const next = { ...prev };
+      for (const sel of selections) {
+        next[text(sel.item_id)] = {
+          name: sel.display_name,
+          icon_url: sel.icon_url ?? null,
+          rarity: sel.rarity ?? null,
+          equipment_level: sel.equipment_level ?? null,
+          reward_class: sel.reward_class ?? null,
+          category: sel.category ?? null,
+          special_acquisition: sel.special_acquisition,
+        };
+      }
+      return next;
+    });
+  };
+
+  const countNewWmIds = (entries: WmAttachment[]): number => {
+    const current = new Set(attachments.map((a) => text(a.item_id)));
+    const fresh = new Set<string>();
+    for (const entry of entries) {
+      const id = text(entry.item_id);
+      if (!current.has(id)) fresh.add(id);
+    }
+    return fresh.size;
+  };
+
+  const onSelectAttachment = (sel: EntitySelection) => {
+    const entry = selectionToWmAttachment(sel);
+    if (attachments.length + countNewWmIds([entry]) > 20) {
+      setCapError('Welcome Mail supports at most 20 attachments; adding this item would exceed the limit.');
+      setSelectorOpen(false);
+      setTestResult(null);
+      return;
+    }
+    setCapError(null);
+    mergeWmAttachments([entry], [sel]);
+    setSelectorOpen(false);
+    setTestResult(null);
+  };
+
+  const onSelectAttachmentBatch = (selections: EntitySelection[]) => {
+    if (selections.length === 0) return;
+    const entries = selections.map(selectionToWmAttachment);
+    if (attachments.length + countNewWmIds(entries) > 20) {
+      setCapError('Welcome Mail supports at most 20 attachments; adding this set would exceed the limit.');
+      setSelectorOpen(false);
+      setTestResult(null);
+      return;
+    }
+    setCapError(null);
+    mergeWmAttachments(entries, selections);
     setSelectorOpen(false);
     setTestResult(null);
   };
 
   const removeAttachment = (id: string) => {
     setAttachments((prev) => prev.filter((a) => text(a.item_id) !== id));
+    setCapError(null);
   };
+  useEffect(() => {
+    // Any attachment list change (including removal) invalidates the old cap
+    // warning; a fresh attempt recomputes the limit.
+    setCapError(null);
+  }, [attachments.length]);
   const setCount = (id: string, count: number) => {
     setAttachments((prev) => prev.map((a) => (text(a.item_id) === id ? { ...a, count: Math.max(1, Math.floor(count || 1)) } : a)));
   };
@@ -403,10 +451,18 @@ export function WelcomeMailPage() {
             <div className="wm-attach-grow">
               <div className="canon-actions" style={{ marginBottom: 6 }}>
                 <span className="mini-label">Reward attachments ({attachments.length}/20)</span>
-                <button type="button" className="btn btn-sm btn-primary" onClick={() => setSelectorOpen(true)}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setCapError(null);
+                    setSelectorOpen(true);
+                  }}
+                >
                   <Icon name="plus" size={14} /> Add from canonical selector
                 </button>
               </div>
+              {capError ? <div className="inline-alert warn" role="alert">{capError}</div> : null}
               {attachments.length === 0 ? (
                 <p className="canon-muted" style={{ margin: 0 }}>No attachments. A Welcome Mail may contain only the message body.</p>
               ) : (
@@ -682,6 +738,9 @@ export function WelcomeMailPage() {
         open={selectorOpen}
         onClose={() => setSelectorOpen(false)}
         onSelect={onSelectAttachment}
+        onSelectBatch={onSelectAttachmentBatch}
+        allowSets
+        attachedItemIds={attachments.map((a) => text(a.item_id))}
         title="Add canonical item or character to Welcome Mail"
       />
     </div>

@@ -103,12 +103,25 @@ pub async fn list(
         .take(limit)
         .map(|e| if full { e } else { compact_entity(e) })
         .collect();
+    let page_len = page.len();
+    let next_offset = offset + page_len;
+    let (counts_by_category, counts_by_rarity) = cat.facets(
+        q.q.as_deref(),
+        q.category.as_deref().filter(|s| !s.is_empty()),
+        q.kind.as_deref().filter(|s| !s.is_empty()),
+        q.rarity,
+        include_unresolved,
+    );
     Ok(Json(json!({
         "total": total,
         "limit": limit,
         "offset": offset,
+        "next_offset": next_offset,
+        "has_more": next_offset < total,
         "entities": page,
         "matched_variant": matched_variant,
+        "counts_by_category": counts_by_category,
+        "counts_by_rarity": counts_by_rarity,
         "counts": cat.counts,
         "raw_record_count": cat.raw_records.len(),
         "canonical_entity_count": cat.entities.len(),

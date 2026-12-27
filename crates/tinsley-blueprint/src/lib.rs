@@ -97,6 +97,19 @@ pub struct AppState {
 impl AppState {
     pub async fn new(cfg: Config) -> std::io::Result<Arc<Self>> {
         let store = Store::new(cfg.clone())?;
+        let migration = api_mail::migrate_mail_file_with_store(&store);
+        if migration.migrated {
+            tracing::info!(
+                migrated_rows = migration.migrated_rows,
+                delivery_history_rows = migration.delivery_history_rows,
+                state_fallback_rows = migration.state_fallback_rows,
+                needs_review_rows = migration.needs_review_rows,
+                "migrated admin mail.json to schema 2 recipient snapshots"
+            );
+        }
+        for warning in &migration.warnings {
+            tracing::warn!(warning = %warning, "admin mail migration warning");
+        }
         let bootstrap = store.ensure_bootstrap_admin()?;
         if let Some(p) = bootstrap {
             tracing::warn!(

@@ -1931,9 +1931,115 @@ pub fn save_bag(data_dir: &Path, account: &str, items: &[(u32, u32)]) -> std::io
     write_atomic(&data_dir.join(crate::progress::Progress::file_for(account)), &bytes)
 }
 
+/// 23916 SC_Profile_Head_Icon_Unlock_Ntf. The payload encoder lives in
+/// `proto::sc_profile_head_icon_unlock`; the command id is kept here with the
+/// character acquisition presentation.
+pub const CMD_SC_PROFILE_HEAD_ICON_UNLOCK: u32 = 23916;
+
+/// Character id -> head icon item ids verified from official captures.
+///
+/// Only pairs directly observed in an official capture belong here:
+///   1001 -> 22210001, 22210012 (1797929621 t=36895, source 119)
+///   1003 -> 22210005 (1797997335 t=1172820)
+///   1004 -> 22210003 (1797997335 t=817598)
+///   1006 -> 22210007 (1797929621 t=832789, source 10)
+///   1007 -> 22210008 (1797997335 t=1166646)
+///   1008 -> 22210015 (1797997335 t=32415, sign-in source 32)
+///   1009 -> 22210013 (1797997335 t=1135084)
+///   1010 -> 22210019 (1797997335 t=1148843)
+///   1011 -> 22210018 (1797929621 t=1029535, mail source 23)
+///   1013 -> 22210021 (1797997335 t=1182862)
+///   1014 -> 22210022 (1797997335 t=1100233)
+///   1016 -> 22210014 (1797997335 t=1228016)
+///   1505 -> 22210006 (1797997335 t=1644402)
+/// Characters without an observed pair (1501, 1509, ...) intentionally return
+/// an empty list; no mapping is guessed.
+pub const VERIFIED_CHARACTER_HEAD_ICONS: &[(u32, &[u32])] = &[
+    (1001, &[22_210_001, 22_210_012]),
+    (1003, &[22_210_005]),
+    (1004, &[22_210_003]),
+    (1006, &[22_210_007]),
+    (1007, &[22_210_008]),
+    (1008, &[22_210_015]),
+    (1009, &[22_210_013]),
+    (1010, &[22_210_019]),
+    (1011, &[22_210_018]),
+    (1013, &[22_210_021]),
+    (1014, &[22_210_022]),
+    (1016, &[22_210_014]),
+    (1505, &[22_210_006]),
+];
+
+pub fn verified_head_icons_for_character(character_id: u32) -> &'static [u32] {
+    VERIFIED_CHARACTER_HEAD_ICONS
+        .iter()
+        .find(|(cid, _)| *cid == character_id)
+        .map(|(_, icons)| *icons)
+        .unwrap_or(&[])
+}
+
+/// Evidence-verified first-time character acquisition presentation.
+///
+/// Official captures show the order 10107, 23916 (one frame per head icon),
+/// 10206, 10217 for non-gacha grants such as sign-in day 2 character 1008
+/// (1797997335 t=32415) and mail-claimed character 1011 (1797929621
+/// t=1029535). Head icon entries are only emitted for capture-verified
+/// character/head-icon pairs.
+#[derive(Clone, Debug)]
+pub struct CharacterAcquisitionPresentation {
+    pub character_id: u32,
+    pub inst_id: u64,
+    pub acquisition_item_id: u32,
+    pub head_icon_ids: &'static [u32],
+    pub newcomer_frame: (u32, Vec<u8>),
+    pub head_icon_frames: Vec<(u32, Vec<u8>)>,
+    pub precious_frame: (u32, Vec<u8>),
+    /// 10217 entries: acquisition item plus verified head icon item ids.
+    pub award_entries: Vec<(u32, u32, bool)>,
+}
+
+/// Build the first-time character acquisition presentation for a use_type 6
+/// item grant. `reason` is the item reason / 10206 source (23 mail, 32
+/// sign-in, 10 story, 18 gacha, ...) and `count` is the granted item count.
+pub fn character_acquisition_presentation(
+    character_id: u32,
+    acquisition_item_id: u32,
+    count: u32,
+    reason: u32,
+) -> CharacterAcquisitionPresentation {
+    use crate::proto::*;
+    let inst_id = owned_inst_id(character_id);
+    let head_icon_ids = verified_head_icons_for_character(character_id);
+    let head_icon_frames = head_icon_ids
+        .iter()
+        .map(|&icon| (CMD_SC_PROFILE_HEAD_ICON_UNLOCK, sc_profile_head_icon_unlock(&[icon])))
+        .collect();
+    let precious = [PreciousAwardEntry {
+        item_id: acquisition_item_id,
+        is_new: true,
+        repeat_convert: Vec::new(),
+        extra_items: Vec::new(),
+    }];
+    let mut award_entries = vec![(acquisition_item_id, count.max(1), true)];
+    award_entries.extend(head_icon_ids.iter().map(|&icon| (icon, 1, true)));
+    CharacterAcquisitionPresentation {
+        character_id,
+        inst_id,
+        acquisition_item_id,
+        head_icon_ids,
+        newcomer_frame: (CMD_SC_CHARACTER_NEWCOMER, sc_character_newcomer(character_id, inst_id, 1)),
+        head_icon_frames,
+        precious_frame: (CMD_SC_PRECIOUS_AWARD, sc_precious_award_entries(&precious, reason)),
+        award_entries,
+    }
+}
+
 /// Grant a list of item id/count entries through the real UseType routing.
 /// Returns notification frames; nested frames (10212/10217/money/motive/equip)
-/// are appended to `frames`.
+/// are appended to `frames`. First-time use_type 6 characters get the
+/// evidenced presentation (10107, verified 23916, 10206, 10217 with verified
+/// head icon entries). Red-point updates are left to the per-command
+/// `active_redpoints` diff so the snapshot is the single source of truth.
 pub fn grant_items(
     tb: &Tables,
     st: &mut State,
@@ -1944,23 +2050,59 @@ pub fn grant_items(
     show_type: u32,
     frames: &mut Vec<(u32, Vec<u8>)>,
 ) {
+    grant_items_inner(tb, st, items, roster, list, reason, show_type, frames, true);
+}
+
+/// Same as `grant_items`, but suppresses the character 10206 precious frame
+/// for callers (gacha) that build their own aggregate 10206 ceremony frame.
+/// 10107, 23916 and the 10217 head icon entries are still emitted.
+pub fn grant_items_without_precious(
+    tb: &Tables,
+    st: &mut State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    list: &[(u32, u32)],
+    reason: u32,
+    show_type: u32,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+) {
+    grant_items_inner(tb, st, items, roster, list, reason, show_type, frames, false);
+}
+
+fn grant_items_inner(
+    tb: &Tables,
+    st: &mut State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    list: &[(u32, u32)],
+    reason: u32,
+    show_type: u32,
+    frames: &mut Vec<(u32, Vec<u8>)>,
+    emit_precious: bool,
+) {
     use crate::proto::*;
     let mut bag_changed: Vec<(u32, u32)> = Vec::new();
     let mut award: Vec<(u32, u32, bool)> = Vec::new();
+    let mut precious: Vec<PreciousAwardEntry> = Vec::new();
     let mut motive_elems: Vec<Vec<u8>> = Vec::new();
     let mut equip_elems: Vec<Vec<u8>> = Vec::new();
-    let mut redpoint_new_items: Vec<u64> = Vec::new();
-    let mut redpoint_new_chars: Vec<u64> = Vec::new();
     for &(iid, cnt) in list {
         if iid == 0 || cnt == 0 {
             continue;
         }
         let ut = tb.item_use_type(iid);
+        // First-time character presentation is decided from the real owned
+        // roster, never from a hardcoded flag. Duplicate acquisitions report
+        // is_new=false and emit no newcomer/head icon/precious frame.
         let was_new = match ut {
-            6 | 7 | 13 => true,
+            6 => {
+                let cid = tb.item_param(iid).first().copied().unwrap_or(0);
+                cid != 0 && tb.character(cid).is_some() && !roster.contains(&cid)
+            }
+            7 | 13 => true,
             _ => bag_count(items, iid) == 0,
         };
-        award.push((iid, cnt, was_new));
+        let mut award_pushed = false;
         match ut {
             9 => {
                 let mt = tb.money_type_for_item(iid).or_else(|| tb.item_param(iid).first().copied()).unwrap_or(1);
@@ -1983,15 +2125,26 @@ pub fn grant_items(
                     st.ensure_char(inst);
                     // Duplicate acquisition is idempotent: an already owned
                     // character is never added to the roster twice and no
-                    // duplicate newcomer unlock/push is emitted.
+                    // duplicate newcomer/head icon/precious frames are emitted.
                     if !roster.contains(&cid) {
                         roster.push(cid);
                         if !st.red_points.new_chars.contains(&inst) {
                             st.red_points.new_chars.push(inst);
                         }
                         st.red_points.dynamic_read.retain(|&(pid, bid)| !(pid == 11001 && bid == inst));
-                        redpoint_new_chars.push(inst);
-                        frames.push((CMD_SC_CHARACTER_NEWCOMER, sc_character_newcomer(cid, inst, 1)));
+                        let p = character_acquisition_presentation(cid, iid, cnt, reason);
+                        frames.push(p.newcomer_frame);
+                        frames.extend(p.head_icon_frames);
+                        if emit_precious {
+                            precious.push(PreciousAwardEntry {
+                                item_id: iid,
+                                is_new: true,
+                                repeat_convert: Vec::new(),
+                                extra_items: Vec::new(),
+                            });
+                        }
+                        award.extend(p.award_entries);
+                        award_pushed = true;
                     }
                 }
             }
@@ -2026,23 +2179,11 @@ pub fn grant_items(
                     st.red_points.new_items.push(iid);
                 }
                 st.red_points.dynamic_read.retain(|&(pid, bid)| !(pid == 3004 && bid == u64::from(iid)));
-                redpoint_new_items.push(u64::from(iid));
             }
         }
-    }
-    if !redpoint_new_items.is_empty() {
-        frames.extend(crate::systems_extras::redpoint_notify_frames(
-            1,
-            &[],
-            &[(3004, redpoint_new_items)],
-        ));
-    }
-    if !redpoint_new_chars.is_empty() {
-        frames.extend(crate::systems_extras::redpoint_notify_frames(
-            1,
-            &[],
-            &[(11001, redpoint_new_chars)],
-        ));
+        if !award_pushed {
+            award.push((iid, cnt, was_new));
+        }
     }
     if !bag_changed.is_empty() {
         frames.push((CMD_SC_ITEM_BAG_CHANGE_NTF, sc_item_bag_change_ntf(reason, &bag_changed)));
@@ -2054,6 +2195,9 @@ pub fn grant_items(
         frames.push((22008, proto::sc_equipment_add_ntf(&equip_elems)));
     }
     if !award.is_empty() {
+        if !precious.is_empty() {
+            frames.push((CMD_SC_PRECIOUS_AWARD, sc_precious_award_entries(&precious, reason)));
+        }
         frames.push((CMD_SC_AWARD_SHOW_NTF, sc_award_show_ntf_flags(&award, show_type, reason)));
     }
 }
@@ -3138,6 +3282,306 @@ mod tests {
             frames2.iter().filter(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER).count(),
             0,
             "already-owned character must not emit a second newcomer frame"
+        );
+    }
+
+    fn parse_newcomer_fields(body: &[u8]) -> (u64, u32, u32) {
+        for fl in proto::parse_fields(body) {
+            if let proto::Field::Bytes(1, b) = fl {
+                let nf = proto::parse_fields(b);
+                return (
+                    proto::field_varint(&nf, 1).unwrap_or(0),
+                    proto::field_varint(&nf, 2).unwrap_or(0) as u32,
+                    proto::field_varint(&nf, 3).unwrap_or(0) as u32,
+                );
+            }
+        }
+        panic!("newcomer payload missing field 1");
+    }
+
+    fn parse_head_icon_ids(body: &[u8]) -> Vec<u32> {
+        proto::parse_fields(body)
+            .into_iter()
+            .filter_map(|fl| match fl {
+                proto::Field::Varint(1, v) => Some(v as u32),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn parse_precious_entries(body: &[u8]) -> (u32, Vec<(u32, bool)>) {
+        let f = proto::parse_fields(body);
+        let source = proto::field_varint(&f, 1).unwrap_or(0) as u32;
+        let mut entries = Vec::new();
+        for fl in &f {
+            if let proto::Field::Bytes(2, b) = fl {
+                let ef = proto::parse_fields(b);
+                entries.push((
+                    proto::field_varint(&ef, 1).unwrap_or(0) as u32,
+                    proto::field_varint(&ef, 2).unwrap_or(0) != 0,
+                ));
+            }
+        }
+        (source, entries)
+    }
+
+    fn parse_award_entries(body: &[u8]) -> (Vec<(u32, u32, bool)>, u32, u32) {
+        let f = proto::parse_fields(body);
+        let mut items = Vec::new();
+        for fl in &f {
+            if let proto::Field::Bytes(1, b) = fl {
+                let ef = proto::parse_fields(b);
+                items.push((
+                    proto::field_varint(&ef, 1).unwrap_or(0) as u32,
+                    proto::field_varint(&ef, 2).unwrap_or(0) as u32,
+                    proto::field_varint(&ef, 3).unwrap_or(0) != 0,
+                ));
+            }
+        }
+        (
+            items,
+            proto::field_varint(&f, 2).unwrap_or(0) as u32,
+            proto::field_varint(&f, 3).unwrap_or(0) as u32,
+        )
+    }
+
+    #[test]
+    fn character_acquisition_presentation_matches_official_signin_and_mail() {
+        // Official 1797997335 t=32415 (sign-in day 2, character 1008):
+        // 10107, 23916 22210015, 10206 source 32, 10217 [11051008, 22210015].
+        let signin = character_acquisition_presentation(1008, 11051008, 1, 32);
+        assert_eq!(signin.newcomer_frame.0, proto::CMD_SC_CHARACTER_NEWCOMER);
+        assert_eq!(
+            parse_newcomer_fields(&signin.newcomer_frame.1),
+            (proto::owned_inst_id(1008), 1008, 1)
+        );
+        assert_eq!(signin.head_icon_ids, &[22_210_015]);
+        assert_eq!(signin.head_icon_frames.len(), 1);
+        assert_eq!(signin.head_icon_frames[0].0, CMD_SC_PROFILE_HEAD_ICON_UNLOCK);
+        assert_eq!(parse_head_icon_ids(&signin.head_icon_frames[0].1), vec![22_210_015]);
+        assert_eq!(
+            signin.precious_frame,
+            (proto::CMD_SC_PRECIOUS_AWARD, proto::sc_precious_award(&[11051008], 32))
+        );
+        assert_eq!(
+            signin.award_entries,
+            vec![(11051008, 1, true), (22_210_015, 1, true)]
+        );
+
+        // Official 1797929621 t=1029535 (mail source 23, character 1011):
+        // 23916 22210018, 10206 source 23, 10217 includes 22210018.
+        let mail = character_acquisition_presentation(1011, 11051011, 1, 23);
+        assert_eq!(mail.head_icon_ids, &[22_210_018]);
+        assert_eq!(parse_head_icon_ids(&mail.head_icon_frames[0].1), vec![22_210_018]);
+        assert_eq!(
+            mail.precious_frame,
+            (proto::CMD_SC_PRECIOUS_AWARD, proto::sc_precious_award(&[11051011], 23))
+        );
+        assert_eq!(
+            mail.award_entries,
+            vec![(11051011, 1, true), (22_210_018, 1, true)]
+        );
+
+        // No mapping is fabricated for characters without an observed pair.
+        assert!(verified_head_icons_for_character(1509).is_empty());
+        assert!(verified_head_icons_for_character(1501).is_empty());
+    }
+
+    #[test]
+    fn grant_items_first_time_character_emits_verified_presentation_once() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        if tb.item_use_type(11051008) != 6 || tb.item_param(11051008).first().copied() != Some(1008) {
+            eprintln!("skip: character 1008 acquisition item not in tables");
+            return;
+        }
+        let mut st = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = vec![1002];
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        grant_items(&tb, &mut st, &mut items, &mut roster, &[(11051008, 1)], 32, 1, &mut frames);
+
+        assert_eq!(roster, vec![1002, 1008]);
+        assert_eq!(roster.iter().filter(|c| **c == 1008).count(), 1);
+        let inst = proto::owned_inst_id(1008);
+        assert!(st.chars.contains_key(&inst.to_string()));
+        assert!(st.red_points.new_chars.contains(&inst));
+
+        let pos = |cmd: u32| {
+            frames
+                .iter()
+                .position(|(c, _)| *c == cmd)
+                .unwrap_or_else(|| panic!("missing frame {cmd}"))
+        };
+        let newcomer_pos = pos(proto::CMD_SC_CHARACTER_NEWCOMER);
+        let head_pos = pos(CMD_SC_PROFILE_HEAD_ICON_UNLOCK);
+        let precious_pos = pos(proto::CMD_SC_PRECIOUS_AWARD);
+        let award_pos = pos(proto::CMD_SC_AWARD_SHOW_NTF);
+        assert!(newcomer_pos < head_pos);
+        assert!(head_pos < precious_pos);
+        assert!(precious_pos < award_pos);
+
+        assert_eq!(
+            parse_newcomer_fields(&frames[newcomer_pos].1),
+            (inst, 1008, 1)
+        );
+        assert_eq!(parse_head_icon_ids(&frames[head_pos].1), vec![22_210_015]);
+        let (source, entries) = parse_precious_entries(&frames[precious_pos].1);
+        assert_eq!(source, 32);
+        assert_eq!(entries, vec![(11051008, true)]);
+        assert_eq!(
+            frames[precious_pos].1,
+            proto::sc_precious_award(&[11051008], 32),
+            "10206 must match official sign-in source/entry flags"
+        );
+        let (awards, show_type, award_source) = parse_award_entries(&frames[award_pos].1);
+        assert_eq!(show_type, 1);
+        assert_eq!(award_source, 32);
+        assert_eq!(
+            awards,
+            vec![(11051008, 1, true), (22_210_015, 1, true)]
+        );
+        assert!(
+            !frames.iter().any(|(c, _)| *c == crate::systems_extras::CMD_SC_REDPOINT_NTF),
+            "10744 must come from the per-command active_redpoints diff, not direct grant frames"
+        );
+
+        // Duplicate acquisition is idempotent: no roster push, no 10107/23916/10206,
+        // and 10217 keeps the item with is_new false and no head icon entry.
+        let mut frames2: Vec<(u32, Vec<u8>)> = Vec::new();
+        grant_items(&tb, &mut st, &mut items, &mut roster, &[(11051008, 1)], 32, 1, &mut frames2);
+        assert_eq!(roster, vec![1002, 1008]);
+        assert!(!frames2.iter().any(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER));
+        assert!(!frames2.iter().any(|(c, _)| *c == CMD_SC_PROFILE_HEAD_ICON_UNLOCK));
+        assert!(!frames2.iter().any(|(c, _)| *c == proto::CMD_SC_PRECIOUS_AWARD));
+        let award2 = frames2
+            .iter()
+            .find(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF)
+            .expect("duplicate 10217");
+        assert_eq!(
+            parse_award_entries(&award2.1).0,
+            vec![(11051008, 1, false)]
+        );
+    }
+
+    #[test]
+    fn grant_items_multiple_first_time_characters_are_safe() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        if tb.item_use_type(11051008) != 6 || tb.item_use_type(11041006) != 6 {
+            eprintln!("skip: acquisition items 11051008/11041006 not in tables");
+            return;
+        }
+        let mut st = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = vec![1002];
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        grant_items(
+            &tb,
+            &mut st,
+            &mut items,
+            &mut roster,
+            &[(11051008, 1), (11041006, 1)],
+            23,
+            1,
+            &mut frames,
+        );
+        assert_eq!(roster, vec![1002, 1008, 1006]);
+        assert_eq!(
+            frames.iter().filter(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER).count(),
+            2
+        );
+        let head_ids: Vec<u32> = frames
+            .iter()
+            .filter(|(c, _)| *c == CMD_SC_PROFILE_HEAD_ICON_UNLOCK)
+            .flat_map(|(_, b)| parse_head_icon_ids(b))
+            .collect();
+        assert_eq!(head_ids, vec![22_210_015, 22_210_007]);
+        let precious_frames: Vec<_> = frames
+            .iter()
+            .filter(|(c, _)| *c == proto::CMD_SC_PRECIOUS_AWARD)
+            .collect();
+        assert_eq!(precious_frames.len(), 1, "one aggregate 10206 for the grant list");
+        let (source, entries) = parse_precious_entries(&precious_frames[0].1);
+        assert_eq!(source, 23);
+        assert_eq!(entries, vec![(11051008, true), (11041006, true)]);
+        let award = frames
+            .iter()
+            .find(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF)
+            .expect("10217");
+        let (awards, _, award_source) = parse_award_entries(&award.1);
+        assert_eq!(award_source, 23);
+        assert_eq!(
+            awards,
+            vec![
+                (11051008, 1, true),
+                (22_210_015, 1, true),
+                (11041006, 1, true),
+                (22_210_007, 1, true),
+            ]
+        );
+        assert_eq!(st.red_points.new_chars.len(), 2);
+    }
+
+    #[test]
+    fn grant_items_unverified_head_icon_character_omits_only_head_icon() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        if tb.item_use_type(11051509) != 6 || tb.item_param(11051509).first().copied() != Some(1509) {
+            eprintln!("skip: character 1509 acquisition item not in tables");
+            return;
+        }
+        let mut st = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = vec![1002];
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        grant_items(&tb, &mut st, &mut items, &mut roster, &[(11051509, 1)], 23, 1, &mut frames);
+        assert_eq!(roster, vec![1002, 1509]);
+        assert!(frames.iter().any(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER));
+        assert!(
+            !frames.iter().any(|(c, _)| *c == CMD_SC_PROFILE_HEAD_ICON_UNLOCK),
+            "no 23916 may be fabricated for a character without a verified mapping"
+        );
+        let precious = frames
+            .iter()
+            .find(|(c, _)| *c == proto::CMD_SC_PRECIOUS_AWARD)
+            .expect("10206 still required for verified acquisition item");
+        assert_eq!(precious.1, proto::sc_precious_award(&[11051509], 23));
+        let award = frames
+            .iter()
+            .find(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF)
+            .expect("10217");
+        assert_eq!(parse_award_entries(&award.1).0, vec![(11051509, 1, true)]);
+    }
+
+    #[test]
+    fn grant_items_without_precious_keeps_gacha_aggregate_10206_authoritative() {
+        let Some(tb) = load_test_tables() else { eprintln!("skip: no progression.json"); return };
+        if tb.item_use_type(11041004) != 6 {
+            eprintln!("skip: acquisition item 11041004 not in tables");
+            return;
+        }
+        let mut st = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = vec![1002];
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        grant_items_without_precious(
+            &tb,
+            &mut st,
+            &mut items,
+            &mut roster,
+            &[(11041004, 1)],
+            18,
+            1,
+            &mut frames,
+        );
+        assert!(roster.contains(&1004));
+        assert!(!frames.iter().any(|(c, _)| *c == proto::CMD_SC_PRECIOUS_AWARD));
+        assert!(frames.iter().any(|(c, _)| *c == CMD_SC_PROFILE_HEAD_ICON_UNLOCK));
+        let award = frames
+            .iter()
+            .find(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF)
+            .expect("10217");
+        assert_eq!(
+            parse_award_entries(&award.1).0,
+            vec![(11041004, 1, true), (22_210_003, 1, true)]
         );
     }
 

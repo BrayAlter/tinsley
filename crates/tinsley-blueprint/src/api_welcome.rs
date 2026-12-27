@@ -6,7 +6,7 @@
 //! Blueprint state directory. Automatic deliveries are recorded by the server
 //! in `<data_dir>/blueprint/welcome_deliveries.json`.
 
-use crate::api_mail::{AdminMail, AdminMailFile, MailAttachment};
+use crate::api_mail::{AdminMail, MailAttachment};
 use crate::auth::AuthUser;
 use crate::data;
 use crate::entities::{load_entities, owned_roster, validate_reward_item, SelectionExpectation};
@@ -544,8 +544,15 @@ pub async fn test_send(
     };
     let _g = st.store.lock();
     let mail_path = st.cfg.mail_file();
-    let mut file: AdminMailFile = read_json(&mail_path).unwrap_or_default();
-    file.schema = 1;
+    let migration = crate::api_mail::migrate_mail_file_locked(&st.store, &auth.username, &auth.role_str);
+    if let Some(err) = &migration.error {
+        return Err(ApiError::internal(format!(
+            "mail.json migration failed before welcome test send: {err}"
+        )));
+    }
+    let mut file = crate::api_mail::load_mail_file_for_write(&mail_path)
+        .map_err(|e| ApiError::internal(format!("mail.json could not be read for welcome test send: {e}")))?;
+    file.schema = crate::api_mail::MAIL_SCHEMA_V2;
     let max_id = file.mails.iter().map(|m| m.mail_id).max().unwrap_or(999);
     let next_id = file.next_id.max(1000).max(max_id + 1);
     let mail_id = next_id;
@@ -561,6 +568,7 @@ pub async fn test_send(
         expires_at_ms: None,
         created_by: auth.username.clone(),
         batch_id: batch_id.clone(),
+        recipient_snapshot: None,
     });
     st.store.write_json(&mail_path, &file)?;
     let hist_path = st.store.bp_path("welcome_test_history.json");
@@ -601,6 +609,12 @@ pub async fn test_send(
         "ok",
         &format!("test welcome mail sent mail_id={mail_id} batch={batch_id} source={source_label}"),
     );
+    let notify_st = st.clone();
+    let notify_account = req.account.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::api_mail::notify_game_server_mail(&notify_st, &[notify_account]);
+    })
+    .await;
     Ok(Json(json!({
         "ok": true,
         "test": true,

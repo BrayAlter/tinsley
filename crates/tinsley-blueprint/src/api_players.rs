@@ -501,23 +501,18 @@ pub async fn get_player(
 
     let mail_state = data::load_mail_state(&st.cfg.data_dir, &account);
     let mut admin_mails = Vec::new();
-    if let Some(mail_file) = read_json::<Value>(&st.cfg.mail_file()) {
-        if let Some(mails) = mail_file.get("mails").and_then(|m| m.as_array()) {
-            for m in mails {
-                let acct = m.get("account").and_then(|a| a.as_str()).unwrap_or("");
-                if acct != account && acct != "*" {
-                    continue;
-                }
-                let mail_id = m.get("mail_id").and_then(|x| x.as_u64()).unwrap_or(0);
-                let subject = m.get("subject").and_then(|x| x.as_str()).unwrap_or("");
-                let delivered_at = m.get("created_at_ms").and_then(|x| x.as_i64());
-                admin_mails.push(json!({
-                    "mail_id": mail_id,
-                    "subject": subject,
-                    "claimed": mail_state.claimed.contains(&mail_id),
-                    "delivered_at_ms": delivered_at,
-                }));
+    if let Some(mail_file) = read_json::<crate::api_mail::AdminMailFile>(&st.cfg.mail_file()) {
+        for m in &mail_file.mails {
+            if !crate::api_mail::admin_mail_visible_to(m, &account) {
+                continue;
             }
+            let mail_id = m.mail_id;
+            admin_mails.push(json!({
+                "mail_id": mail_id,
+                "subject": m.subject,
+                "claimed": mail_state.claimed.contains(&mail_id),
+                "delivered_at_ms": m.created_at_ms,
+            }));
         }
     }
 

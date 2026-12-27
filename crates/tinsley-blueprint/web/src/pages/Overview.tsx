@@ -759,24 +759,35 @@ function ServiceLedgerRow({ svc }: { svc: ServiceStatus }) {
       <span className={cx('status-dot', serviceLifecycle(svc) === 'running' ? 'is-ok' : serviceLifecycle(svc) === 'failed' || serviceLifecycle(svc) === 'degraded' ? 'is-bad' : '')} aria-hidden="true" />
       <div className="ws-service-row-main">
         <div className="ws-service-row-name">
-          {svc.label} <span className="mono svc-id">{svc.id}</span>
+          <span className="ws-service-row-title">{svc.label}</span>
+          <span className="mono svc-id">{svc.id}</span>
         </div>
         <div className="ws-service-row-sub">
-          Port <span className="mono">{svc.port ?? '—'}</span>
-          <span className="sep">·</span>
-          PID <span className="mono">{svc.pid ?? '—'}</span>
-          <span className="sep">·</span>
-          Ownership <span className="mono">{svc.ownership || 'not_running'}</span>
+          <span className="ws-service-meta">
+            Port <span className="mono">{svc.port ?? '—'}</span>
+          </span>{' '}
+          <span className="sep">·</span>{' '}
+          <span className="ws-service-meta">
+            PID <span className="mono">{svc.pid ?? '—'}</span>
+          </span>{' '}
+          <span className="sep">·</span>{' '}
+          <span className="ws-service-meta">
+            Ownership <span className="mono">{svc.ownership || 'not_running'}</span>
+          </span>
           {svc.desired_state ? (
             <>
-              <span className="sep">·</span>
-              Desired <span className="mono">{svc.desired_state}</span>
+              {' '}
+              <span className="sep">·</span>{' '}
+              <span className="ws-service-meta">
+                Desired <span className="mono">{svc.desired_state}</span>
+              </span>
             </>
           ) : null}
           {detail ? (
             <>
-              <span className="sep">·</span>
-              {detail}
+              {' '}
+              <span className="sep">·</span>{' '}
+              <span className="ws-service-row-detail">{detail}</span>
             </>
           ) : null}
         </div>

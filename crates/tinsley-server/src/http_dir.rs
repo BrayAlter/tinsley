@@ -9,12 +9,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tracing::{error, info, warn};
@@ -51,8 +53,148 @@ pub fn router(cfg: Config) -> Router {
         .route("/1.0/Release/queryversionres", get(query_version_res))
         .route("/1.0/Release", get(notices))
         .route("/gacha/redirect", get(|| async { "ok" }))
+        .route("/internal/mail/notify", post(internal_mail_notify))
         .fallback(catch_all)
         .with_state(state)
+}
+
+pub(crate) fn internal_notify_token_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("blueprint").join(".internal_notify_token")
+}
+
+fn generate_internal_token() -> String {
+    // 32 bytes from the OS CSPRNG (same source as the handshake ephemeral key).
+    let secret = x25519_dalek::StaticSecret::random();
+    crate::handshake::hex(secret.to_bytes().as_ref())
+}
+
+/// Create `<data_dir>/blueprint/.internal_notify_token` at startup if absent
+/// and return the token. The token is local-only and is never logged.
+pub(crate) fn ensure_internal_notify_token(data_dir: &Path) -> std::io::Result<String> {
+    let path = internal_notify_token_path(data_dir);
+    if let Ok(existing) = fs::read_to_string(&path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let token = generate_internal_token();
+    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut f) => {
+            use std::io::Write;
+            f.write_all(token.as_bytes())?;
+            f.flush()?;
+            Ok(token)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = fs::read_to_string(&path)?;
+            let trimmed = existing.trim();
+            if trimmed.is_empty() {
+                fs::write(&path, token.as_bytes())?;
+                Ok(token)
+            } else {
+                Ok(trimmed.to_string())
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn read_internal_notify_token(data_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(internal_notify_token_path(data_dir)).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn token_matches(expected: &str, provided: &str) -> bool {
+    let a = expected.as_bytes();
+    let b = provided.as_bytes();
+    if a.is_empty() || a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn parse_notify_accounts(body: &[u8]) -> Result<Vec<String>, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| format!("invalid json: {e}"))?;
+    let arr = v
+        .get("accounts")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| "accounts must be an array".to_string())?;
+    if arr.is_empty() {
+        return Err("accounts must not be empty".to_string());
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err("accounts entries must be strings".to_string());
+        };
+        let account = s.trim();
+        if account.is_empty() {
+            return Err("accounts entries must not be empty".to_string());
+        }
+        if seen.insert(account.to_string()) {
+            out.push(account.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// POST /internal/mail/notify
+/// Header: X-Tinsley-Internal-Token: <token from <data_dir>/blueprint/.internal_notify_token>
+/// Body: {"accounts":["..."]}
+/// Returns 200 {"notified":N}, 403 bad token, 400 invalid request.
+async fn internal_mail_notify(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let expected = read_internal_notify_token(&st.cfg.data_dir);
+    let provided = headers
+        .get("x-tinsley-internal-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let authorized = match expected.as_deref() {
+        Some(token) => token_matches(token, provided),
+        None => false,
+    };
+    if !authorized {
+        warn!("internal mail notify rejected: bad or missing token");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "forbidden" })),
+        )
+            .into_response();
+    }
+    let accounts = match parse_notify_accounts(&body) {
+        Ok(a) => a,
+        Err(e) => {
+            warn!("internal mail notify invalid request: {e}");
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid", "detail": e })),
+            )
+                .into_response();
+        }
+    };
+    let notified = crate::gateway::notify_mail_accounts(&st.cfg.data_dir, &accounts);
+    info!(
+        "internal mail notify accounts={} notified={notified}",
+        accounts.len()
+    );
+    (StatusCode::OK, Json(json!({ "notified": notified }))).into_response()
 }
 
 async fn query_client_url(
@@ -351,6 +493,10 @@ async fn catch_all(uri: axum::http::Uri) -> Response {
 }
 
 pub async fn serve(cfg: Config) -> std::io::Result<()> {
+    // Create the local-only internal notify token file at startup if absent.
+    if let Err(e) = ensure_internal_notify_token(&cfg.data_dir) {
+        warn!("internal notify token setup failed: {e}");
+    }
     let host = cfg.http_host.clone();
     let port = cfg.http_port;
     let app = router(cfg);
@@ -393,6 +539,98 @@ mod tests {
         let addr = local_gate_addr(&cfg);
         assert_eq!(addr["ip"], "127.0.0.1");
         assert_eq!(addr["port"], 40000, "fresh clients must discover the recorder port, not the internal PS port");
+    }
+
+    #[test]
+    fn internal_notify_token_created_once_and_validated() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_http_token_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t1 = ensure_internal_notify_token(&dir).expect("create token");
+        assert_eq!(t1.len(), 64, "32 random bytes rendered as hex");
+        assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+        let t2 = ensure_internal_notify_token(&dir).expect("reuse token");
+        assert_eq!(t1, t2, "existing token file must be preserved");
+        assert_eq!(
+            read_internal_notify_token(&dir).as_deref(),
+            Some(t1.as_str())
+        );
+        assert!(token_matches(&t1, &t1));
+        assert!(!token_matches(&t1, "wrong"));
+        assert!(!token_matches(&t1, ""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notify_request_validation_accepts_dedupes_and_rejects_bad_bodies() {
+        assert_eq!(
+            parse_notify_accounts(br#"{"accounts":["a"," b ","a"]}"#).unwrap(),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert!(parse_notify_accounts(br#"{"accounts":[]}"#).is_err());
+        assert!(parse_notify_accounts(br#"{"accounts":[1]}"#).is_err());
+        assert!(parse_notify_accounts(br#"{"accounts":[""]}"#).is_err());
+        assert!(parse_notify_accounts(br#"{"accounts":"a"}"#).is_err());
+        assert!(parse_notify_accounts(br#"{}"#).is_err());
+        assert!(parse_notify_accounts(b"not json").is_err());
+    }
+
+    async fn http_post_raw(addr: std::net::SocketAddr, headers: &str, body: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST /internal/mail/notify HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\r\n{}",
+            body.len(),
+            headers,
+            body
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        String::from_utf8_lossy(&out).to_string()
+    }
+
+    #[tokio::test]
+    async fn internal_notify_endpoint_returns_403_400_and_200() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_http_notify_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = ensure_internal_notify_token(&dir).expect("token");
+        let mut cfg = test_cfg(41000, 41000);
+        cfg.data_dir = dir.clone();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(cfg);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let bad = http_post_raw(addr, "X-Tinsley-Internal-Token: nope\r\n", r#"{"accounts":["a"]}"#).await;
+        assert!(bad.starts_with("HTTP/1.1 403"), "bad token -> 403: {bad}");
+        let missing = http_post_raw(addr, "", r#"{"accounts":["a"]}"#).await;
+        assert!(missing.starts_with("HTTP/1.1 403"), "missing token -> 403: {missing}");
+        let good_hdr = format!("X-Tinsley-Internal-Token: {token}\r\n");
+        let invalid = http_post_raw(addr, &good_hdr, r#"{"accounts":[]}"#).await;
+        assert!(invalid.starts_with("HTTP/1.1 400"), "invalid body -> 400: {invalid}");
+        let invalid_json = http_post_raw(addr, &good_hdr, "nope").await;
+        assert!(invalid_json.starts_with("HTTP/1.1 400"), "bad json -> 400: {invalid_json}");
+        let ok = http_post_raw(addr, &good_hdr, r#"{"accounts":["offline_account"]}"#).await;
+        assert!(ok.starts_with("HTTP/1.1 200"), "valid request -> 200: {ok}");
+        assert!(ok.contains("\"notified\":0"), "offline account notified count 0: {ok}");
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

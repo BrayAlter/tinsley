@@ -412,18 +412,20 @@ async fn mail_preview_send_claims_and_broadcast() {
     let mail_file: Value =
         serde_json::from_slice(&fs::read(ctx.fixture.data.join("blueprint").join("mail.json")).unwrap())
             .unwrap();
-    assert_eq!(mail_file["schema"], 1);
+    assert_eq!(mail_file["schema"], 2);
     assert_eq!(mail_file["next_id"], 1002);
     let mails = mail_file["mails"].as_array().unwrap();
     assert_eq!(mails.len(), 2);
     assert_eq!(mails[0]["mail_id"], 1000);
     assert_eq!(mails[0]["account"], "alice");
+    assert!(mails[0].get("recipient_snapshot").map(|v| v.is_null()).unwrap_or(true));
     assert_eq!(mails[0]["attachments"][0]["item_id"], "5001");
     assert_eq!(mails[0]["attachments"][0]["count"], 2);
     assert_eq!(mails[0]["created_by"], "owner");
     assert_eq!(mails[0]["batch_id"], batch);
     assert_eq!(mails[1]["account"], "bob");
     assert_eq!(mails[1]["mail_id"], 1001);
+    assert!(mails[1].get("recipient_snapshot").map(|v| v.is_null()).unwrap_or(true));
 
     let history = ctx.get("/api/mail", &owner).await;
     assert_eq!(history.status, StatusCode::OK);
@@ -436,8 +438,10 @@ async fn mail_preview_send_claims_and_broadcast() {
     assert_eq!(claims[0]["account"], "alice");
     assert_eq!(claims[0]["mail_id"], 1000);
     assert_eq!(claims[0]["claimed"], false);
+    assert_eq!(claims[0]["delivered"], false);
     assert_eq!(claims[1]["account"], "bob");
     assert_eq!(claims[1]["claimed"], false);
+    assert_eq!(claims[1]["delivered"], false);
 
     // Simulate alice claiming mail 1000 in her per-account save.
     fs::write(
@@ -450,7 +454,7 @@ async fn mail_preview_send_claims_and_broadcast() {
     assert_eq!(claims[0]["claimed"], true);
     assert_eq!(claims[1]["claimed"], false);
 
-    // Broadcast mail uses account "*" and claims derived from state files.
+    // Broadcast mail uses account "*" and schema 2 recipient snapshot.
     let bcast = ctx
         .send(
             "POST",
@@ -474,6 +478,10 @@ async fn mail_preview_send_claims_and_broadcast() {
     let last = mail_file["mails"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["account"], "*");
     assert_eq!(last["mail_id"], 1002);
+    assert_eq!(last["recipient_snapshot"]["accounts"], json!(["alice", "bob", "qa_tester"]));
+    assert_eq!(last["recipient_snapshot"]["source"], "all_accounts_dispatch");
+    assert_eq!(last["recipient_snapshot"]["needs_review"], false);
+    assert_eq!(last["recipient_snapshot"]["resolved_at_ms"], last["created_at_ms"]);
 
     fs::write(
         ctx.fixture.data.join("mail_bob.json"),
@@ -481,13 +489,26 @@ async fn mail_preview_send_claims_and_broadcast() {
     )
     .unwrap();
     let history = ctx.get("/api/mail", &owner).await;
+    assert_eq!(history.status, StatusCode::OK);
     let newest = &history.body["deliveries"][0];
     assert_eq!(newest["subject"], "Everyone");
+    assert_eq!(newest["needs_review"], false);
+    assert_eq!(newest["recipient_snapshot"], true);
+    assert_eq!(history.body["migration_warnings"], json!([]));
     let claims = newest["claims"].as_array().unwrap();
-    assert_eq!(claims.len(), 1);
-    assert_eq!(claims[0]["account"], "bob");
-    assert_eq!(claims[0]["mail_id"], 1002);
-    assert_eq!(claims[0]["claimed"], true);
+    assert_eq!(claims.len(), 3);
+    let bob_claim = claims.iter().find(|c| c["account"] == "bob").unwrap();
+    assert_eq!(bob_claim["mail_id"], 1002);
+    assert_eq!(bob_claim["claimed"], true);
+    assert_eq!(bob_claim["delivered"], true);
+    let alice_claim = claims.iter().find(|c| c["account"] == "alice").unwrap();
+    assert_eq!(alice_claim["mail_id"], 1002);
+    assert_eq!(alice_claim["claimed"], false);
+    assert_eq!(alice_claim["delivered"], false);
+    let qa_claim = claims.iter().find(|c| c["account"] == "qa_tester").unwrap();
+    assert_eq!(qa_claim["mail_id"], 1002);
+    assert_eq!(qa_claim["claimed"], false);
+    assert_eq!(qa_claim["delivered"], false);
 
     let audit = ctx.get("/api/audit?action=mail.send", &owner).await;
     assert_eq!(audit.body["entries"].as_array().unwrap().len(), 2);

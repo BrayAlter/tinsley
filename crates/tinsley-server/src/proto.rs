@@ -2075,10 +2075,21 @@ pub const CMD_SC_MAIL_READ: u32 = 20603;
 pub const CMD_CS_MAIL_RECV_ALL: u32 = 20610;
 pub const CMD_SC_MAIL_RECV_ALL: u32 = 20611;
 
+/// Official permanent mail wire value: 4102444800 seconds (2100-01-01 UTC).
+/// The client has no permanent branch for mail expiry and renders this value
+/// as a finite countdown (26667d); do not invent another sentinel value.
+pub const PERMANENT_MAIL_EXPIRES_AT_SECS: u64 = 4_102_444_800;
+
+/// EnmTextCode values used by the mail handlers (comm_macro.proto / Lua).
+pub const ENM_TEXT_MAIL_ATTACHMENT_ALREADY_RECV: u32 = 3900;
+pub const ENM_TEXT_MAIL_NOT_FOUND: u32 = 3901;
+
 /// One mail entry for 20601 (list) and 20612 (add/del notify). The static
 /// mailbox uses sender "Operations Team" and the fixed sent/expire stamps;
 /// Sparrow Post admin mails carry their own sender, sent time and expiry
 /// (unix seconds; the static mailbox expires 2100-01-01).
+/// `read` is MailData.open (field 7) and `claimed` is has_rcv_attach
+/// (field 11), both verified against comm_data.proto and the client Lua.
 pub struct MailWire<'a> {
     pub id: u64,
     pub items: &'a [(u32, u32)],
@@ -2087,6 +2098,8 @@ pub struct MailWire<'a> {
     pub body: &'a str,
     pub sent_at_secs: u64,
     pub expires_at_secs: u64,
+    pub read: bool,
+    pub claimed: bool,
 }
 
 fn mail_entry_wire(m: &MailWire<'_>) -> Vec<u8> {
@@ -2098,7 +2111,13 @@ fn mail_entry_wire(m: &MailWire<'_>) -> Vec<u8> {
         put_varint_field(&mut it, 2, *count as u64);
         put_bytes_field_always(&mut b, 6, &it);
     }
+    if m.read {
+        put_varint_field(&mut b, 7, 1);
+    }
     put_varint_field(&mut b, 8, m.sent_at_secs);
+    if m.claimed {
+        put_varint_field(&mut b, 11, 1);
+    }
     put_varint_field(&mut b, 12, 1);
     put_varint_field(&mut b, 13, m.expires_at_secs);
     // Content block: 1 language, 2 subject/title, 3 sender, 4 body.
@@ -2120,7 +2139,9 @@ fn mail_entry(id: u64, items: &[(u32, u32)], title: &str, body: &str) -> Vec<u8>
         sender: "Operations Team",
         body,
         sent_at_secs: 1_797_386_400,
-        expires_at_secs: 4_102_444_800,
+        expires_at_secs: PERMANENT_MAIL_EXPIRES_AT_SECS,
+        read: false,
+        claimed: false,
     })
 }
 
@@ -2185,9 +2206,25 @@ pub fn sc_mail_add_del_wire(add: &[MailWire<'_>], del: &[u64]) -> Vec<u8> {
 }
 
 /// 20605: SC_Mail_Recv_Attachments response, result 0 and mail id echo.
-pub fn sc_mail_recv_one(mail_id: u64) -> Vec<u8> {
+/// Non-zero results use the verified EnmTextCode values (3900 already
+/// received, 3901 not found); proto3 omits zero so success stays byte
+/// identical to the previous builder.
+pub fn sc_mail_recv_one_result(result: u32, mail_id: u64) -> Vec<u8> {
     let mut b = Vec::new();
+    put_varint_field(&mut b, 1, result as u64);
     put_varint_field(&mut b, 2, mail_id);
+    b
+}
+
+pub fn sc_mail_recv_one(mail_id: u64) -> Vec<u8> {
+    sc_mail_recv_one_result(0, mail_id)
+}
+
+/// 20609: SC_Mail_Del_All_Readed response. Encode result explicitly even when
+/// zero so the body is never an empty/malformed state.
+pub fn sc_mail_del_all_read_result(result: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field_always(&mut b, 1, result as u64);
     b
 }
 
@@ -3504,7 +3541,9 @@ mod mail_wire_tests {
             sender: "Operations Team",
             body: "Body",
             sent_at_secs: 1_797_386_400,
-            expires_at_secs: 4_102_444_800,
+            expires_at_secs: PERMANENT_MAIL_EXPIRES_AT_SECS,
+            read: false,
+            claimed: false,
         }]);
         assert_eq!(legacy, wire, "20601 static encoding must be unchanged");
 
@@ -3517,7 +3556,9 @@ mod mail_wire_tests {
                 sender: "Operations Team",
                 body: "Body",
                 sent_at_secs: 1_797_386_400,
-                expires_at_secs: 4_102_444_800,
+                expires_at_secs: PERMANENT_MAIL_EXPIRES_AT_SECS,
+                read: false,
+                claimed: false,
             }],
             &[5, 6],
         );
@@ -3534,13 +3575,17 @@ mod mail_wire_tests {
             body: "Admin Body",
             sent_at_secs: 1_800_000_000,
             expires_at_secs: 1_900_000_000,
+            read: false,
+            claimed: false,
         }]);
         let outer = parse_fields(&body);
         assert_eq!(field_varint(&outer, 2), Some(u64::MAX), "count = -1 (all)");
         let entry = field_bytes(&outer, 3).expect("mail entry");
         let f = parse_fields(entry);
         assert_eq!(field_varint(&f, 1), Some(1001));
+        assert_eq!(field_varint(&f, 7), None, "unread mail omits open");
         assert_eq!(field_varint(&f, 8), Some(1_800_000_000), "sent_at");
+        assert_eq!(field_varint(&f, 11), None, "unclaimed mail omits has_rcv_attach");
         assert_eq!(field_varint(&f, 12), Some(1));
         assert_eq!(field_varint(&f, 13), Some(1_900_000_000), "expires_at");
         let att = field_bytes(&f, 6).expect("attachment");
@@ -3553,5 +3598,48 @@ mod mail_wire_tests {
         assert_eq!(field_bytes(&cf, 2), Some(&b"Admin Subject"[..]), "subject");
         assert_eq!(field_bytes(&cf, 3), Some(&b"Blueprint"[..]), "sender");
         assert_eq!(field_bytes(&cf, 4), Some(&b"Admin Body"[..]), "body");
+    }
+
+    #[test]
+    fn claimed_and_open_are_encoded_from_mail_flags() {
+        let body = sc_mail_list_wire(&[MailWire {
+            id: 1002,
+            items: &[(770_002, 5)],
+            title: "Already Claimed",
+            sender: "Blueprint",
+            body: "Body",
+            sent_at_secs: 1_800_000_000,
+            expires_at_secs: PERMANENT_MAIL_EXPIRES_AT_SECS,
+            read: true,
+            claimed: true,
+        }]);
+        let outer = parse_fields(&body);
+        let entry = field_bytes(&outer, 3).expect("mail entry");
+        let f = parse_fields(entry);
+        assert_eq!(field_varint(&f, 7), Some(1), "open from read state");
+        assert_eq!(field_varint(&f, 11), Some(1), "has_rcv_attach from claimed state");
+        assert_eq!(
+            field_varint(&f, 13),
+            Some(PERMANENT_MAIL_EXPIRES_AT_SECS),
+            "permanent mail keeps official 4102444800 wire value"
+        );
+    }
+
+    #[test]
+    fn recv_one_already_claimed_and_del_all_read_results() {
+        let ok = sc_mail_recv_one(1001);
+        let okf = parse_fields(&ok);
+        assert_eq!(field_varint(&okf, 1), None, "success result 0 omitted");
+        assert_eq!(field_varint(&okf, 2), Some(1001));
+        let already = sc_mail_recv_one_result(ENM_TEXT_MAIL_ATTACHMENT_ALREADY_RECV, 1001);
+        let af = parse_fields(&already);
+        assert_eq!(field_varint(&af, 1), Some(3900));
+        assert_eq!(field_varint(&af, 2), Some(1001));
+        let not_found = sc_mail_recv_one_result(ENM_TEXT_MAIL_NOT_FOUND, 1001);
+        assert_eq!(field_varint(&parse_fields(&not_found), 1), Some(3901));
+        let del_all = sc_mail_del_all_read_result(0);
+        assert!(!del_all.is_empty(), "20609 must not send an empty body");
+        let df = parse_fields(&del_all);
+        assert!(matches!(df.first(), Some(Field::Varint(1, 0))), "explicit result 0");
     }
 }

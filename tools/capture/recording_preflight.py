@@ -7,8 +7,12 @@ prestart
     Run before launching the client. Verifies there are no stale listeners,
     that the PS server listens on the internal port and the recorder owns the
     client-facing port, that the PS HTTP directory advertises the public
-    recorder port (never the internal PS port), and that both processes are
-    running with the expected roles.
+    recorder port (never the internal PS port), that both processes are
+    running with the expected roles, and that the PS log loaded a non-zero
+    encrypted pak key count (missing data/pak_keys.json logs 0 encrypted paks
+    and makes the real client time out on the PakKey step).  Optional
+    --data-dir/--manifest/--pak-keys validate the stage manifest/pak_keys
+    and compare their expected encrypted pak count with the server log.
 live
     Run after the client connects (optionally with --wait-seconds). Verifies
     the actual OS TCP path: client -> recorder public port, recorder ->
@@ -32,6 +36,14 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+try:
+    import acceptance_env  # noqa: E402
+except Exception:  # pragma: no cover - defensive
+    acceptance_env = None
 
 
 def run(cmd):
@@ -131,6 +143,63 @@ def check_advertised(args, failures):
     except Exception as e:
         failures.append(f"cannot query {qurl}: {e}")
     return seen
+
+
+def check_pak_key_health(args, ps_txt, failures):
+    """Detect missing/zero/mismatched pak keys from the PS log and optional stage data.
+
+    A stage without data/pak_keys.json logs "pak keys: 0 encrypted paks in
+    manifest", sends no SC_PAK_KEY_NTF (10032), and leaves the real client
+    timing out on the PakKey step.  Always check the PS log; additionally
+    validate the stage manifest/pak_keys when --data-dir/--manifest are given.
+    """
+    expected = None
+    if acceptance_env is not None:
+        log_res = acceptance_env.analyze_pak_key_log(ps_txt)
+        for f in log_res["failures"]:
+            failures.append(f"pak key failure: {f}")
+        data_dir = getattr(args, "data_dir", None)
+        manifest_arg = getattr(args, "manifest", None)
+        pak_keys_arg = getattr(args, "pak_keys", None)
+        if data_dir or manifest_arg or pak_keys_arg:
+            base = Path(data_dir) if data_dir else REPO / "data"
+            manifest = Path(manifest_arg) if manifest_arg else base / "manifest.json"
+            pak_keys = Path(pak_keys_arg) if pak_keys_arg else base / "pak_keys.json"
+            mres = acceptance_env.analyze_manifest(manifest)
+            for f in mres["failures"]:
+                failures.append(f"pak key failure: manifest: {f}")
+            pres = acceptance_env.analyze_pak_keys(manifest, pak_keys, mres)
+            for f in pres["failures"]:
+                failures.append(f"pak key failure: {f}")
+            expected = pres.get("server_predicted_count")
+            if not mres["failures"] and not pres["failures"] and expected:
+                log_checked = acceptance_env.analyze_pak_key_log(ps_txt, expected)
+                # Avoid duplicating the zero/missing-line reasons already added.
+                for f in log_checked["failures"]:
+                    msg = f"pak key failure: {f}"
+                    if msg not in failures:
+                        failures.append(msg)
+            elif expected == 0 and not any("0 encrypted paks" in x for x in failures):
+                failures.append(
+                    "pak key failure: manifest/pak_keys expect 0 encrypted paks"
+                )
+        return expected
+    # Minimal fallback if acceptance_env is unavailable.
+    counts = re.findall(r"pak keys:\s*(\d+)\s+encrypted paks in manifest", ps_txt)
+    if not counts:
+        failures.append(
+            "pak key failure: PS server log has no 'pak keys: N encrypted paks in manifest' line"
+        )
+    elif int(counts[-1]) == 0:
+        failures.append(
+            "pak key failure: PS server log reports 0 encrypted paks in manifest "
+            "(pak_keys.json missing/unreadable; client PakKey step will time out)"
+        )
+    if "pak keys: cannot read manifest.json" in ps_txt:
+        failures.append("pak key failure: PS server could not read manifest.json")
+    if "pak keys: manifest parse error" in ps_txt:
+        failures.append("pak key failure: PS server manifest parse error")
+    return expected
 
 
 def check_startup_logs(args, failures):
@@ -252,6 +321,7 @@ def check_prestart(args):
 
     check_advertised(args, failures)
     _, ps_txt = check_startup_logs(args, failures)
+    check_pak_key_health(args, ps_txt, failures)
     # Before the client launches, no client should be connected directly to
     # the internal PS port or bypassing the recorder.
     cps = client_pids(procs)
@@ -414,6 +484,12 @@ def main():
     ap.add_argument("--recorder-http-port", type=int, default=18080)
     ap.add_argument("--recorder-log", default=str(REPO / "data" / "recorder.log"))
     ap.add_argument("--server-log", default=str(REPO / "recon" / "server_ps.log"))
+    ap.add_argument("--data-dir", default=None,
+                    help="optional stage data dir for pak-key manifest/pak_keys validation")
+    ap.add_argument("--manifest", default=None,
+                    help="optional manifest path (defaults to <data-dir>/manifest.json)")
+    ap.add_argument("--pak-keys", default=None,
+                    help="optional pak_keys path (defaults to <data-dir>/pak_keys.json)")
     ap.add_argument("--sample-seconds", type=int, default=8)
     ap.add_argument("--wait-seconds", type=float, default=0.0)
     ap.add_argument("--require-login", action="store_true")

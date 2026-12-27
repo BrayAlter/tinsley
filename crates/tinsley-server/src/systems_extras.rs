@@ -638,6 +638,10 @@ fn daily_reward_claim(ctx: &mut Ctx) -> Vec<u8> {
 ///   28001 LevelReward_Reward        unclaimed level numbers
 ///   3004  Bag_Tab_Item_New          newly acquired bag item ids
 ///   11001 Character_Head_New        newly unlocked character inst ids
+///   11401..11404 Character_Constellation_Activatable_1..4
+///                                    character inst ids whose authored
+///                                    Awaken_Item_Id is owned and whose next
+///                                    constellation point is activatable
 pub fn active_redpoints(
     st: &State,
     data_dir: &std::path::Path,
@@ -773,7 +777,108 @@ pub fn active_redpoints(
     if !chars.is_empty() {
         dynamic.push((11001, chars));
     }
+    // 11401..11404 Character_Constellation_Activatable_1..4: server-driven
+    // dynamic red points carrying the character inst id. They appear when an
+    // owned character's authored Awaken_Item_Id is in the bag, move to the
+    // next point when 22802 consumes one item, and disappear when the bag
+    // count reaches zero or all four points are activated.
+    dynamic.extend(constellation_redpoints(st, data_dir, account));
     (static_ids, dynamic)
+}
+
+/// Constellation / Psyche activatable dynamic red points (RedDotClientConfig
+/// 11401..11404). Official 1797997335 shows 11401 for character 1008 once
+/// 11801008 is owned (t=1135144), moves 11401 -> 11402 -> 11403 across 22802
+/// activations (t=1328065, 1328215, 1331458, 1331498), removes 11403 when the
+/// last 11801008 is consumed (t=1334770), and adds 11401 again when another
+/// character's Awaken_Item_Id is acquired by gacha (t=1228115, 1644411).
+const CONSTELLATION_REDPOINT_IDS: [u32; 6] = [11401, 11402, 11403, 11404, 11405, 11406];
+
+fn load_owned_roster(st: &State, data_dir: &std::path::Path, account: &str) -> Vec<u32> {
+    let from_file: Vec<u32> = std::fs::read(pg::roster_file(data_dir, account))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    if !from_file.is_empty() {
+        return from_file;
+    }
+    let mut fallback: Vec<u32> = st
+        .chars
+        .keys()
+        .filter_map(|key| key.parse::<u64>().ok())
+        .filter_map(proto::owned_character_id)
+        .collect();
+    fallback.sort_unstable();
+    fallback.dedup();
+    fallback
+}
+
+fn constellation_redpoints(
+    st: &State,
+    data_dir: &std::path::Path,
+    account: &str,
+) -> Vec<(u32, Vec<u64>)> {
+    let Some(tb) = pg::tables() else {
+        return Vec::new();
+    };
+    let bag: Vec<(u32, u32)> = crate::progress::Progress::load_for(data_dir, account)
+        .map(|p| p.items)
+        .unwrap_or_default();
+    if bag.is_empty() {
+        return Vec::new();
+    }
+    let mut roster = load_owned_roster(st, data_dir, account);
+    roster.sort_unstable();
+    roster.dedup();
+    let max_point = CONSTELLATION_REDPOINT_IDS.len() as u32;
+    let mut out: Vec<(u32, Vec<u64>)> = Vec::new();
+    for cid in roster {
+        let Some(cfg) = tb.character(cid) else {
+            continue;
+        };
+        let awaken = cfg.get("awaken_item").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        if awaken == 0 || pg::bag_count(&bag, awaken) == 0 {
+            continue;
+        }
+        let activated = st
+            .constellation
+            .activated
+            .get(&cid.to_string())
+            .map(|pts| {
+                let mut v = pts.clone();
+                v.sort_unstable();
+                v.dedup();
+                v.into_iter()
+                    .filter(|p| *p >= 1 && *p <= max_point)
+                    .count() as u32
+            })
+            .unwrap_or(0);
+        let next = activated.saturating_add(1);
+        if next == 0 || next > max_point {
+            continue;
+        }
+        let pid = CONSTELLATION_REDPOINT_IDS[(next - 1) as usize];
+        let inst = proto::owned_inst_id(cid);
+        // A cleared dynamic point (10742) stays cleared until the authored
+        // state changes to a different point business id (for example after
+        // 22802 moves the next activatable point to 11402). Activation itself
+        // recomputes `next`, so a later point is not suppressed by the old id.
+        if st.red_points.dynamic_read.contains(&(pid, inst)) {
+            continue;
+        }
+        if let Some((_, ids)) = out.iter_mut().find(|(id, _)| *id == pid) {
+            ids.push(inst);
+        } else {
+            out.push((pid, vec![inst]));
+        }
+    }
+    for (_, ids) in out.iter_mut() {
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    out.sort_by_key(|(pid, _)| *pid);
+    out.retain(|(_, ids)| !ids.is_empty());
+    out
 }
 
 fn encode_dynamic_into(out: &mut Vec<u8>, field: u32, list: &[(u32, Vec<u64>)]) {
@@ -1278,6 +1383,190 @@ mod redpoint_tests {
         let back: State = serde_json::from_str(&json).unwrap();
         assert_eq!(back.activity.daily.progress.get("22"), Some(&150));
         assert_eq!(back.activity.daily.progress.get("114"), Some(&4));
+    }
+
+    fn init_progression_tables() {
+        use std::sync::Once;
+        static INIT: Once = Once::new();
+        INIT.call_once(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            if root.join("progression.json").exists() {
+                let _ = pg::init(&root);
+            }
+        });
+    }
+
+    fn rp_temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_rp_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(
+            dir.join("mail_rp_const.json"),
+            r#"{"claimed":[1,2,3,4,5,6,7],"deleted":[],"delivered":[1,2,3,4,5,6,7]}"#,
+        );
+        dir
+    }
+
+    fn decode_rp_frame(body: &[u8]) -> (u32, Vec<u32>, Vec<(u32, Vec<u64>)>) {
+        let f = parse_fields(body);
+        let nt = field_varint(&f, 1).unwrap_or(0) as u32;
+        let mut static_ids = Vec::new();
+        for fl in &f {
+            match fl {
+                Field::Varint(2, v) => static_ids.push(*v as u32),
+                Field::Bytes(2, bytes) => {
+                    let mut i = 0;
+                    while let Some(v) = proto::get_varint(bytes, &mut i) {
+                        static_ids.push(v as u32);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (nt, static_ids, parse_dynamic_list(&f, 3))
+    }
+
+    #[test]
+    fn constellation_redpoints_follow_awaken_item_ownership_and_activation() {
+        init_test_gameplay_tables();
+        init_progression_tables();
+        let Some(tb) = pg::tables() else {
+            eprintln!("skip: no progression.json");
+            return;
+        };
+        if tb.character(1008).is_none() || tb.character(1011).is_none() {
+            eprintln!("skip: characters 1008/1011 not in tables");
+            return;
+        }
+        let dir = rp_temp_dir("const");
+        let account = "rp_const";
+        pg::save_roster_file(&dir, account, &[1002, 1008, 1011]).unwrap();
+        let mut prog = crate::progress::Progress::default();
+        // Authored Awaken_Item_Id: 1008 -> 11801008, 1011 -> 11801011.
+        prog.items = vec![(11801008, 3), (11801011, 1)];
+        prog.save_for(&dir, account);
+        let mut st = State::default();
+        let find = |snap: &(Vec<u32>, Vec<(u32, Vec<u64>)>), pid: u32| -> Vec<u64> {
+            snap.1
+                .iter()
+                .find(|(id, _)| *id == pid)
+                .map(|(_, ids)| ids.clone())
+                .unwrap_or_default()
+        };
+        let inst1008 = proto::owned_inst_id(1008);
+        let inst1011 = proto::owned_inst_id(1011);
+
+        // Owned Awaken_Item_Id activates 11401 for both characters, sorted by
+        // business id.
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 11401), vec![inst1008, inst1011]);
+        assert!(find(&snap, 11402).is_empty());
+
+        // 22802 activation of point 1 moves 1008 from 11401 to 11402.
+        st.constellation.activated.insert("1008".to_string(), vec![1]);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 11401), vec![inst1011]);
+        assert_eq!(find(&snap, 11402), vec![inst1008]);
+
+        // Consuming the last 11801008 clears 1008's 11402 dot.
+        prog.items = vec![(11801008, 0), (11801011, 1)];
+        prog.save_for(&dir, account);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert!(find(&snap, 11402).is_empty());
+        assert_eq!(find(&snap, 11401), vec![inst1011]);
+
+        // Five activated points with an Awaken_Item_Id still in the bag move
+        // the dot to 11406; the authored constellation has six points.
+        pg::save_roster_file(&dir, account, &[1008]).unwrap();
+        prog.items = vec![(11801008, 1)];
+        prog.save_for(&dir, account);
+        st.constellation.activated.insert("1008".to_string(), vec![1, 2, 3, 4]);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 11405), vec![inst1008]);
+        assert!(find(&snap, 11406).is_empty());
+        st.constellation.activated.insert("1008".to_string(), vec![1, 2, 3, 4, 5]);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 11406), vec![inst1008]);
+        // A cleared dynamic point stays cleared until progression moves on.
+        st.red_points.dynamic_read.push((11405, inst1008));
+        st.constellation.activated.insert("1008".to_string(), vec![1, 2, 3, 4]);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert!(find(&snap, 11405).is_empty());
+        st.constellation.activated.insert("1008".to_string(), vec![1, 2, 3, 4, 5]);
+        let snap = active_redpoints(&st, &dir, account, None);
+        assert_eq!(find(&snap, 11406), vec![inst1008]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn constellation_redpoint_diff_adds_moves_and_clears() {
+        init_test_gameplay_tables();
+        init_progression_tables();
+        let Some(tb) = pg::tables() else {
+            eprintln!("skip: no progression.json");
+            return;
+        };
+        if tb.character(1008).is_none() {
+            eprintln!("skip: character 1008 not in tables");
+            return;
+        }
+        let dir = rp_temp_dir("constdiff");
+        let account = "rp_const";
+        pg::save_roster_file(&dir, account, &[1008]).unwrap();
+        let mut prog = crate::progress::Progress::default();
+        prog.items = Vec::new();
+        prog.save_for(&dir, account);
+        let mut st = State::default();
+        let inst = proto::owned_inst_id(1008);
+        let find = |snap: &(Vec<u32>, Vec<(u32, Vec<u64>)>), pid: u32| -> Vec<u64> {
+            snap.1
+                .iter()
+                .find(|(id, _)| *id == pid)
+                .map(|(_, ids)| ids.clone())
+                .unwrap_or_default()
+        };
+        let before = active_redpoints(&st, &dir, account, None);
+        assert!(find(&before, 11401).is_empty());
+
+        // A non-gacha reward that puts 11801008 into the bag makes the diff
+        // emit add 11401 with the character inst id.
+        prog.items = vec![(11801008, 1)];
+        prog.save_for(&dir, account);
+        let after_add = active_redpoints(&st, &dir, account, None);
+        let frames = redpoint_diff_frames(&before, &after_add);
+        assert_eq!(frames.len(), 1);
+        let (nt, _, dyns) = decode_rp_frame(&frames[0].1);
+        assert_eq!(nt, 1);
+        assert_eq!(dyns, vec![(11401, vec![inst])]);
+
+        // 22802 consumes one item and activates point 1: diff removes 11401
+        // and adds 11402.
+        prog.items = vec![(11801008, 1)];
+        prog.save_for(&dir, account);
+        st.constellation.activated.insert("1008".to_string(), vec![1]);
+        let after_move = active_redpoints(&st, &dir, account, None);
+        let frames = redpoint_diff_frames(&after_add, &after_move);
+        assert_eq!(frames.len(), 2);
+        let (nt, _, dyns) = decode_rp_frame(&frames[0].1);
+        assert_eq!((nt, dyns), (2, vec![(11401, vec![inst])]));
+        let (nt, _, dyns) = decode_rp_frame(&frames[1].1);
+        assert_eq!((nt, dyns), (1, vec![(11402, vec![inst])]));
+
+        // Consuming the last item clears 11402.
+        prog.items = vec![(11801008, 0)];
+        prog.save_for(&dir, account);
+        let after_clear = active_redpoints(&st, &dir, account, None);
+        let frames = redpoint_diff_frames(&after_move, &after_clear);
+        assert_eq!(frames.len(), 1);
+        let (nt, _, dyns) = decode_rp_frame(&frames[0].1);
+        assert_eq!((nt, dyns), (2, vec![(11402, vec![inst])]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

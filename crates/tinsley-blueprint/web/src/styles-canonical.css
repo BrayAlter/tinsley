@@ -1813,3 +1813,226 @@
   font-size: 11px;
   line-height: 1.45;
 }
+
+/* ------------------------------------------------------------------ */
+/* SP-010 Service Ledger layout correction                            */
+/*                                                                    */
+/* styles-workshop.css declared .ws-service-ledger-pad before the      */
+/* .ws-service-ledger reset, so the ledger rendered with zero gutter   */
+/* (dots and badges flush to the card border) and no bottom spacing.   */
+/* Restore the card gutter, align heading and rows, and fix rhythm.    */
+/* ------------------------------------------------------------------ */
+
+.ws-service-ledger.ws-service-ledger-pad {
+  padding: 0 22px 20px;
+}
+
+.ws-service-ledger.ws-service-ledger-pad .ws-service-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--w-line);
+}
+
+.ws-service-ledger.ws-service-ledger-pad .ws-service-row:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.ws-service-ledger .ws-service-row > .status-dot {
+  margin-top: 5px;
+}
+
+.ws-service-ledger .ws-service-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ws-service-ledger .ws-service-row-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  color: var(--ivory);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ws-service-ledger .ws-service-row-name .svc-id {
+  margin-left: 0;
+  color: var(--slate);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ws-service-ledger .ws-service-row-sub {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ws-service-ledger .ws-service-row-sub .mono {
+  color: var(--slate);
+}
+
+.ws-service-ledger .ws-service-row-sub .sep {
+  margin: 0 5px;
+  color: var(--faint);
+}
+
+.ws-service-ledger .ws-service-meta {
+  white-space: nowrap;
+}
+
+.ws-service-ledger .ws-service-row-detail {
+  overflow-wrap: anywhere;
+}
+
+.ws-service-ledger .ws-service-row > .pill {
+  flex-shrink: 0;
+  align-self: flex-start;
+  justify-content: center;
+  min-width: 84px;
+  min-height: 22px;
+  margin-top: -1px;
+  padding: 2px 10px;
+}
+
+@media (max-width: 640px) {
+  .ws-service-ledger.ws-service-ledger-pad .ws-service-row-name .svc-id {
+    flex-basis: 100%;
+    margin-top: 1px;
+  }
+
+  .ws-service-ledger .ws-service-row-sub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 6px;
+    row-gap: 2px;
+  }
+
+  .ws-service-ledger .ws-service-row-sub .sep {
+    display: none;
+  }
+
+  .ws-service-ledger .ws-service-row-detail {
+    flex: 1 1 100%;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* SP-005 / SP-006 / SP-009 selector pagination and set workflow       */
+/* ------------------------------------------------------------------ */
+
+.esel-sentinel {
+  height: 1px;
+}
+
+.esel-loadmore {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--w-line-soft);
+}
+
+.esel-loadmore-status {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--faint, var(--slate));
+}
+
+.esel-loadmore-btn {
+  min-height: 44px;
+  min-width: 220px;
+  justify-content: center;
+}
+
+.esel-loadmore-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #e8c0c2;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.esel-config .set-explorer {
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.esel-config .set-explorer-head {
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.esel-config .set-controls {
+  width: 100%;
+}
+
+.esel-config .set-members {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.esel-config .set-member {
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.esel-config .set-member-art {
+  flex: 0 0 64px;
+  width: 64px;
+  aspect-ratio: auto;
+  border-bottom: 0;
+  border-right: 1px solid var(--w-line-soft);
+}
+
+.esel-config .set-member-body {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.esel-config .set-totals-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.esel-config .set-total-card {
+  padding: 10px 12px;
+}
+
+.esel-config .set-errors {
+  margin: 0;
+}
+
+.esel-config .esel-set-explorer .inline-alert {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .esel-loadmore-btn {
+    width: 100%;
+  }
+
+  .esel-config .set-member-art {
+    flex-basis: 58px;
+    width: 58px;
+  }
+}

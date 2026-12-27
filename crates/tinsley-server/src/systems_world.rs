@@ -4297,6 +4297,117 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn decode_redpoint_notify(body: &[u8]) -> (u32, Vec<u32>, Vec<(u32, Vec<u64>)>) {
+        let f = parse_fields(body);
+        let nt = field_varint(&f, 1).unwrap_or(0) as u32;
+        let mut static_ids = Vec::new();
+        for fl in &f {
+            match fl {
+                Field::Varint(2, v) => static_ids.push(*v as u32),
+                Field::Bytes(2, bytes) => {
+                    let mut i = 0;
+                    while let Some(v) = proto::get_varint(bytes, &mut i) {
+                        static_ids.push(v as u32);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut dynamic = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(3, b) = fl {
+                let ef = parse_fields(b);
+                let pid = field_varint(&ef, 1).unwrap_or(0) as u32;
+                let mut ids = Vec::new();
+                for x in &ef {
+                    if let Field::Bytes(2, bytes) = x {
+                        let mut i = 0;
+                        while let Some(v) = proto::get_varint(bytes, &mut i) {
+                            ids.push(v);
+                        }
+                    } else if let Field::Varint(2, v) = x {
+                        ids.push(*v);
+                    }
+                }
+                dynamic.push((pid, ids));
+            }
+        }
+        (nt, static_ids, dynamic)
+    }
+
+    #[test]
+    fn constellation_activation_moves_and_clears_redpoint_diff() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("const_redpoint_diff");
+        let acct = "u_const_diff";
+        let mut state = State::default();
+        let mut roster = vec![1002u32, 1008u32];
+        let inst_1008 = proto::owned_inst_id(1008);
+        // Character 1008's authored Awaken_Item_Id is 11801008. Two owned
+        // copies let the first activation move 11401 -> 11402 and the second
+        // consume the last copy, clearing the dot.
+        let mut items = vec![(11801008u32, 2u32)];
+        state.save(&dir, acct);
+        pg::save_bag(&dir, acct, &items).unwrap();
+        pg::save_roster_file(&dir, acct, &roster).unwrap();
+        let find = |snap: &(Vec<u32>, Vec<(u32, Vec<u64>)>), pid: u32| -> Vec<u64> {
+            snap.1
+                .iter()
+                .find(|(id, _)| *id == pid)
+                .map(|(_, ids)| ids.clone())
+                .unwrap_or_default()
+        };
+        let before = crate::systems_extras::active_redpoints(&state, &dir, acct, None);
+        assert_eq!(find(&before, 11401), vec![inst_1008]);
+
+        let mut body = Vec::new();
+        proto::put_varint_field(&mut body, 1, inst_1008);
+        proto::put_varint_field(&mut body, 2, 1);
+        let (cmd, resp, frames) =
+            world_cmd_frames(&dir, acct, 22802, &body, &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 22803);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(pg::bag_count(&items, 11801008), 1);
+        assert_eq!(state.constellation.activated.get("1008"), Some(&vec![1]));
+        assert!(
+            !frames
+                .iter()
+                .any(|(c, _)| *c == crate::systems_extras::CMD_SC_REDPOINT_NTF),
+            "22802 relies on the per-command active_redpoints diff for 10744"
+        );
+
+        let after_one = crate::systems_extras::active_redpoints(&state, &dir, acct, None);
+        assert!(find(&after_one, 11401).is_empty());
+        assert_eq!(find(&after_one, 11402), vec![inst_1008]);
+        let diff = crate::systems_extras::redpoint_diff_frames(&before, &after_one);
+        assert_eq!(diff.len(), 2, "remove 11401 and add 11402");
+        let (nt, _, dyns) = decode_redpoint_notify(&diff[0].1);
+        assert_eq!((nt, dyns), (2, vec![(11401, vec![inst_1008])]));
+        let (nt, _, dyns) = decode_redpoint_notify(&diff[1].1);
+        assert_eq!((nt, dyns), (1, vec![(11402, vec![inst_1008])]));
+
+        let mut body2 = Vec::new();
+        proto::put_varint_field(&mut body2, 1, inst_1008);
+        proto::put_varint_field(&mut body2, 2, 2);
+        let (cmd, resp, _) =
+            world_cmd_frames(&dir, acct, 22802, &body2, &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 22803);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(pg::bag_count(&items, 11801008), 0);
+        assert_eq!(state.constellation.activated.get("1008"), Some(&vec![1, 2]));
+        let after_two = crate::systems_extras::active_redpoints(&state, &dir, acct, None);
+        assert!(find(&after_two, 11401).is_empty());
+        assert!(find(&after_two, 11402).is_empty());
+        let diff2 = crate::systems_extras::redpoint_diff_frames(&after_one, &after_two);
+        assert_eq!(diff2.len(), 1, "clear 11402 when the last item is consumed");
+        let (nt, _, dyns) = decode_redpoint_notify(&diff2[0].1);
+        assert_eq!((nt, dyns), (2, vec![(11402, vec![inst_1008])]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn constellation_uses_authored_awaken_item_and_world_tree_emits_129() {
         if !init_tables() {

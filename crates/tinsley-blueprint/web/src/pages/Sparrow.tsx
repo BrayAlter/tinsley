@@ -171,6 +171,37 @@ export function SparrowPage({ route }: { route: Route }) {
     );
   };
 
+  const onSelectCanonicalBatch = (selections: EntitySelection[]) => {
+    if (selections.length === 0) return;
+    setAttachments((prev) => {
+      const next = [...prev];
+      for (const sel of selections) {
+        const entry: MailAttachment = {
+          item_id: sel.item_id,
+          count: sel.special_acquisition ? 1 : sel.count,
+          entity_id: sel.entity_id,
+          rarity: sel.rarity ?? null,
+          equipment_level: sel.equipment_level ?? null,
+          variant_label: sel.variant_label,
+          display_name: sel.display_name,
+          icon_url: sel.icon_url ?? null,
+        };
+        const i = next.findIndex((a) => text(a.item_id) === text(sel.item_id));
+        if (i >= 0) next[i] = { ...next[i], ...entry };
+        else next.push(entry);
+      }
+      return next;
+    });
+    const first = selections[0];
+    const setName = first?.set_name || 'Equipment set';
+    const level = first?.equipment_level;
+    toast.push(
+      `${setName} · R${first?.rarity ?? '—'}${level !== null && level !== undefined ? ` · Lv ${level}` : ''} · ${selections.length}-piece set added.`,
+      'ok',
+      'Equipment set added',
+    );
+  };
+
   /* ----------------------------- prefill ----------------------------- */
   useEffect(() => {
     const itemsParam = route.query.items ?? '';
@@ -1021,6 +1052,8 @@ export function SparrowPage({ route }: { route: Route }) {
         open={attachmentBrowserOpen}
         onClose={() => setAttachmentBrowserOpen(false)}
         onSelect={onSelectCanonical}
+        onSelectBatch={onSelectCanonicalBatch}
+        allowSets
         title="Sparrow Post attachments · canonical selector"
         multi
         attachedItemIds={attachments.map((a) => text(a.item_id))}

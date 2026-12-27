@@ -8,7 +8,7 @@
 use crate::config::Config;
 use crate::util::modified_ms;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -246,6 +246,193 @@ impl EntityCatalog {
         })
     }
 
+    /// Deterministic raw-record id resolution: exact id first, then (for
+    /// partial ids of length >= 4) the shortest matching raw id, then the
+    /// lexicographically smallest one. Returns `(raw_id, entity_id)`.
+    fn raw_match(&self, needle: &str) -> Option<(String, String)> {
+        if needle.is_empty() {
+            return None;
+        }
+        if let Some(entity_id) = self
+            .raw_records
+            .get(needle)
+            .and_then(|r| r.get("entity_id"))
+            .and_then(|x| x.as_str())
+        {
+            return Some((needle.to_string(), entity_id.to_string()));
+        }
+        if needle.len() < 4 {
+            return None;
+        }
+        let mut matches: Vec<(&str, &str)> = self
+            .raw_records
+            .iter()
+            .filter_map(|(id, r)| {
+                if id.contains(needle) {
+                    r.get("entity_id")
+                        .and_then(|x| x.as_str())
+                        .map(|eid| (id.as_str(), eid))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        matches.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
+        matches
+            .first()
+            .map(|(id, eid)| (id.to_string(), eid.to_string()))
+    }
+
+    /// Shared entity predicate for list queries and facet counts.
+    /// Returns `None` when the entity is filtered out, otherwise the matched
+    /// variant item id (when the query identified one).
+    fn entity_match(
+        &self,
+        e: &Value,
+        needle: &str,
+        raw_match: Option<(&str, &str)>,
+        category: Option<&str>,
+        kind: Option<&str>,
+        rarity: Option<u32>,
+        include_unresolved: bool,
+    ) -> Option<Option<String>> {
+        if !include_unresolved
+            && e.get("entity_unresolved")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false)
+        {
+            return None;
+        }
+        if let Some(c) = category {
+            if e.get("category").and_then(|x| x.as_str()) != Some(c) {
+                return None;
+            }
+        }
+        if let Some(k) = kind {
+            if e.get("kind").and_then(|x| x.as_str()) != Some(k) {
+                return None;
+            }
+        }
+        if let Some(r) = rarity {
+            let matches = e.get("rarity").and_then(|x| x.as_u64()) == Some(r as u64)
+                || e.get("variants")
+                    .and_then(|v| v.as_array())
+                    .map(|vs| {
+                        vs.iter().any(|v| {
+                            v.get("rarity").and_then(|x| x.as_u64()) == Some(r as u64)
+                        })
+                    })
+                    .unwrap_or(false);
+            if !matches {
+                return None;
+            }
+        }
+        if needle.is_empty() {
+            return Some(None);
+        }
+        let eid = e.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        let raw_variant_match = raw_match.and_then(|(raw_id, raw_eid)| {
+            if raw_eid == eid {
+                let vid = self
+                    .variant_for_raw(e, raw_id)
+                    .and_then(|v| v.get("item_id"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or(raw_id);
+                Some(vid.to_string())
+            } else {
+                None
+            }
+        });
+        let id_match = eid == needle || raw_variant_match.is_some();
+        let text_hay = format!(
+            "{} {} {}",
+            eid,
+            e.get("display_name").and_then(|x| x.as_str()).unwrap_or(""),
+            e.get("name").and_then(|x| x.as_str()).unwrap_or("")
+        )
+        .to_ascii_lowercase();
+        let mut text_match = text_hay.contains(needle) || raw_variant_match.is_some();
+        let mut matched_variant: Option<String> = raw_variant_match.clone();
+        if let Some(vs) = e.get("variants").and_then(|v| v.as_array()) {
+            for v in vs {
+                let vid = v.get("item_id").and_then(|x| x.as_str()).unwrap_or("");
+                if vid == needle || vid.contains(needle) {
+                    matched_variant = Some(vid.to_string());
+                    text_match = true;
+                    break;
+                }
+                let nm = v
+                    .get("display_name")
+                    .or_else(|| v.get("name"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if nm.contains(needle) {
+                    matched_variant = Some(vid.to_string());
+                    text_match = true;
+                    break;
+                }
+            }
+        }
+        if raw_variant_match.is_some() {
+            matched_variant = raw_variant_match;
+        }
+        if !id_match && !text_match {
+            return None;
+        }
+        Some(matched_variant)
+    }
+
+    /// Relevance score used by `sort=relevance`: exact id/name < prefix <
+    /// substring < variant-name hit < no direct hit. Tie-breaks happen in the
+    /// caller by display name then id.
+    fn relevance_score(e: &Value, needle: &str) -> u8 {
+        if needle.is_empty() {
+            return 4;
+        }
+        let id = e.get("id").and_then(|x| x.as_str()).unwrap_or("").to_ascii_lowercase();
+        let name = e
+            .get("display_name")
+            .or_else(|| e.get("name"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if id == needle || name == needle {
+            0
+        } else if id.starts_with(needle) || name.starts_with(needle) {
+            1
+        } else if id.contains(needle) || name.contains(needle) {
+            2
+        } else if e
+            .get("variants")
+            .and_then(|v| v.as_array())
+            .map(|vs| {
+                vs.iter().any(|v| {
+                    let vid = v
+                        .get("item_id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let nm = v
+                        .get("display_name")
+                        .or_else(|| v.get("name"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    vid == needle
+                        || vid.starts_with(needle)
+                        || vid.contains(needle)
+                        || nm.contains(needle)
+                })
+            })
+            .unwrap_or(false)
+        {
+            3
+        } else {
+            4
+        }
+    }
+
     pub fn query(
         &self,
         q: Option<&str>,
@@ -256,107 +443,48 @@ impl EntityCatalog {
         sort: Option<&str>,
     ) -> (Vec<Value>, Option<String>) {
         let needle = q.unwrap_or("").trim().to_ascii_lowercase();
-        let raw_match_entity = if !needle.is_empty() {
-            // Search by exact or partial raw record id, resolving to its entity.
-            self.raw_records
-                .get(needle.as_str())
-                .and_then(|r| r.get("entity_id").and_then(|x| x.as_str()))
-                .map(|s| s.to_string())
-                .or_else(|| {
-                    if needle.len() >= 4 {
-                        self.raw_records.iter().find_map(|(id, r)| {
-                            if id.contains(&needle) {
-                                r.get("entity_id")
-                                    .and_then(|x| x.as_str())
-                                    .map(|s| s.to_string())
-                            } else {
-                                None
-                            }
-                        })
-                    } else {
-                        None
-                    }
-                })
-        } else {
-            None
-        };
+        let raw_match = self.raw_match(&needle);
+        let raw_ref = raw_match
+            .as_ref()
+            .map(|(raw_id, eid)| (raw_id.as_str(), eid.as_str()));
+        let raw_id_owned = raw_match.as_ref().map(|(raw_id, _)| raw_id.clone());
         let mut out: Vec<(Value, Option<String>)> = Vec::new();
-        for (idx, e) in self.entities.iter().enumerate() {
-            if !include_unresolved
-                && e.get("entity_unresolved")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(false)
-            {
-                continue;
+        for e in self.entities.iter() {
+            if let Some(matched_variant) = self.entity_match(
+                e,
+                &needle,
+                raw_ref,
+                category,
+                kind,
+                rarity,
+                include_unresolved,
+            ) {
+                out.push((e.clone(), matched_variant));
             }
-            if let Some(c) = category {
-                if e.get("category").and_then(|x| x.as_str()) != Some(c) {
-                    continue;
-                }
-            }
-            if let Some(k) = kind {
-                if e.get("kind").and_then(|x| x.as_str()) != Some(k) {
-                    continue;
-                }
-            }
-            if let Some(r) = rarity {
-                let matches = e.get("rarity").and_then(|x| x.as_u64()) == Some(r as u64)
-                    || e.get("variants")
-                        .and_then(|v| v.as_array())
-                        .map(|vs| {
-                            vs.iter()
-                                .any(|v| v.get("rarity").and_then(|x| x.as_u64()) == Some(r as u64))
-                        })
-                        .unwrap_or(false);
-                if !matches {
-                    continue;
-                }
-            }
-            let mut matched_variant: Option<String> = None;
-            if !needle.is_empty() {
-                let id_match = e.get("id").and_then(|x| x.as_str()) == Some(needle.as_str())
-                    || raw_match_entity
-                        .as_deref()
-                        .map(|m| e.get("id").and_then(|x| x.as_str()) == Some(m))
-                        .unwrap_or(false);
-                let text_hay = format!(
-                    "{} {} {}",
-                    e.get("id").and_then(|x| x.as_str()).unwrap_or(""),
-                    e.get("display_name").and_then(|x| x.as_str()).unwrap_or(""),
-                    e.get("name").and_then(|x| x.as_str()).unwrap_or("")
-                )
-                .to_ascii_lowercase();
-                let mut text_match = text_hay.contains(&needle);
-                let variants = e.get("variants").and_then(|v| v.as_array());
-                if let Some(vs) = variants {
-                    for v in vs {
-                        let vid = v.get("item_id").and_then(|x| x.as_str()).unwrap_or("");
-                        if vid == needle || vid.contains(&needle) {
-                            matched_variant = Some(vid.to_string());
-                            text_match = true;
-                            break;
-                        }
-                        let nm = v
-                            .get("display_name")
-                            .or_else(|| v.get("name"))
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        if nm.contains(&needle) {
-                            matched_variant = Some(vid.to_string());
-                            text_match = true;
-                            break;
-                        }
-                    }
-                }
-                if !id_match && !text_match {
-                    continue;
-                }
-            }
-            let _ = idx;
-            out.push((e.clone(), matched_variant));
         }
         match sort.unwrap_or("name") {
+            "relevance" => out.sort_by(|a, b| {
+                Self::relevance_score(&a.0, &needle)
+                    .cmp(&Self::relevance_score(&b.0, &needle))
+                    .then_with(|| {
+                        a.0.get("display_name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .cmp(
+                                &b.0.get("display_name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase(),
+                            )
+                    })
+                    .then_with(|| {
+                        a.0.get("id")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .cmp(b.0.get("id").and_then(|x| x.as_str()).unwrap_or(""))
+                    })
+            }),
             "rarity" => out.sort_by(|a, b| {
                 b.0.get("rarity")
                     .and_then(|x| x.as_u64())
@@ -373,6 +501,12 @@ impl EntityCatalog {
                                     .unwrap_or("")
                                     .to_ascii_lowercase(),
                             )
+                    })
+                    .then_with(|| {
+                        a.0.get("id")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .cmp(b.0.get("id").and_then(|x| x.as_str()).unwrap_or(""))
                     })
             }),
             "id" => out.sort_by(|a, b| {
@@ -411,23 +545,88 @@ impl EntityCatalog {
                 e
             })
             .collect();
-        let summary_match = if !needle.is_empty() && self.raw_records.contains_key(needle.as_str())
-        {
-            Some(needle.clone())
-        } else {
-            raw_match_entity.or_else(|| {
-                if !needle.is_empty() {
-                    result.iter().find_map(|e| {
-                        e.get("matched_variant")
-                            .and_then(|x| x.as_str())
-                            .map(|s| s.to_string())
-                    })
-                } else {
-                    None
-                }
+        let raw_matched_in_result = raw_id_owned.as_ref().map_or(false, |raw_id| {
+            result.iter().any(|e| {
+                e.get("matched_variant").and_then(|x| x.as_str()) == Some(raw_id.as_str())
             })
+        });
+        let summary_match = if raw_matched_in_result {
+            raw_id_owned.clone()
+        } else if !needle.is_empty() {
+            result.iter().find_map(|e| {
+                e.get("matched_variant")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+            })
+        } else {
+            None
         };
         (result.drain(..).collect(), summary_match)
+    }
+
+    /// Facet totals for the selector category rail: `counts_by_category`
+    /// ignores the category filter (applying search/kind/rarity) and includes
+    /// an empty-string key for the unfiltered total; `counts_by_rarity` counts
+    /// entities matching each rarity 1..=5 independent of the rarity filter.
+    pub fn facets(
+        &self,
+        q: Option<&str>,
+        category: Option<&str>,
+        kind: Option<&str>,
+        rarity: Option<u32>,
+        include_unresolved: bool,
+    ) -> (BTreeMap<String, u64>, BTreeMap<u32, u64>) {
+        let needle = q.unwrap_or("").trim().to_ascii_lowercase();
+        let raw_match = self.raw_match(&needle);
+        let raw_ref = raw_match
+            .as_ref()
+            .map(|(raw_id, eid)| (raw_id.as_str(), eid.as_str()));
+        let mut by_category: BTreeMap<String, u64> = BTreeMap::new();
+        let mut by_rarity: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut all_categories = 0u64;
+        for e in &self.entities {
+            if self
+                .entity_match(
+                    e,
+                    &needle,
+                    raw_ref,
+                    None,
+                    kind,
+                    rarity,
+                    include_unresolved,
+                )
+                .is_some()
+            {
+                let c = e
+                    .get("category")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                *by_category.entry(c).or_insert(0) += 1;
+                all_categories += 1;
+            }
+        }
+        by_category.insert(String::new(), all_categories);
+        for r in 1..=5u32 {
+            let count = self
+                .entities
+                .iter()
+                .filter(|e| {
+                    self.entity_match(
+                        e,
+                        &needle,
+                        raw_ref,
+                        category,
+                        kind,
+                        Some(r),
+                        include_unresolved,
+                    )
+                    .is_some()
+                })
+                .count() as u64;
+            by_rarity.insert(r, count);
+        }
+        (by_category, by_rarity)
     }
 }
 
@@ -735,7 +934,8 @@ pub fn resolve_set_selection(
         let valid: Vec<&Value> = variants
             .iter()
             .filter(|v| {
-                rarity
+                v.get("grantable").and_then(|x| x.as_bool()) == Some(true)
+                    && rarity
                     .map(|r| v.get("rarity").and_then(|x| x.as_u64()) == Some(r as u64))
                     .unwrap_or(true)
                     && level

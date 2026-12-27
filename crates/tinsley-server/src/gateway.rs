@@ -1907,6 +1907,9 @@ struct MailState {
     claimed: Vec<u64>,
     deleted: Vec<u64>,
     delivered: Vec<u64>,
+    /// Mail ids the client marked read (20602) or that were opened by a claim.
+    /// Persisted in the same JSON file; older files without `read` load empty.
+    read: Vec<u64>,
 }
 
 fn mail_state_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
@@ -1926,6 +1929,7 @@ fn load_mail_state(data_dir: &std::path::Path, account: &str) -> MailState {
             out.claimed = arr("claimed");
             out.deleted = arr("deleted");
             out.delivered = arr("delivered");
+            out.read = arr("read");
         }
     }
     if out.claimed.is_empty() {
@@ -1939,8 +1943,26 @@ fn save_mail_state(data_dir: &std::path::Path, account: &str, st: &MailState) {
         "claimed": st.claimed,
         "deleted": st.deleted,
         "delivered": st.delivered,
+        "read": st.read,
     });
-    let _ = std::fs::write(mail_state_file(data_dir, account), v.to_string());
+    let path = mail_state_file(data_dir, account);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), nanos));
+    let bytes = v.to_string();
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::write(&path, &bytes);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::write(&path, &bytes);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1951,10 +1973,22 @@ fn save_mail_state(data_dir: &std::path::Path, account: &str, st: &MailState) {
 // at 1000 so they never collide with the static ids 1..7.
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RecipientSnapshot {
+    accounts: Vec<String>,
+    resolved_at_ms: Option<i64>,
+    source: Option<String>,
+    needs_review: bool,
+}
+
 #[derive(Clone, Debug)]
 struct AdminMail {
+    schema: u32,
     mail_id: u64,
     account: String,
+    /// SP-007: schema 2 broadcast rows carry an immutable recipient snapshot;
+    /// targeted rows have none. Schema 1 rows never carry one.
+    recipient_snapshot: Option<RecipientSnapshot>,
     subject: String,
     body: String,
     sender: String,
@@ -1965,6 +1999,7 @@ struct AdminMail {
 
 #[derive(Default, Clone, Debug)]
 struct AdminMailFile {
+    schema: u32,
     mails: Vec<AdminMail>,
 }
 
@@ -1984,7 +2019,9 @@ fn admin_mail_cache() -> &'static std::sync::Mutex<AdminMailCache> {
 }
 
 /// One mailbox entry as delivered to the client: either a static welcome mail
-/// (ids 1..7) or an active Sparrow Post admin mail (ids >= 1000).
+/// (ids 1..7), an active Sparrow Post admin mail (ids >= 1000) or a Welcome
+/// Mail delivery (ids >= 900000000). `claimed` and `read` mirror the
+/// per-account MailState so MailData field 11 and field 7 are accurate.
 #[derive(Clone, Debug)]
 struct MailItem {
     id: u64,
@@ -1994,6 +2031,8 @@ struct MailItem {
     sender: String,
     sent_at_secs: u64,
     expires_at_secs: u64,
+    claimed: bool,
+    read: bool,
 }
 
 impl MailItem {
@@ -2006,14 +2045,48 @@ impl MailItem {
             body: &self.body,
             sent_at_secs: self.sent_at_secs,
             expires_at_secs: self.expires_at_secs,
+            read: self.read,
+            claimed: self.claimed,
         }
     }
 }
 
+fn parse_recipient_snapshot(m: &serde_json::Value) -> Option<RecipientSnapshot> {
+    let obj = m.get("recipient_snapshot")?.as_object()?;
+    let mut accounts: Vec<String> = obj
+        .get("accounts")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    // The contract stores accounts sorted/deduped; normalise defensively so
+    // membership checks and admin_mail_targets are deterministic.
+    accounts.sort();
+    accounts.dedup();
+    Some(RecipientSnapshot {
+        accounts,
+        resolved_at_ms: obj.get("resolved_at_ms").and_then(|x| x.as_i64()),
+        source: obj
+            .get("source")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        needs_review: obj
+            .get("needs_review")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+    })
+}
+
 fn parse_admin_mail_json(raw: &[u8]) -> Result<AdminMailFile, String> {
     let v: serde_json::Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
-    if v.get("schema").and_then(|x| x.as_u64()) != Some(1) {
-        return Err("unsupported schema (expected 1)".to_string());
+    let schema = v.get("schema").and_then(|x| x.as_u64()).unwrap_or(0);
+    if schema != 1 && schema != 2 {
+        return Err("unsupported schema (expected 1 or 2)".to_string());
     }
     let arr = v
         .get("mails")
@@ -2052,9 +2125,16 @@ fn parse_admin_mail_json(raw: &[u8]) -> Result<AdminMailFile, String> {
                     .collect()
             })
             .unwrap_or_default();
+        let recipient_snapshot = if schema == 2 {
+            parse_recipient_snapshot(m)
+        } else {
+            None
+        };
         mails.push(AdminMail {
+            schema: schema as u32,
             mail_id,
             account,
+            recipient_snapshot,
             subject: m.get("subject").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             body: m.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             sender: m.get("sender").and_then(|x| x.as_str()).unwrap_or("Blueprint").to_string(),
@@ -2063,7 +2143,10 @@ fn parse_admin_mail_json(raw: &[u8]) -> Result<AdminMailFile, String> {
             expires_at_ms: m.get("expires_at_ms").and_then(|x| x.as_i64()),
         });
     }
-    Ok(AdminMailFile { mails })
+    Ok(AdminMailFile {
+        schema: schema as u32,
+        mails,
+    })
 }
 
 /// Parsed `<data_dir>/blueprint/mail.json`, cached by path+mtime+size.
@@ -2110,8 +2193,51 @@ fn load_admin_mail_file(data_dir: &std::path::Path) -> AdminMailFile {
     cache.parsed.clone()
 }
 
-/// Active admin mails for `account` (targeted + broadcast `"*"`), skipping
-/// expired entries and ids already deleted in the account's MailState.
+/// Concrete recipient accounts for an admin mail row.
+///
+/// Targeted rows target their account. Schema 2 broadcast rows target the
+/// immutable recipient_snapshot accounts (normalised sorted/deduped). Schema 1
+/// broadcast rows and schema 2 broadcasts without a snapshot have no new
+/// enumerable recipients: schema 1 wildcards remain fail-closed per account in
+/// `admin_mail_eligible`, and schema 2 wildcards without a snapshot are ignored.
+fn admin_mail_targets(m: &AdminMail) -> Vec<String> {
+    if m.account != "*" {
+        return vec![m.account.clone()];
+    }
+    match &m.recipient_snapshot {
+        Some(s) => {
+            let mut accounts = s.accounts.clone();
+            accounts.sort();
+            accounts.dedup();
+            accounts
+        }
+        None => Vec::new(),
+    }
+}
+
+/// SP-007 server-side eligibility.
+///
+/// * Targeted rows (account != "*") deliver to that account in schema 1 and 2.
+/// * Schema 2 broadcast rows require snapshot membership; a wildcard row with
+///   no snapshot is ignored (fail-closed).
+/// * Schema 1 broadcast rows fail closed for fresh accounts: only accounts
+///   whose MailState already recorded the id as delivered or claimed keep it.
+///   Deleted ids are filtered separately by the caller.
+fn admin_mail_eligible(m: &AdminMail, account: &str, st: &MailState) -> bool {
+    if account.is_empty() || st.deleted.contains(&m.mail_id) {
+        return false;
+    }
+    if m.account != "*" {
+        return m.account == account;
+    }
+    if m.recipient_snapshot.is_some() {
+        return admin_mail_targets(m).iter().any(|a| a == account);
+    }
+    m.schema == 1 && (st.delivered.contains(&m.mail_id) || st.claimed.contains(&m.mail_id))
+}
+
+/// Active admin mails for `account`, skipping expired entries, deleted ids and
+/// rows that fail the SP-007 eligibility rules.
 fn admin_mails_for(
     data_dir: &std::path::Path,
     account: &str,
@@ -2122,9 +2248,8 @@ fn admin_mails_for(
         .mails
         .into_iter()
         .filter(|m| {
-            (m.account == "*" || m.account == account)
+            admin_mail_eligible(m, account, st)
                 && m.expires_at_ms.map_or(true, |exp| exp >= now_ms)
-                && !st.deleted.contains(&m.mail_id)
         })
         .collect();
     mails.sort_by_key(|m| m.mail_id);
@@ -2144,7 +2269,9 @@ fn admin_mails_for(
             expires_at_secs: m
                 .expires_at_ms
                 .map(|ms| (ms.max(0) / 1000) as u64)
-                .unwrap_or(4_102_444_800),
+                .unwrap_or(proto::PERMANENT_MAIL_EXPIRES_AT_SECS),
+            claimed: false,
+            read: false,
         })
         .collect()
 }
@@ -2160,13 +2287,17 @@ fn static_mail_items() -> Vec<MailItem> {
             body: body.to_string(),
             sender: "Operations Team".to_string(),
             sent_at_secs: 1_797_386_400,
-            expires_at_secs: 4_102_444_800,
+            expires_at_secs: proto::PERMANENT_MAIL_EXPIRES_AT_SECS,
+            claimed: false,
+            read: false,
         })
         .collect()
 }
 
 /// Static mailbox (ids 1..7, exact order/content) followed by active admin
-/// mails for this account (ids >= 1000, ascending).
+/// mails for this account (ids >= 1000, ascending) and Welcome Mail deliveries.
+/// `claimed`/`read` are stamped onto every item from the account MailState so
+/// the 20601/20612 wire entries carry has_rcv_attach (field 11) and open (7).
 fn mail_available(data_dir: &std::path::Path, account: &str, st: &MailState) -> Vec<MailItem> {
     let now_ms = unix_ms() as i64;
     let mut out: Vec<MailItem> = static_mail_items()
@@ -2187,9 +2318,221 @@ fn mail_available(data_dir: &std::path::Path, account: &str, st: &MailState) -> 
                 sender,
                 sent_at_secs,
                 expires_at_secs,
+                claimed: false,
+                read: false,
             }),
     );
+    for m in &mut out {
+        m.claimed = st.claimed.contains(&m.id);
+        m.read = st.read.contains(&m.id);
+    }
     out
+}
+
+// ---------------------------------------------------------------------------
+// SP-001 mail push: account -> active session registry, fresh-mail frame
+// builder shared by login push (10015) and live internal notify pushes.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MailPushSub {
+    conn: u32,
+    tx: tokio::sync::mpsc::UnboundedSender<Vec<(u32, Vec<u8>)>>,
+}
+
+fn mail_push_registry() -> &'static std::sync::Mutex<HashMap<String, Vec<MailPushSub>>> {
+    static REG: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Vec<MailPushSub>>>> =
+        std::sync::OnceLock::new();
+    REG.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn register_mail_push(account: &str, conn: u32, tx: tokio::sync::mpsc::UnboundedSender<Vec<(u32, Vec<u8>)>>) {
+    if account.is_empty() {
+        return;
+    }
+    let mut reg = mail_push_registry().lock().unwrap_or_else(|e| e.into_inner());
+    let subs = reg.entry(account.to_string()).or_default();
+    subs.retain(|s| s.conn != conn);
+    subs.push(MailPushSub { conn, tx });
+}
+
+fn unregister_mail_push(account: &str, conn: u32) {
+    let mut reg = mail_push_registry().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(subs) = reg.get_mut(account) {
+        subs.retain(|s| s.conn != conn);
+        if subs.is_empty() {
+            reg.remove(account);
+        }
+    }
+}
+
+fn mail_push_build_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// Trigger an immediate mail push for each listed account that has an active
+/// gateway session. Offline accounts are ignored here and receive fresh mail
+/// on their next login (10015 push). Frames are built once per account under a
+/// build lock and broadcast to every live session of that account, so two
+/// concurrent connections cannot produce duplicate or missed reads. Returns the
+/// number of live sessions that accepted the frame batch.
+pub(crate) fn notify_mail_accounts(data_dir: &std::path::Path, accounts: &[String]) -> usize {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut targets: Vec<String> = Vec::new();
+    {
+        let reg = mail_push_registry().lock().unwrap_or_else(|e| e.into_inner());
+        for raw in accounts {
+            let account = raw.trim();
+            if account.is_empty() || !seen.insert(account.to_string()) {
+                continue;
+            }
+            if reg.get(account).map_or(false, |subs| {
+                subs.iter().any(|s| !s.tx.is_closed())
+            }) {
+                targets.push(account.to_string());
+            }
+        }
+    }
+    let mut notified = 0usize;
+    for account in targets {
+        let frames = build_mail_push_frames(data_dir, &account);
+        if frames.is_empty() {
+            continue;
+        }
+        let mut reg = mail_push_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(subs) = reg.get_mut(&account) {
+            subs.retain(|s| {
+                if s.tx.send(frames.clone()).is_ok() {
+                    notified += 1;
+                    true
+                } else {
+                    false
+                }
+            });
+            if subs.is_empty() {
+                reg.remove(&account);
+            }
+        }
+    }
+    notified
+}
+
+/// Build the frames for a mail push (login at 10015 and live internal notify)
+/// from the account's current mailbox compared with its persisted delivered
+/// ledger. Returns the verified 20612 add frame plus a 10744 red-dot update
+/// for the new mail's claimable red points, and updates `delivered`. Calling
+/// it again without new mail returns an empty vec (one-shot, never duplicate).
+fn build_mail_push_frames(
+    data_dir: &std::path::Path,
+    account: &str,
+) -> Vec<(u32, Vec<u8>)> {
+    if account.is_empty() {
+        return Vec::new();
+    }
+    let _build_guard = mail_push_build_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = load_mail_state(data_dir, account);
+    let avail = mail_available(data_dir, account, &st);
+    let fresh_ids: Vec<u64> = avail
+        .iter()
+        .map(|m| m.id)
+        .filter(|id| !st.delivered.contains(id))
+        .collect();
+    if fresh_ids.is_empty() {
+        return Vec::new();
+    }
+    let adds: Vec<proto::MailWire> = avail
+        .iter()
+        .filter(|m| fresh_ids.contains(&m.id))
+        .map(|m| m.wire())
+        .collect();
+    let mut frames = vec![(
+        proto::CMD_SC_MAIL_ADD_DEL,
+        proto::sc_mail_add_del_wire(&adds, &[]),
+    )];
+    for id in &fresh_ids {
+        st.delivered.push(*id);
+    }
+    save_mail_state(data_dir, account, &st);
+    let dynamic_read = crate::progression::State::load(data_dir, account)
+        .map(|s| s.red_points.dynamic_read)
+        .unwrap_or_default();
+    let unclaimed: Vec<u64> = avail
+        .iter()
+        .filter(|m| !m.items.is_empty() && !st.claimed.contains(&m.id))
+        .filter(|m| !dynamic_read.contains(&(5001, m.id)))
+        .map(|m| m.id)
+        .collect();
+    if !unclaimed.is_empty() {
+        frames.extend(crate::systems_extras::redpoint_notify_frames(
+            1,
+            &[2002],
+            &[(5001, unclaimed)],
+        ));
+    }
+    frames
+}
+
+/// 20600 list action: returns the 20601 body and records every listed id in
+/// `delivered` so the same mail is never re-announced by a push.
+fn mail_list_action(data_dir: &std::path::Path, account: &str) -> Vec<u8> {
+    let mut mst = load_mail_state(data_dir, account);
+    let list = mail_available(data_dir, account, &mst);
+    let wires: Vec<proto::MailWire> = list.iter().map(|m| m.wire()).collect();
+    let mut changed = false;
+    for m in &list {
+        if !mst.delivered.contains(&m.id) {
+            mst.delivered.push(m.id);
+            changed = true;
+        }
+    }
+    if changed {
+        save_mail_state(data_dir, account, &mst);
+    }
+    proto::sc_mail_list_wire(&wires)
+}
+
+/// Pure result-code decision for 20604. Uses verified EnmTextCode values:
+/// 3900 when already claimed, 3901 when the mail is not available.
+fn mail_recv_one_result_code(st: &MailState, avail: &[MailItem], mail_id: u64) -> u32 {
+    if mail_id == 0 || !avail.iter().any(|m| m.id == mail_id) {
+        proto::ENM_TEXT_MAIL_NOT_FOUND
+    } else if st.claimed.contains(&mail_id) {
+        proto::ENM_TEXT_MAIL_ATTACHMENT_ALREADY_RECV
+    } else {
+        0
+    }
+}
+
+/// 20608 delete-read action. Deletes mail that the client's own predicate
+/// considers deletable: open (tracked read) and not important and either
+/// already claimed or having no attachments. Returns the deleted ids and the
+/// explicit 20609 reply body. It deliberately does not produce a 20612 delete
+/// push: sending 20612 before 20609 empties MailData and crashes the client
+/// UI handler (s_CSM_MUI_MailUI.OnDeleteAllReadMail indexing MailData); the
+/// 20609 success handler removes the read mails locally.
+fn mail_del_all_read_action(
+    data_dir: &std::path::Path,
+    account: &str,
+) -> (Vec<u64>, Vec<u8>) {
+    let mut mst = load_mail_state(data_dir, account);
+    let avail = mail_available(data_dir, account, &mst);
+    let dels: Vec<u64> = avail
+        .iter()
+        .filter(|m| m.read && (m.claimed || m.items.is_empty()))
+        .filter(|m| !mst.deleted.contains(&m.id))
+        .map(|m| m.id)
+        .collect();
+    if !dels.is_empty() {
+        for id in &dels {
+            mst.deleted.push(*id);
+            if !mst.delivered.contains(id) {
+                mst.delivered.push(*id);
+            }
+        }
+        save_mail_state(data_dir, account, &mst);
+    }
+    (dels, proto::sc_mail_del_all_read_result(0))
 }
 
 /// True when at least one delivered mailbox mail still has unclaimed
@@ -2227,8 +2570,7 @@ fn claim_mail_items(
 ) -> Vec<u64> {
     let mut newly = Vec::new();
     let mut changed: Vec<(u32, u32)> = Vec::new();
-    let mut award: Vec<(u32, u32)> = Vec::new();
-    let mut unlocked_char = false;
+    let mut award: Vec<(u32, u32, bool)> = Vec::new();
     // Snapshot of static + active admin mails for this account (expired and
     // deleted entries are already filtered out).
     let avail = mail_available(data_dir, account, st);
@@ -2242,11 +2584,6 @@ fn claim_mail_items(
         newly.push(*mid);
         let mut normal_items: Vec<(u32, u32)> = Vec::new();
         for &(iid, cnt) in &mail.items {
-            if iid == 11_051_011 {
-                unlocked_char = true;
-                award.push((iid, cnt));
-                continue;
-            }
             if let Some(tb) = crate::progression::tables() {
                 let ut = tb.item_use_type(iid);
                 if ut == 9 {
@@ -2254,7 +2591,7 @@ fn claim_mail_items(
                         pstate.add_money(mt, u64::from(cnt));
                         out.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(pstate.wallet(mt), mt)));
                     }
-                    award.push((iid, cnt));
+                    award.push((iid, cnt, false));
                     continue;
                 }
                 if ut == 0 {
@@ -2266,14 +2603,30 @@ fn claim_mail_items(
                         normal_items.push((iid, cnt));
                     }
                     out.extend(ach_item_frames(ach, iid, cnt));
-                    award.push((iid, cnt));
+                    award.push((iid, cnt, false));
                     continue;
                 }
             }
-            // other UseTypes: route through the reward service
+            // Characters, motives, equipment and other UseTypes route through
+            // the shared reward service. Character acquisition presentation
+            // (10107, verified 23916, 10206) comes from the progression helper;
+            // the mail keeps its single aggregate 10217 summary below.
             let mut f2 = Vec::new();
+            let mut char_award: Option<Vec<(u32, u32, bool)>> = None;
             if let Some(tb) = crate::progression::tables() {
+                let char_cid = if tb.item_use_type(iid) == 6 {
+                    tb.item_param(iid).first().copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let was_owned = char_cid != 0 && roster.contains(&char_cid);
                 crate::progression::grant_items(tb, pstate, items, roster, &[(iid, cnt)], 23, 1, &mut f2);
+                if char_cid != 0 && !was_owned && roster.contains(&char_cid) {
+                    char_award = Some(
+                        crate::progression::character_acquisition_presentation(char_cid, iid, cnt, 23)
+                            .award_entries,
+                    );
+                }
             }
             // keep the mail's own award frame; drop the per-item award frame
             for (c, b) in f2 {
@@ -2281,10 +2634,23 @@ fn claim_mail_items(
                     out.push((c, b));
                 }
             }
-            award.push((iid, cnt));
+            if let Some(entries) = char_award {
+                award.extend(entries);
+            } else {
+                award.push((iid, cnt, false));
+            }
         }
         changed.extend(normal_items);
         st.claimed.push(*mid);
+        // A successful claim opens the mail on the client (open = true,
+        // has_rcv_attach = true in s_CSM_M_Mail.OnSCRecvMailAttachments and
+        // OnSCRecvAllMailAttachments), so persist read + delivered too.
+        if !st.read.contains(mid) {
+            st.read.push(*mid);
+        }
+        if !st.delivered.contains(mid) {
+            st.delivered.push(*mid);
+        }
     }
     if !newly.is_empty() {
         save_mail_state(data_dir, account, st);
@@ -2306,20 +2672,7 @@ fn claim_mail_items(
         if !award.is_empty() {
             out.push((
                 proto::CMD_SC_AWARD_SHOW_NTF,
-                proto::sc_award_show_ntf(&award, 1, 23),
-            ));
-        }
-        if unlocked_char && !roster.contains(&1011) {
-            roster.push(1011);
-            save_roster(data_dir, account, roster);
-            let inst = proto::owned_inst_id(1011);
-            out.push((
-                proto::CMD_SC_CHARACTER_NEWCOMER,
-                proto::sc_character_newcomer(1011, inst, 1),
-            ));
-            out.push((
-                proto::CMD_SC_PRECIOUS_AWARD,
-                proto::sc_precious_award(&[11_051_011], 23),
+                proto::sc_award_show_ntf_flags(&award, 1, 23),
             ));
         }
     }
@@ -3385,6 +3738,8 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
     // Publish an empty Blueprint session registry right at startup; logins
     // fill it in and disconnects remove their entries.
     session_reg_init(&cfg.data_dir);
+    // Ensure the internal notify token exists at server startup (never logged).
+    let _ = crate::http_dir::ensure_internal_notify_token(&cfg.data_dir);
     let _ = PAK_KEYS.set(load_pak_keys(&cfg.data_dir));
     let _ = BATTLE_ROWS.set(load_battle_rows(&cfg.data_dir));
     let _ = BATTLE_TEMPLATES.set(crate::battle_codec::load_row_values(&cfg.data_dir.join("battle_attributes.json")));
@@ -3549,11 +3904,42 @@ async fn session(
     // client was still loading a map. They are flushed with the next request
     // so the reward popup lands in gameplay instead of the loading screen.
     let mut pending_awards: Vec<(u32, Vec<u8>)> = Vec::new();
+    let (mail_push_tx, mut mail_push_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(u32, Vec<u8>)>>();
+    let mut mail_push_account: Option<String> = None;
     loop {
-        match socket.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(nread) => {
-                total += nread;
+        let nread = tokio::select! {
+            r = socket.read(&mut buf) => {
+                match r {
+                    Ok(0) => break,
+                    Ok(k) => k,
+                    Err(e) => {
+                        info!("#{n} read error: {e}");
+                        break;
+                    }
+                }
+            }
+            Some(frames) = mail_push_rx.recv() => {
+                if !account.is_empty() {
+                    if let Some(sk) = keys.as_ref() {
+                        if !frames.is_empty() {
+                            info!("#{n} live mail push for '{account}': {} frames", frames.len());
+                            for (rcmd, rbody) in frames {
+                                let envbytes = proto::build_envelope(rcmd, &rbody);
+                                if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                    tx_seq += 1;
+                                    match socket.write_all(&fr).await {
+                                        Ok(()) => info!("#{n} sent live push cmd={rcmd} ({} bytes)", fr.len()),
+                                        Err(e) => warn!("#{n} live mail push write failed: {e}"),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        };
+        total += nread;
                 let _ = dump.write_all(&buf[..nread]);
                 let _ = dump.flush();
                 info!("#{n} recv {nread} bytes: {}", hex(&buf[..nread.min(256)]));
@@ -5034,25 +5420,8 @@ async fn session(
                                                 replies.extend(sync_frames);
         touch_login_days(&cfg.data_dir, &account);
         {
-            let mut mst = load_mail_state(&cfg.data_dir, &account);
-            let avail = mail_available(&cfg.data_dir, &account, &mst);
-            let fresh: Vec<u64> = avail
-                .iter()
-                .map(|m| m.id)
-                .filter(|id| !mst.delivered.contains(id))
-                .collect();
-            if !fresh.is_empty() {
-                let adds: Vec<proto::MailWire> = avail
-                    .iter()
-                    .filter(|m| fresh.contains(&m.id))
-                    .map(|m| m.wire())
-                    .collect();
-                replies.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del_wire(&adds, &[])));
-                for id in fresh {
-                    mst.delivered.push(id);
-                }
-                save_mail_state(&cfg.data_dir, &account, &mst);
-            }
+            // Login push and live notify share the same fresh-mail builder.
+            replies.extend(build_mail_push_frames(&cfg.data_dir, &account));
         }
         {
             let days_now = load_login_days(&cfg.data_dir, &account);
@@ -5442,6 +5811,16 @@ async fn session(
                                                     let f = proto::parse_fields(env.body);
                                                     let userid = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
                                                     account = String::from_utf8_lossy(&userid).to_string();
+                                                    // Register this live session for internal mail notify pushes.
+                                                    if mail_push_account.as_deref() != Some(account.as_str()) {
+                                                        if let Some(old) = mail_push_account.take() {
+                                                            unregister_mail_push(&old, n as u32);
+                                                        }
+                                                        if !account.is_empty() {
+                                                            register_mail_push(&account, n as u32, mail_push_tx.clone());
+                                                            mail_push_account = Some(account.clone());
+                                                        }
+                                                    }
                                                     if let Some(cid) = my_conn_id {
                                                         if let Some(s) = udp_sessions().lock().unwrap().get_mut(&cid) {
                                                             s.account = account.clone();
@@ -6605,27 +6984,53 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     ))
                                                 }
                                                 proto::CMD_CS_MAIL_GET_LIST => {
-                                                    let mst = load_mail_state(&cfg.data_dir, &account);
-                                                    let list = mail_available(&cfg.data_dir, &account, &mst);
-                                                    let wires: Vec<proto::MailWire> = list.iter().map(|m| m.wire()).collect();
-                                                    info!("#{n} mail list -> {} mails", wires.len());
-                                                    Some((proto::CMD_SC_MAIL_GET_LIST, proto::sc_mail_list_wire(&wires)))
+                                                    let body = mail_list_action(&cfg.data_dir, &account);
+                                                    let count = proto::parse_fields(&body)
+                                                        .iter()
+                                                        .filter(|f| matches!(f, proto::Field::Bytes(3, _)))
+                                                        .count();
+                                                    info!("#{n} mail list -> {count} mails");
+                                                    Some((proto::CMD_SC_MAIL_GET_LIST, body))
                                                 }
                                                 proto::CMD_CS_MAIL_READ => {
                                                     let f = proto::parse_fields(env.body);
                                                     let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
+                                                    // Persist read state only for mail that is currently
+                                                    // available; the reply still echoes the id.
+                                                    let mut mst = load_mail_state(&cfg.data_dir, &account);
+                                                    let avail = mail_available(&cfg.data_dir, &account, &mst);
+                                                    if mail_id != 0 && avail.iter().any(|m| m.id == mail_id) {
+                                                        let mut changed = false;
+                                                        if !mst.read.contains(&mail_id) {
+                                                            mst.read.push(mail_id);
+                                                            changed = true;
+                                                        }
+                                                        if !mst.delivered.contains(&mail_id) {
+                                                            mst.delivered.push(mail_id);
+                                                            changed = true;
+                                                        }
+                                                        if changed {
+                                                            save_mail_state(&cfg.data_dir, &account, &mst);
+                                                        }
+                                                    }
                                                     Some((proto::CMD_SC_MAIL_READ, proto::sc_mail_read(mail_id)))
                                                 }
                                                 proto::CMD_CS_MAIL_RECV_ONE => {
                                                     let f = proto::parse_fields(env.body);
                                                     let mail_id = proto::field_varint(&f, 1).unwrap_or(0);
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
-                                                    claim_mail_items(&cfg.data_dir, &account, &[mail_id], &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
-                                                    if !mail_has_claimable(&cfg.data_dir, &account) {
-                                                        extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
+                                                    let avail = mail_available(&cfg.data_dir, &account, &mst);
+                                                    let result = mail_recv_one_result_code(&mst, &avail, mail_id);
+                                                    if result == 0 {
+                                                        claim_mail_items(&cfg.data_dir, &account, &[mail_id], &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
+                                                        if !mail_has_claimable(&cfg.data_dir, &account) {
+                                                            extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
+                                                        }
+                                                        info!("#{n} mail {mail_id} attachments claimed (single)");
+                                                    } else {
+                                                        info!("#{n} mail {mail_id} claim rejected result={result}");
                                                     }
-                                                    info!("#{n} mail {mail_id} attachments claimed (single)");
-                                                    Some((proto::CMD_SC_MAIL_RECV_ONE, proto::sc_mail_recv_one(mail_id)))
+                                                    Some((proto::CMD_SC_MAIL_RECV_ONE, proto::sc_mail_recv_one_result(result, mail_id)))
                                                 }
                                                 proto::CMD_CS_MAIL_DEL => {
                                                     let f = proto::parse_fields(env.body);
@@ -6633,6 +7038,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
                                                     if mail_id != 0 && !mst.deleted.contains(&mail_id) {
                                                         mst.deleted.push(mail_id);
+                                                        if !mst.delivered.contains(&mail_id) {
+                                                            mst.delivered.push(mail_id);
+                                                        }
                                                         save_mail_state(&cfg.data_dir, &account, &mst);
                                                         if !mail_has_claimable(&cfg.data_dir, &account) {
                                                             extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
@@ -6642,27 +7050,37 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_MAIL_DEL, proto::sc_mail_del(mail_id)))
                                                 }
                                                 proto::CMD_CS_MAIL_DEL_ALL_READ => {
-                                                    let mut mst = load_mail_state(&cfg.data_dir, &account);
-                                                    let mut dels: Vec<u64> = Vec::new();
-                                                    for id in mst.claimed.clone() {
-                                                        if !mst.deleted.contains(&id) {
-                                                            mst.deleted.push(id);
-                                                            dels.push(id);
-                                                        }
-                                                    }
+                                                    // Safe delete-read: tracked read state, explicit 20609
+                                                    // result and no preceding 20612 delete push (which
+                                                    // would empty MailData before 20609 and crash the UI).
+                                                    let (dels, body) = mail_del_all_read_action(&cfg.data_dir, &account);
                                                     if !dels.is_empty() {
-                                                        save_mail_state(&cfg.data_dir, &account, &mst);
-                                                        extra.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del(&[], &dels)));
-                                                        if !mail_has_claimable(&cfg.data_dir, &account) {
-                                                            extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
-                                                        }
+                                                        info!("#{n} mail delete-read removed {:?}", dels);
                                                     }
-                                                    Some((proto::CMD_SC_MAIL_DEL_ALL_READ, Vec::new()))
+                                                    Some((proto::CMD_SC_MAIL_DEL_ALL_READ, body))
                                                 }
                                                 proto::CMD_CS_MAIL_RECV_ALL => {
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
-                                                    let ids: Vec<u64> = mail_available(&cfg.data_dir, &account, &mst).iter().map(|m| m.id).filter(|id| !mst.claimed.contains(id)).collect();
+                                                    let avail = mail_available(&cfg.data_dir, &account, &mst);
+                                                    let ids: Vec<u64> = avail.iter().map(|m| m.id).filter(|id| !mst.claimed.contains(id)).collect();
                                                     let newly = claim_mail_items(&cfg.data_dir, &account, &ids, &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
+                                                    // The client's OnSCRecvAllMailAttachments success branch
+                                                    // sets open = true on every mail in its list, so persist
+                                                    // read (and delivered) for every currently available mail.
+                                                    let mut changed = false;
+                                                    for m in &avail {
+                                                        if !mst.read.contains(&m.id) {
+                                                            mst.read.push(m.id);
+                                                            changed = true;
+                                                        }
+                                                        if !mst.delivered.contains(&m.id) {
+                                                            mst.delivered.push(m.id);
+                                                            changed = true;
+                                                        }
+                                                    }
+                                                    if changed {
+                                                        save_mail_state(&cfg.data_dir, &account, &mst);
+                                                    }
                                                     if !newly.is_empty() && !mail_has_claimable(&cfg.data_dir, &account) {
                                                         extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
                                                     }
@@ -7892,6 +8310,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                     &mut extra,
                                                                 );
                                                                 let _ = pstate.save(&cfg.data_dir, &account);
+                                                                let _ = crate::progression::save_roster_file(&cfg.data_dir, &account, &roster);
                                                                 save_progress(
                                                                     &cfg.data_dir,
                                                                     &account,
@@ -8353,12 +8772,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                         }
                     }
                 }
-            }
-            Err(e) => {
-                info!("#{n} read error: {e}");
-                break;
-            }
-        }
+    }
+    if let Some(acct) = mail_push_account.take() {
+        unregister_mail_push(&acct, n as u32);
     }
     session_reg_remove(n as u32);
     info!("connection #{n} closed after {total} bytes");
@@ -11730,10 +12146,14 @@ mod blueprint_integration_tests {
         let dir = tmp_dir("mail_list");
         write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
         let account = "tester5";
-        let st = MailState::default();
+        // Schema 1 wildcard 1002 is delivered only to accounts that already
+        // recorded it in delivered/claimed (established legacy recipients).
+        let mut st = MailState::default();
+        st.delivered.push(1002);
+        save_mail_state(&dir, account, &st);
         let list = mail_available(&dir, account, &st);
         let ids: Vec<u64> = list.iter().map(|m| m.id).collect();
-        // static ids 1..7 in order, then targeted 1001 + broadcast 1002
+        // static ids 1..7 in order, then targeted 1001 + legacy broadcast 1002
         assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 1001, 1002]);
 
         // static mailbox content/order is byte-for-byte the legacy mailbox()
@@ -11761,21 +12181,29 @@ mod blueprint_integration_tests {
         assert!(!ids.contains(&1003));
         assert!(!ids.contains(&1004));
 
-        // another account only sees the broadcast admin mail
-        let other: Vec<u64> = mail_available(&dir, "tester6", &MailState::default())
+        // a fresh account does not receive the schema 1 wildcard row
+        let fresh_other: Vec<u64> = mail_available(&dir, "tester6", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(fresh_other, vec![1, 2, 3, 4, 5, 6, 7]);
+        // an established legacy recipient keeps seeing the broadcast
+        let mut other_st = MailState::default();
+        other_st.delivered.push(1002);
+        let other: Vec<u64> = mail_available(&dir, "tester6", &other_st)
             .iter()
             .map(|m| m.id)
             .collect();
         assert_eq!(other, vec![1, 2, 3, 4, 5, 6, 7, 1002]);
 
         // deleting hides the mail for that account only
-        let mut st = MailState::default();
         st.deleted.push(1002);
+        save_mail_state(&dir, account, &st);
         let ids_after: Vec<u64> = mail_available(&dir, account, &st).iter().map(|m| m.id).collect();
         assert!(!ids_after.contains(&1002));
         assert!(ids_after.contains(&1001));
-        // broadcast mail stays available for another account
-        let other_after: Vec<u64> = mail_available(&dir, "tester6", &MailState::default())
+        // broadcast mail stays available for another legacy recipient
+        let other_after: Vec<u64> = mail_available(&dir, "tester6", &other_st)
             .iter()
             .map(|m| m.id)
             .collect();
@@ -11785,7 +12213,7 @@ mod blueprint_integration_tests {
         assert!(mail_has_claimable(&dir, account));
         let unclaimed = mail_unclaimed_ids(&dir, account);
         assert!(unclaimed.contains(&1001));
-        assert!(unclaimed.contains(&1002));
+        assert!(!unclaimed.contains(&1002), "deleted broadcast is filtered");
         assert!(!unclaimed.contains(&1003));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -11798,6 +12226,9 @@ mod blueprint_integration_tests {
         write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
         let account = "tester5";
         let mut st = MailState::default();
+        // Schema 1 wildcard 1002 is eligible only for accounts that already
+        // recorded the id (legacy recipient).
+        st.delivered.push(1002);
         let mut items: Vec<(u32, u32)> = Vec::new();
         let mut wallet = 0u64;
         let mut pstate = crate::progression::State::default();
@@ -11844,6 +12275,8 @@ mod blueprint_integration_tests {
         // claimed state persisted: a restarted session (reloaded MailState) cannot re-claim
         let reloaded = load_mail_state(&dir, account);
         assert!(reloaded.claimed.contains(&1001));
+        assert!(reloaded.read.contains(&1001), "claim opens the mail");
+        assert!(reloaded.delivered.contains(&1001), "claim marks mail delivered");
         let mut st_restart = reloaded;
         let mut pstate_restart = crate::progression::State::default();
         let mut wallet_restart = 0u64;
@@ -11931,6 +12364,111 @@ mod blueprint_integration_tests {
     }
 
     #[test]
+    fn mail_character_claim_emits_verified_acquisition_presentation() {
+        let _tb = tables();
+        let dir = tmp_dir("mail_char_acq");
+        let account = "mailchar1";
+        let now = now_ms();
+        let json = serde_json::json!({
+            "schema": 2,
+            "next_id": 1004,
+            "mails": [
+                {
+                    "mail_id": 1001,
+                    "account": account,
+                    "subject": "Character 1011",
+                    "body": "Verified head icon mapping",
+                    "sender": "Sparrow Post",
+                    "attachments": [{"item_id": "11051011", "count": 1}],
+                    "created_at_ms": now,
+                    "expires_at_ms": null,
+                    "created_by": "tester",
+                    "batch_id": "b_char_1011"
+                },
+                {
+                    "mail_id": 1002,
+                    "account": account,
+                    "subject": "Character 1509",
+                    "body": "No verified head icon mapping",
+                    "sender": "Sparrow Post",
+                    "attachments": [{"item_id": "11051509", "count": 1}],
+                    "created_at_ms": now,
+                    "expires_at_ms": null,
+                    "created_by": "tester",
+                    "batch_id": "b_char_1509"
+                },
+                {
+                    "mail_id": 1003,
+                    "account": account,
+                    "subject": "Duplicate Character 1509",
+                    "body": "Already owned",
+                    "sender": "Sparrow Post",
+                    "attachments": [{"item_id": "11051509", "count": 1}],
+                    "created_at_ms": now,
+                    "expires_at_ms": null,
+                    "created_by": "tester",
+                    "batch_id": "b_char_1509_dup"
+                }
+            ]
+        });
+        write_admin_mail_file(&dir, &json);
+        let mut st = MailState::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut wallet = 0u64;
+        let mut pstate = crate::progression::State::default();
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut roster: Vec<u32> = Vec::new();
+        let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+
+        let newly = claim_mail_items(
+            &dir, account, &[1001], &mut st, &mut items, &mut wallet,
+            &mut pstate, &mut ach, &mut roster, &mut extra,
+        );
+        assert_eq!(newly, vec![1001]);
+        assert!(roster.contains(&1011));
+        let codes: Vec<u32> = extra.iter().map(|(c, _)| *c).collect();
+        let p10107 = codes.iter().position(|c| *c == proto::CMD_SC_CHARACTER_NEWCOMER).expect("10107");
+        let p23916 = codes.iter().position(|c| *c == 23916).expect("23916");
+        let p10206 = codes.iter().position(|c| *c == proto::CMD_SC_PRECIOUS_AWARD).expect("10206");
+        let p10217 = codes.iter().position(|c| *c == proto::CMD_SC_AWARD_SHOW_NTF).expect("10217");
+        assert!(p10107 < p23916 && p23916 < p10206 && p10206 < p10217);
+        assert!(extra.iter().any(|(c, b)| *c == 23916
+            && *b == proto::sc_profile_head_icon_unlock(&[22_210_018])));
+        assert!(extra.iter().any(|(c, b)| *c == proto::CMD_SC_PRECIOUS_AWARD
+            && *b == proto::sc_precious_award(&[11_051_011], 23)));
+        assert!(extra.iter().any(|(c, b)| *c == proto::CMD_SC_AWARD_SHOW_NTF
+            && *b == proto::sc_award_show_ntf_flags(&[(11_051_011, 1, true), (22_210_018, 1, true)], 1, 23)));
+
+        // Character 1509 has no capture-verified head icon: 10107/10206/10217
+        // still fire, with no fabricated 23916 frame or head icon award entry.
+        let mut extra2: Vec<(u32, Vec<u8>)> = Vec::new();
+        let newly2 = claim_mail_items(
+            &dir, account, &[1002], &mut st, &mut items, &mut wallet,
+            &mut pstate, &mut ach, &mut roster, &mut extra2,
+        );
+        assert_eq!(newly2, vec![1002]);
+        assert!(roster.contains(&1509));
+        let codes2: Vec<u32> = extra2.iter().map(|(c, _)| *c).collect();
+        assert!(codes2.contains(&proto::CMD_SC_CHARACTER_NEWCOMER));
+        assert!(codes2.contains(&proto::CMD_SC_PRECIOUS_AWARD));
+        assert!(!codes2.contains(&23916));
+        assert!(extra2.iter().any(|(c, b)| *c == proto::CMD_SC_AWARD_SHOW_NTF
+            && *b == proto::sc_award_show_ntf_flags(&[(11_051_509, 1, true)], 1, 23)));
+        // A duplicate character claim keeps the historical entry but reports
+        // is_new=false so the client does not replay first-acquisition UI.
+        let mut extra3: Vec<(u32, Vec<u8>)> = Vec::new();
+        let dup = claim_mail_items(
+            &dir, account, &[1003], &mut st, &mut items, &mut wallet,
+            &mut pstate, &mut ach, &mut roster, &mut extra3,
+        );
+        assert_eq!(dup, vec![1003]);
+        assert!(extra3.iter().any(|(c, b)| *c == proto::CMD_SC_AWARD_SHOW_NTF
+            && *b == proto::sc_award_show_ntf_flags(&[(11_051_509, 1, false)], 1, 23)),
+            "duplicate acquisition must keep its entry but not set is_new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn admin_mail_missing_or_corrupt_file_falls_back_to_static_mailbox() {
         let dir = tmp_dir("mail_corrupt");
         let static_ids: Vec<u64> = (1..=7).collect();
@@ -11958,7 +12496,7 @@ mod blueprint_integration_tests {
             .iter()
             .map(|m| m.id)
             .collect();
-        assert_eq!(ids, static_ids, "unsupported schema keeps static mailbox");
+        assert_eq!(ids, static_ids, "schema 2 with no mails keeps static mailbox");
 
         // a valid file after a corrupt one is picked up (cache invalidates on mtime/size)
         write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
@@ -11966,8 +12504,515 @@ mod blueprint_integration_tests {
             .iter()
             .map(|m| m.id)
             .collect();
-        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 1001, 1002]);
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 1001]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mail_read_state_persists_and_old_files_load_empty_read() {
+        let dir = tmp_dir("mail_read_state");
+        let account = "reader";
+        let mut st = MailState::default();
+        st.claimed.push(3);
+        st.read.push(1);
+        st.read.push(3);
+        st.delivered.push(1);
+        save_mail_state(&dir, account, &st);
+        let loaded = load_mail_state(&dir, account);
+        assert_eq!(loaded.read, vec![1, 3]);
+        assert_eq!(loaded.claimed, vec![3]);
+        assert_eq!(loaded.delivered, vec![1]);
+        // Backward compatibility: an older file without a `read` key loads it empty.
+        std::fs::write(
+            mail_state_file(&dir, account),
+            serde_json::to_vec(&serde_json::json!({
+                "claimed": [2],
+                "deleted": [],
+                "delivered": [2]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let legacy = load_mail_state(&dir, account);
+        assert!(legacy.read.is_empty());
+        assert_eq!(legacy.claimed, vec![2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mail_list_encodes_claimed_and_read_flags_and_updates_delivered() {
+        let dir = tmp_dir("mail_list_flags");
+        let account = "flags";
+        let mut st = MailState::default();
+        st.claimed.push(3);
+        st.read.push(1);
+        save_mail_state(&dir, account, &st);
+        let body = mail_list_action(&dir, account);
+        let outer = proto::parse_fields(&body);
+        let entries: Vec<Vec<u8>> = outer
+            .iter()
+            .filter_map(|f| match f {
+                proto::Field::Bytes(3, b) => Some(b.to_vec()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(entries.len(), 7);
+        let entry_for = |id: u64| -> Vec<u8> {
+            entries
+                .iter()
+                .find(|b| proto::field_varint(&proto::parse_fields(b), 1) == Some(id))
+                .cloned()
+                .expect("mail entry")
+        };
+        let m1b = entry_for(1);
+        let m1 = proto::parse_fields(&m1b);
+        assert_eq!(proto::field_varint(&m1, 7), Some(1), "read mail open=true");
+        assert_eq!(proto::field_varint(&m1, 11), None, "unclaimed mail has_rcv_attach absent");
+        let m3b = entry_for(3);
+        let m3 = proto::parse_fields(&m3b);
+        assert_eq!(proto::field_varint(&m3, 11), Some(1), "claimed mail has_rcv_attach=true");
+        assert_eq!(proto::field_varint(&m3, 7), None, "claimed but not read stays closed");
+        let m2b = entry_for(2);
+        let m2 = proto::parse_fields(&m2b);
+        assert_eq!(proto::field_varint(&m2, 7), None);
+        assert_eq!(proto::field_varint(&m2, 11), None);
+        // Listing marks every returned mail delivered so a later push cannot re-announce it.
+        let after = load_mail_state(&dir, account);
+        for id in 1..=7u64 {
+            assert!(after.delivered.contains(&id));
+        }
+        assert!(build_mail_push_frames(&dir, account).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_push_frame_builder_is_one_shot_and_emits_20612_and_10744() {
+        let dir = tmp_dir("mail_push");
+        let account = "pusher";
+        let frames = build_mail_push_frames(&dir, account);
+        assert_eq!(frames.len(), 2, "20612 add + 10744 red-dot update");
+        assert_eq!(frames[0].0, proto::CMD_SC_MAIL_ADD_DEL);
+        assert_eq!(frames[1].0, crate::systems_extras::CMD_SC_REDPOINT_NTF);
+        let addf = proto::parse_fields(&frames[0].1);
+        let adds: Vec<&[u8]> = addf
+            .iter()
+            .filter_map(|f| match f {
+                proto::Field::Bytes(1, b) => Some(*b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(adds.len(), 7);
+        let first = proto::parse_fields(adds[0]);
+        assert_eq!(proto::field_varint(&first, 1), Some(1));
+        assert_eq!(proto::field_varint(&first, 7), None);
+        assert_eq!(proto::field_varint(&first, 11), None);
+        // 10744: notify_type 1 (add), static 2002, dynamic 5001 with mail ids.
+        let rpf = proto::parse_fields(&frames[1].1);
+        assert_eq!(proto::field_varint(&rpf, 1), Some(1));
+        let static_bytes = proto::field_bytes(&rpf, 2).expect("static ids");
+        let mut si = 0usize;
+        let mut static_ids = Vec::new();
+        while let Some(v) = proto::get_varint(static_bytes, &mut si) {
+            static_ids.push(v as u32);
+        }
+        assert!(static_ids.contains(&2002));
+        let dyn_entry = proto::field_bytes(&rpf, 3).expect("dynamic entry");
+        let df = proto::parse_fields(dyn_entry);
+        assert_eq!(proto::field_varint(&df, 1), Some(5001));
+        let packed = proto::field_bytes(&df, 2).expect("5001 ids");
+        let mut di = 0usize;
+        let mut dyn_ids = Vec::new();
+        while let Some(v) = proto::get_varint(packed, &mut di) {
+            dyn_ids.push(v);
+        }
+        assert_eq!(dyn_ids, vec![1, 2, 3, 4, 5, 6, 7]);
+        let after = load_mail_state(&dir, account);
+        for id in 1..=7u64 {
+            assert!(after.delivered.contains(&id));
+        }
+        // One-shot: a repeated notify without new mail yields no frames.
+        assert!(build_mail_push_frames(&dir, account).is_empty());
+        // A later targeted admin mail produces exactly one new add, then stops.
+        write_admin_mail_file(
+            &dir,
+            &serde_json::json!({
+                "schema": 1,
+                "mails": [{
+                    "mail_id": 1010,
+                    "account": account,
+                    "subject": "Live",
+                    "body": "New mail",
+                    "sender": "Blueprint",
+                    "attachments": [{"item_id": 770002, "count": 1}],
+                    "created_at_ms": now_ms(),
+                    "expires_at_ms": null
+                }]
+            }),
+        );
+        let frames2 = build_mail_push_frames(&dir, account);
+        assert!(!frames2.is_empty());
+        assert_eq!(frames2[0].0, proto::CMD_SC_MAIL_ADD_DEL);
+        let f2 = proto::parse_fields(&frames2[0].1);
+        let add2 = proto::field_bytes(&f2, 1).expect("new add entry");
+        assert_eq!(proto::field_varint(&proto::parse_fields(add2), 1), Some(1010));
+        assert!(build_mail_push_frames(&dir, account).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notify_mail_accounts_triggers_registered_session_once() {
+        let dir = tmp_dir("notify_mail");
+        let account = format!("notify_{}", std::process::id());
+        write_admin_mail_file(
+            &dir,
+            &serde_json::json!({
+                "schema": 2,
+                "next_id": 1001,
+                "mails": [{
+                    "mail_id": 1000,
+                    "account": account,
+                    "subject": "Live notify test",
+                    "body": "Hello",
+                    "sender": "Sparrow Post",
+                    "attachments": [{"item_id": "21100008", "count": 1}],
+                    "created_at_ms": now_ms(),
+                    "expires_at_ms": null,
+                    "created_by": "tester",
+                    "batch_id": "b_live_notify"
+                }]
+            }),
+        );
+        let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel::<Vec<(u32, Vec<u8>)>>();
+        let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel::<Vec<(u32, Vec<u8>)>>();
+        register_mail_push(&account, 9001, tx1);
+        register_mail_push(&account, 9002, tx2);
+        let notified = notify_mail_accounts(&dir, &[
+            account.clone(),
+            account.clone(),
+            "missing_account".to_string(),
+        ]);
+        assert_eq!(notified, 2, "both live sessions receive one broadcast each");
+        let frames1 = rx1.try_recv().expect("session 1 frames");
+        let frames2 = rx2.try_recv().expect("session 2 frames");
+        assert_eq!(frames1.len(), frames2.len());
+        assert!(frames1.iter().any(|(c, _)| *c == proto::CMD_SC_MAIL_ADD_DEL));
+        assert!(rx1.try_recv().is_err(), "duplicate account must not double-trigger");
+        assert!(rx2.try_recv().is_err(), "duplicate account must not double-trigger");
+        unregister_mail_push(&account, 9001);
+        unregister_mail_push(&account, 9002);
+        assert_eq!(notify_mail_accounts(&dir, &[account]), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mail_recv_one_result_code_uses_verified_already_claimed_code() {
+        let dir = tmp_dir("mail_recv_result");
+        let avail = mail_available(&dir, "claimer", &MailState::default());
+        let mut st = MailState::default();
+        st.claimed.push(3);
+        assert_eq!(mail_recv_one_result_code(&st, &avail, 3), 3900);
+        assert_eq!(mail_recv_one_result_code(&st, &avail, 4), 0);
+        assert_eq!(mail_recv_one_result_code(&st, &avail, 999), 3901);
+        assert_eq!(mail_recv_one_result_code(&st, &avail, 0), 3901);
+        let body = proto::sc_mail_recv_one_result(3900, 3);
+        let f = proto::parse_fields(&body);
+        assert_eq!(proto::field_varint(&f, 1), Some(3900));
+        assert_eq!(proto::field_varint(&f, 2), Some(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_read_uses_tracked_read_state_and_safe_20609_reply() {
+        let dir = tmp_dir("mail_del_read");
+        let account = "delreader";
+        write_admin_mail_file(
+            &dir,
+            &serde_json::json!({
+                "schema": 1,
+                "mails": [{
+                    "mail_id": 1005,
+                    "account": account,
+                    "subject": "No attachments",
+                    "body": "Read me",
+                    "sender": "Blueprint",
+                    "attachments": [],
+                    "created_at_ms": now_ms(),
+                    "expires_at_ms": null
+                }]
+            }),
+        );
+        let mut st = MailState::default();
+        // 1 and 7 are read but still unclaimed with attachments: client keeps them.
+        // 3 is read and claimed: deletable. 1005 is read with no attachments: deletable.
+        st.read.extend([1, 3, 7, 1005]);
+        st.claimed.push(3);
+        st.delivered.extend([1, 3, 7, 1005]);
+        save_mail_state(&dir, account, &st);
+        let (dels, body) = mail_del_all_read_action(&dir, account);
+        assert_eq!(dels, vec![3, 1005]);
+        let f = proto::parse_fields(&body);
+        assert!(
+            matches!(f.first(), Some(proto::Field::Varint(1, 0))),
+            "20609 carries explicit result 0, never an empty body"
+        );
+        let after = load_mail_state(&dir, account);
+        assert!(after.deleted.contains(&3));
+        assert!(after.deleted.contains(&1005));
+        assert!(!after.deleted.contains(&1));
+        assert!(!after.deleted.contains(&7));
+        let listed: Vec<u64> = mail_available(&dir, account, &after).iter().map(|m| m.id).collect();
+        assert!(!listed.contains(&3));
+        assert!(!listed.contains(&1005));
+        assert!(listed.contains(&1));
+        assert!(listed.contains(&7));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema2_snapshot_eligibility_fresh_exclusion_and_offline_recipient() {
+        let dir = tmp_dir("mail_schema2_snapshot");
+        let now = now_ms();
+        write_admin_mail_file(
+            &dir,
+            &serde_json::json!({
+                "schema": 2,
+                "next_id": 2004,
+                "mails": [
+                    {
+                        "mail_id": 2001,
+                        "account": "*",
+                        "subject": "Snapshot Broadcast",
+                        "body": "Snapshot only",
+                        "sender": "Blueprint",
+                        "attachments": [{"item_id": 770002, "count": 2}],
+                        "created_at_ms": now - 5000,
+                        "expires_at_ms": null,
+                        "recipient_snapshot": {
+                            "accounts": ["zeta", "alpha", "alpha", " off1 "],
+                            "resolved_at_ms": now - 4000,
+                            "source": "all_accounts",
+                            "needs_review": true
+                        }
+                    },
+                    {
+                        "mail_id": 2002,
+                        "account": "beta",
+                        "subject": "Targeted v2",
+                        "body": "Only beta",
+                        "sender": "Blueprint",
+                        "attachments": [],
+                        "created_at_ms": now - 3000,
+                        "expires_at_ms": null,
+                        "recipient_snapshot": null
+                    }
+                ]
+            }),
+        );
+        let parsed = parse_admin_mail_json(&std::fs::read(dir.join("blueprint").join("mail.json")).unwrap())
+            .expect("parse schema 2");
+        assert_eq!(parsed.schema, 2);
+        let bcast = parsed.mails.iter().find(|m| m.mail_id == 2001).expect("broadcast");
+        assert_eq!(admin_mail_targets(bcast), vec!["alpha", "off1", "zeta"]);
+        let snap = bcast.recipient_snapshot.as_ref().expect("snapshot");
+        assert_eq!(snap.accounts, vec!["alpha", "off1", "zeta"]);
+        assert_eq!(snap.resolved_at_ms, Some(now - 4000));
+        assert_eq!(snap.source.as_deref(), Some("all_accounts"));
+        assert!(snap.needs_review);
+        let targeted = parsed.mails.iter().find(|m| m.mail_id == 2002).expect("targeted");
+        assert!(targeted.recipient_snapshot.is_none());
+        assert_eq!(admin_mail_targets(targeted), vec!["beta"]);
+
+        let ids_for = |acct: &str| -> Vec<u64> {
+            mail_available(&dir, acct, &MailState::default())
+                .iter()
+                .map(|m| m.id)
+                .filter(|id| *id >= 1000)
+                .collect()
+        };
+        assert_eq!(ids_for("alpha"), vec![2001]);
+        assert_eq!(ids_for("zeta"), vec![2001]);
+        // Snapshot recipient that is offline still receives the mail on next read/login push.
+        assert_eq!(ids_for("off1"), vec![2001]);
+        let frames = build_mail_push_frames(&dir, "off1");
+        assert_eq!(frames[0].0, proto::CMD_SC_MAIL_ADD_DEL);
+        let f = proto::parse_fields(&frames[0].1);
+        let add_ids: Vec<u64> = f
+            .iter()
+            .filter_map(|fl| match fl {
+                proto::Field::Bytes(1, b) => proto::field_varint(&proto::parse_fields(b), 1),
+                _ => None,
+            })
+            .collect();
+        assert!(add_ids.contains(&2001));
+        // Targeted schema 2 row goes only to its account.
+        assert_eq!(ids_for("beta"), vec![2002]);
+        assert!(ids_for("alpha").iter().all(|id| *id != 2002));
+        // Fresh/future accounts outside the snapshot receive neither row.
+        assert!(ids_for("fresh_future").is_empty());
+        assert!(ids_for("offline_stranger").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema2_wildcard_without_snapshot_is_ignored() {
+        let dir = tmp_dir("mail_schema2_nosnap");
+        write_admin_mail_file(
+            &dir,
+            &serde_json::json!({
+                "schema": 2,
+                "mails": [
+                    {
+                        "mail_id": 2003,
+                        "account": "*",
+                        "subject": "No snapshot",
+                        "body": "Must be ignored",
+                        "sender": "Blueprint",
+                        "attachments": [{"item_id": 770002, "count": 9}],
+                        "created_at_ms": now_ms(),
+                        "expires_at_ms": null
+                    },
+                    {
+                        "mail_id": 2004,
+                        "account": "gamma",
+                        "subject": "Targeted",
+                        "body": "Still delivered",
+                        "sender": "Blueprint",
+                        "attachments": [],
+                        "created_at_ms": now_ms(),
+                        "expires_at_ms": null
+                    }
+                ]
+            }),
+        );
+        let parsed = parse_admin_mail_json(&std::fs::read(dir.join("blueprint").join("mail.json")).unwrap())
+            .expect("parse schema 2");
+        let bcast = parsed.mails.iter().find(|m| m.mail_id == 2003).expect("row kept for inspection");
+        assert!(bcast.recipient_snapshot.is_none());
+        assert!(admin_mail_targets(bcast).is_empty());
+        for acct in ["gamma", "alpha", "someone"] {
+            let ids: Vec<u64> = mail_available(&dir, acct, &MailState::default())
+                .iter()
+                .map(|m| m.id)
+                .filter(|id| *id >= 1000)
+                .collect();
+            assert!(!ids.contains(&2003), "schema 2 wildcard without snapshot ignored for {acct}");
+        }
+        let gamma: Vec<u64> = mail_available(&dir, "gamma", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| *id >= 1000)
+            .collect();
+        assert_eq!(gamma, vec![2004]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema1_wildcard_fail_closed_for_fresh_accounts_targeted_still_delivers() {
+        let dir = tmp_dir("mail_schema1_legacy");
+        write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
+        let fresh: Vec<u64> = mail_available(&dir, "fresh_account", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| *id >= 1000)
+            .collect();
+        assert!(fresh.is_empty(), "schema 1 wildcard hidden from fresh accounts");
+        // Targeted row still delivers to its exact account.
+        let targeted: Vec<u64> = mail_available(&dir, "tester5", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| *id >= 1000)
+            .collect();
+        assert_eq!(targeted, vec![1001]);
+        // Existing recipients with delivered or claimed ids keep the legacy wildcard.
+        let mut delivered = MailState::default();
+        delivered.delivered.push(1002);
+        let ids: Vec<u64> = mail_available(&dir, "legacy_delivered", &delivered)
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| *id >= 1000)
+            .collect();
+        assert_eq!(ids, vec![1002]);
+        let mut claimed = MailState::default();
+        claimed.claimed.push(1002);
+        let ids: Vec<u64> = mail_available(&dir, "legacy_claimed", &claimed)
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| *id >= 1000)
+            .collect();
+        assert_eq!(ids, vec![1002]);
+        // Deleted remains filtered even for legacy recipients.
+        let mut deleted = MailState::default();
+        deleted.delivered.push(1002);
+        deleted.deleted.push(1002);
+        let ids: Vec<u64> = mail_available(&dir, "legacy_deleted", &deleted)
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| *id >= 1000)
+            .collect();
+        assert!(ids.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mail_expiry_keeps_permanent_wire_value_and_converts_finite_ms() {
+        let dir = tmp_dir("mail_expiry");
+        let now = now_ms();
+        write_admin_mail_file(
+            &dir,
+            &serde_json::json!({
+                "schema": 1,
+                "mails": [
+                    {
+                        "mail_id": 3001,
+                        "account": "expiry",
+                        "subject": "Permanent",
+                        "body": "",
+                        "sender": "Blueprint",
+                        "attachments": [],
+                        "created_at_ms": now,
+                        "expires_at_ms": null
+                    },
+                    {
+                        "mail_id": 3002,
+                        "account": "expiry",
+                        "subject": "Finite",
+                        "body": "",
+                        "sender": "Blueprint",
+                        "attachments": [],
+                        "created_at_ms": now,
+                        "expires_at_ms": 1_900_000_000_999i64
+                    },
+                    {
+                        "mail_id": 3003,
+                        "account": "expiry",
+                        "subject": "Zero",
+                        "body": "",
+                        "sender": "Blueprint",
+                        "attachments": [],
+                        "created_at_ms": now,
+                        "expires_at_ms": 0
+                    }
+                ]
+            }),
+        );
+        let st = MailState::default();
+        let items = admin_mails_for(&dir, "expiry", &st, 0);
+        let perm = items.iter().find(|m| m.id == 3001).expect("permanent");
+        assert_eq!(perm.expires_at_secs, 4_102_444_800);
+        assert_eq!(proto::PERMANENT_MAIL_EXPIRES_AT_SECS, 4_102_444_800);
+        let finite = items.iter().find(|m| m.id == 3002).expect("finite");
+        assert_eq!(finite.expires_at_secs, 1_900_000_000, "ms converted to unix seconds");
+        let zero = items.iter().find(|m| m.id == 3003).expect("zero expiry");
+        assert_eq!(zero.expires_at_secs, 0, "explicit zero expires the mail");
+        // Static mailbox uses the official permanent value.
+        for m in static_mail_items() {
+            assert_eq!(m.expires_at_secs, 4_102_444_800);
+        }
+        // Real-time listing drops the zero-expiry row but keeps the permanent row.
+        let live = mail_available(&dir, "expiry", &st);
+        assert!(live.iter().any(|m| m.id == 3001));
+        assert!(live.iter().all(|m| m.id != 3003));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

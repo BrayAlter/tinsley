@@ -282,6 +282,14 @@ pub struct Session {
 }
 
 impl TestCtx {
+    /// Restart the Blueprint AppState/router on the same fixture data
+    /// directory. Existing sessions are cleared, so callers log in again.
+    pub async fn restart(&mut self) {
+        let state = AppState::new(self.state.cfg.clone()).await.unwrap();
+        self.router = build_router(state.clone());
+        self.state = state;
+    }
+
     pub async fn raw_request(
         &self,
         method: &str,

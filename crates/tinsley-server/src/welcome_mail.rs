@@ -420,7 +420,7 @@ pub fn mail_items_for(
             let expires = d
                 .expires_at_ms
                 .map(|ms| (ms.max(0) / 1000) as u64)
-                .unwrap_or(4_102_444_800);
+                .unwrap_or(crate::proto::PERMANENT_MAIL_EXPIRES_AT_SECS);
             (d.mail_id, items, d.subject, d.body, d.sender, sent, expires)
         })
         .collect()

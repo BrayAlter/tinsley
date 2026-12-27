@@ -533,7 +533,7 @@ mod tutorial_recruitment {
         // One tutorial item grant through the existing use_type 6 routing
         // (10107 character newcomer) plus the captured extra 21100003 x3.
         let grants = [(REWARD_ITEM, REWARD_COUNT), (EXTRA_ITEM, EXTRA_COUNT)];
-        pg::grant_items(tables, &mut st, &mut items, &mut roster, &grants, 18, 1, &mut frames);
+        pg::grant_items_without_precious(tables, &mut st, &mut items, &mut roster, &grants, 18, 1, &mut frames);
 
         // Fixed 10206 presentation shape: one entry, is_new=true, no repeat
         // conversion, captured extra. It must precede 10217 and 10721.
@@ -843,7 +843,7 @@ fn do_gacha_pool(p: &RulePool, pt: &pg::Tables, body: &[u8], ctx: &mut Ctx) -> V
     if !spend_item(pt, &mut items, cur, total_cost, &mut frames) {
         return error(7);
     }
-    pg::grant_items(pt, &mut st, &mut items, &mut roster, &final_rewards, 18, 1, &mut frames);
+    pg::grant_items_without_precious(pt, &mut st, &mut items, &mut roster, &final_rewards, 18, 1, &mut frames);
     // 10206 drives the gacha ceremony/result screen on the client; it must
     // travel with (and before) the 10217 summary and the 10721 result.
     let precious_frame = (
@@ -931,7 +931,7 @@ fn rebate_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames = Vec::new();
-    pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 18, 1, &mut frames);
+    pg::grant_items_without_precious(pt, &mut st, &mut items, &mut roster, &rewards, 18, 1, &mut frames);
     let entry = st.gacha.entry(pool_id.to_string()).or_default();
     entry.take_rebate_max_draws = trigger;
     if !pn::commit(ctx, st, items, roster, frames, true) {
@@ -964,7 +964,7 @@ fn self_select_claim(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames = Vec::new();
-    pg::grant_items(pt, &mut st, &mut items, &mut roster, &[(selected, 1)], 18, 1, &mut frames);
+    pg::grant_items_without_precious(pt, &mut st, &mut items, &mut roster, &[(selected, 1)], 18, 1, &mut frames);
     let entry = st.gacha.entry(pool_id.to_string()).or_insert_with(Default::default);
     entry.self_select_claimed = true;
     entry.self_select_item_id = selected;
@@ -1414,11 +1414,32 @@ mod tests {
             Some(proto::owned_inst_id(1004))
         );
 
-        // Out of scope for this slice: do not emit guessed 23916 payloads.
+        // Official 1797997335 t=817598: 10107, 23916 head icon 22210003
+        // (d3cbcb0a), 10206, 10217 including the verified head icon entry.
+        let head_icon = extra
+            .iter()
+            .find(|(c, _)| *c == 23916)
+            .map(|(_, b)| {
+                parse_fields(b)
+                    .into_iter()
+                    .find_map(|fl| match fl {
+                        Field::Varint(1, v) => Some(v as u32),
+                        _ => None,
+                    })
+                    .expect("23916 head icon id")
+            })
+            .expect("23916 frame missing for evidenced character 1004");
+        assert_eq!(head_icon, 22_210_003);
         assert!(
-            !extra.iter().any(|(c, _)| *c == 23916),
-            "23916 must not be emitted without evidenced payload"
+            awards.iter().any(|&(id, cnt, is_new)| id == 22_210_003 && cnt == 1 && is_new),
+            "10217 missing verified head icon 22210003: {awards:?}"
         );
+        let newcomer_pos = extra
+            .iter()
+            .position(|(c, _)| *c == proto::CMD_SC_CHARACTER_NEWCOMER)
+            .expect("10107 frame missing");
+        let head_pos = extra.iter().position(|(c, _)| *c == 23916).unwrap();
+        assert!(newcomer_pos < head_pos && head_pos < precious_pos);
     }
 
     fn assert_fresh_unchanged(env: &TestEnv, items: &[(u32, u32)], roster: &[u32]) {
