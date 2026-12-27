@@ -57,6 +57,8 @@ What the investigation has turned up so far:
 | 5 | Player progress is saved | In progress: per-account story progress, teams, items and rewards |
 
 The milestone list, architecture sketch and risks live in [docs/ROADMAP.md](docs/ROADMAP.md).
+The [Alpha checklist](docs/QUEST-IMPLEMENTATION-CHECKLIST.md), [verification closeout](docs/TINSLEY-OVERNIGHT-CLOSEOUT.md), and [gameplay evidence plan](docs/TINSLEY-ALPHA-EVIDENCE-PLAN.md) separate tested local behavior from unresolved evidence and real-client validation.
+Run `python tools/capture/check_encounter_coverage.py` against local authored datasets to check known encounter and collection data gaps without connecting to a service.
 
 ## Running It
 
