@@ -502,3 +502,130 @@ Remaining blockers / limitations (none blocks this milestone's acceptance):
 Phase II closure checklist: commits, clean tree, verification results and
 final owner-acceptance preview are completed in the handover addendum appended
 after the clean commit/build cycle.
+
+
+---
+
+## Handover addendum — clean rebuild, final sweep and owner preview
+
+Recorded after the final clean build and verification cycle:
+
+### Commits and build provenance
+
+- Implementation (canonical entities, Welcome Mail, lifecycle/provenance,
+  metadata drift, docs): `320e855cec6661053c30c7620416c74359d5998f`.
+- Build provenance clean-tree fix: `f9bf54033801f4ebcfa43e78344c71657dfce5f7`.
+- Tablet search-trigger layout fix (CSS + rebuilt `web/dist`):
+  `023b119727049b65c6daf4f26d564ed6029ee16c`.
+- Closure documentation commit: the commit containing this addendum (see
+  `git log -1` on branch `feature/phase-ii-blueprint`). It follows the build
+  intentionally: the preview binary correctly reports its embedded build
+  commit `023b119` and separately reports the newer `repo_head`, demonstrating
+  the provenance semantics required by §15.
+
+Release binaries built from clean tree at `023b119` (build time
+`1798386775142` ms):
+
+| Binary | SHA-256 |
+|---|---|
+| `target/release/tinsley-blueprint.exe` | `d75246a2e7c4c107470acb05d376b3d58313d806b5b1861105c8eb04401c0de6` |
+| `target/release/tinsley-server.exe` | `18aa252642e2cef98a589d80b69b2bd01d8aa2ef5be7769ce635ba19608ee2e6` |
+| `target/release/tinsley-tools.exe` | `1bbe11826cc23a438d21cacae5f8ea08105d7b154a84317a9979d804668fc04e` |
+
+Live preview verification of `/api/overview` and `/api/foundry/summary`
+returned `commit=023b119727049b65c6daf4f26d564ed6029ee16c`,
+`commit_source=embedded_at_build`, `working_tree_dirty=false`,
+`repo_head=023b119...`, `binary_sha256=d75246a2...` at the time of launch.
+Frontend production bundle: `web/dist/assets/index-BF1xoN8H.js` and
+`web/dist/assets/index-rg1JDp6B.css`, referenced by `web/dist/index.html`.
+
+### Automated verification
+
+- Rust workspace debug and release: `321 passed, 0 failed, 0 ignored` in each
+  profile (Blueprint: 9 unit, 9 auth_security, 2 corrections_api, 9 data_api,
+  6 ops_api, 7 refinements_api, 3 semantic_metadata; policy 12; server 264
+  including 6 Welcome Mail and duplicate-character idempotency tests; tools 0).
+- `python tools/blueprint/test_blueprint_integration.py`: exit 0.
+- `npm run build` in `crates/tinsley-blueprint/web`: `tsc --noEmit` clean and
+  Vite build succeeded.
+- `python tools/blueprint/check_catalog_drift.py`: `drift_detected=false`,
+  entities and metadata SHA-256 identical on regeneration; source client
+  version `1.0.1.21`; entities SHA-256 `3f7e4dfe8b8e4777893aa7ca6c4b66a6b6c0e7bf5cd1ff83abf9dd674a250a1b`,
+  metadata SHA-256 `73714d2a40a09b254cdcb09c28efba4c225366af201e00763e2f41cfedb3de59`.
+
+### Isolated 910-quest gameplay regression (final implementation)
+
+Executed `python tools/capture/run_isolated_quest_sweep.py --full` with
+`--expect-commit 023b119... --expect-server-sha256 18aa... --expect-tools-sha256 1bbe...`
+against clean pinned build; result `FULL SWEEP PASS`:
+
+| Metric | Result | Baseline | Match |
+|---|---:|---:|---|
+| Passed | 807 | 807 | yes |
+| Not drivable | 45 | 45 | yes |
+| Not eligible for client driver | 58 | 58 | yes |
+| Failed | 0 | 0 | yes |
+| Natural | 648 | 648 | yes |
+| Fixture-assisted | 159 | 159 | yes |
+| Evidence-blocked | 103 | 103 | yes |
+| Real-client verified | 0 | 0 | yes |
+
+Dataset-lock set SHA-256:
+`fa83ee9ad3336cad77b488640f05914159dd4772b125ef4a9caf6dfaaf7fd11d`.
+Sweep JSON SHA-256:
+`e45df4c34515ecb5fabfe4c8771ec8c9cb88b9ca4589996fb1f8426e38532861`.
+Independent audit JSON SHA-256:
+`3d2895923a83bfdc5cdbf8618da1d34a5209259be740a3266aec1dba564a702f`;
+integrity PASS (0 errors, 1 existing warning: task 11002 provisional
+tutorial-gacha behavior, unchanged from baseline). All provenance, natural and
+fixture categories match the protected baseline. This remains protocol-level
+verification, not real-client verification.
+
+### Browser, visual and runtime verification
+
+- Authenticated browser session checked Overview, Game Catalog (Canonical and
+  Epiphanies/Implements Sets), Sparrow Post, Welcome Mail, Quest Inspector,
+  Services & Builds.
+- Mobile viewport 390×844: `document.documentElement.scrollWidth == 390` on
+  Overview, Game Catalog, Sparrow Post, Quest Inspector and Welcome Mail; no
+  element-level overflow outside the intentionally scrollable
+  `.table-wrap.ws-audit-table` container on Overview.
+- Desktop/narrow-tablet review found the global search trigger squeezed to
+  `S…` at 764 px; fixed with a `max-width: 900px` compact (36 px icon-only)
+  rule in `styles-workshop.css`, rebuilt `web/dist`, and rechecked: trigger
+  width 36 px, text hidden, no horizontal page overflow.
+- Service lifecycle in the isolated preview reports all four supervised
+  services as `lifecycle_state=unknown`, `desired_state=null` with reason
+  "no listener observed and no desired state recorded; intentional stop cannot
+  be inferred", so Overview no longer shows critical attention warnings for
+  unconfigured/stopped services.
+- Log inspection after launch: 0 WARN/ERROR lines beyond the initial owner
+  bootstrap notice; one sampler worker start line; no duplicate workers.
+- Local-only screenshots saved under gitignored
+  `docs/blueprint/screenshots/`: `af-epiphanies.png`,
+  `af-implement-sets.png`, `af-set-detail.png`, `af-welcome-mail.png`,
+  `af-quest-inspector.png`, `af-services.png`, `af-mobile-catalog.png`,
+  `af-mobile-welcome-mail.png` (restricted game artwork, not committed).
+- Runtime process check: only `tinsley-blueprint.exe` PID 8708 is the
+  Blueprint preview; no game server, recorder or QA subprocesses remain.
+
+### Final owner acceptance preview
+
+- URL: `http://127.0.0.1:18798/`
+- Login: username `owner`; password is in
+  `C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
+  (staged isolated preview credential, never committed).
+- Preview PID: `8708`; Blueprint port `18798`; reserved service ports
+  `49100, 49101, 49102, 49103`.
+- State directory:
+  `C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-owner-preview`
+  (isolated; 20 datasets, 1,011 save files staged, tester5 supplemental state
+  copied; protected originals unchanged).
+- Shutdown:
+  `python C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
+  (fallback `taskkill /PID 8708 /T /F`).
+- Binary: `d75246a2...` built from `023b119`; metadata `73714d2a...`,
+  canonical entities `3f7e4dfe...`.
+
+Phase II is now feature-frozen pending owner acceptance. Phase III has not
+been started.
