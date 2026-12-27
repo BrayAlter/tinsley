@@ -1,6 +1,6 @@
 # Consolidated evidence blocker registry
 
-Verification baseline: `ec6a286` (code `d5a21ea`) pinned full sweep (2026-12-27), 807 protocol passes, 45 not drivable, 58 not eligible, 0 exercised failures (41 initial rows failed under load and passed isolated retry at 700 ms; originals retained in provenance). Audit on exact staged inputs: 648 natural, 159 fixture-assisted, 103 evidence-blocked, 0 unverified, 0 real-client verified. Pre-Blueprint QA fixes `a528542`, `29dd684`, `a115068` (pin `7779935`) have focused/loopback tests and their own pinned sweep; they do not validate older counts. See `docs/TINSLEY-ALPHA-LOCAL-QA.md`, `docs/TINSLEY-PRE-BLUEPRINT-QA-REPORT.md` and the implementation checklist.
+Verification baseline: `7779935` (code `a115068`, includes QA fixes `a528542`, `29dd684`, `a115068`) pinned full sweep (2026-12-27), 807 protocol passes, 45 not drivable, 58 not eligible, 0 exercised failures (40 initial rows failed under load and passed isolated retry at 700 ms; originals retained in provenance). Audit on exact staged inputs: 648 natural, 159 fixture-assisted, 103 evidence-blocked, 0 unverified, 0 real-client verified, integrity PASS. Earlier `ec6a286` baseline had identical counts. Each pin validates only its own commit. See `docs/TINSLEY-ALPHA-LOCAL-QA.md`, `docs/TINSLEY-PRE-BLUEPRINT-QA-REPORT.md` and the implementation checklist.
 
 | Severity | System | Affected | Exact missing mechanism | Existing evidence | Why speculation is required | Additional evidence needed | Alpha impact |
 |---|---|---|---|---|---|---|---|

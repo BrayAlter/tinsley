@@ -96,8 +96,11 @@ times: `docs/qa/QA-session-timeline.md`. Headline path:
   (talents, urban memory, coffee, expose, wind roads, business rewards),
   `test_phase_plan_progress.py`, `test_scripted_combat_crime.py` (20909 row 6; 10132
   override team 8) all PASS.
-- **Final pinned verification (`7779935`)**: see section 7 for sweep and audit numbers
-  (recorded when the pinned run completes).
+- **Final pinned verification (`7779935`)**: release 239 tests passed; focused 16-task
+  smoke 16/16 passed at 350 ms; full sweep 807 passed, 45 not drivable, 58 not eligible,
+  0 failed after 40 isolated retries at 700 ms; audit 648 natural, 159 fixture-assisted,
+  103 evidence-blocked, 0 unverified, 0 real-client, integrity PASS (0 errors, 2
+  warnings). Exact hashes, retry provenance and dataset lock are in section 7.
 
 ## 6. Evidence boundary and non-claims
 
@@ -117,5 +120,20 @@ times: `docs/qa/QA-session-timeline.md`. Headline path:
 
 ## 7. Final pinned verification (7779935)
 
-_Pending completion of the pinned sweep `proc_d37f30d8a01a`; values will be filled in
-from its artifacts (`alpha-777993596d9bdf1e4ecab8505f15b014859e396b-run/`)._
+Completed 2026-12-27 (pinned job `proc_d37f30d8a01a`; detached worktree with copied
+`data/`, loopback ports 49021/16021; artifacts under
+`C:/Users/brian/AppData/Local/hermes/cache/scratch/alpha-777993596d9bdf1e4ecab8505f15b014859e396b-run/`).
+
+| Stage | Result |
+|---|---|
+| Pin | `777993596d9bdf1e4ecab8505f15b014859e396b` (clean; code `a115068`), server SHA-256 `de527f7aaf8a6885dddd0120511e24434d654203951dea9ad0c65f9acbac0dda`, tools SHA-256 `7d807c18d2a9e729fdf1be57b7fdbdb61480bf25efaf0e878000037637d3718e`, framework SHA-256 `3ac0c4f8c12b6f0ab4895f94d4594fd07b73777c6b9d961500de7e1eef761387` |
+| Dataset lock | `fa83ee9ad3336cad77b488640f05914159dd4772b125ef4a9caf6dfaaf7fd11d` (25 datasets, 910 tasks; validator `VALIDATION PASS: 16 required datasets`) |
+| Release Rust tests | 239 passed, 0 failed |
+| Focused smoke (16 tasks: 9013, 11017, 11026, 21001, 21125, 21135, 31015, 31081, 31093, 41012, 80406, 80823, 80901, 80905, 91004, 11214601) | 16/16 passed at 350 ms; `smoke-report.json` SHA-256 `491242b32d8e9d0415397822aa155cf6e3558701b`, smoke `audit.json` SHA-256 `552c31ba3f0d2d07c87b72e39cdf5b2193ee819ad5b440bf7e720df5d30f8895`; integrity PASS (0 errors, 4 warnings incl. partial-scope and fixture-model mismatch) |
+| Full sweep (910 rows, 3 parallel shards, retry wait 700 ms) | **807 passed, 45 not drivable, 58 not eligible, 0 failed/error**. Initial shard pass had 40 failed rows (all `missing 10304` acknowledgment timing under load: 15/13/12/0); all 40 passed isolated retry at 700 ms and the originals are preserved in `provenance.override_attempts` (retried ids: 1010403, 1020503, 11031, 11035, 11244602, 21001, 25200202, 31031, 31093, 70107, 80107, 80215, 80310, 80351, 80353, 80357, 80401, 80403, 80408, 80468, 80504, 80603, 80607, 80822, 80902, 80913, 81208, 81211, 81212, 81303, 81307, 81311, 81312, 81316, 81403, 81509, 81602, 81604, 81610, 90061). `quest-executable-results.json` SHA-256 `2e832040d8de779d6987287bf2e1b7e9a806e9a3fe12f96b6c9b9bf8199027ac` |
+| Full audit (exact staged inputs; compat `dfdfd10f78e14fea764d221cff25d1c5574c0e925f9e4eda27a7e54b6f60276d`) | 648 natural (615 observed clean natural + 33 setup-only), 159 fixture-assisted, 103 evidence-blocked, 0 unverified, 0 real-client; ordered item hand-in 1 / natural 1 / invalid 0 / legacy 0; integrity PASS (0 errors, 2 warnings: fixture-model commit `9b2cdc1` mismatch note, provisional 11002). `audit.json` SHA-256 `7134a783d1d7e20d9f80cf296a1f1357acbc6941b964422c35dbe109995533c0` |
+
+Comparison with the pre-QA baseline `ec6a286`: identical counts (807/45/58, audit
+648/159/103/0) and identical dataset set and integrity status; only the pin commit and
+row provenance hashes changed (other than the isolated retry IDs, which differ by load).
+These automated results do not replace real-client verification of the three fixes.
