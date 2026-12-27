@@ -2190,18 +2190,30 @@ fn constellation_active(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         b
     };
     let Some(cid) = proto::owned_character_id(uid) else { return err(1) };
-    if !ctx.roster.contains(&cid) || point == 0 || point > 6 {
+    let Some(tb) = pg::tables() else { return err(5) };
+    // p_characterconstconfig.MaxConstellationLevel (authored 6).
+    let max_points = tb.config_u64("character_const", "MaxConstellationLevel", 6) as u32;
+    if !ctx.roster.contains(&cid) || point == 0 || point > max_points {
         return err(2);
     }
     let pts = constellation_points(&ctx.state, cid);
     if pts.contains(&point) || point > pts.len() as u32 + 1 {
         return err(3);
     }
-    let item = 11_801_000u32.saturating_add(cid.saturating_sub(1000));
+    // P_CharacterTable.Awaken_Item_Id (exported per character as
+    // progression.json characters.<cid>.awaken_item); client
+    // s_CSM_PDD_ConstellationData:GetActiveConstellationCostInfo charges 1.
+    let item = tb
+        .character(cid)
+        .and_then(|c| c.get("awaken_item"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    if item == 0 {
+        return err(2);
+    }
     if pg::bag_count(ctx.items, item) < 1 {
         return err(4);
     }
-    let Some(pt) = pg::tables() else { return err(5) };
     let mut st = ctx.state.clone();
     let mut items = ctx.items.clone();
     let mut frames = Vec::new();
@@ -2218,7 +2230,6 @@ fn constellation_active(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     if !pn::commit(ctx, st, items, ctx.roster.clone(), frames, true) {
         return err(6);
     }
-    let _ = pt;
     let mut b = Vec::new();
     put_varint_field(&mut b, 1, 0);
     put_bytes_field_always(&mut b, 2, &elem);
@@ -2341,7 +2352,10 @@ fn world_tree_upgrade(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         frames.push(pn::bag_change_frame(1, &changes));
     }
     st.world_skill.node_levels.insert(node_id.to_string(), next);
-    event_add(&mut st, 1, 1);
+    // World-skill node level-up is GES_WorldSkillNodeLevel (129), not
+    // GES_RoleLvUp (1). Achievements/newbie filter its row ID arg against
+    // p_worldskilltreenodeleveltable.ID; event_add records the subtype count.
+    event_add(&mut st, 129, 1);
     let info = world_tree_info(tree, &st);
     if !pn::commit(ctx, st, items, ctx.roster.clone(), frames, true) {
         let mut b = Vec::new();
@@ -4252,6 +4266,56 @@ mod tests {
             &mut reloaded_roster,
         );
         assert_eq!(requery, query, "duplicate observe must not distort the snapshot");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn constellation_uses_authored_awaken_item_and_world_tree_emits_129() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("const_world_tree");
+        let acct = "u_const_wt";
+        let mut state = State::default();
+        let mut roster = vec![1002u32];
+        let mut body = Vec::new();
+        proto::put_varint_field(&mut body, 1, proto::owned_inst_id(1002));
+        proto::put_varint_field(&mut body, 2, 1);
+
+        // Char 1002's authored Awaken_Item_Id is 11801001, not the old
+        // formula's 11801000 + (1002 - 1000) = 11801002.
+        let mut items = vec![(11801002u32, 1u32)];
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 22802, &body, &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 22803);
+        assert_ne!(result_code(&resp), 0);
+        assert_eq!(items, vec![(11801002, 1)]);
+
+        items = vec![(11801001, 1)];
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 22802, &body, &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 22803);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(pg::bag_count(&items, 11801001), 0);
+        assert_eq!(state.constellation.activated.get("1002"), Some(&vec![1]));
+
+        // World-skill node 1001 level 1 (row 10011) raises
+        // GES_WorldSkillNodeLevel (129), not GES_RoleLvUp (1).
+        let mut wt = Vec::new();
+        proto::put_varint_field(&mut wt, 1, 1001);
+        proto::put_varint_field(&mut wt, 2, 2);
+        items = vec![(22100001, 1)];
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 23972, &wt, &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 23973);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.world_skill.node_levels.get("1001"), Some(&1));
+        assert_eq!(state.activity.daily.progress.get("129"), Some(&1));
+        assert_eq!(state.activity.daily.progress.get("1"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
