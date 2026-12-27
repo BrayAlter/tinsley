@@ -2075,26 +2075,53 @@ pub const CMD_SC_MAIL_READ: u32 = 20603;
 pub const CMD_CS_MAIL_RECV_ALL: u32 = 20610;
 pub const CMD_SC_MAIL_RECV_ALL: u32 = 20611;
 
-/// 20601: `count` is -1 for "all", then one entry per mail.
-fn mail_entry(id: u64, items: &[(u32, u32)], title: &str, body: &str) -> Vec<u8> {
-    let mut m = Vec::new();
-    put_varint_field(&mut m, 1, id);
-    for (item_id, count) in items {
+/// One mail entry for 20601 (list) and 20612 (add/del notify). The static
+/// mailbox uses sender "Operations Team" and the fixed sent/expire stamps;
+/// Sparrow Post admin mails carry their own sender, sent time and expiry
+/// (unix seconds; the static mailbox expires 2100-01-01).
+pub struct MailWire<'a> {
+    pub id: u64,
+    pub items: &'a [(u32, u32)],
+    pub title: &'a str,
+    pub sender: &'a str,
+    pub body: &'a str,
+    pub sent_at_secs: u64,
+    pub expires_at_secs: u64,
+}
+
+fn mail_entry_wire(m: &MailWire<'_>) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, m.id);
+    for (item_id, count) in m.items {
         let mut it = Vec::new();
         put_varint_field(&mut it, 1, *item_id as u64);
         put_varint_field(&mut it, 2, *count as u64);
-        put_bytes_field_always(&mut m, 6, &it);
+        put_bytes_field_always(&mut b, 6, &it);
     }
-    put_varint_field(&mut m, 8, 1_797_386_400);
-    put_varint_field(&mut m, 12, 1);
-    put_varint_field(&mut m, 13, 4_102_444_800);
+    put_varint_field(&mut b, 8, m.sent_at_secs);
+    put_varint_field(&mut b, 12, 1);
+    put_varint_field(&mut b, 13, m.expires_at_secs);
+    // Content block: 1 language, 2 subject/title, 3 sender, 4 body.
     let mut c = Vec::new();
     put_bytes_field(&mut c, 1, b"en_US");
-    put_bytes_field(&mut c, 2, title.as_bytes());
-    put_bytes_field(&mut c, 3, b"Operations Team");
-    put_bytes_field(&mut c, 4, body.as_bytes());
-    put_bytes_field_always(&mut m, 14, &c);
-    m
+    put_bytes_field(&mut c, 2, m.title.as_bytes());
+    put_bytes_field(&mut c, 3, m.sender.as_bytes());
+    put_bytes_field(&mut c, 4, m.body.as_bytes());
+    put_bytes_field_always(&mut b, 14, &c);
+    b
+}
+
+/// 20601: `count` is -1 for "all", then one entry per mail.
+fn mail_entry(id: u64, items: &[(u32, u32)], title: &str, body: &str) -> Vec<u8> {
+    mail_entry_wire(&MailWire {
+        id,
+        items,
+        title,
+        sender: "Operations Team",
+        body,
+        sent_at_secs: 1_797_386_400,
+        expires_at_secs: 4_102_444_800,
+    })
 }
 
 pub fn sc_mail_list(mails: &[(u64, &[(u32, u32)], &str, &str)]) -> Vec<u8> {
@@ -2102,6 +2129,17 @@ pub fn sc_mail_list(mails: &[(u64, &[(u32, u32)], &str, &str)]) -> Vec<u8> {
     put_varint_field(&mut b, 2, u64::MAX);
     for (id, items, title, body) in mails {
         put_bytes_field_always(&mut b, 3, &mail_entry(*id, items, title, body));
+    }
+    b
+}
+
+/// 20601 with explicit sender/timestamps (owned dynamic admin mails from
+/// Sparrow Post, `blueprint/mail.json`). Same wire shape as `sc_mail_list`.
+pub fn sc_mail_list_wire(mails: &[MailWire<'_>]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 2, u64::MAX);
+    for m in mails {
+        put_bytes_field_always(&mut b, 3, &mail_entry_wire(m));
     }
     b
 }
@@ -2119,6 +2157,22 @@ pub fn sc_mail_add_del(add: &[(u64, &[(u32, u32)], &str, &str)], del: &[u64]) ->
     let mut b = Vec::new();
     for (id, items, title, body) in add {
         put_bytes_field_always(&mut b, 1, &mail_entry(*id, items, title, body));
+    }
+    if !del.is_empty() {
+        let mut packed = Vec::new();
+        for id in del {
+            put_varint(&mut packed, *id);
+        }
+        put_bytes_field_always(&mut b, 2, &packed);
+    }
+    b
+}
+
+/// 20612 with explicit sender/timestamps, mirroring `sc_mail_add_del`.
+pub fn sc_mail_add_del_wire(add: &[MailWire<'_>], del: &[u64]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for m in add {
+        put_bytes_field_always(&mut b, 1, &mail_entry_wire(m));
     }
     if !del.is_empty() {
         let mut packed = Vec::new();
@@ -3433,5 +3487,71 @@ mod team_gem_proto_tests {
         assert_eq!(field_varint(&f, 1), Some(1119));
         assert!(field_bytes(&f, 2).is_none(), "no team_data on rejection");
         assert!(body == vec![0x08, 0xdf, 0x08]);
+    }
+}
+
+#[cfg(test)]
+mod mail_wire_tests {
+    use super::*;
+
+    #[test]
+    fn static_and_wire_mail_builders_encode_identically() {
+        let legacy = sc_mail_list(&[(1, &[(770_002, 100)], "Title", "Body")]);
+        let wire = sc_mail_list_wire(&[MailWire {
+            id: 1,
+            items: &[(770_002, 100)],
+            title: "Title",
+            sender: "Operations Team",
+            body: "Body",
+            sent_at_secs: 1_797_386_400,
+            expires_at_secs: 4_102_444_800,
+        }]);
+        assert_eq!(legacy, wire, "20601 static encoding must be unchanged");
+
+        let legacy_add = sc_mail_add_del(&[(1, &[(770_002, 100)], "Title", "Body")], &[5, 6]);
+        let wire_add = sc_mail_add_del_wire(
+            &[MailWire {
+                id: 1,
+                items: &[(770_002, 100)],
+                title: "Title",
+                sender: "Operations Team",
+                body: "Body",
+                sent_at_secs: 1_797_386_400,
+                expires_at_secs: 4_102_444_800,
+            }],
+            &[5, 6],
+        );
+        assert_eq!(legacy_add, wire_add, "20612 static encoding must be unchanged");
+    }
+
+    #[test]
+    fn admin_mail_entry_carries_subject_sender_body_and_attachments() {
+        let body = sc_mail_list_wire(&[MailWire {
+            id: 1001,
+            items: &[(770_002, 100)],
+            title: "Admin Subject",
+            sender: "Blueprint",
+            body: "Admin Body",
+            sent_at_secs: 1_800_000_000,
+            expires_at_secs: 1_900_000_000,
+        }]);
+        let outer = parse_fields(&body);
+        assert_eq!(field_varint(&outer, 2), Some(u64::MAX), "count = -1 (all)");
+        let entry = field_bytes(&outer, 3).expect("mail entry");
+        let f = parse_fields(entry);
+        assert_eq!(field_varint(&f, 1), Some(1001));
+        assert_eq!(field_varint(&f, 8), Some(1_800_000_000), "sent_at");
+        assert_eq!(field_varint(&f, 12), Some(1));
+        assert_eq!(field_varint(&f, 13), Some(1_900_000_000), "expires_at");
+        let att = field_bytes(&f, 6).expect("attachment");
+        let af = parse_fields(att);
+        assert_eq!(field_varint(&af, 1), Some(770_002));
+        assert_eq!(field_varint(&af, 2), Some(100));
+        let content = field_bytes(&f, 14).expect("content");
+        let cf = parse_fields(content);
+        assert_eq!(field_bytes(&cf, 1), Some(&b"en_US"[..]));
+        assert_eq!(field_bytes(&cf, 2), Some(&b"Admin Subject"[..]), "subject");
+        assert_eq!(field_bytes(&cf, 3), Some(&b"Blueprint"[..]), "sender");
+        assert_eq!(field_bytes(&cf, 4), Some(&b"Admin Body"[..]), "body");
     }
 }

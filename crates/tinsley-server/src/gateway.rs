@@ -1878,34 +1878,253 @@ fn save_mail_state(data_dir: &std::path::Path, account: &str, st: &MailState) {
     let _ = std::fs::write(mail_state_file(data_dir, account), v.to_string());
 }
 
-fn mail_available(
+// ---------------------------------------------------------------------------
+// Sparrow Post admin mail: `<data_dir>/blueprint/mail.json` is written
+// atomically by the Blueprint backend and read here on list/claim/red-dot
+// paths. The parsed file is cached by mtime+size; a missing or corrupt file
+// falls back to the static mailbox (warn once, never panic). Admin ids start
+// at 1000 so they never collide with the static ids 1..7.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct AdminMail {
+    mail_id: u64,
+    account: String,
+    subject: String,
+    body: String,
+    sender: String,
+    attachments: Vec<(u32, u32)>,
+    created_at_ms: i64,
+    expires_at_ms: Option<i64>,
+}
+
+#[derive(Default, Clone, Debug)]
+struct AdminMailFile {
+    mails: Vec<AdminMail>,
+}
+
+#[derive(Default)]
+struct AdminMailCache {
+    path: Option<std::path::PathBuf>,
+    exists: bool,
+    mtime: Option<SystemTime>,
+    size: u64,
+    parsed: AdminMailFile,
+    warned: bool,
+}
+
+fn admin_mail_cache() -> &'static std::sync::Mutex<AdminMailCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<AdminMailCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(AdminMailCache::default()))
+}
+
+/// One mailbox entry as delivered to the client: either a static welcome mail
+/// (ids 1..7) or an active Sparrow Post admin mail (ids >= 1000).
+#[derive(Clone, Debug)]
+struct MailItem {
+    id: u64,
+    items: Vec<(u32, u32)>,
+    title: String,
+    body: String,
+    sender: String,
+    sent_at_secs: u64,
+    expires_at_secs: u64,
+}
+
+impl MailItem {
+    fn wire(&self) -> proto::MailWire<'_> {
+        proto::MailWire {
+            id: self.id,
+            items: &self.items,
+            title: &self.title,
+            sender: &self.sender,
+            body: &self.body,
+            sent_at_secs: self.sent_at_secs,
+            expires_at_secs: self.expires_at_secs,
+        }
+    }
+}
+
+fn parse_admin_mail_json(raw: &[u8]) -> Result<AdminMailFile, String> {
+    let v: serde_json::Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    if v.get("schema").and_then(|x| x.as_u64()) != Some(1) {
+        return Err("unsupported schema (expected 1)".to_string());
+    }
+    let arr = v
+        .get("mails")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| "missing mails array".to_string())?;
+    let mut mails = Vec::new();
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for m in arr {
+        let Some(mail_id) = m.get("mail_id").and_then(|x| x.as_u64()) else { continue };
+        // Admin ids start at 1000; anything lower would collide with the
+        // static welcome mails and is ignored.
+        if mail_id < 1000 || !seen.insert(mail_id) {
+            continue;
+        }
+        let account = m.get("account").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if account.is_empty() {
+            continue;
+        }
+        let attachments: Vec<(u32, u32)> = m
+            .get("attachments")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|at| {
+                        let item_id = at.get("item_id").and_then(|x| x.as_u64())?;
+                        let count = at.get("count").and_then(|x| x.as_u64()).unwrap_or(1);
+                        if item_id == 0 || item_id > u64::from(u32::MAX) || count == 0 {
+                            return None;
+                        }
+                        Some((item_id as u32, count.min(u64::from(u32::MAX)) as u32))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        mails.push(AdminMail {
+            mail_id,
+            account,
+            subject: m.get("subject").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            body: m.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            sender: m.get("sender").and_then(|x| x.as_str()).unwrap_or("Blueprint").to_string(),
+            attachments,
+            created_at_ms: m.get("created_at_ms").and_then(|x| x.as_i64()).unwrap_or(0),
+            expires_at_ms: m.get("expires_at_ms").and_then(|x| x.as_i64()),
+        });
+    }
+    Ok(AdminMailFile { mails })
+}
+
+/// Parsed `<data_dir>/blueprint/mail.json`, cached by path+mtime+size.
+fn load_admin_mail_file(data_dir: &std::path::Path) -> AdminMailFile {
+    let path = data_dir.join("blueprint").join("mail.json");
+    let mut cache = admin_mail_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let meta = std::fs::metadata(&path);
+    let (exists, mtime, size) = match &meta {
+        Ok(m) => (true, m.modified().ok(), m.len()),
+        Err(_) => (false, None, 0),
+    };
+    if cache.path.as_deref() == Some(path.as_path())
+        && cache.exists == exists
+        && cache.mtime == mtime
+        && cache.size == size
+    {
+        return cache.parsed.clone();
+    }
+    cache.path = Some(path.clone());
+    cache.exists = exists;
+    cache.mtime = mtime;
+    cache.size = size;
+    cache.parsed = AdminMailFile::default();
+    if !exists {
+        return cache.parsed.clone();
+    }
+    match std::fs::read(&path) {
+        Ok(raw) => match parse_admin_mail_json(&raw) {
+            Ok(parsed) => cache.parsed = parsed,
+            Err(e) => {
+                if !cache.warned {
+                    warn!("admin mail: ignoring corrupt {}: {e}", path.display());
+                    cache.warned = true;
+                }
+            }
+        },
+        Err(e) => {
+            if !cache.warned {
+                warn!("admin mail: cannot read {}: {e}", path.display());
+                cache.warned = true;
+            }
+        }
+    }
+    cache.parsed.clone()
+}
+
+/// Active admin mails for `account` (targeted + broadcast `"*"`), skipping
+/// expired entries and ids already deleted in the account's MailState.
+fn admin_mails_for(
+    data_dir: &std::path::Path,
+    account: &str,
     st: &MailState,
-) -> Vec<(u64, &'static [(u32, u32)], &'static str, &'static str)> {
+    now_ms: i64,
+) -> Vec<MailItem> {
+    let mut mails: Vec<AdminMail> = load_admin_mail_file(data_dir)
+        .mails
+        .into_iter()
+        .filter(|m| {
+            (m.account == "*" || m.account == account)
+                && m.expires_at_ms.map_or(true, |exp| exp >= now_ms)
+                && !st.deleted.contains(&m.mail_id)
+        })
+        .collect();
+    mails.sort_by_key(|m| m.mail_id);
+    mails
+        .into_iter()
+        .map(|m| MailItem {
+            id: m.mail_id,
+            items: m.attachments,
+            title: m.subject,
+            body: m.body,
+            sender: if m.sender.is_empty() { "Blueprint".to_string() } else { m.sender },
+            sent_at_secs: if m.created_at_ms > 0 {
+                (m.created_at_ms / 1000) as u64
+            } else {
+                1_797_386_400
+            },
+            expires_at_secs: m
+                .expires_at_ms
+                .map(|ms| (ms.max(0) / 1000) as u64)
+                .unwrap_or(4_102_444_800),
+        })
+        .collect()
+}
+
+/// Static welcome mails with the same sender/stamps the legacy builder used.
+fn static_mail_items() -> Vec<MailItem> {
     mailbox()
         .into_iter()
-        .filter(|(id, ..)| !st.deleted.contains(id))
+        .map(|(id, items, title, body)| MailItem {
+            id,
+            items: items.to_vec(),
+            title: title.to_string(),
+            body: body.to_string(),
+            sender: "Operations Team".to_string(),
+            sent_at_secs: 1_797_386_400,
+            expires_at_secs: 4_102_444_800,
+        })
         .collect()
+}
+
+/// Static mailbox (ids 1..7, exact order/content) followed by active admin
+/// mails for this account (ids >= 1000, ascending).
+fn mail_available(data_dir: &std::path::Path, account: &str, st: &MailState) -> Vec<MailItem> {
+    let now_ms = unix_ms() as i64;
+    let mut out: Vec<MailItem> = static_mail_items()
+        .into_iter()
+        .filter(|m| !st.deleted.contains(&m.id))
+        .collect();
+    out.extend(admin_mails_for(data_dir, account, st, now_ms));
+    out
 }
 
 /// True when at least one delivered mailbox mail still has unclaimed
 /// attachments. Drives static red point 2002 (MainMenu_Mail).
 pub(crate) fn mail_has_claimable(data_dir: &std::path::Path, account: &str) -> bool {
     let st = load_mail_state(data_dir, account);
-    mailbox().into_iter().any(|(id, items, ..)| {
-        !items.is_empty() && !st.deleted.contains(&id) && !st.claimed.contains(&id)
-    })
+    mail_available(data_dir, account, &st)
+        .into_iter()
+        .any(|m| !m.items.is_empty() && !st.claimed.contains(&m.id))
 }
 
 /// Mail ids with unclaimed attachments, used as business ids for the 5001
 /// Mail_Item dynamic red dot (official carries mail_id, e.g. 201001001).
 pub(crate) fn mail_unclaimed_ids(data_dir: &std::path::Path, account: &str) -> Vec<u64> {
     let st = load_mail_state(data_dir, account);
-    mailbox()
+    mail_available(data_dir, account, &st)
         .into_iter()
-        .filter(|(id, items, ..)| {
-            !items.is_empty() && !st.deleted.contains(id) && !st.claimed.contains(id)
-        })
-        .map(|(id, ..)| id)
+        .filter(|m| !m.items.is_empty() && !st.claimed.contains(&m.id))
+        .map(|m| m.id)
         .collect()
 }
 
@@ -1926,18 +2145,19 @@ fn claim_mail_items(
     let mut changed: Vec<(u32, u32)> = Vec::new();
     let mut award: Vec<(u32, u32)> = Vec::new();
     let mut unlocked_char = false;
+    // Snapshot of static + active admin mails for this account (expired and
+    // deleted entries are already filtered out).
+    let avail = mail_available(data_dir, account, st);
     for mid in ids {
         if st.claimed.contains(mid) || st.deleted.contains(mid) {
             continue;
         }
-        let Some((_id, mail_items, _title, _body)) =
-            mailbox().into_iter().find(|(id, ..)| id == mid)
-        else {
+        let Some(mail) = avail.iter().find(|m| m.id == *mid) else {
             continue;
         };
         newly.push(*mid);
         let mut normal_items: Vec<(u32, u32)> = Vec::new();
-        for &(iid, cnt) in mail_items {
+        for &(iid, cnt) in &mail.items {
             if iid == 11_051_011 {
                 unlocked_char = true;
                 award.push((iid, cnt));
@@ -2019,6 +2239,205 @@ fn claim_mail_items(
         }
     }
     newly
+}
+
+// ---------------------------------------------------------------------------
+// Blueprint session registry: `<data_dir>/blueprint/sessions.json` mirrors the
+// currently logged-in connections so the Blueprint Overview can report online
+// players. Writes are atomic (temp+rename), progress touches are throttled to
+// at most one write per second, and failures only log a warning.
+// ---------------------------------------------------------------------------
+
+const SESSION_TOUCH_THROTTLE_MS: i64 = 1000;
+
+#[derive(Clone, Debug)]
+struct SessionEntry {
+    conn: u32,
+    account: String,
+    role_id: Option<u64>,
+    login_at_ms: i64,
+    map_id: Option<u64>,
+    updated_at_ms: i64,
+}
+
+struct SessionRegistry {
+    path: std::path::PathBuf,
+    entries: Vec<SessionEntry>,
+    last_write_ms: i64,
+    warned: bool,
+}
+
+impl SessionRegistry {
+    fn new(data_dir: &std::path::Path) -> Self {
+        let dir = data_dir.join("blueprint");
+        let _ = std::fs::create_dir_all(&dir);
+        Self {
+            path: dir.join("sessions.json"),
+            entries: Vec::new(),
+            last_write_ms: 0,
+            warned: false,
+        }
+    }
+
+    fn write_atomic(&mut self, force: bool) {
+        let now = unix_ms() as i64;
+        if !force && now.saturating_sub(self.last_write_ms) < SESSION_TOUCH_THROTTLE_MS {
+            return;
+        }
+        self.last_write_ms = now;
+        let mut entries = self.entries.clone();
+        entries.sort_by_key(|e| e.conn);
+        let v = serde_json::json!({
+            "schema": 1,
+            "gateway_pid": std::process::id(),
+            "updated_at_ms": now,
+            "sessions": entries
+                .iter()
+                .map(|e| serde_json::json!({
+                    "conn": e.conn,
+                    "account": e.account,
+                    "role_id": e.role_id,
+                    "login_at_ms": e.login_at_ms,
+                    "map_id": e.map_id,
+                    "updated_at_ms": e.updated_at_ms,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let Ok(bytes) = serde_json::to_vec(&v) else { return };
+        let tmp = self.path.with_extension("json.tmp");
+        let res = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &self.path));
+        match res {
+            Ok(()) => self.warned = false,
+            Err(e) => {
+                if !self.warned {
+                    warn!("sessions registry write failed: {e}");
+                    self.warned = true;
+                }
+            }
+        }
+    }
+
+    /// Register (or refresh) a completed account login for this connection.
+    fn login(&mut self, conn: u32, account: &str, role_id: Option<u64>, map_id: Option<u64>) {
+        if account.is_empty() {
+            return;
+        }
+        let now = unix_ms() as i64;
+        if let Some(e) = self.entries.iter_mut().find(|e| e.conn == conn) {
+            e.account = account.to_string();
+            if role_id.is_some() {
+                e.role_id = role_id;
+            }
+            if map_id.is_some() {
+                e.map_id = map_id;
+            }
+            e.login_at_ms = now;
+            e.updated_at_ms = now;
+        } else {
+            self.entries.push(SessionEntry {
+                conn,
+                account: account.to_string(),
+                role_id,
+                login_at_ms: now,
+                map_id,
+                updated_at_ms: now,
+            });
+        }
+        self.write_atomic(true);
+    }
+
+    /// Record progress (role login, map enter, heartbeat, app traffic). The
+    /// in-memory entry is always refreshed; the file is written at most once
+    /// per second unless `force` is set.
+    fn progress(
+        &mut self,
+        conn: u32,
+        account: &str,
+        role_id: Option<u64>,
+        map_id: Option<u64>,
+        force: bool,
+    ) {
+        if account.is_empty() {
+            return;
+        }
+        let now = unix_ms() as i64;
+        if let Some(e) = self.entries.iter_mut().find(|e| e.conn == conn) {
+            if role_id.is_some() {
+                e.role_id = role_id;
+            }
+            if map_id.is_some() {
+                e.map_id = map_id;
+            }
+            e.updated_at_ms = now;
+        } else {
+            self.entries.push(SessionEntry {
+                conn,
+                account: account.to_string(),
+                role_id,
+                login_at_ms: now,
+                map_id,
+                updated_at_ms: now,
+            });
+        }
+        self.write_atomic(force);
+    }
+
+    /// Remove a connection on disconnect and flush the file immediately so no
+    /// stale entry lingers.
+    fn remove(&mut self, conn: u32) {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.conn != conn);
+        if before != self.entries.len() {
+            self.write_atomic(true);
+        }
+    }
+}
+
+fn session_registry() -> &'static std::sync::Mutex<Option<SessionRegistry>> {
+    static REG: std::sync::OnceLock<std::sync::Mutex<Option<SessionRegistry>>> =
+        std::sync::OnceLock::new();
+    REG.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn session_reg_init(data_dir: &std::path::Path) {
+    let mut reg = SessionRegistry::new(data_dir);
+    reg.write_atomic(true);
+    if let Ok(mut guard) = session_registry().lock() {
+        *guard = Some(reg);
+    }
+}
+
+fn session_reg_login(conn: u32, account: &str, role_id: Option<u64>, map_id: Option<u64>) {
+    if let Ok(mut guard) = session_registry().lock() {
+        if let Some(reg) = guard.as_mut() {
+            reg.login(conn, account, role_id, map_id);
+        }
+    }
+}
+
+fn session_reg_progress(
+    conn: u32,
+    account: &str,
+    role_id: Option<u64>,
+    map_id: Option<u64>,
+    force: bool,
+) {
+    if account.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = session_registry().lock() {
+        if let Some(reg) = guard.as_mut() {
+            reg.progress(conn, account, role_id, map_id, force);
+        }
+    }
+}
+
+fn session_reg_remove(conn: u32) {
+    if let Ok(mut guard) = session_registry().lock() {
+        if let Some(reg) = guard.as_mut() {
+            reg.remove(conn);
+        }
+    }
 }
 
 fn ach_on_steps(
@@ -2878,6 +3297,9 @@ fn check_content_generation(saved_dir: &Path, data_dir: &Path) {
 pub async fn serve(cfg: Config) -> std::io::Result<()> {
     let log_dir = cfg.data_dir.join("logs");
     fs::create_dir_all(&log_dir)?;
+    // Publish an empty Blueprint session registry right at startup; logins
+    // fill it in and disconnects remove their entries.
+    session_reg_init(&cfg.data_dir);
     let _ = PAK_KEYS.set(load_pak_keys(&cfg.data_dir));
     let _ = BATTLE_ROWS.set(load_battle_rows(&cfg.data_dir));
     let _ = BATTLE_TEMPLATES.set(crate::battle_codec::load_row_values(&cfg.data_dir.join("battle_attributes.json")));
@@ -3163,6 +3585,9 @@ async fn session(
                                     }
                                     // TCP keepalive: answer with an HB ack frame (12 bytes: u32 rttSvrMs, u64 ackMs)
                                     if pt.is_empty() {
+                                        // Heartbeat also refreshes the Blueprint session registry
+                                        // (throttled to at most one file write per second).
+                                        session_reg_progress(n as u32, &account, None, None, false);
                                         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
                                         let mut b1 = Vec::with_capacity(12);
                                         b1.extend_from_slice(&0u32.to_be_bytes());
@@ -3224,6 +3649,9 @@ async fn session(
                                     match proto::parse_envelope(&pt) {
                                         Some(env) => {
                                             info!("#{n} app cmd={} bodyLen={} body={}", env.cmd, env.body.len(), hex(&env.body[..env.body.len().min(240)]));
+                                            // Any app traffic refreshes the session registry
+                                            // (throttled, so this is at most one write per second).
+                                            session_reg_progress(n as u32, &account, None, None, false);
                                             if env.cmd == proto::CMD_CS_PAK_KEY_QUERY {
                                                 let table = PAK_KEYS.get().map(|v| v.as_slice()).unwrap_or(&[]);
                                                 let chunk = 64usize;
@@ -3393,6 +3821,7 @@ async fn session(
                                                             );
                                                         }
                                                         current_map = map_id;
+                                                        session_reg_progress(n as u32, &account, None, Some(map_id), true);
                                                         let now_instance = is_instance_map(map_id, map_type);
                                                         if !now_instance && last_map_was_instance {
                                                             pending_instance_exit = true;
@@ -4318,6 +4747,7 @@ async fn session(
                                                 let exited_map = if last_instance_map_id != 0 { last_instance_map_id } else { current_map };
                                                 if map_type == 0 && (last_map_was_instance || pending_instance_exit) {
                                                     current_map = map_id;
+                                                    session_reg_progress(n as u32, &account, None, Some(map_id), true);
                                                     last_map_was_instance = false;
                                                     pending_instance_exit = false;
                                                     last_instance_map_id = 0;
@@ -4436,6 +4866,7 @@ async fn session(
                                                     }
                                                 }
                                                 current_map = map_id;
+                                                session_reg_progress(n as u32, &account, None, Some(map_id), true);
                                                 last_map_was_instance = is_instance_map(map_id, map_type);
                                                 if is_instance_map(map_id, map_type) {
                                                     pending_instance_exit = false;
@@ -4519,16 +4950,19 @@ async fn session(
         touch_login_days(&cfg.data_dir, &account);
         {
             let mut mst = load_mail_state(&cfg.data_dir, &account);
-            let avail = mail_available(&mst);
+            let avail = mail_available(&cfg.data_dir, &account, &mst);
             let fresh: Vec<u64> = avail
                 .iter()
-                .map(|(id, ..)| *id)
+                .map(|m| m.id)
                 .filter(|id| !mst.delivered.contains(id))
                 .collect();
             if !fresh.is_empty() {
-                let adds: Vec<(u64, &[(u32, u32)], &str, &str)> =
-                    avail.iter().cloned().filter(|(id, ..)| fresh.contains(id)).collect();
-                replies.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del(&adds, &[])));
+                let adds: Vec<proto::MailWire> = avail
+                    .iter()
+                    .filter(|m| fresh.contains(&m.id))
+                    .map(|m| m.wire())
+                    .collect();
+                replies.push((proto::CMD_SC_MAIL_ADD_DEL, proto::sc_mail_add_del_wire(&adds, &[])));
                 for id in fresh {
                     mst.delivered.push(id);
                 }
@@ -4592,6 +5026,7 @@ async fn session(
                                                             );
                                                         }
                                                         current_map = map_id;
+                                                        session_reg_progress(n as u32, &account, None, Some(map_id), true);
                                                         save_progress(&cfg.data_dir, &account, role_id, role_gender, &role_name, &second_role_name, role_named, map_id, &Some(st.clone()), &items);
                                                         {
                                                             let sync = sync_team_world_frames(&cfg.data_dir, &account, &mut pstate, &task_state, &[]);
@@ -5390,6 +5825,12 @@ async fn session(
                                                     }
                                                     role_id = role_id_for(&account);
                                                     info!("#{n} account '{account}' role_id={role_id}");
+                                                    session_reg_login(
+                                                        n as u32,
+                                                        &account,
+                                                        if role_id != 0 { Some(role_id) } else { None },
+                                                        if current_map != 0 { Some(current_map) } else { None },
+                                                    );
                                                     let body = proto::sc_account_login(&userid, proto::WORLD_ID, now_secs(), if role_id != 0 { role_id } else { role_id_for(&account) });
                                                     Some((proto::CMD_SC_ACCOUNT_LOGIN, body))
                                                 }
@@ -5397,6 +5838,7 @@ async fn session(
                                                     Some((proto::CMD_SC_CREATE_ROLE, proto::sc_create_role(if role_id != 0 { role_id } else { ROLE_ID })))
                                                 }
                                                 proto::CMD_CS_ROLE_LOGIN => {
+                                                    session_reg_progress(n as u32, &account, None, None, true);
                                                     let host = std::env::var("TINSLEY_WORLD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
                                                     let port = std::env::var("TINSLEY_WORLD_PORT").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(cfg.public_gate_port as i32);
                                                     let login_map = if role_named && current_map != 0 { current_map } else { proto::CREATE_ROLE_MAP_ID };
@@ -6068,9 +6510,10 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 }
                                                 proto::CMD_CS_MAIL_GET_LIST => {
                                                     let mst = load_mail_state(&cfg.data_dir, &account);
-                                                    let list = mail_available(&mst);
-                                                    info!("#{n} mail list -> {} mails", list.len());
-                                                    Some((proto::CMD_SC_MAIL_GET_LIST, proto::sc_mail_list(&list)))
+                                                    let list = mail_available(&cfg.data_dir, &account, &mst);
+                                                    let wires: Vec<proto::MailWire> = list.iter().map(|m| m.wire()).collect();
+                                                    info!("#{n} mail list -> {} mails", wires.len());
+                                                    Some((proto::CMD_SC_MAIL_GET_LIST, proto::sc_mail_list_wire(&wires)))
                                                 }
                                                 proto::CMD_CS_MAIL_READ => {
                                                     let f = proto::parse_fields(env.body);
@@ -6122,7 +6565,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 }
                                                 proto::CMD_CS_MAIL_RECV_ALL => {
                                                     let mut mst = load_mail_state(&cfg.data_dir, &account);
-                                                    let ids: Vec<u64> = mail_available(&mst).iter().map(|(id, ..)| *id).filter(|id| !mst.claimed.contains(id)).collect();
+                                                    let ids: Vec<u64> = mail_available(&cfg.data_dir, &account, &mst).iter().map(|m| m.id).filter(|id| !mst.claimed.contains(id)).collect();
                                                     let newly = claim_mail_items(&cfg.data_dir, &account, &ids, &mut mst, &mut items, &mut wallet, &mut pstate, &mut ach, &mut roster, &mut extra);
                                                     if !newly.is_empty() && !mail_has_claimable(&cfg.data_dir, &account) {
                                                         extra.extend(crate::systems_extras::redpoint_notify_frames(2, &[2002], &[]));
@@ -7821,6 +8264,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
             }
         }
     }
+    session_reg_remove(n as u32);
     info!("connection #{n} closed after {total} bytes");
 }
 
@@ -11051,6 +11495,414 @@ mod team_gem_tests {
         assert_eq!(saved["slot"], 2);
         let arr = saved["members"][0].as_array().unwrap();
         assert_eq!(arr.len(), 2, "gemless member array stays [inst, cid]");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod blueprint_integration_tests {
+    use super::*;
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("tinsley-blueprint-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        dir
+    }
+
+    fn tables() -> &'static crate::progression::Tables {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let _ = crate::progression::init(&root);
+        crate::progression::tables().expect("data/progression.json must load")
+    }
+
+    fn now_ms() -> i64 {
+        unix_ms() as i64
+    }
+
+    fn write_admin_mail_file(dir: &std::path::Path, v: &serde_json::Value) {
+        let bp = dir.join("blueprint");
+        std::fs::create_dir_all(&bp).unwrap();
+        std::fs::write(bp.join("mail.json"), serde_json::to_vec(v).unwrap()).unwrap();
+    }
+
+    fn admin_mail_json(now: i64) -> serde_json::Value {
+        serde_json::json!({
+            "schema": 1,
+            "next_id": 1005,
+            "mails": [
+                {
+                    "mail_id": 1001,
+                    "account": "tester5",
+                    "subject": "Targeted Hello",
+                    "body": "Only for tester5",
+                    "sender": "Blueprint",
+                    "attachments": [{"item_id": 770002, "count": 100}],
+                    "created_at_ms": now - 5000,
+                    "expires_at_ms": null,
+                    "created_by": "owner",
+                    "batch_id": "b1"
+                },
+                {
+                    "mail_id": 1002,
+                    "account": "*",
+                    "subject": "Broadcast Notice",
+                    "body": "Server wide",
+                    "sender": "GM Team",
+                    "attachments": [{"item_id": 770002, "count": 5}],
+                    "created_at_ms": now - 4000,
+                    "expires_at_ms": now + 3_600_000,
+                    "created_by": "owner",
+                    "batch_id": "b1"
+                },
+                {
+                    "mail_id": 1003,
+                    "account": "tester5",
+                    "subject": "Expired Reward",
+                    "body": "Too late",
+                    "sender": "Blueprint",
+                    "attachments": [{"item_id": 770002, "count": 7}],
+                    "created_at_ms": now - 20_000,
+                    "expires_at_ms": now - 1000,
+                    "created_by": "owner",
+                    "batch_id": "b2"
+                },
+                {
+                    "mail_id": 1004,
+                    "account": "someone_else",
+                    "subject": "Other Player",
+                    "body": "Not for tester5",
+                    "sender": "Blueprint",
+                    "attachments": [{"item_id": 770002, "count": 1}],
+                    "created_at_ms": now - 3000,
+                    "expires_at_ms": null,
+                    "created_by": "owner",
+                    "batch_id": "b3"
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn admin_mail_list_applies_targeting_expiry_and_deletion() {
+        let dir = tmp_dir("mail_list");
+        write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
+        let account = "tester5";
+        let st = MailState::default();
+        let list = mail_available(&dir, account, &st);
+        let ids: Vec<u64> = list.iter().map(|m| m.id).collect();
+        // static ids 1..7 in order, then targeted 1001 + broadcast 1002
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 1001, 1002]);
+
+        // static mailbox content/order is byte-for-byte the legacy mailbox()
+        for (item, (id, items, title, body)) in list.iter().take(7).zip(mailbox().into_iter()) {
+            assert_eq!(item.id, id);
+            assert_eq!(item.items.as_slice(), items);
+            assert_eq!(item.title, title);
+            assert_eq!(item.body, body);
+            assert_eq!(item.sender, "Operations Team");
+            assert_eq!(item.sent_at_secs, 1_797_386_400);
+            assert_eq!(item.expires_at_secs, 4_102_444_800);
+        }
+
+        let targeted = list.iter().find(|m| m.id == 1001).expect("targeted mail");
+        assert_eq!(targeted.title, "Targeted Hello");
+        assert_eq!(targeted.body, "Only for tester5");
+        assert_eq!(targeted.sender, "Blueprint");
+        assert_eq!(targeted.items, vec![(770_002, 100)]);
+        let bcast = list.iter().find(|m| m.id == 1002).expect("broadcast mail");
+        assert_eq!(bcast.title, "Broadcast Notice");
+        assert_eq!(bcast.body, "Server wide");
+        assert_eq!(bcast.sender, "GM Team");
+        assert_eq!(bcast.items, vec![(770_002, 5)]);
+        // expired (1003) and other-account (1004) mails are hidden
+        assert!(!ids.contains(&1003));
+        assert!(!ids.contains(&1004));
+
+        // another account only sees the broadcast admin mail
+        let other: Vec<u64> = mail_available(&dir, "tester6", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(other, vec![1, 2, 3, 4, 5, 6, 7, 1002]);
+
+        // deleting hides the mail for that account only
+        let mut st = MailState::default();
+        st.deleted.push(1002);
+        let ids_after: Vec<u64> = mail_available(&dir, account, &st).iter().map(|m| m.id).collect();
+        assert!(!ids_after.contains(&1002));
+        assert!(ids_after.contains(&1001));
+        // broadcast mail stays available for another account
+        let other_after: Vec<u64> = mail_available(&dir, "tester6", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert!(other_after.contains(&1002));
+
+        // red-dot helpers include active admin mails, not expired ones
+        assert!(mail_has_claimable(&dir, account));
+        let unclaimed = mail_unclaimed_ids(&dir, account);
+        assert!(unclaimed.contains(&1001));
+        assert!(unclaimed.contains(&1002));
+        assert!(!unclaimed.contains(&1003));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn admin_mail_claim_once_persists_and_recv_all_lists_admin_ids() {
+        let _tb = tables();
+        let dir = tmp_dir("mail_claim");
+        write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
+        let account = "tester5";
+        let mut st = MailState::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut wallet = 0u64;
+        let mut pstate = crate::progression::State::default();
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut roster: Vec<u32> = Vec::new();
+        let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+
+        // single claim of admin mail 1001 grants its attachment (770002 = money type 3)
+        let newly = claim_mail_items(
+            &dir,
+            account,
+            &[1001],
+            &mut st,
+            &mut items,
+            &mut wallet,
+            &mut pstate,
+            &mut ach,
+            &mut roster,
+            &mut extra,
+        );
+        assert_eq!(newly, vec![1001]);
+        assert_eq!(pstate.wallet(3), 100);
+        assert!(extra.iter().any(|(c, _)| *c == proto::CMD_SC_MONEY_UPDATE));
+        assert!(extra.iter().any(|(c, _)| *c == proto::CMD_SC_AWARD_SHOW_NTF));
+
+        // second claim of the same mail is a no-op (claim-once)
+        let mut extra2: Vec<(u32, Vec<u8>)> = Vec::new();
+        let newly2 = claim_mail_items(
+            &dir,
+            account,
+            &[1001],
+            &mut st,
+            &mut items,
+            &mut wallet,
+            &mut pstate,
+            &mut ach,
+            &mut roster,
+            &mut extra2,
+        );
+        assert!(newly2.is_empty(), "second claim must not re-grant");
+        assert_eq!(pstate.wallet(3), 100);
+        assert!(extra2.is_empty());
+
+        // claimed state persisted: a restarted session (reloaded MailState) cannot re-claim
+        let reloaded = load_mail_state(&dir, account);
+        assert!(reloaded.claimed.contains(&1001));
+        let mut st_restart = reloaded;
+        let mut pstate_restart = crate::progression::State::default();
+        let mut wallet_restart = 0u64;
+        let mut items_restart: Vec<(u32, u32)> = Vec::new();
+        let mut ach_restart = crate::achievements::State::load(&dir, account);
+        let mut roster_restart: Vec<u32> = Vec::new();
+        let mut extra_restart: Vec<(u32, Vec<u8>)> = Vec::new();
+        let newly_restart = claim_mail_items(
+            &dir,
+            account,
+            &[1001],
+            &mut st_restart,
+            &mut items_restart,
+            &mut wallet_restart,
+            &mut pstate_restart,
+            &mut ach_restart,
+            &mut roster_restart,
+            &mut extra_restart,
+        );
+        assert!(newly_restart.is_empty());
+        assert_eq!(pstate_restart.wallet(3), 0);
+        assert!(extra_restart.is_empty());
+
+        // expiry/deletion filters claims: expired 1003 and deleted 1002 never grant
+        let mut st_del = MailState::default();
+        st_del.deleted.push(1002);
+        let mut extra_del = Vec::new();
+        let newly_del = claim_mail_items(
+            &dir,
+            account,
+            &[1002, 1003],
+            &mut st_del,
+            &mut items_restart,
+            &mut wallet_restart,
+            &mut pstate_restart,
+            &mut ach_restart,
+            &mut roster_restart,
+            &mut extra_del,
+        );
+        assert!(newly_del.is_empty());
+        assert_eq!(pstate_restart.wallet(3), 0);
+
+        // recv-all path: unclaimed ids include admin mails, SC_MAIL_RECV_ALL carries them
+        let ids: Vec<u64> = mail_available(&dir, account, &st_restart)
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| !st_restart.claimed.contains(id))
+            .collect();
+        assert!(ids.contains(&1002));
+        assert!(!ids.contains(&1003));
+        assert!(!ids.contains(&1001));
+        let newly_all = claim_mail_items(
+            &dir,
+            account,
+            &ids,
+            &mut st_restart,
+            &mut items_restart,
+            &mut wallet_restart,
+            &mut pstate_restart,
+            &mut ach_restart,
+            &mut roster_restart,
+            &mut extra_restart,
+        );
+        assert!(newly_all.contains(&1002));
+        assert!(!newly_all.contains(&1001));
+        assert!(!newly_all.contains(&1003));
+        // static mail 3 (770002 x100) + broadcast 1002 (770002 x5) = 105 money type 3
+        assert_eq!(pstate_restart.wallet(3), 105);
+        let body = proto::sc_mail_recv_all(&newly_all);
+        let f = proto::parse_fields(&body);
+        let packed = proto::field_bytes(&f, 2).expect("packed mail ids");
+        let mut i = 0usize;
+        let mut parsed_ids = Vec::new();
+        while let Some(id) = proto::get_varint(packed, &mut i) {
+            parsed_ids.push(id);
+        }
+        assert!(parsed_ids.contains(&1002));
+        assert!(!parsed_ids.contains(&1001));
+
+        // everything is claimed now: red-dot helpers go quiet
+        assert!(!mail_has_claimable(&dir, account));
+        assert!(mail_unclaimed_ids(&dir, account).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn admin_mail_missing_or_corrupt_file_falls_back_to_static_mailbox() {
+        let dir = tmp_dir("mail_corrupt");
+        let static_ids: Vec<u64> = (1..=7).collect();
+        let ids: Vec<u64> = mail_available(&dir, "tester5", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, static_ids, "missing mail.json keeps static mailbox");
+
+        let bp = dir.join("blueprint");
+        std::fs::create_dir_all(&bp).unwrap();
+        std::fs::write(bp.join("mail.json"), b"{not valid json").unwrap();
+        let ids: Vec<u64> = mail_available(&dir, "tester5", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, static_ids, "corrupt mail.json keeps static mailbox");
+
+        std::fs::write(
+            bp.join("mail.json"),
+            serde_json::to_vec(&serde_json::json!({"schema": 2, "mails": []})).unwrap(),
+        )
+        .unwrap();
+        let ids: Vec<u64> = mail_available(&dir, "tester5", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, static_ids, "unsupported schema keeps static mailbox");
+
+        // a valid file after a corrupt one is picked up (cache invalidates on mtime/size)
+        write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
+        let ids: Vec<u64> = mail_available(&dir, "tester5", &MailState::default())
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 1001, 1002]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_registry_add_update_remove_writes_contract_json() {
+        let dir = tmp_dir("sessions");
+        let path = dir.join("blueprint").join("sessions.json");
+        let read = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(&path).expect("sessions.json")).expect("valid json")
+        };
+        let mut reg = SessionRegistry::new(&dir);
+
+        // startup: empty registry file with schema/pid/timestamp
+        reg.write_atomic(true);
+        let v = read();
+        assert_eq!(v["schema"], 1u64);
+        assert_eq!(v["gateway_pid"], std::process::id() as u64);
+        assert!(v["updated_at_ms"].as_i64().unwrap() > 0);
+        assert_eq!(v["sessions"].as_array().unwrap().len(), 0);
+
+        // account login adds an entry with login_at and null role/map
+        reg.login(7, "tester5", None, None);
+        let v = read();
+        let arr = v["sessions"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["conn"], 7u64);
+        assert_eq!(arr[0]["account"], "tester5");
+        assert!(arr[0]["role_id"].is_null());
+        assert!(arr[0]["map_id"].is_null());
+        let login_at = arr[0]["login_at_ms"].as_i64().unwrap();
+        assert!(login_at > 0);
+        assert_eq!(arr[0]["login_at_ms"], arr[0]["updated_at_ms"]);
+
+        // progress updates role/map and updated_at but keeps login_at
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        reg.progress(7, "tester5", Some(3_648_667_684), Some(1001), true);
+        let v = read();
+        let arr = v["sessions"].as_array().unwrap();
+        assert_eq!(arr[0]["role_id"], 3_648_667_684u64);
+        assert_eq!(arr[0]["map_id"], 1001u64);
+        assert_eq!(arr[0]["login_at_ms"].as_i64().unwrap(), login_at);
+        assert!(arr[0]["updated_at_ms"].as_i64().unwrap() >= login_at);
+
+        // a second concurrent session is tracked alongside the first
+        reg.login(8, "tester6", Some(1234), Some(2002));
+        let v = read();
+        let arr = v["sessions"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["conn"], 7u64);
+        assert_eq!(arr[1]["conn"], 8u64);
+        assert_eq!(arr[1]["account"], "tester6");
+        assert_eq!(arr[1]["role_id"], 1234u64);
+        assert_eq!(arr[1]["map_id"], 2002u64);
+
+        // heartbeat-style touches are throttled: no immediate write within 1s
+        let last_write = reg.last_write_ms;
+        reg.progress(7, "tester5", None, None, false);
+        assert_eq!(reg.last_write_ms, last_write, "throttled touch must not rewrite");
+
+        // disconnect removes only that connection's entry
+        reg.remove(7);
+        let v = read();
+        let arr = v["sessions"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["conn"], 8u64);
+        reg.remove(8);
+        let v = read();
+        assert_eq!(v["sessions"].as_array().unwrap().len(), 0);
+
+        // removing an unknown connection leaves the file valid and empty
+        reg.remove(999);
+        let v = read();
+        assert_eq!(v["sessions"].as_array().unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
