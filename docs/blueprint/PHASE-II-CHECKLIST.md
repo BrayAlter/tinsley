@@ -26,7 +26,7 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
       unavailable fields
 - [x] Players list/detail from real saves
 - [x] Visual Game Catalog from authored data + local asset/name enrichment (3,511 entries;
-      real extracted icons on 2,278 entries; explicit fallback tiles for missing assets;
+      real local artwork on 3,019 entries (86.0%); explicit fallback tiles for missing assets;
       optional variant grouping, rarity tiers, wrapping category rail)
 - [x] Player dossier with portraits, tabs, unit counts, account classification and
       collapsible Developer Mode operations
@@ -94,6 +94,10 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
       restart, one Blueprint process, one sampler start line.
 - [x] Reward policy draft preview verified non-mutating (saved v1 and multiplier 1.0
       remain unchanged; draft preview evaluates ×1.5 → 2 items read-only).
+- [x] Full isolated 910-quest gameplay compatibility sweep on `04a837b`: 807 passed,
+      45 not drivable, 58 not eligible, 0 failed; audit 648 natural, 159 fixture-assisted,
+      103 evidence-blocked, 0 unverified; matches protected baseline exactly (13 timing
+      retries all passed at 350 ms, originals preserved in provenance).
 - [x] Local-only acceptance screenshots copied to gitignored
       `docs/blueprint/screenshots/`; restricted artwork excluded from commits/distribution.
 

@@ -65,7 +65,7 @@ committed.
 ## 5. Remaining limitations
 
 - **Catalog fallback art**: 492 entries remain on the explicit fallback tile (8 unresolved authored paths, 484 without an authored icon path). Coverage is **86.0%**, above the approved 85.9% projection; the remaining entries are not guessed or fabricated.
-- **Raw authored data**: some authored descriptions retain `[0]%`, `[1]%`, `{0}` tokens, some currency names show `Type N`, and some account metadata shows `basis prefix`. These come verbatim from authored tables/API data and were not invented or rewritten.
+- **Raw authored data**: some authored descriptions retain `[0]%`, `[1]%`, `{0}` tokens; unresolved currency types keep explicit `Money type N`. The final hardening pass replaced `basis prefix` with readable heuristic explanations and resolved authored names/objectives/currencies/locations where proven; nothing was invented.
 - **Approved catalog grouping default**: variants are ungrouped by default (retained prior owner decision); the Group variants toggle now shows explicit `OFF`/`ON`.
 - **Services & Builds screenshot state**: isolated QA mock gateway/recorder processes were not running during final capture, so the page truthfully reports `0 of 4 services running` and `PID not reported`. No production metric was simulated. The shared live server was not touched.
 - **Small microcopy**: some secondary labels remain compact; visual review flagged low-contrast microtext as a polish opportunity rather than a functional failure.

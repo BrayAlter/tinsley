@@ -72,14 +72,22 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
 
 ## Service control safeguards
 
-- Service health probes only configured ports on loopback host defaults. Process PIDs are
-  read from `netstat -ano` for the listening port; start/stop/restart verifies the PID owns
-  the expected executable path before terminating it. No arbitrary process killing.
-- Status collection uses `netstat` and a cached PowerShell process sample (5 second TTL).
-  No shell interpolation of user-supplied data.
-- Service mutations require admin/owner role, CSRF token and typed confirmation, are
-  audited, and only apply to the four configured repository services (`game_gateway`,
-  `game_directory`, `recorder_gateway`, `recorder_http`).
+- Service health probes only configured ports on loopback host defaults. Process and
+  listening-port ownership are read natively through Win32 APIs (`GetExtendedTcpTable`,
+  `Toolhelp32`, `OpenProcess`/`QueryFullProcessImageNameW`); no PowerShell, netstat or
+  taskkill subprocess is used. Start/stop/restart verifies the PID owns the exact
+  configured executable path and, when Blueprint started it, the recorded creation time
+  before terminating it. No arbitrary process killing or shell interpolation of
+  user-supplied data exists.
+- Status/telemetry collection uses native Win32 probes with a short cache; endpoint probes
+  run concurrently with bounded timeouts (200 ms TCP, 450 ms HTTP `/server_info`).
+  Remaining subprocesses (`git` build metadata, owned service children) use
+  `CREATE_NO_WINDOW`; isolated children are terminated on graceful shutdown and service
+  control is serialized with duplicate-start refusal.
+- Service mutations require admin/owner role, Developer Mode, CSRF token and typed
+  confirmation, are audited, and only apply to the supported controlled services
+  (`game_gateway`, `recorder_gateway`); `game_directory`/`recorder_http` are observed
+  endpoints. Blueprint remains accessible while supervised services are stopped.
 
 ## Secrets, paths, and logs
 

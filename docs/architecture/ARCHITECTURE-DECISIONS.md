@@ -470,3 +470,54 @@ Alternatives considered:
   the admin UX and versioning are validated, and it is not needed for Blueprint P1 preview.
 - Define only a JSON schema in docs without code: rejected. Determinism, rounding and protected-item
   guarantees need executable tests.
+
+
+## ADR-009: Native Win32 telemetry and service control (final hardening)
+
+Context: recurring visible console windows were traced to Blueprint's monitoring and
+service-control paths spawning `powershell.exe`, `netstat.exe`, `taskkill.exe` and `git`
+without creation flags on a 5 s cache / 15 s sampler / UI-poll cadence; a detached QA
+process kept spawning them after Hermes restarted. Hiding windows alone would not remove
+the overhead or the extra processes.
+
+Decision:
+- Implement process, port, host and termination probes natively in
+  `crates/tinsley-blueprint/src/winprobe.rs` using `windows-sys` and documented Win32 APIs.
+- Keep subprocess use only for `git` build metadata and owned service children, all with
+  `CREATE_NO_WINDOW`, bounded waits and controlled concurrency. Terminate handles request
+  `SYNCHRONIZE` as well as terminate/query rights so waits are truthful.
+- Probe the four service endpoints concurrently under bounded timeouts; expose sampler
+  cancellation via a shutdown watch channel and guard single-worker startup.
+- Verify ownership by exact configured executable path plus tracked creation time; only
+  Blueprint children in the isolated environment are cleaned up on shutdown.
+
+Consequences:
+- No recurring console windows or shell subprocesses during monitoring; offline
+  overview/status/services latency falls from ~1.5–1.8 s to ~0.4–0.5 s.
+- Unit/integration tests cover native probes, service refusal paths and sampler lifecycle;
+  runtime evidence is recorded in `docs/blueprint/FINAL-HARDENING-AND-ACCEPTANCE.md`.
+- Service control remains Windows-native; non-Windows builds keep the safe stub behavior.
+
+## ADR-010: Centralized read-only semantic metadata artifact
+
+Context: Blueprint exposed raw task, step, money-type and map identifiers, forcing
+administrators to memorize server internals. Resolving labels ad hoc in each component
+would drift and risk fabricating mappings.
+
+Decision:
+- Generate one deterministic schema-1 artifact (`data/blueprint/metadata.json`) offline
+  from local authored tables and `c_en` localization, recording source file/rows/sha256
+  and coverage; missing values stay null.
+- Load it read-only once in the backend (`metadata.rs`); resolve quests, objectives,
+  currencies, maps and terminology centrally (`semantic.rs`) for all APIs and UI modules.
+- Keep authored `tasks.json`/`map_teams.json` names as secondary fallback and retain
+  explicit technical-ID fallbacks wherever authored text is absent.
+- Commit `metadata.json` explicitly like `catalog_enrichment.json` (no artwork; raw tables
+  and asset bytes stay gitignored/local-only).
+
+Consequences:
+- Administration Mode speaks resolved game terminology while Developer Mode/technical
+  labels retain IDs; completed quests are classified from finished/completed lists, not
+  mistaken for active.
+- Coverage is measurable (661/910 quest names, 3,516/5,940 step objectives, 9/14 currency
+  names, 12/186 map names) and remaining gaps are explicit rather than guessed.

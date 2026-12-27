@@ -15,15 +15,16 @@ both exit 0).
 | Package / test binary | Passed | Failed |
 |---|---|---|
 | `tinsley-policy` unit tests | 12 | 0 |
-| `tinsley-blueprint` unit tests | 6 | 0 |
+| `tinsley-blueprint` unit tests | 9 | 0 |
 | `tinsley-blueprint` auth integration | 9 | 0 |
 | `tinsley-blueprint` data API integration | 9 | 0 |
 | `tinsley-blueprint` ops integration | 6 | 0 |
-| `tinsley-blueprint` refinements integration | 6 | 0 |
+| `tinsley-blueprint` refinements integration | 7 | 0 |
+| `tinsley-blueprint` semantic metadata integration | 3 | 0 |
 | `tinsley-server` unit/integration tests | 257 | 0 |
 | `tinsley-tools` | 0 | 0 |
 
-Total after the UI refinement backend pass: 305 passed, 0 failed in both debug and release profiles. Earlier baseline before that pass was 297 passed, 0 failed.
+Total after the final hardening pass: **312 passed, 0 failed** in both debug and release profiles. Earlier baselines: 305 after the UI refinement backend pass, 297 before that.
 
 Notable new server tests: admin mail targeting/expiry/deletion, claim-once persistence and
 `SC_MAIL_RECV_ALL` listing, corrupt-file static fallback, Blueprint JSON string item id
@@ -120,9 +121,10 @@ test (`admin_mail_accepts_blueprint_string_item_ids`).
 - Backend catalog meta reported 3,511 total with the category counts above.
 - Extracted icons and portraits (`tools/blueprint/extract_icons.py`): **824 PNGs**
   (804 item icons covering 2,272 ItemUI rows, 20 character portraits) at 119.2 MiB in
-  `data/blueprint/assets/`. `catalog_enrichment.json` now maps **2,278 of 3,511
-  entries** to real icons; 783 ItemUI rows reference textures absent from the unpacked
-  dump and keep their explicit fallback tiles. See `ASSET-PROVENANCE.md`.
+  `data/blueprint/assets/`. `catalog_enrichment.json` now maps **3,019 of 3,511
+  entries** to real local artwork (86.0%; final pass; originally 2,278 before the private
+  exact-path fill); remaining entries keep their explicit fallback tiles. See
+  `ASSET-PROVENANCE.md` and `FINAL-HARDENING-AND-ACCEPTANCE.md`.
 
 ## 6. Verified baseline preservation
 
@@ -139,10 +141,11 @@ test (`admin_mail_accepts_blueprint_string_item_ids`).
 - Reward policy sources not listed as applied in `REWARD-POLICY-AND-ECONOMY.md` remain
   preview-only.
 - Economy scheduling and build deployment/rollback are unavailable capabilities.
-- Icon coverage is 64.9% (2,278 of 3,511 entries). The remaining 783 ItemUI rows
-  reference textures that are not present in the recorded unpacked asset dump; they
-  fall back explicitly and are never substituted or downloaded. Asset PNGs are local
-  gitignored runtime data, reproducible with `tools/blueprint/extract_icons.py`.
+- Historical pass coverage was 64.9% (2,278 of 3,511); the final pass preserves the
+  later 3,019/3,511 (86.0%) local artwork set (826 PNG + 224 private exact-path WebP;
+  492 remaining fallbacks: 8 unresolved atlas paths + 484 with no authored icon path).
+  Asset bytes are local gitignored runtime data; no image is substituted from the internet
+  or fabricated.
 - Blueprint has not been run as a live service on the private gameplay server from this
   branch; operators start it manually as described in `README.md`.
 
@@ -240,3 +243,46 @@ Verification evidence:
 - `cargo test --workspace` debug and release: 305 passed, 0 failed. Cross-process integration
   (`tools/blueprint/test_blueprint_integration.py`, release binaries, isolated ports)
   exit 0 with mail delivery/claim, policy sharing and session registry checks passing.
+
+
+## 10. Final hardening pass verification (2026-12-27, commit `04a837b`)
+
+The final pass is documented in full in `FINAL-HARDENING-AND-ACCEPTANCE.md`. Key measured
+results:
+
+- Rust workspace debug and release: **312 passed, 0 failed** in both profiles; release
+  bins rebuilt (`tinsley-blueprint.exe` sha `ab4c2ec3…`, `tinsley-server.exe` sha
+  `2466bf72…`).
+- Frontend: `npx tsc --noEmit` exit 0; `npm run build` exit 0, dist assets
+  `index-CbxMRNn0.css` (546,350 B) and `index-S7XSI1Qq.js` (745,332 B); only the Vite
+  chunk-size advisory.
+- Cross-process integration (`tools/blueprint/test_blueprint_integration.py`): exit 0,
+  all checks true (SPA, login, mail send/claim-once/grant-once, session registry, shared
+  policy schema save).
+- Metadata determinism: regenerated `metadata.json` matched SHA-256
+  `73714d2a40a09b254cdcb09c28efba4c225366af201e00763e2f41cfedb3de59`.
+- Element-level browser audit: 13 routes × 8 widths (1920, 1440, 1280, 1024, 768, 390
+  plus 1152/960 effective zoom widths) = 104 checks, **0 overflow leaks, 0 clipped text,
+  0 runtime JS errors**; mobile tabs fit (348/348 px), mobile drawer fully reachable with
+  body scroll locked and opaque rail background.
+- Sustained isolated runtime test (106.7 s): **0 visible console windows**, **0 new
+  PowerShell/netstat/taskkill/cmd processes**, 1 sampler worker, isolated owned
+  `tinsley-server.exe` start/duplicate-refusal/restart/stop cleanly handled, telemetry
+  transitions accurate, 0 remaining children after stop; restart continuity check
+  preserved history (94 → 95 unique monotonic samples) with one sampler start line.
+- Reward draft preview non-mutating: saved policy remained v1 with item multiplier 1.0
+  after draft preview evaluated ×1.5 → 2 items read-only.
+- Gameplay compatibility sweep (`tools/capture/run_isolated_quest_sweep.py --full`,
+  commit `04a837b`, clean source, pinned server SHA-256 `2466bf72…`, dataset set
+  `fa83ee9a…`): **910 tasks — 807 passed, 45 not drivable, 58 not eligible, 0 failed**;
+  initial 13 timing failures all passed isolated retry at 350 ms with originals preserved
+  in `provenance.override_attempts`. Independent audit: integrity PASS (0 errors,
+  2 expected warnings), 648 natural, 159 fixture-assisted, 103 evidence-blocked,
+  0 unverified, 0 real-client verified. Matches the protected baseline exactly.
+  Results SHA-256 `16932e50…`, provenance `e77d1060…`, audit JSON `9f8ddfe5…`.
+- Sidebar branding fitted in 252 px rail (text right edge 228.45 px; subtitle
+  scrollWidth = clientWidth = 165 px); before/after crops stored local-only in the
+  gitignored `docs/blueprint/screenshots/` directory.
+- This pass supersedes the earlier PowerShell/netstat-performance notes above: runtime
+  telemetry now uses native Win32 APIs, with offline overview/status/services latency
+  ~0.4–0.5 s after parallelizing bounded probes.
