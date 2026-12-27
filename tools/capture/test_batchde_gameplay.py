@@ -49,10 +49,11 @@ def main():
         return [b for r in rows for c, b in r["decoded"] if c == cmd]
 
     acct = f"itestbde{stamp}"
-    idx = json.loads((data / "tasks.json").read_text())["tasks"]["11002"]["steps"].index("11002061")
+    # Keep login off the provisional 11002 newcomer grant and task completion.
+    # This suite tests activity and talent rewards, not story reward recovery.
     w.seed_progress(
-        data, acct, 11002, idx,
-        finished=[[10001, 1], [11001, 1]],
+        data, acct, 11002, 0,
+        finished=[],
         items=[[11401001, 10]],
     )
     w.seed_roster(data, acct, [1001])
@@ -70,6 +71,12 @@ def main():
                 uid = get_var_from(parse_fields(v), 1) or 0
                 break
     check(uid != 0, "talent query did not include owned 1001 instance")
+    initial_prog = w.read_prog(data, acct)
+    initial_progress = w.read_progress(data, acct)
+    check(initial_prog.get("wallet", {}).get("1") == 10000,
+          "talent test login changed the seeded balance before upgrade")
+    check([q for i, q in initial_progress.get("items", []) if i == 11401001] == [10],
+          "talent test login changed the seeded ingredient count before upgrade")
     rows = run(acct, [(10502, fv(1, uid) + fv(2, 6))])
     reps = [(c, b) for r in rows for c, b in r["decoded"]]
     tu = reps_of_cmd(rows, 10503)
