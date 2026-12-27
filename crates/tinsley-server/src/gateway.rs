@@ -2243,6 +2243,28 @@ fn collection_operate(
             for &(iid, cnt) in &list {
                 extra.extend(ach_item_frames(ach, iid, cnt));
             }
+        }
+        // Achievement event 43 (GES_CollectSubRegionBox): an uncollected
+        // container-spawned child (or a persisted direct object) advancing to
+        // a completed state is a real pickup and counts by its parent block,
+        // matching the direct-world branch below.
+        if let Some(ae) = ACH_ENGINE.get() {
+            let bkey = it.block.to_string();
+            let mut done: Vec<u32> = ach.on_event(ae, 43, Some(&bkey), 1);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            for aid in done.drain(..) {
+                if !ach.claimed.contains(&aid) {
+                    extra.push((
+                        proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                        proto::sc_achievement_complete(aid, 1, now_ms),
+                    ));
+                }
+            }
+        }
+        if any || ACH_ENGINE.get().is_some() {
             let _ = ach.save(data_dir, account);
         }
         info!(
@@ -2392,6 +2414,9 @@ fn collection_operate(
                     spawned.len(),
                     spawned.iter().map(|x| x.cfg).collect::<Vec<_>>()
                 );
+                // Spawning a container is not a pickup: this branch grants no
+                // items itself (children pay on their own 20102 operate), so
+                // daily subtype 25 and achievement 43 do not advance here.
                 return Some((
                     proto::CMD_SC_COLLECTION_OPERATE,
                     proto::sc_collection_operate(uniq, pstatus),
@@ -9673,5 +9698,301 @@ fn save_team(data_dir: &std::path::Path, account: &str, team: &[(u64, u32)], slo
     });
     if let Ok(b) = serde_json::to_vec(&v) {
         let _ = std::fs::write(team_file(data_dir, account), b);
+    }
+}
+
+#[cfg(test)]
+mod collection_progress_tests {
+    use super::*;
+    use std::sync::Once;
+
+    static FIXTURE: Once = Once::new();
+
+    fn init_fixture() {
+        FIXTURE.call_once(|| {
+            let mut rt = CollectRuntime::default();
+            rt.groups
+                .insert(9001, vec![(1, 12010, 100), (2, 12020, 100)]);
+            rt.scatter.insert(200, 45.0);
+            rt.scatter.insert(201, 45.0);
+            rt.auto_destroy.insert(12010, true);
+            rt.auto_destroy.insert(12020, true);
+            // Template 201 is the resettable board; 200 is a plain container.
+            rt.reset.insert(201, true);
+            let mut world = std::collections::HashMap::new();
+            world.insert(
+                5000u64,
+                CollectWorld {
+                    template: 200,
+                    block: 777000,
+                    drops: vec![9001],
+                    pos: [0, 0, 0],
+                    dir: 0.0,
+                    unlock_type: 0,
+                    unlock_param: 0,
+                },
+            );
+            world.insert(
+                5001u64,
+                CollectWorld {
+                    template: 201,
+                    block: 777001,
+                    drops: vec![9001],
+                    pos: [10, 0, 0],
+                    dir: 0.0,
+                    unlock_type: 0,
+                    unlock_param: 0,
+                },
+            );
+            world.insert(
+                6000u64,
+                CollectWorld {
+                    template: 300,
+                    block: 888000,
+                    drops: vec![],
+                    pos: [20, 0, 0],
+                    dir: 0.0,
+                    unlock_type: 0,
+                    unlock_param: 0,
+                },
+            );
+            world.insert(
+                6001u64,
+                CollectWorld {
+                    template: 300,
+                    block: 888000,
+                    drops: vec![],
+                    pos: [30, 0, 0],
+                    dir: 0.0,
+                    unlock_type: 1,
+                    unlock_param: 42,
+                },
+            );
+            rt.world = world;
+            let _ = COLLECT_RUNTIME.set(rt);
+
+            let mut cfg_drops = std::collections::HashMap::new();
+            cfg_drops.insert(12010u64, vec![999999u32]);
+            cfg_drops.insert(12020u64, vec![999999u32]);
+            let _ = COLLECT_CFG_DROPS.set(cfg_drops);
+
+            let ae = crate::achievements::Engine {
+                defs: vec![
+                    crate::achievements::Def {
+                        id: 9001,
+                        group: 0,
+                        subtype: 43,
+                        need: 1,
+                        args: vec!["777000".to_string()],
+                        vis: 1,
+                        rewards: vec![],
+                    },
+                    crate::achievements::Def {
+                        id: 9002,
+                        group: 0,
+                        subtype: 43,
+                        need: 1,
+                        args: vec!["888000".to_string()],
+                        vis: 1,
+                        rewards: vec![],
+                    },
+                    crate::achievements::Def {
+                        id: 9003,
+                        group: 0,
+                        subtype: 43,
+                        need: 1,
+                        args: vec!["777001".to_string()],
+                        vis: 1,
+                        rewards: vec![],
+                    },
+                ],
+            };
+            let _ = ACH_ENGINE.set(ae);
+        });
+    }
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("tinsley_gw_test_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn ach_complete_frames(extra: &[(u32, Vec<u8>)]) -> usize {
+        extra
+            .iter()
+            .filter(|(c, _)| *c == proto::CMD_SC_ACHIEVEMENT_COMPLETE)
+            .count()
+    }
+
+    fn daily_progress(st: &crate::progression::State, subtype: u32) -> u32 {
+        if st.activity.daily.day_key != crate::systems::day_key() {
+            return 0;
+        }
+        st.activity
+            .daily
+            .progress
+            .get(&subtype.to_string())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn container_child_pickup_counts_once_for_achievement_43_and_daily_25() {
+        init_fixture();
+        let dir = test_dir("container_child");
+        let account = "gw_child";
+        let mut items = Vec::new();
+        let mut pstate = crate::progression::State::default();
+        let mut roster = Vec::new();
+        let mut wallet = 0u64;
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut extra = Vec::new();
+
+        // Opening/spawning the container is not a pickup: no counts, no frames.
+        let r = collection_operate(
+            &dir, account, 5000, 1, 1000, &mut items, &mut pstate, &mut roster,
+            &mut wallet, &mut ach, &mut extra, 1,
+        );
+        assert!(r.is_some());
+        assert_eq!(ach.progress.get(&9001).copied().unwrap_or(0), 0);
+        assert!(!ach.completed.contains(&9001));
+        assert_eq!(ach_complete_frames(&extra), 0);
+        assert_eq!(daily_progress(&pstate, 25), 0);
+
+        let cst = load_collect_state(&dir, account);
+        let child = cst
+            .items
+            .iter()
+            .find(|it| it.from_id == 5000 && it.status < 2)
+            .cloned()
+            .expect("container should spawn an active child");
+        assert_eq!(child.block, 777000);
+
+        // Picking up the spawned child advances both achievement 43 and daily 25.
+        extra.clear();
+        let r = collection_operate(
+            &dir, account, child.uniq, 1, 1001, &mut items, &mut pstate, &mut roster,
+            &mut wallet, &mut ach, &mut extra, 2,
+        );
+        assert_eq!(r.map(|(c, _)| c), Some(proto::CMD_SC_COLLECTION_OPERATE));
+        assert_eq!(ach.progress.get(&9001).copied(), Some(1));
+        assert!(ach.completed.contains(&9001));
+        assert_eq!(ach_complete_frames(&extra), 1);
+        assert_eq!(daily_progress(&pstate, 25), 1);
+        assert_eq!(pstate.activity.daily.day_key, crate::systems::day_key());
+
+        // The achievement event is persisted for the account.
+        let saved = std::fs::read(dir.join(format!("ach_{account}.json"))).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(v["progress"]["9001"], 1);
+        assert!(v["completed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x.as_u64() == Some(9001)));
+
+        // Re-operating an already collected child (status >= 2) early-returns and
+        // does not double-count or emit another completion frame.
+        extra.clear();
+        let r = collection_operate(
+            &dir, account, child.uniq, 1, 1002, &mut items, &mut pstate, &mut roster,
+            &mut wallet, &mut ach, &mut extra, 3,
+        );
+        assert!(r.is_some());
+        assert_eq!(ach.progress.get(&9001).copied(), Some(1));
+        assert_eq!(ach_complete_frames(&extra), 0);
+        assert_eq!(daily_progress(&pstate, 25), 1);
+        let after = load_collect_state(&dir, account);
+        let stored = after.items.iter().find(|it| it.uniq == child.uniq).unwrap();
+        assert!(stored.status >= 2);
+    }
+
+    #[test]
+    fn direct_world_pickup_counts_and_locked_object_does_not() {
+        init_fixture();
+        let dir = test_dir("direct_locked");
+
+        // Direct-world pickup still counts once for achievement 43.
+        let account = "gw_direct";
+        let mut items = Vec::new();
+        let mut pstate = crate::progression::State::default();
+        let mut roster = Vec::new();
+        let mut wallet = 0u64;
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut extra = Vec::new();
+        let r = collection_operate(
+            &dir, account, 6000, 1, 2000, &mut items, &mut pstate, &mut roster,
+            &mut wallet, &mut ach, &mut extra, 1,
+        );
+        assert_eq!(r.map(|(c, _)| c), Some(proto::CMD_SC_COLLECTION_OPERATE));
+        assert_eq!(ach.progress.get(&9002).copied(), Some(1));
+        assert!(ach.completed.contains(&9002));
+        assert_eq!(ach_complete_frames(&extra), 1);
+
+        extra.clear();
+        let _ = collection_operate(
+            &dir, account, 6000, 1, 2001, &mut items, &mut pstate, &mut roster,
+            &mut wallet, &mut ach, &mut extra, 2,
+        );
+        assert_eq!(ach.progress.get(&9002).copied(), Some(1));
+        assert_eq!(ach_complete_frames(&extra), 0);
+
+        // A battle-locked world object fails before any collection event.
+        let locked_account = "gw_locked";
+        let mut locked_items = Vec::new();
+        let mut locked_pstate = crate::progression::State::default();
+        let mut locked_roster = Vec::new();
+        let mut locked_wallet = 0u64;
+        let mut locked_ach = crate::achievements::State::load(&dir, locked_account);
+        let mut locked_extra = Vec::new();
+        let r = collection_operate(
+            &dir, locked_account, 6001, 1, 2002, &mut locked_items, &mut locked_pstate,
+            &mut locked_roster, &mut locked_wallet, &mut locked_ach, &mut locked_extra, 3,
+        );
+        assert!(r.is_some());
+        assert_eq!(locked_ach.progress.get(&9002).copied().unwrap_or(0), 0);
+        assert!(!locked_ach.completed.contains(&9002));
+        assert_eq!(ach_complete_frames(&locked_extra), 0);
+        assert_eq!(daily_progress(&locked_pstate, 25), 0);
+        assert!(!dir.join(format!("ach_{locked_account}.json")).exists());
+    }
+
+    #[test]
+    fn unfinished_resettable_container_does_not_count() {
+        init_fixture();
+        let dir = test_dir("resettable");
+        let account = "gw_reset";
+        let mut items = Vec::new();
+        let mut pstate = crate::progression::State::default();
+        let mut roster = Vec::new();
+        let mut wallet = 0u64;
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut extra = Vec::new();
+
+        let _ = collection_operate(
+            &dir, account, 5001, 1, 3000, &mut items, &mut pstate, &mut roster,
+            &mut wallet, &mut ach, &mut extra, 1,
+        );
+        assert_eq!(ach.progress.get(&9003).copied().unwrap_or(0), 0);
+        assert!(!ach.completed.contains(&9003));
+        assert_eq!(ach_complete_frames(&extra), 0);
+        assert_eq!(daily_progress(&pstate, 25), 0);
+
+        // Operating the parent while children are still active is rejected
+        // without counting the container as a pickup.
+        extra.clear();
+        let r = collection_operate(
+            &dir, account, 5001, 1, 3001, &mut items, &mut pstate, &mut roster,
+            &mut wallet, &mut ach, &mut extra, 2,
+        );
+        assert!(r.is_some());
+        assert_eq!(ach.progress.get(&9003).copied().unwrap_or(0), 0);
+        assert!(!ach.completed.contains(&9003));
+        assert_eq!(ach_complete_frames(&extra), 0);
+        assert_eq!(daily_progress(&pstate, 25), 0);
     }
 }
