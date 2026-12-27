@@ -2820,3 +2820,19 @@ a {
   letter-spacing: 0.075em;
   color: var(--muted);
 }
+
+/* Final acceptance: avoid a cramped two-word search trigger on tablet widths. */
+@media (max-width: 900px) {
+  .search-trigger {
+    flex: 0 0 36px;
+    width: 36px;
+    min-width: 36px;
+    max-width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .search-trigger-text,
+  .search-trigger .kbd {
+    display: none;
+  }
+}
