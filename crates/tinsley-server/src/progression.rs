@@ -491,10 +491,147 @@ fn energy_config_number(v: Option<&Value>) -> Option<u64> {
     }
 }
 
+/// Cached supported fields from `<data_dir>/blueprint/economy_active.json`,
+/// keyed by path+mtime+size. Only the three Vitality fields are read; a
+/// missing/corrupt/unsupported-schema file falls back to the authored
+/// P_ServerGlobalConfig values.
+#[derive(Default)]
+struct EconomyStaminaCache {
+    path: Option<PathBuf>,
+    exists: bool,
+    mtime: Option<std::time::SystemTime>,
+    size: u64,
+    fields: BTreeMap<String, Value>,
+    warned: bool,
+}
+
+fn economy_stamina_cache() -> &'static std::sync::Mutex<EconomyStaminaCache> {
+    static CACHE: OnceLock<std::sync::Mutex<EconomyStaminaCache>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(EconomyStaminaCache::default()))
+}
+
+fn parse_economy_stamina_fields(raw: &[u8]) -> Result<BTreeMap<String, Value>, String> {
+    let v: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    let schema = v.get("schema").and_then(|x| x.as_u64()).unwrap_or(1);
+    if schema != 1 {
+        return Err(format!("unsupported economy_active.json schema {schema} (expected 1)"));
+    }
+    Ok(v.get("fields")
+        .and_then(|x| x.as_object())
+        .map(|o| o.iter().map(|(k, val)| (k.clone(), val.clone())).collect())
+        .unwrap_or_default())
+}
+
+/// Load supported-field candidates from `<data_dir>/blueprint/economy_active.json`.
+/// Returns `(fields, fresh)` where fresh is true when the cache was refreshed
+/// from a new file state (callers log validation warnings only on fresh loads).
+fn load_economy_stamina_fields(data_dir: &Path) -> (BTreeMap<String, Value>, bool) {
+    let path = data_dir.join("blueprint").join("economy_active.json");
+    let mut cache = economy_stamina_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let meta = std::fs::metadata(&path);
+    let (exists, mtime, size) = match &meta {
+        Ok(m) => (true, m.modified().ok(), m.len()),
+        Err(_) => (false, None, 0),
+    };
+    if cache.path.as_deref() == Some(path.as_path())
+        && cache.exists == exists
+        && cache.mtime == mtime
+        && cache.size == size
+    {
+        return (cache.fields.clone(), false);
+    }
+    cache.path = Some(path.clone());
+    cache.exists = exists;
+    cache.mtime = mtime;
+    cache.size = size;
+    cache.fields = BTreeMap::new();
+    cache.warned = false;
+    if !exists {
+        return (cache.fields.clone(), true);
+    }
+    match std::fs::read(&path) {
+        Ok(raw) => match parse_economy_stamina_fields(&raw) {
+            Ok(fields) => cache.fields = fields,
+            Err(e) => {
+                if !cache.warned {
+                    tracing::warn!(
+                        "economy: ignoring {}: {e}; using authored Vitality config",
+                        path.display()
+                    );
+                    cache.warned = true;
+                }
+            }
+        },
+        Err(e) => {
+            if !cache.warned {
+                tracing::warn!(
+                    "economy: cannot read {}: {e}; using authored Vitality config",
+                    path.display()
+                );
+                cache.warned = true;
+            }
+        }
+    }
+    (cache.fields.clone(), true)
+}
+
+fn runtime_data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("TINSLEY_DATA_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    crate::systems::data_path("gameplay.json")
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("data"))
+}
+
 /// Natural Vitality regeneration constants from `data/gameplay.json`
-/// (`P_ServerGlobalConfig`). None keeps regeneration fail-closed.
+/// (`P_ServerGlobalConfig`), overridden by the supported fields of the active
+/// Blueprint economy profile (`<data_dir>/blueprint/economy_active.json`).
+/// Invalid override fields are ignored with a warning; missing fields and
+/// files fall back to the authored values. None keeps regeneration fail-closed.
+pub fn stamina_config_for_data_dir(data_dir: &Path) -> Option<StaminaConfig> {
+    let base = crate::systems::tables().and_then(StaminaConfig::from_gameplay)?;
+    let (fields, fresh) = load_economy_stamina_fields(data_dir);
+    if fields.is_empty() {
+        return Some(base);
+    }
+    let base_vals = tinsley_policy::StaminaValues {
+        regen_cap: base.regen_cap,
+        max_stamina: base.max_stamina,
+        regen_interval_seconds: base.regen_interval_ms / 1000,
+    };
+    let (vals, applied, warnings) = tinsley_policy::apply_stamina_overrides(base_vals, &fields);
+    if fresh {
+        for w in &warnings {
+            tracing::warn!("{w}");
+        }
+        if !applied.is_empty() {
+            tracing::info!(
+                "economy: applied Vitality fields {:?} from {}",
+                applied,
+                data_dir.join("blueprint").join("economy_active.json").display()
+            );
+        }
+    }
+    let regen_interval_ms = vals.regen_interval_seconds.saturating_mul(1000);
+    if vals.regen_cap == 0 || regen_interval_ms == 0 || vals.max_stamina < vals.regen_cap {
+        return Some(base);
+    }
+    Some(StaminaConfig {
+        regen_cap: vals.regen_cap,
+        max_stamina: vals.max_stamina,
+        regen_interval_ms,
+    })
+}
+
+/// Natural Vitality regeneration constants from `data/gameplay.json`
+/// (`P_ServerGlobalConfig`) with the active economy profile overrides.
+/// None keeps regeneration fail-closed.
 pub fn stamina_config() -> Option<StaminaConfig> {
-    crate::systems::tables().and_then(StaminaConfig::from_gameplay)
+    stamina_config_for_data_dir(&runtime_data_dir())
 }
 
 /// Reconcile persisted Vitality against the natural regeneration schedule.
@@ -3041,6 +3178,105 @@ mod tests {
         assert_eq!(num("360.0"), Some(360));
         assert_eq!(num("240.5"), None);
         assert_eq!(num("not-a-number"), None);
+    }
+
+    fn economy_test_dir(name: &str) -> PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "tinsley_pg_economy_{}_{}_{}",
+            name,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("blueprint")).unwrap();
+        dir
+    }
+
+    fn write_economy_fields(dir: &Path, fields: Value) {
+        let active = serde_json::json!({
+            "schema": 1,
+            "active_profile_id": "eco_test",
+            "updated_at_ms": 1,
+            "fields": fields,
+        });
+        std::fs::write(
+            dir.join("blueprint").join("economy_active.json"),
+            serde_json::to_vec_pretty(&active).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn economy_active_fields_override_stamina_config_and_invalid_values_fall_back() {
+        let Some(base) = load_test_stamina_config() else {
+            eprintln!("skip: no gameplay.json p_serverglobalconfig");
+            return;
+        };
+        assert_eq!((base.regen_cap, base.max_stamina, base.regen_interval_ms), (240, 9999, 360_000));
+
+        let dir = economy_test_dir("valid");
+        write_economy_fields(
+            &dir,
+            serde_json::json!({
+                "stamina_regen_max": 300,
+                "max_stamina": 5000,
+                "stamina_regen_interval_seconds": 120,
+                "unsupported_field": 42
+            }),
+        );
+        let cfg = stamina_config_for_data_dir(&dir).expect("config");
+        assert_eq!((cfg.regen_cap, cfg.max_stamina, cfg.regen_interval_ms), (300, 5000, 120_000));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let bad = economy_test_dir("invalid");
+        write_economy_fields(
+            &bad,
+            serde_json::json!({
+                "stamina_regen_max": "bogus",
+                "max_stamina": 100,
+                "stamina_regen_interval_seconds": 99999
+            }),
+        );
+        let cfg_bad = stamina_config_for_data_dir(&bad).expect("config");
+        assert_eq!(
+            (cfg_bad.regen_cap, cfg_bad.max_stamina, cfg_bad.regen_interval_ms),
+            (base.regen_cap, base.max_stamina, base.regen_interval_ms),
+            "every invalid field falls back to authored P_ServerGlobalConfig"
+        );
+        let _ = std::fs::remove_dir_all(&bad);
+
+        // Partial invalid: valid fields still apply while invalid ones fall back.
+        let partial = economy_test_dir("partial");
+        write_economy_fields(
+            &partial,
+            serde_json::json!({
+                "stamina_regen_max": 400,
+                "max_stamina": 1_000_000_001,
+                "stamina_regen_interval_seconds": 60
+            }),
+        );
+        let cfg_partial = stamina_config_for_data_dir(&partial).expect("config");
+        assert_eq!(
+            (cfg_partial.regen_cap, cfg_partial.max_stamina, cfg_partial.regen_interval_ms),
+            (400, base.max_stamina, 60_000)
+        );
+        let _ = std::fs::remove_dir_all(&partial);
+
+        // Corrupt file falls back to authored values without panicking.
+        let corrupt = economy_test_dir("corrupt");
+        std::fs::write(corrupt.join("blueprint").join("economy_active.json"), b"{bad").unwrap();
+        let cfg_corrupt = stamina_config_for_data_dir(&corrupt).expect("config");
+        assert_eq!(
+            (cfg_corrupt.regen_cap, cfg_corrupt.max_stamina, cfg_corrupt.regen_interval_ms),
+            (base.regen_cap, base.max_stamina, base.regen_interval_ms)
+        );
+        let _ = std::fs::remove_dir_all(&corrupt);
     }
 
     #[test]

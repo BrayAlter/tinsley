@@ -44,6 +44,11 @@ pub struct EconomyActiveFile {
     pub active_profile_id: String,
     #[serde(default)]
     pub updated_at_ms: i64,
+    /// Active profile fields copied by Blueprint so the game server can apply
+    /// the supported subset (`stamina_regen_max`, `max_stamina`,
+    /// `stamina_regen_interval_seconds`) without importing Blueprint state.
+    #[serde(default)]
+    pub fields: BTreeMap<String, Value>,
 }
 
 fn profiles_path(store: &Store) -> std::path::PathBuf {
@@ -82,6 +87,7 @@ pub fn ensure_economy_file(store: &Store) {
             schema: 1,
             active_profile_id: "default".into(),
             updated_at_ms: now_ms(),
+            fields: BTreeMap::new(),
         };
         let _ = store.write_json(&ap, &active);
     }
@@ -103,16 +109,30 @@ fn load_active(store: &Store) -> String {
 }
 
 fn view(p: &EconomyProfile) -> Value {
-    let unsupported: Vec<Value> = p
-        .fields
-        .keys()
-        .map(|field| {
-            json!({
-                "field": field,
-                "reason": "stored only: the v1 game server does not read this field from the active profile file",
-            })
-        })
-        .collect();
+    let (applied_fields, invalid_supported) = tinsley_policy::profile_stamina_fields(&p.fields);
+    let mut applied: Vec<String> = Vec::new();
+    let mut unsupported: Vec<Value> = Vec::new();
+    for field in &applied_fields {
+        applied.push(field.clone());
+    }
+    for (field, reason) in &invalid_supported {
+        unsupported.push(json!({"field": field, "reason": reason}));
+    }
+    for field in p.fields.keys() {
+        if tinsley_policy::SUPPORTED_STAMINA_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
+        unsupported.push(json!({
+            "field": field,
+            "reason": "stored only: the v1 game server does not read this field from the active profile file",
+        }));
+    }
+    unsupported.sort_by(|a, b| {
+        a["field"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["field"].as_str().unwrap_or(""))
+    });
     json!({
         "id": p.id,
         "name": p.name,
@@ -122,7 +142,7 @@ fn view(p: &EconomyProfile) -> Value {
         "created_at_ms": p.created_at_ms,
         "activated_at_ms": p.activated_at_ms,
         "fields": p.fields,
-        "applied_fields": Vec::<String>::new(),
+        "applied_fields": applied,
         "unsupported_fields": unsupported,
     })
 }
@@ -230,7 +250,18 @@ pub async fn update(
     p.fields = req.fields;
     p.version += 1;
     let out = view(&p);
+    let is_active = load_active(&st.store) == id;
+    let active_fields = p.fields.clone();
     st.store.write_json(&profiles_path(&st.store), &file)?;
+    if is_active {
+        let active = EconomyActiveFile {
+            schema: 1,
+            active_profile_id: id.clone(),
+            updated_at_ms: now_ms(),
+            fields: active_fields,
+        };
+        st.store.write_json(&active_path(&st.store), &active)?;
+    }
     drop(_g);
     st.store.append_audit(
         &auth.username,
@@ -266,10 +297,12 @@ pub async fn activate(
     };
     p.activated_at_ms = Some(now_ms());
     let now = now_ms();
+    let active_fields = p.fields.clone();
     let active = EconomyActiveFile {
         schema: 1,
         active_profile_id: id.clone(),
         updated_at_ms: now,
+        fields: active_fields,
     };
     st.store.write_json(&active_path(&st.store), &active)?;
     st.store.write_json(&profiles_path(&st.store), &file)?;
@@ -305,10 +338,17 @@ pub async fn deactivate(
         .find(|p| p.is_default)
         .map(|p| p.id.clone())
         .unwrap_or_else(|| "default".into());
+    let active_fields = file
+        .profiles
+        .iter()
+        .find(|p| p.is_default)
+        .map(|p| p.fields.clone())
+        .unwrap_or_default();
     let active = EconomyActiveFile {
         schema: 1,
         active_profile_id: active_id.clone(),
         updated_at_ms: now,
+        fields: active_fields,
     };
     st.store.write_json(&active_path(&st.store), &active)?;
     st.store.write_json(&profiles_path(&st.store), &file)?;

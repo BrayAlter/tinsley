@@ -289,6 +289,67 @@ pub fn load_catalog(cfg: &Config) -> Catalog {
         });
     }
 
+    // Append authored character entries from progression.characters that are not
+    // already catalog items. Names come from enrichment when available; never
+    // fabricated. Ids 101-105 remain the item-union rows above (category characters).
+    for cid in character_ids.iter() {
+        if raw.contains_key(cid) {
+            continue;
+        }
+        let e = enrichment.items.get(cid);
+        let (name, name_source) = if let Some(n) = e.and_then(|e| e.name.as_ref()) {
+            (n.clone(), "enrichment")
+        } else {
+            (format!("Character {cid}"), "placeholder")
+        };
+        let description = e.and_then(|e| e.description.clone());
+        let icon_name: Option<String> = e
+            .and_then(|e| e.icon.clone())
+            .filter(|s| safe_asset_name(s))
+            .or_else(|| {
+                if find_asset(&assets_dirs, &format!("{cid}.png")).is_some() {
+                    Some(format!("{cid}.png"))
+                } else {
+                    None
+                }
+            });
+        let icon_url = icon_name
+            .as_ref()
+            .filter(|n| find_asset(&assets_dirs, n).is_some())
+            .map(|n| format!("/api/catalog/assets/{}", url_encode_path(n)));
+        let icon_source = if icon_url.is_some() {
+            "enrichment_asset"
+        } else {
+            "missing"
+        };
+        let enriched = e.is_some();
+        if enriched {
+            enriched_count += 1;
+        }
+        items.push(CatalogItem {
+            id: cid.clone(),
+            name,
+            category: "characters".to_string(),
+            rarity: e.and_then(|e| e.rarity),
+            show_type: None,
+            use_type: None,
+            icon_url,
+            description,
+            hold_limit: None,
+            provenance: ItemProvenance {
+                source: if enriched {
+                    "progression.characters+catalog_enrichment.json".to_string()
+                } else {
+                    "progression.characters".to_string()
+                },
+                enriched,
+                name_source: name_source.to_string(),
+                category_source: "progression.characters".to_string(),
+                icon_source: icon_source.to_string(),
+            },
+        });
+    }
+
     let mut by_id = HashMap::new();
     let mut category_counts: BTreeMap<String, usize> =
         CATEGORY_IDS.iter().map(|(c, _)| (c.to_string(), 0)).collect();
@@ -312,7 +373,7 @@ pub fn load_catalog(cfg: &Config) -> Catalog {
     .unwrap_or_else(now_ms);
 
     let notes = vec![
-        "Items come from data/progression.json and data/items.json; no item rows are fabricated."
+        "Items come from data/progression.json and data/items.json; characters from progression.characters are appended separately; no rows are fabricated."
             .to_string(),
         format!(
             "Enrichment file {}; {} items enriched. Item names without enrichment use an explicit 'Item <id>' placeholder.",
@@ -342,12 +403,8 @@ pub fn load_catalog(cfg: &Config) -> Catalog {
         rarities: rarity_set.into_iter().collect(),
         category_counts,
         provenance: CatalogProvenance {
-            source: format!(
-                "{}, {}, {}",
-                prog_path.display(),
-                items_path.display(),
-                cfg.enrichment_file().display()
-            ),
+            source: "data/progression.json, data/items.json, data/blueprint/catalog_enrichment.json"
+                .to_string(),
             generated_at_ms,
             assets_extracted,
             notes,

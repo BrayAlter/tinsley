@@ -14,6 +14,7 @@ mod mitm;
 mod progress;
 mod progression;
 mod progression_net;
+mod reward_policy;
 mod patrol;
 mod proto;
 mod systems;

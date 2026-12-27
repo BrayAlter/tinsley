@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use tokio::net::TcpStream;
 
@@ -96,15 +97,41 @@ fn run_ps(script: &str) -> Option<String> {
     }
 }
 
+pub fn ports_pids() -> std::collections::HashMap<u16, u32> {
+    let mut out = std::collections::HashMap::new();
+    #[cfg(windows)]
+    {
+        let Ok(res) = Command::new("netstat").args(["-ano"]).stdin(Stdio::null()).output() else {
+            return out;
+        };
+        let text = String::from_utf8_lossy(&res.stdout);
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 5 || !parts[0].eq_ignore_ascii_case("TCP") {
+                continue;
+            }
+            if !parts[3].eq_ignore_ascii_case("LISTENING") {
+                continue;
+            }
+            let Some((_, port_s)) = parts[1].rsplit_once(':') else {
+                continue;
+            };
+            let (Ok(port), Ok(pid)) = (port_s.parse::<u16>(), parts[4].parse::<u32>()) else {
+                continue;
+            };
+            out.entry(port).or_insert(pid);
+        }
+    }
+    out
+}
+
 pub async fn pid_for_port(port: u16) -> Option<u32> {
-    let script = format!(
-        "$c = Get-NetTCPConnection -State Listen -LocalPort {} -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess; if ($c) {{ $c }}",
-        port
-    );
-    let s = tokio::task::spawn_blocking(move || run_ps(&script))
+    // `netstat -ano` is an order of magnitude faster than spawning PowerShell
+    // for each port and gives the same owning PID on Windows.
+    tokio::task::spawn_blocking(move || ports_pids().get(&port).copied())
         .await
-        .ok()??;
-    s.trim().parse::<u32>().ok()
+        .ok()
+        .flatten()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -135,6 +162,22 @@ pub async fn system_metrics(probe: bool) -> SystemMetrics {
             process_uptime_s: None,
         };
     }
+    // PowerShell process inspection costs ~1s on this host; cache briefly so
+    // Overview and Clockwork polling stay responsive without fabricating data.
+    static CACHE: OnceLock<StdMutex<Option<(i64, SystemMetrics)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| StdMutex::new(None));
+    let now0 = now_ms();
+    if let Some((ts, val)) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if now0 - ts < 5000 {
+            return val;
+        }
+    }
+    let metrics = compute_system_metrics().await;
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now0, metrics.clone()));
+    metrics
+}
+
+async fn compute_system_metrics() -> SystemMetrics {
     let script = r#"$ErrorActionPreference='SilentlyContinue'; $p = Get-Process -Name 'tinsley-server' -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1; if ($p) { try { $start=[DateTimeOffset]$p.StartTime; $cpu=[double]$p.CPU; $mem=[int64]$p.WorkingSet64; @{cpu=$cpu; mem=$mem; start_ms=$start.ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress } catch { } }"#;
     let raw = tokio::task::spawn_blocking(move || run_ps(script))
         .await
@@ -233,9 +276,12 @@ pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
     );
 
     if cfg.probe_system {
+        let pids = tokio::task::spawn_blocking(ports_pids)
+            .await
+            .unwrap_or_default();
         for svc in out.iter_mut() {
             if svc.healthy {
-                svc.pid = pid_for_port(svc.port).await;
+                svc.pid = pids.get(&svc.port).copied();
             }
         }
     }

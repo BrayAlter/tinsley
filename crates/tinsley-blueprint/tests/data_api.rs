@@ -755,7 +755,6 @@ async fn economy_profiles_activation_and_unsupported_fields() {
     assert_eq!(list.body["active_profile_id"], "default");
     assert_eq!(list.body["profiles"][0]["is_default"], true);
     assert_eq!(list.body["profiles"][0]["unsupported_fields"], json!([]));
-
     let created = ctx
         .send(
             "POST",
@@ -854,6 +853,134 @@ async fn economy_profiles_activation_and_unsupported_fields() {
         )
         .await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn economy_supported_vitality_fields_are_applied_and_written_to_active_file() {
+    let ctx = Fixture::new().start().await;
+    let owner = ctx.owner().await;
+
+    let created = ctx
+        .send(
+            "POST",
+            "/api/economy/profiles",
+            json!({
+                "name": "Vitality Tuning",
+                "description": "vitals",
+                "fields": {
+                    "stamina_regen_max": 300,
+                    "max_stamina": 5000,
+                    "stamina_regen_interval_seconds": 120,
+                    "vitality_cap": 100
+                }
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.raw);
+    let id = created.body["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        created.body["applied_fields"],
+        json!(["stamina_regen_max", "max_stamina", "stamina_regen_interval_seconds"])
+    );
+    let unsupported = created.body["unsupported_fields"].as_array().unwrap();
+    assert_eq!(unsupported.len(), 1);
+    assert_eq!(unsupported[0]["field"], "vitality_cap");
+
+    // Invalid supported values are reported as unsupported, never as applied.
+    let invalid = ctx
+        .send(
+            "PUT",
+            &format!("/api/economy/profiles/{id}"),
+            json!({
+                "fields": {
+                    "stamina_regen_max": 400,
+                    "max_stamina": 100,
+                    "stamina_regen_interval_seconds": 0
+                }
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(invalid.status, StatusCode::OK);
+    assert_eq!(invalid.body["applied_fields"], json!(["stamina_regen_max"]));
+    let inv_unsupported = invalid.body["unsupported_fields"].as_array().unwrap();
+    assert_eq!(inv_unsupported.len(), 2);
+    assert!(inv_unsupported.iter().any(|x| x["field"] == "max_stamina"));
+    assert!(inv_unsupported
+        .iter()
+        .any(|x| x["field"] == "stamina_regen_interval_seconds"));
+
+    // Restore valid fields and activate: the active file carries them for the server.
+    let updated = ctx
+        .send(
+            "PUT",
+            &format!("/api/economy/profiles/{id}"),
+            json!({
+                "fields": {
+                    "stamina_regen_max": 300,
+                    "max_stamina": 5000,
+                    "stamina_regen_interval_seconds": 120
+                }
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.body["applied_fields"].as_array().unwrap().len(), 3);
+    let activate = ctx
+        .send(
+            "POST",
+            &format!("/api/economy/profiles/{id}/activate"),
+            json!({"confirm":"ACTIVATE PROFILE"}),
+            &owner,
+        )
+        .await;
+    assert_eq!(activate.status, StatusCode::OK);
+    let active_file: Value =
+        serde_json::from_slice(&fs::read(ctx.fixture.bp.join("economy_active.json")).unwrap())
+            .unwrap();
+    assert_eq!(active_file["active_profile_id"], id);
+    assert_eq!(active_file["fields"]["stamina_regen_max"], 300);
+    assert_eq!(active_file["fields"]["max_stamina"], 5000);
+    assert_eq!(active_file["fields"]["stamina_regen_interval_seconds"], 120);
+
+    // Editing the active profile refreshes the active file fields.
+    let edited = ctx
+        .send(
+            "PUT",
+            &format!("/api/economy/profiles/{id}"),
+            json!({
+                "fields": {
+                    "stamina_regen_max": 360,
+                    "max_stamina": 6000,
+                    "stamina_regen_interval_seconds": 180
+                }
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK);
+    let active_file: Value =
+        serde_json::from_slice(&fs::read(ctx.fixture.bp.join("economy_active.json")).unwrap())
+            .unwrap();
+    assert_eq!(active_file["fields"]["stamina_regen_max"], 360);
+
+    // Deactivate returns to default profile with empty active fields.
+    let deactivate = ctx
+        .send(
+            "POST",
+            &format!("/api/economy/profiles/{id}/deactivate"),
+            json!({}),
+            &owner,
+        )
+        .await;
+    assert_eq!(deactivate.status, StatusCode::OK);
+    let active_file: Value =
+        serde_json::from_slice(&fs::read(ctx.fixture.bp.join("economy_active.json")).unwrap())
+            .unwrap();
+    assert_eq!(active_file["active_profile_id"], "default");
+    assert_eq!(active_file["fields"], json!({}));
 }
 
 #[tokio::test]

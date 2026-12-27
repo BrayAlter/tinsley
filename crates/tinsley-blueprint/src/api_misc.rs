@@ -60,7 +60,7 @@ fn dataset_summary(cfg: &crate::config::Config) -> Value {
     json!({
         "files": files,
         "task_count": task_count,
-        "source": cfg.data_dir.display().to_string(),
+        "source": "data",
     })
 }
 
@@ -91,7 +91,7 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         (
             None,
             format!(
-                "online players unavailable: game gateway is not listening on port {}",
+                "game gateway is not listening on port {}",
                 st.cfg.game_gate_port
             ),
         )
@@ -115,11 +115,10 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
             Ok(None) => (
                 None,
                 format!(
-                    "online players unavailable: {} not found (written by server session registry)",
-                    st.cfg.bp_dir.join("sessions.json").display()
+                    "session registry not written yet by the game gateway"
                 ),
             ),
-            Err(e) => (None, format!("online players unavailable: {e}")),
+            Err(e) => (None, format!("session registry unreadable: {e}")),
         }
     };
     let accounts = crate::data::discover_accounts(&st.cfg.data_dir);

@@ -1581,6 +1581,28 @@ fn task_reward_present(
     }
 }
 
+/// Authored task type for an action: prefer the task referenced by the
+/// action's step, falling back to the action's own task_type metadata.
+fn action_task_type(engine: &tasks::TaskEngine, action_id: u64) -> Option<u32> {
+    let def = engine.tables.action(action_id)?;
+    if let Ok(step_id) = def.step_id.trim().parse::<u64>() {
+        if let Some(step) = engine.tables.step(step_id) {
+            if let Some(task) = engine.tables.task(step.task_id) {
+                return Some(task.task_type);
+            }
+        }
+    }
+    Some(def.task_type)
+}
+
+fn task_type_category(task_type: u32) -> &'static str {
+    if task_type == tasks::QUEST_MAIN {
+        tinsley_policy::CATEGORY_MAIN_QUEST
+    } else {
+        tinsley_policy::CATEGORY_SIDE_QUEST
+    }
+}
+
 /// Execute the server-target reward of one completed task action (official
 /// 1797940676 #999-1007: step 11002018 action 1100201800 grants motive
 /// 12031001 with reason 10 and emits 20166 then 10217). Returns notification
@@ -1618,6 +1640,32 @@ fn reward_task_server_action(
             }
             return out;
         }
+    }
+    // Apply the active reward policy once, after missing-only filtering, so
+    // a recovery retry can never multiply/duplicate what the ledger paid.
+    let task_type = action_task_type(engine, action_id).unwrap_or(def.task_type);
+    let category = task_type_category(task_type);
+    let applied = crate::reward_policy::apply_reward_policy(
+        data_dir,
+        tinsley_policy::SOURCE_QUEST,
+        category,
+        &list,
+    );
+    if applied.policy_version > 0 {
+        tracing::debug!(
+            "task reward action {action_id} ({account}) policy v{} source={} category={}",
+            applied.policy_version,
+            tinsley_policy::SOURCE_QUEST,
+            category
+        );
+    }
+    list = applied.rewards;
+    if list.is_empty() {
+        pstate.task_rewards_claimed.push(key);
+        if let Err(e) = pstate.save(data_dir, account) {
+            tracing::warn!("task reward ledger save failed: {e}");
+        }
+        return out;
     }
     let Some(tb) = crate::progression::tables() else { return out };
     crate::progression::grant_items(tb, pstate, items, roster, &list, 10, 1, &mut out);
@@ -1826,7 +1874,24 @@ fn collection_grant_list(
     let Some(tb) = crate::progression::tables() else {
         return false;
     };
-    crate::progression::grant_items(tb, pstate, items, roster, drop_list, 12, 1, extra);
+    let applied = crate::reward_policy::apply_reward_policy(
+        data_dir,
+        tinsley_policy::SOURCE_COLLECTION,
+        tinsley_policy::CATEGORY_COLLECTION,
+        drop_list,
+    );
+    if applied.policy_version > 0 {
+        tracing::debug!(
+            "collection reward policy v{} source={} category={}",
+            applied.policy_version,
+            tinsley_policy::SOURCE_COLLECTION,
+            tinsley_policy::CATEGORY_COLLECTION
+        );
+    }
+    if applied.rewards.is_empty() {
+        return false;
+    }
+    crate::progression::grant_items(tb, pstate, items, roster, &applied.rewards, 12, 1, extra);
     if let Err(e) = pstate.save(data_dir, account) {
         tracing::warn!("collection: progression save failed: {e}");
     }
@@ -1973,7 +2038,11 @@ fn parse_admin_mail_json(raw: &[u8]) -> Result<AdminMailFile, String> {
             .map(|a| {
                 a.iter()
                     .filter_map(|at| {
-                        let item_id = at.get("item_id").and_then(|x| x.as_u64())?;
+                        let item_id = match at.get("item_id") {
+                            Some(serde_json::Value::Number(n)) => n.as_u64(),
+                            Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().ok(),
+                            _ => None,
+                        }?;
                         let count = at.get("count").and_then(|x| x.as_u64()).unwrap_or(1);
                         if item_id == 0 || item_id > u64::from(u32::MAX) || count == 0 {
                             return None;
@@ -8900,11 +8969,30 @@ fn finalize_finished_tasks(
     let journal_path = finalize_journal_path(data_dir, account);
     let mut entries = Vec::new();
     for tid in &pending {
+        let task_type = engine.tables.task(*tid).map(|d| d.task_type).unwrap_or(0);
         let reward = engine.tables.task(*tid).map(|d| d.reward).unwrap_or(0);
         let mut drops = Vec::new();
         if reward != 0 {
             if let Some(list) = DROPS.get().and_then(|m| m.get(&reward)) {
-                for (iid, cnt) in list {
+                // Apply reward policy to the authored drop list before the
+                // journal is written so crash recovery grants the effective
+                // (post-policy) counts exactly once and never re-scales them.
+                let category = task_type_category(task_type);
+                let applied = crate::reward_policy::apply_reward_policy(
+                    data_dir,
+                    tinsley_policy::SOURCE_QUEST_COMPLETION,
+                    category,
+                    list,
+                );
+                if applied.policy_version > 0 {
+                    tracing::debug!(
+                        "task completion reward {tid} ({account}) policy v{} source={} category={}",
+                        applied.policy_version,
+                        tinsley_policy::SOURCE_QUEST_COMPLETION,
+                        category
+                    );
+                }
+                for (iid, cnt) in &applied.rewards {
                     let before = crate::progression::tables()
                         .map(|tb| {
                             if matches!(tb.item_use_type(*iid), 6 | 7 | 9 | 10 | 13) {
@@ -11588,6 +11676,29 @@ mod blueprint_integration_tests {
     }
 
     #[test]
+    fn admin_mail_accepts_blueprint_string_item_ids() {
+        // Blueprint serializes MailAttachment.item_id as a JSON string, while
+        // older fixtures use a number; the gateway must accept both.
+        let now = now_ms();
+        let mut v = admin_mail_json(now);
+        v["mails"][0]["attachments"] = serde_json::json!([{"item_id": "770002", "count": 3}]);
+        let parsed = parse_admin_mail_json(&serde_json::to_vec(&v).unwrap()).expect("parse");
+        let m = parsed
+            .mails
+            .iter()
+            .find(|m| m.mail_id == 1001)
+            .expect("mail 1001");
+        assert_eq!(m.attachments, vec![(770_002, 3)]);
+        let parsed_num = parse_admin_mail_json(&serde_json::to_vec(&admin_mail_json(now)).unwrap()).expect("parse numeric");
+        let m_num = parsed_num
+            .mails
+            .iter()
+            .find(|m| m.mail_id == 1001)
+            .expect("mail 1001");
+        assert_eq!(m_num.attachments, vec![(770_002, 100)]);
+    }
+
+    #[test]
     fn admin_mail_list_applies_targeting_expiry_and_deletion() {
         let dir = tmp_dir("mail_list");
         write_admin_mail_file(&dir, &admin_mail_json(now_ms()));
@@ -11904,6 +12015,182 @@ mod blueprint_integration_tests {
         let v = read();
         assert_eq!(v["sessions"].as_array().unwrap().len(), 0);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod reward_policy_hook_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Once;
+
+    static INIT: Once = Once::new();
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn init() {
+        INIT.call_once(|| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            if crate::progression::tables().is_none() {
+                let _ = crate::progression::init(&root);
+            }
+            if crate::systems::tables().is_none() {
+                let _ = crate::systems::init(&root);
+            }
+        });
+    }
+
+    fn data_root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!(
+            "tinsley_gw_policy_{}_{}_{}",
+            name,
+            std::process::id(),
+            seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("blueprint")).unwrap();
+        dir
+    }
+
+    fn write_policy(dir: &Path, version: u64, policy: serde_json::Value) {
+        let store = serde_json::json!({
+            "schema": 1,
+            "current": {
+                "version": version,
+                "updated_at_ms": 1000,
+                "policy": policy,
+                "updated_by": "test",
+                "reason": "test"
+            },
+            "history": []
+        });
+        std::fs::write(
+            dir.join("blueprint").join("reward_policy.json"),
+            serde_json::to_vec(&store).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn action_task_type_derives_main_and_side_category_from_author_tables() {
+        let engine = TaskEngine::load(&data_root()).expect("tasks.json");
+        // Action 1100900500 belongs to step 11009005 -> task 11009 (task_type 1).
+        assert_eq!(super::action_task_type(&engine, 1_100_900_500), Some(1));
+        assert_eq!(
+            super::task_type_category(1),
+            tinsley_policy::CATEGORY_MAIN_QUEST
+        );
+        assert_eq!(
+            super::task_type_category(2),
+            tinsley_policy::CATEGORY_SIDE_QUEST
+        );
+    }
+
+    #[test]
+    fn reward_task_server_action_applies_x2_main_quest_and_ledger_prevents_duplicate() {
+        init();
+        let engine = TaskEngine::load(&data_root()).expect("tasks.json");
+        let dir = temp_dir("task_action");
+        write_policy(
+            &dir,
+            9,
+            serde_json::json!({
+                "global": {"item_multiplier": 2.0},
+                "categories": {},
+                "sources": {},
+                "protected_item_ids": []
+            }),
+        );
+        let account = "policy_task";
+        let mut pstate = crate::progression::State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = Vec::new();
+        // Action 1100900500 server_param1 = "22100001#1" (task 11009, type 1).
+        let frames = reward_task_server_action(
+            &engine,
+            1_100_900_500,
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &dir,
+            account,
+            false,
+        );
+        assert!(!frames.is_empty());
+        assert_eq!(crate::progression::bag_count(&items, 22_100_001), 2);
+        assert!(pstate
+            .task_rewards_claimed
+            .iter()
+            .any(|x| x == "1100900500"));
+
+        // A retry is blocked by the ledger: no second multiplication/grant.
+        let frames2 = reward_task_server_action(
+            &engine,
+            1_100_900_500,
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &dir,
+            account,
+            false,
+        );
+        assert!(frames2.is_empty());
+        assert_eq!(crate::progression::bag_count(&items, 22_100_001), 2);
+
+        // Missing-only recovery is also ledger-guarded and does not re-scale.
+        let frames3 = reward_task_server_action(
+            &engine,
+            1_100_900_500,
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &dir,
+            account,
+            true,
+        );
+        assert!(frames3.is_empty());
+        assert_eq!(crate::progression::bag_count(&items, 22_100_001), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collection_grant_list_applies_collection_source_policy() {
+        init();
+        let dir = temp_dir("collection");
+        write_policy(
+            &dir,
+            5,
+            serde_json::json!({
+                "global": {"item_multiplier": 1.0},
+                "categories": {},
+                "sources": {"collection": {"multiplier": 3.0}},
+                "protected_item_ids": []
+            }),
+        );
+        let account = "policy_collection";
+        let mut pstate = crate::progression::State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = Vec::new();
+        let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+        let ok = collection_grant_list(
+            &[(101, 2)],
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &dir,
+            account,
+            &mut extra,
+        );
+        assert!(ok);
+        assert_eq!(crate::progression::bag_count(&items, 101), 6);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
