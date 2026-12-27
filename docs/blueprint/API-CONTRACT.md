@@ -1,0 +1,211 @@
+# Blueprint API contract (Phase II, v1)
+
+Backend: `crates/tinsley-blueprint` (Axum, independent lifecycle, default
+`http://127.0.0.1:8787`). Frontend: `crates/tinsley-blueprint/web` (React + TypeScript + Vite),
+built into `crates/tinsley-blueprint/web/dist` and served by the backend at `/`.
+
+All `/api/*` responses are JSON. Errors use `{"error":{"code":"...","message":"..."}}`
+with an appropriate HTTP status. Auth uses an HttpOnly, SameSite=Strict cookie
+`bp_session`. Every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) must send
+`X-CSRF-Token` equal to the `csrf_token` returned by login / `GET /api/auth/me`.
+Security headers on all responses: `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Content-Security-Policy`
+(no inline scripts; `default-src 'self'`; `style-src 'self' 'unsafe-inline'` allowed
+only if needed by the bundle; `img-src 'self' data:`).
+
+## Roles and capabilities
+
+Roles: `owner`, `admin`, `gm`, `readonly`. Developer Mode is a per-session flag
+enabled by `owner`/`admin` with password re-entry. Capabilities:
+- read: any authenticated role.
+- send mail / moderation / checkpoints read: `owner`, `admin`, `gm`.
+- policies / economy edits / archive restore / services control / admins / audit:
+  `owner`, `admin`; Developer Mode required where noted.
+- Direct player state mutations (Developer Mode): `owner`, `admin` + Developer Mode
+  + Confirm token + target offline (game gateway not listening), automatic checkpoint.
+
+## Auth and admins
+
+- `GET /api/auth/status` (public) -> `{initialized:boolean, product:"BLUEPRINT", tagline:"Engineer your own world."}`
+- `POST /api/auth/login` `{username,password}` -> `{user:{username,role,developer_mode},csrf_token}`;
+  sets cookie. Rate limited per IP (5 failures -> 60s cooldown).
+- `GET /api/auth/me` -> `{user,csrf_token}` (401 when signed out).
+- `POST /api/auth/logout` -> `{ok:true}` (clears cookie).
+- `POST /api/auth/password` `{current_password,new_password}` -> `{ok:true}`.
+- `POST /api/auth/developer-mode` `{enable:boolean,password}` -> `{developer_mode:boolean}`
+  (owner/admin only; password re-checked).
+- `GET /api/admins` -> `{admins:[{username,role,created_at_ms,last_login_ms}]}` (no secrets).
+- `POST /api/admins` `{username,password,role}` -> admin summary.
+- `PATCH /api/admins/{username}` `{role?,password?}` -> admin summary.
+- `DELETE /api/admins/{username}` -> `{ok:true}` (cannot delete self or last owner).
+
+First run: when no admins exist, backend creates `owner` with a random password and
+writes it to `<blueprint_data>/bootstrap-owner-password.txt` (gitignored under `data/`);
+`TINSLEY_BLUEPRINT_OWNER_PASSWORD` overrides for tests. Never return passwords/hashes.
+
+## Capabilities and overview
+
+- `GET /api/capabilities` -> `{features:[{id,label,status:"implemented"|"partial"|"unavailable"|"evidence_blocked",note}]}`
+  (UI uses this to avoid fake buttons).
+- `GET /api/overview` ->
+  `{server_time_ms, build:{commit,branch,client_version,dataset_version,binary_sha256,verified_tag},
+    services:[{id,label,port,healthy,pid,detail}],
+    online_players:number|null, online_source:string,
+    registered_accounts:number, uptime:{blueprint_seconds,gateway_seconds|null},
+    cpu_percent:number|null, memory_mb:number|null,
+    dataset:{files,task_count,source},
+    last_backup:{name,created_at_ms}|null,
+    recorder:{healthy,capture_files,latest_capture},
+    maintenance:{enabled,message},
+    recent_audit:[AuditEntry], recent_activity:[{ts_ms,kind,message}],
+    availability:{online_players:boolean,cpu_memory:boolean,last_backup:boolean}}`
+
+## Players
+
+- `GET /api/players?q=&limit=&offset=` ->
+  `{total,players:[{account,uid,online,level,world_level,team_exp,map_id,
+    current_task:{task_id,step_id}|null,completed_tasks,roster_count,modified_ms,synthetic}]}`
+- `GET /api/players/{account}` ->
+  `{account,uid,online,level,world_level,team_exp,map_id,stamina,
+    characters:[{inst_id,character_id,level,break_level,motive_uniq_id,break_level?}],
+    roster:[character_id], wallet:[{money_type,amount}], inventory:[{item_id,count,name,category}],
+    quests:{main:{task_id,step_idx,step_id,progress_count},accepted_tasks,
+      side_tasks_active:[{task_id,step_id,step_idx}],completed_count,tracked_tasks},
+    team:{slot,members:[{inst_id,character_id,gems:[{slot,item_id,state}]}]},
+    reactor:{gems:[{inst_id,slot,item_id,state}]},
+    mail:{claimed_ids,deleted_ids,admin_mails:[{mail_id,subject,claimed,delivered_at_ms}]},
+    files:[{name,size,modified_ms}]}`
+  (never include raw secrets; missing files are reported as absent, not fabricated).
+- Supported moderation/account actions in v1: reward delivery via Sparrow Post only.
+  Account creation, password reset, kick, ban, unban are reported `unavailable` in
+  `/api/capabilities` until gateway integration exists; UI must not fake them.
+
+## Game Catalog
+
+- `GET /api/catalog/meta` -> `{categories:[{id,label,count}],rarities:[number],
+    total,provenance:{source,generated_at_ms,assets_extracted:boolean,notes:[string]}}`
+- `GET /api/catalog?q=&category=&rarity=&sort=name|id|rarity&limit=&offset=` ->
+  `{total,items:[{id,name,category,rarity,show_type,use_type,icon_url,description,
+    hold_limit,provenance}]}`
+- `GET /api/catalog/{id}` -> item plus `{fields, related:[{id,name,category}], provenance}`
+- `GET /api/catalog/assets/{name}` -> extracted icon bytes (image/png) when available;
+  when no extracted asset exists the UI renders an explicit fallback tile and the
+  missing mapping is documented (no invented internet images).
+
+Enrichment file (optional, generated by the asset/catalog pipeline):
+`data/blueprint/catalog_enrichment.json` `{items:{ "<id>": {name?,description?,category?,
+rarity?,icon?} }, assets_dir?}`. Backend merges it over `progression.json`/`items.json`
+and records provenance per item.
+
+## Sparrow Post (mail)
+
+Admin mail file shared with the game server: `<data_dir>/blueprint/mail.json`:
+`{schema:1,next_id:1000,mails:[{mail_id,account:"tester5"|"*",subject,body,sender,
+attachments:[{item_id,count}],created_at_ms,expires_at_ms|null,created_by,batch_id}]}`.
+The game server reads it for `20600/20601` lists and claims (claim-once per account via
+existing `mail_<account>.json` state; static mailbox ids 1..7 stay unchanged; admin ids
+start at 1000). Delivery history is persisted by Blueprint in
+`<blueprint_data>/mail_deliveries.json`.
+
+- `GET /api/mail/options` -> `{accounts:[string]}` (all accounts + "all")
+- `POST /api/mail/preview` `{recipients:"all"|[string],subject,body,
+    attachments:[{item_id,count}],expires_at_ms?:number|null}` ->
+  `{recipient_count,recipients:[string],attachments_resolved:[{item_id,name,category,count}],
+    errors:[string]}`
+- `POST /api/mail/send` (same + `confirm:"SEND"`, optional `reason`) ->
+  `{batch_id,sent_to:number,mail_ids:[number],sent_at_ms}`; audit entry.
+- `GET /api/mail` -> `{deliveries:[{batch_id,created_at_ms,created_by,subject,body,
+    recipients:[string],recipient_count,attachments:[{item_id,count,name}],
+    expires_at_ms,claims:[{account,mail_id,claimed,deleted}]}]}`
+  (claims derived from per-account `mail_<account>.json` / `progress_<account>_mails.json`).
+
+## Reward policy engine
+
+- `GET /api/rewards/policy` -> `{version,updated_at_ms,global:{item_multiplier,
+    currency_multiplier,exp_multiplier},categories:{<category>:multiplier},
+    sources:{<source>:{multiplier?,additions:[{item_id,count}],removals:[item_id],
+    replacements:[{from_item_id,to_item_id,count}]}},
+    protected_item_ids:[...],limits:{max_multiplier:10000}}`
+- `PUT /api/rewards/policy` `{policy,reason,confirm:"APPLY POLICY"}` -> new state+version.
+- `POST /api/rewards/reset` `{confirm:"RESET POLICY"}` -> default identity policy.
+- `POST /api/rewards/preview` `{source,category,base_rewards:[{item_id,count}]}` ->
+  `{original,effective_multiplier,per_item:[{item_id,original_count,final_count,
+    protected,action}],additions,removals,replacements,final:[{item_id,count}],
+    policy_version,warnings:[string]}`
+Deterministic precedence: authored base -> global multiplier -> category multiplier
+(override, not multiplied with global unless `stack:false` default) -> source override
+multiplier -> additions/removals/replacements; protected progression-critical items are
+never multiplied or removed. Reward quantity multiplication never changes drop
+probability or gacha rates. Policy versions are immutable history; policy changes never
+retroactively pay claimed rewards.
+
+## Economy profiles
+
+- `GET /api/economy/profiles` -> `{active_profile_id,profiles:[{id,name,version,
+    description,is_default,created_at_ms,activated_at_ms,fields:{...},
+    applied_fields:[string],unsupported_fields:[{field,reason}]}]}`
+- `POST /api/economy/profiles` `{name,description,fields}` -> profile
+- `PUT /api/economy/profiles/{id}` `{name?,description?,fields}` -> profile
+- `POST /api/economy/profiles/{id}/activate` `{confirm:"ACTIVATE PROFILE"}` ->
+  `{active_profile_id}` (owner/admin; persisted to `<blueprint_data>/economy_active.json`)
+- `POST /api/economy/profiles/{id}/deactivate` -> default profile active.
+Supported v1 fields are limited to values the server can apply from the active profile
+file at startup (Vitality cap/regen if integrated); everything else is reported in
+`unsupported_fields`, never silently saved as effective.
+
+## Quest inspector
+
+- `GET /api/quests/inspect?account=` -> `{account,main_task:{task_id,name,step_id,step_idx,
+    step_index,total_steps},action:{action_id,target_type,server_target_type,params},
+    conditions:[{kind,status:"verified"|"failed"|"unsupported"|"unknown"|
+    "missing_evidence",detail}],dependencies,map_id,temp_team,blockers:[string],
+    actions:[{action_id,target_type,necessary,status}],exported_at_ms}`
+- `GET /api/quests/export?account=` -> same JSON with `Content-Disposition: attachment`.
+
+## Clockwork monitoring
+
+- `GET /api/monitor/status` -> `{services:[...],system:{cpu_percent,memory_mb,process_uptime_s},
+    logs:{server,recorder,gateway} sizes, updated_at_ms}`
+- `GET /api/monitor/logs?service=gateway|recorder|server|blueprint&severity=&q=&limit=`
+  -> `{entries:[{ts,service,severity,line}],total,truncated}` (bounded tail, secrets redacted)
+- `GET /api/monitor/export?limit=` -> diagnostic JSON bundle download.
+
+## Archive (checkpoints)
+
+- `GET /api/archive/checkpoints` -> `{checkpoints:[{name,kind,protected,files,size_bytes,
+    created_ms,task_id,step_idx}]}`
+- `GET /api/archive/checkpoints/{name}` -> `{name,protected,manifest,files:[{name,size_bytes,sha256}]}`
+- `POST /api/archive/checkpoints/{name}/verify` -> `{ok:boolean,mismatches:[...]}`
+- `POST /api/archive/checkpoints` `{name,account,kind?}` -> creates snapshot under
+  `data/checkpoints/<name>/` with manifest + SHA256SUMS.
+- `POST /api/archive/clone` `{checkpoint,target_account,confirm:"CLONE"}` -> only
+  disposable target prefix `qa_`/`cp_`/`auto_`, gateway must be stopped.
+- `POST /api/archive/restore` `{checkpoint,account,confirm:"RESTORE"}` -> gateway must be
+  stopped, creates automatic pre-restore checkpoint first, audit entry.
+Protected checkpoints (names containing `pre_blueprint`, `tester5`, `protected`) cannot
+be restored/cloned destructively and never deleted by Blueprint.
+
+## Foundry
+
+- `GET /api/foundry/summary` -> `{commit,branch,datasets:[{name,size_bytes,sha256?}],
+    compat:{...}|null, recordings:[{name,size_bytes,modified_ms}],
+    blockers:[{severity,system,affected,note}], docs:[string]}`
+- `GET /api/foundry/blockers` -> parsed rows from `docs/EVIDENCE-BLOCKER-REGISTRY.md`.
+- `GET /api/foundry/recordings` -> `{recordings:[{name,kind,size_bytes,modified_ms}]}`
+- `POST /api/foundry/diagnostic-bundle` -> JSON bundle (overview, caps, services,
+  recent audit, bounded redacted logs, dataset metadata, blockers); no raw secrets/saves.
+
+## Services (server control center)
+
+- `GET /api/services` -> same service status list as overview.
+- `POST /api/services/{id}/start|stop|restart` `{confirm:"START"|"STOP"|"RESTART"}`
+  (owner/admin + Developer Mode; ids `game_gateway`, `recorder_gateway`; refuses to
+  kill processes not owned by this repo or unrelated ports; logs audit).
+- Build info: `GET /api/builds` -> `{current_binary_sha256,verified_baseline_binary_sha256,
+    verified_tag,available_binaries:[{path,sha256,modified_ms}],deployment_supported:false,
+    note}` (deployment/rollback actions are P2, reported unavailable rather than faked).
+
+## Audit
+
+- `GET /api/audit?limit=&actor=&action=&q=` -> `{entries:[{id,ts_ms,actor,role,action,
+    target,result,detail,correlation_id}]}` (newest first; secrets excluded).

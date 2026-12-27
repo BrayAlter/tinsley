@@ -1,0 +1,29 @@
+[package]
+name = "tinsley-blueprint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tinsley_blueprint"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tinsley-blueprint"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "signal", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+argon2 = "0.5"
+rand = "0.8"
+hex = "0.4"
+blake2 = "0.10"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

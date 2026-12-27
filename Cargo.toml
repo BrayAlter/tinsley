@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tinsley-server", "crates/tinsley-tools"]
+members = ["crates/tinsley-server", "crates/tinsley-tools", "crates/tinsley-blueprint"]
 
 [workspace.package]
 version = "0.1.0"

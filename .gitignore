@@ -22,3 +22,6 @@ __pycache__/
 *.pyc
 .venv/
 .env
+
+# node / frontend dependencies (built dist is committed for local startup)
+node_modules/
