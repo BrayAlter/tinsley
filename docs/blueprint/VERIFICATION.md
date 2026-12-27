@@ -294,3 +294,13 @@ results:
 - New tests: `crates/tinsley-blueprint/tests/corrections_api.rs` (2 integration tests) covers canonical entity search by raw ID, Bloodline Feud raw lookup, 22 artwork corrections, quest priority over completed pointer, set resolution valid/invalid, Welcome Mail draft/activate/test/disable, invalid attachment/quantity rejection, duplicate character ownership rejection and audit entries. Server `welcome_mail` unit tests (6): disabled template, concurrent once-per-account entitlement, immutable snapshot, existing-account/deleted filtering, invalid template, claim persistence. Server progression test: duplicate character acquisition idempotency.
 - Determinism: entity/metadata regeneration reported zero drift (`check_catalog_drift.py` identical true for both; source client version `1.0.1.21`). Metadata SHA-256 remains `73714d2a40a09b254cdcb09c28efba4c225366af201e00763e2f41cfedb3de59`; entities SHA-256 `3f7e4dfe8b8e4777893aa7ca6c4b66a6b6c0e7bf5cd1ff83abf9dd674a250a1b`.
 - Gameplay regression: previous accepted isolated 910-quest sweep remains the reference: 807 passed, 45 not drivable, 58 not eligible, 0 failed; natural 648, fixture-assisted 159, evidence-blocked 103; protocol-level, not real-client. Final full sweep and release test totals are recorded in the handover addendum.
+
+
+## Visual regression restoration verification (final corrective pass)
+
+See `VISUAL-REGRESSION-AND-UX-RESTORATION.md` for the rendered browser
+verification, screenshots, requirement-by-requirement matrix and final sweep
+addendum. Summary: TypeScript clean, Vite production build succeeded, Rust
+workspace 321 passed in debug and release, no backend changes, and all
+previously reported metadata/API tests remain green. The final full 910-quest
+sweep against commit `ea391fd` is recorded in the document addendum.

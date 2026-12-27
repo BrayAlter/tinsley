@@ -149,3 +149,15 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 - [ ] Git history screenshot exposure decision (22 earlier `.webp` screenshots recoverable from history; owner approval required before any rewrite).
 - [ ] Phase III shared persistence/database transaction boundaries.
 - [x] Automated tests, frontend build, isolated preview and final owner acceptance handover recorded.
+
+
+## Visual regression and UX restoration closure
+
+- [x] Restored approved Gilded Workshop art-first catalog cards with category-specific presentation (Characters, Epiphanies, Implements pieces/sets, generic items).
+- [x] Restored compact horizontal desktop toolbar and counted category rail.
+- [x] Epiphany hover, keyboard-focus and touch-revealed effect/stat overlay verified in browser.
+- [x] Implements Pieces | Sets browsing, set detail with per-piece art/stats, rarity/level controls, combined stats and full-set Sparrow handoff verified.
+- [x] Unified Sparrow Post attachment workflow (legacy raw catalog browser and separate canonical selector retired).
+- [x] Shared canonical selector integrated into Game Catalog, Sparrow Post, Welcome Mail, Rewards & Economy, Developer Mode and Implement Set Explorer.
+- [x] Mobile layouts, footer visibility and overflow checked; 321 debug/release tests passing; final sweep results in VISUAL-REGRESSION-AND-UX-RESTORATION.md addendum.
+- [ ] Real game-client verification (not performed; protocol/API/browser only).

@@ -196,3 +196,15 @@ new verification evidence is in `VERIFICATION.md`.
 
 Phase II is feature-frozen pending owner acceptance; Phase III (persistence
 and core architecture) has not been started.
+
+
+## Visual regression restoration and unified workflows
+
+See `VISUAL-REGRESSION-AND-UX-RESTORATION.md` for the corrective pass after
+owner rejection of the canonical catalog frontend: restored Gilded Workshop
+art-first cards, Epiphany hover/focus/touch overlay, Implements Sets explorer
+with combined statistics and full-set handoff, unified canonical Sparrow Post
+attachment workspace and shared selector integration across Catalog, Sparrow,
+Welcome Mail, Rewards & Economy, Developer Mode and Implement Set Explorer.
+The approved Gilded Workshop identity and all Phase II backend behaviour are
+preserved.
