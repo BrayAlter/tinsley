@@ -2,6 +2,16 @@
 
 Checkpoint: `17f1373` on `feature/official-gameplay-systems`.
 
+## Final Alpha directive checkpoint
+
+- Starting state: clean `a5a2b20`; tested code remains `d38a436`. December 31, 2026 is a target, not a validation claim. `docs/TINSLEY-OVERNIGHT-CLOSEOUT.md` supersedes older blocker and coverage summaries.
+- Phase 1: implement evidence-supported P0/P1 slices in recruitment, persistence, quest event drivers, activities, secondary rewards, and encounter data validation. Keep worker file ownership disjoint. Do not weaken checks, invent data, contact official services, or modify the shared runtime, tester saves, or recordings.
+- Phase 2: review and integrate independently verified slices, then dispatch remaining actionable items. Pin build and authored inputs for end-to-end regressions and, after meaningful quest changes, a full isolated sweep.
+- Phase 3: reconcile the blocker registry and consolidate player-facing evidence objectives and expected observations. Keep official conformance, protocol verification, and real-client QA distinct; stage a candidate without deploying experimental builds.
+- Integrated `907d24b`, `900e34d`, and `a3b07b3`: rollback no longer rewrites files that this transaction failed to replace (remaining read/restore checks are best-effort, not atomic); unresolved recruitment draws reject without debit; offline authored coverage confirms five missing encounter rows and separates missing collection spawns from unproven predicates. Workspace: 177 Rust tests passed; encounter tool: 13 Python tests plus actual authored data passed. The `d38a436` full sweep remains the last verified total.
+- Integrated `b43882a` and `090faab`: stale day counters no longer qualify for daily claims, gift shop purchases debit authored game-currency prices, cumulative sign-gift claims require entitlement, and Urban Recollections re-entry reports saved level/EXP. Workspace: 187 Rust tests passed. Earned Urban Recollections level-reward state and official EXP math were not changed.
+- Active batch `deleg_d3bdb36f`: 31015 positive loopback passed without a seeded bag; negative regression and audit schema alignment remain in progress. Separate workers own the driver/test, audit/test, activity regressions, sign-gift entitlement boundary, and consolidated normal-play evidence plan. Next: finish 31015 end-to-end audit before a pinned smoke and full sweep. The provisional Lorin path remains intact; ordinary odds are local compatibility, not official conformance.
+
 ## Orchestrator resume checkpoint
 
 - Starting tree: clean `9f02384` on `feature/official-gameplay-systems`; historical entries below are not current status overrides.
