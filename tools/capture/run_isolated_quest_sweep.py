@@ -98,6 +98,15 @@ OPTIONAL_RUNTIME_DATASETS = (
     "gacha_rules.json",
 )
 AUTHORED_DATASETS = REQUIRED_DATASETS + OPTIONAL_RUNTIME_DATASETS
+# Authored datasets consumed by ``quest_verification_audit.verify_report``.
+# They must be parsed from the frozen staged copy, never re-read from the live
+# source tree or the audit module's default-path fallback.
+AUDIT_STAGED_DATASETS = (
+    ("case_catalog.json", "catalog_doc"),
+    ("npcs.json", "npcs_doc"),
+    ("gameplay.json", "gameplay_doc"),
+    ("progression.json", "progression_doc"),
+)
 
 # Existing project services / recorder / test defaults that must never be used.
 RESERVED_PORTS = frozenset({
@@ -373,6 +382,45 @@ def verify_datasets_unchanged(data_dir: Path, provenance: dict, label: str) -> N
         name: sha256_file(data_dir / name) for name in AUTHORED_DATASETS
     }) != provenance["dataset_set_sha256"]:
         raise SweepError(f"{label}: dataset set digest changed")
+
+
+def load_frozen_audit_datasets(data_dir: Path, provenance: dict,
+                               label: str = "staged audit inputs") -> dict:
+    """Parse the exact hash-pinned staged datasets required by the audit.
+
+    Reads only the isolated stage directory, checks every file against the
+    digest captured in the runner provenance at staging time, and strictly
+    requires a top-level JSON object.  Missing, altered, malformed, or
+    non-object inputs raise ``SweepError`` instead of silently falling back to
+    the live source tree or the audit's default-path lookup.
+    """
+    data_dir = Path(data_dir)
+    datasets = (provenance or {}).get("datasets")
+    if not isinstance(datasets, dict):
+        raise SweepError(f"{label}: provenance missing staged dataset digests")
+    frozen = {}
+    for filename, key in AUDIT_STAGED_DATASETS:
+        entry = datasets.get(filename)
+        digest = entry.get("sha256") if isinstance(entry, dict) else entry
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise SweepError(f"{label}: provenance missing pinned digest for {filename}")
+        path = data_dir / filename
+        if not path.is_file():
+            raise SweepError(f"{label}: staged dataset missing: {path}")
+        actual = sha256_file(path)
+        if actual != digest.lower():
+            raise SweepError(
+                f"{label}: staged dataset hash changed for {filename}: "
+                f"{actual} != {digest}"
+            )
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise SweepError(f"{label}: invalid staged {filename}: {e}") from e
+        if not isinstance(doc, dict):
+            raise SweepError(f"{label}: staged {filename} is not a JSON object")
+        frozen[key] = doc
+    return frozen
 
 
 def check_stage_residue(stage_data: Path) -> dict:
@@ -1176,6 +1224,7 @@ def verify_partial_report(
     catalog_doc=None,
     npcs_doc=None,
     gameplay_doc=None,
+    progression_doc=None,
     label: str = "smoke report",
 ) -> dict:
     """Strictly verify a scoped partial report against its pin and scope.
@@ -1301,6 +1350,7 @@ def verify_partial_report(
             catalog_doc=catalog_doc or {},
             npcs_doc=npcs_doc or {},
             gameplay_doc=gameplay_doc,
+            progression_doc=progression_doc,
         )
         errors = audit_report.get("integrity", {}).get("errors", [])
         if errors:
@@ -1401,7 +1451,8 @@ def render_markdown(report: dict) -> str:
 
 
 def verify_merged_report(report: dict, tasks_doc: dict, compat_doc: dict, provenance: dict,
-                         pin: dict, expected_task_count: int, catalog_doc=None, npcs_doc=None) -> dict:
+                         pin: dict, expected_task_count: int, catalog_doc=None, npcs_doc=None,
+                         gameplay_doc=None, progression_doc=None) -> dict:
     ids = canonical_task_keys((tasks_doc.get("tasks") or {}).keys())
     if len(ids) != expected_task_count:
         raise SweepError(f"expected {expected_task_count} tasks, found {len(ids)}")
@@ -1436,6 +1487,8 @@ def verify_merged_report(report: dict, tasks_doc: dict, compat_doc: dict, proven
             tasks_doc=tasks_doc,
             catalog_doc=catalog_doc or {},
             npcs_doc=npcs_doc or {},
+            gameplay_doc=gameplay_doc,
+            progression_doc=progression_doc,
         )
         errors = audit_report.get("integrity", {}).get("errors", [])
         if errors:
@@ -1554,24 +1607,6 @@ def verify_context_end(ctx: dict, provenance: dict | None = None) -> None:
         verify_datasets_unchanged(ctx["source_data"], provenance, "source data")
 
 
-def load_side_docs(source_data: Path, args):
-    catalog = None
-    npcs = None
-    cp = source_data / "case_catalog.json"
-    np = source_data / "npcs.json"
-    if cp.is_file():
-        try:
-            catalog = json.loads(cp.read_text(encoding="utf-8"))
-        except Exception:
-            catalog = None
-    if np.is_file():
-        try:
-            npcs = json.loads(np.read_text(encoding="utf-8"))
-        except Exception:
-            npcs = None
-    return catalog, npcs
-
-
 def write_provenance_summary(work_dir: Path, ctx: dict, provenance: dict, extra: dict) -> Path:
     doc = {
         "schema_version": SCHEMA_VERSION,
@@ -1629,16 +1664,6 @@ def run_dry_run(args, ctx, work_dir: Path) -> int:
     print(f"  lock={lock_path.resolve()}")
     print(f"  provenance={summary_path.resolve()}")
     return 0
-
-
-def load_optional_json(path: Path):
-    try:
-        p = Path(path)
-        if p.is_file():
-            return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
-        pass
-    return None
 
 
 def run_smoke(args, ctx, work_dir: Path) -> int:
@@ -1733,8 +1758,9 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
         "residue": residue,
         "stage_data_deleted": not getattr(args, "keep_stage_data", False),
     }
-    catalog_doc, npcs_doc = load_side_docs(stage.data_dir, args)
-    gameplay_doc = load_optional_json(stage.data_dir / "gameplay.json")
+    audit_inputs = load_frozen_audit_datasets(
+        stage.data_dir, prov, label="smoke stage audit inputs"
+    )
     smoke_report = build_smoke_report(
         pin=ctx["pin"],
         provenance=prov,
@@ -1748,7 +1774,10 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
     verification = verify_partial_report(
         smoke_report, ctx["tasks_doc"], ctx["compat_doc"], prov, ctx["pin"],
         smoke_tasks, ctx.get("expected_task_count", len(ctx["task_ids"])),
-        catalog_doc=catalog_doc, npcs_doc=npcs_doc, gameplay_doc=gameplay_doc,
+        catalog_doc=audit_inputs["catalog_doc"],
+        npcs_doc=audit_inputs["npcs_doc"],
+        gameplay_doc=audit_inputs["gameplay_doc"],
+        progression_doc=audit_inputs["progression_doc"],
         label="smoke report",
     )
     smoke_report_path = work_dir / "smoke-report.json"
@@ -2138,7 +2167,9 @@ def run_full(args, ctx, work_dir: Path) -> int:
         verify_datasets_unchanged(stage.data_dir, main_prov, f"retry stage {retry_round}")
 
     ordered, counts = ordered_results(current_rows, task_ids)
-    catalog_doc, npcs_doc = load_side_docs(ctx["source_data"], args)
+    audit_inputs = load_frozen_audit_datasets(
+        main_stage.data_dir, main_prov, label="main stage audit inputs"
+    )
     stage_prov_copy = work_dir / "stage-main.provenance.json"
     shutil.copyfile(main_stage.provenance_path, stage_prov_copy)
     report = {
@@ -2172,7 +2203,11 @@ def run_full(args, ctx, work_dir: Path) -> int:
     }
     verify_merged_report(
         report, ctx["tasks_doc"], ctx["compat_doc"], main_prov, ctx["pin"],
-        expected, catalog_doc=catalog_doc, npcs_doc=npcs_doc,
+        expected,
+        catalog_doc=audit_inputs["catalog_doc"],
+        npcs_doc=audit_inputs["npcs_doc"],
+        gameplay_doc=audit_inputs["gameplay_doc"],
+        progression_doc=audit_inputs["progression_doc"],
     )
     verify_datasets_unchanged(ctx["source_data"], main_prov, "source data after full sweep")
     verify_context_end(ctx, main_prov)

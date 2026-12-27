@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import copy
+import hashlib
 import io
 import json
 import sys
@@ -308,6 +310,124 @@ def _ordered_world_time_row(data=None, wait_overrides=None, baseline=None):
         reconnect_duplicate_finish=False,
     )
     return data, row, wait, expected
+
+
+def _ordered_item_handin_progression():
+    """Authored progression.json item table (real repo data, used read-only)."""
+    return json.loads(audit.DEFAULT_PROGRESSION.read_text(encoding="utf-8"))
+
+
+def _ordered_item_handin_data():
+    """Real authored task-31015 slice from data/tasks.json.
+
+    The test fixture data is synthetic in the sense that it contains only the
+    31015 task slice; the authored steps/actions and the captured row evidence
+    below are the same values produced by the actual smoke run recorded at
+    C:/tmp/ih-smoke-89716/smoke-report.json (no change to that report).
+    """
+    doc = json.loads(audit.DEFAULT_TASKS.read_text(encoding="utf-8"))
+    task = doc["tasks"]["31015"]
+    data = {"tasks": {"31015": copy.deepcopy(task)}, "steps": {}, "actions": {}}
+    for sid in task.get("steps", []):
+        step = doc["steps"][str(sid)]
+        data["steps"][str(sid)] = copy.deepcopy(step)
+        for aid in step.get("actions", []):
+            data["actions"][str(aid)] = copy.deepcopy(doc["actions"][str(aid)])
+    return data
+
+
+def _ordered_item_handin_baseline(**overrides):
+    baseline = _runtime_baseline("31015", 1)
+    baseline["role_id"] = 2305909078
+    baseline["letters_read_default"] = []
+    baseline["trigger_tasks_activated"] = []
+    baseline["inventory_handin_seed"] = audit.ITEM_HANDIN_SEED_ABSENT_MARKER
+    baseline.update(overrides)
+    return baseline
+
+
+def _ordered_item_handin_wait():
+    """Captured 31015 ordered_type1_type2 hand-in evidence row."""
+    cost_items = [
+        [21400001, 1], [21400002, 1], [21400003, 1], [21400004, 1],
+    ]
+    zero_items = [
+        [21400001, 0], [21400002, 0], [21400003, 0], [21400004, 0],
+    ]
+    grant_rows = [
+        ("310150600", [[21400001, 1]], "3101506", 7),
+        ("310151000", [[21400002, 1]], "3101510", 13),
+        ("310151400", [[21400003, 1]], "3101514", 21),
+        ("310151700", [[21400004, 1]], "3101517", 26),
+    ]
+    return {
+        "action_id": "310152000",
+        "owner": "31015",
+        "role": "main",
+        "request_cmd": 10303,
+        "cost": copy.deepcopy(cost_items),
+        "wait_step_id": "3101520",
+        "wait_step_idx": 29,
+        "next_step_id": "3101526",
+        "grant_events": [
+            {
+                "action_id": aid,
+                "items": copy.deepcopy(items),
+                "step_id": step_id,
+                "step_idx": step_idx,
+                "ack_10304": True,
+                "ack_result": 0,
+                "ack_progress": 1,
+                "bag_change_10212": True,
+                "award_10217": True,
+            }
+            for aid, items, step_id, step_idx in grant_rows
+        ],
+        "seeded_cost_items": [],
+        "cost_items_pre_seeded": False,
+        "ack_10304": True,
+        "ack_result": 0,
+        "ack_progress": 1,
+        "spend_frame_10212": True,
+        "spend_observed": copy.deepcopy(zero_items),
+        "row_task_updates": [[31015, "3101526", 0]],
+        "row_task_update_actions": [[31015, "3101526", [["310152600", 0]]]],
+        "step_advanced_in_row": True,
+        "persisted_finished": True,
+        "persisted_past_wait": True,
+        "persisted_cost_items_zero": True,
+        "persisted_task_id": 31032,
+        "persisted_step_idx": 0,
+        "persisted_cost_items": copy.deepcopy(zero_items),
+        "reconnect_checked": True,
+        "reconnect_state_unchanged": True,
+        "reconnect_cost_items": copy.deepcopy(zero_items),
+        "reconnect_cost_items_zero": True,
+        "reconnect_ack_10304_count": 0,
+        "reconnect_spend_frame_10212": False,
+    }
+
+
+def _ordered_item_handin_row(baseline=None, row_overrides=None, wait_overrides=None):
+    """Fixture mirroring the actual produced 31015 row with synthetic clean pin."""
+    data = _ordered_item_handin_data()
+    baseline = baseline if baseline is not None else _ordered_item_handin_baseline()
+    wait = _ordered_item_handin_wait()
+    wait.update(wait_overrides or {})
+    row = _runtime_result(
+        "31015",
+        baseline=baseline,
+        item_handin_driver="ordered_type1_type2",
+        item_handin_fallback_reason=None,
+        item_handin_waits=[wait],
+        finish=True,
+        persisted_finish=True,
+        reconnect_checked=True,
+        reconnect_unchanged=True,
+        reconnect_duplicate_finish=False,
+    )
+    row.update(row_overrides or {})
+    return data, row, wait
 
 
 def make_data(specs):
@@ -2257,6 +2377,392 @@ class VerifyReportTests(unittest.TestCase):
         self.assertEqual(report2["categories"]["protocol_natural_pass"], 0)
         self.assertEqual(report2["categories"]["protocol_fixture_assisted"], 0)
         self.assertTrue(q2["world_time_provenance"]["invalid"])
+
+    def test_ordered_item_handin_positive_actual_row_and_tampered_evidence(self):
+        data, base_row, base_wait = _ordered_item_handin_row()
+        progression_doc = _ordered_item_handin_progression()
+        doc, compat = _fresh_report([base_row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            progression_doc=progression_doc,
+        )
+        self.assertTrue(report["integrity"]["ok"], report["integrity"]["errors"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 1)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0)
+        self.assertEqual(report["categories"]["protocol_unknown_unverified"], 0)
+        q = report["quests"][0]
+        self.assertEqual(q["category"], "protocol_natural_pass")
+        self.assertEqual(q["subcategory"], "observed_clean_natural")
+        self.assertEqual(q["disposition"], "observed_natural")
+        self.assertEqual(q["audit_basis"], "runtime_provenance_observed")
+        self.assertEqual(q["static_audit_completion_fixture_kinds"], [])
+        self.assertTrue(q["runtime_provenance_complete"], q["runtime_provenance_problems"])
+        ih = q["item_handin_provenance"]
+        self.assertTrue(ih["verified_ordered_task"])
+        self.assertEqual(ih["expected_mode"], "ordered_type1_type2")
+        self.assertEqual(len(ih["expected_events"]), 1)
+        exp = ih["expected_events"][0]
+        self.assertEqual(exp["action_id"], "310152000")
+        self.assertEqual(exp["owner"], "31015")
+        self.assertEqual(exp["role"], "main")
+        self.assertEqual(exp["request_cmd"], 10303)
+        self.assertEqual(exp["wait_step_id"], "3101520")
+        self.assertEqual(exp["wait_step_idx"], 29)
+        self.assertEqual(exp["next_step_id"], "3101526")
+        self.assertEqual(
+            [g["action_id"] for g in exp["grants"]],
+            ["310150600", "310151000", "310151400", "310151700"],
+        )
+        self.assertEqual(ih["reported_driver"], "ordered_type1_type2")
+        self.assertEqual(ih["reported_events"], [base_wait])
+        self.assertTrue(ih["evidence_verified"])
+        self.assertEqual(ih["problems"], [])
+        self.assertFalse(ih["missing"])
+        self.assertFalse(ih["invalid"])
+        self.assertEqual(report["metadata"]["ordered_item_handin_rows"], 1)
+        self.assertEqual(report["metadata"]["ordered_item_handin_observed_natural"], 1)
+        self.assertEqual(report["metadata"]["ordered_item_handin_evidence_invalid"], 0)
+        self.assertEqual(report["metadata"]["ordered_item_handin_legacy_fixture"], 0)
+        self.assertEqual(report["item_handin_provenance"], {
+            "verified_ordered_tasks": ["31015"],
+            "ordered_rows": 1,
+            "observed_ordered_natural": 1,
+            "evidence_invalid": 0,
+            "legacy_seed_fixture_rows": 0,
+        })
+        self.assertEqual(report["fixture_kind_quests"], {})
+        self.assertEqual(report["setup_fixture_kind_quests"], {})
+
+        def check(label, mutate, expected_sub=None):
+            row = json.loads(json.dumps(base_row))
+            mutate(row)
+            doc, compat = _fresh_report([row], data=data)
+            report = audit.verify_report(
+                doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+                progression_doc=progression_doc,
+            )
+            q = report["quests"][0]
+            self.assertEqual(q["category"], "protocol_unknown_unverified", label)
+            self.assertEqual(report["categories"]["protocol_natural_pass"], 0, label)
+            self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0, label)
+            self.assertFalse(q["item_handin_provenance"]["evidence_verified"], label)
+            self.assertTrue(q["item_handin_provenance"]["problems"], label)
+            if expected_sub is not None:
+                self.assertEqual(q["subcategory"], expected_sub, label)
+
+        mutations = [
+            # Structural driver / hand-in waits.
+            ("missing driver", lambda r: r.pop("item_handin_driver", None)),
+            ("legacy driver on natural row", lambda r: r.__setitem__("item_handin_driver", "legacy_seed_fallback")),
+            ("fallback reason", lambda r: r.__setitem__("item_handin_fallback_reason", "fallback")),
+            ("missing waits", lambda r: r.pop("item_handin_waits", None)),
+            ("empty waits", lambda r: r.__setitem__("item_handin_waits", [])),
+            ("waits not list", lambda r: r.__setitem__("item_handin_waits", {"x": 1})),
+            ("extra duplicate wait", lambda r: r["item_handin_waits"].append(copy.deepcopy(r["item_handin_waits"][0]))),
+            ("wrong action", lambda r: r["item_handin_waits"][0].__setitem__("action_id", "310159999")),
+            ("wrong owner", lambda r: r["item_handin_waits"][0].__setitem__("owner", "31016")),
+            ("wrong role", lambda r: r["item_handin_waits"][0].__setitem__("role", "side")),
+            ("wrong request cmd", lambda r: r["item_handin_waits"][0].__setitem__("request_cmd", 10304)),
+            ("wrong wait step id", lambda r: r["item_handin_waits"][0].__setitem__("wait_step_id", "3101599")),
+            ("wrong wait step idx", lambda r: r["item_handin_waits"][0].__setitem__("wait_step_idx", 28)),
+            ("wrong next step", lambda r: r["item_handin_waits"][0].__setitem__("next_step_id", "3101599")),
+            ("missing wait step id", lambda r: r["item_handin_waits"][0].pop("wait_step_id", None)),
+            ("missing next step", lambda r: r["item_handin_waits"][0].pop("next_step_id", None)),
+            ("wrong cost", lambda r: r["item_handin_waits"][0]["cost"][0].__setitem__(1, 2)),
+            # Earlier type1 reward grant evidence.
+            ("grant events missing", lambda r: r["item_handin_waits"][0].pop("grant_events", None)),
+            ("grant events not list", lambda r: r["item_handin_waits"][0].__setitem__("grant_events", {})),
+            ("grant events count wrong", lambda r: r["item_handin_waits"][0]["grant_events"].pop()),
+            ("grant event not object", lambda r: r["item_handin_waits"][0]["grant_events"].__setitem__(0, "x")),
+            ("grant action missing", lambda r: r["item_handin_waits"][0]["grant_events"][0].pop("action_id", None)),
+            ("grant action wrong", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("action_id", "310159999")),
+            (
+                "grant action duplicate misses authored",
+                lambda r: r["item_handin_waits"][0]["grant_events"][3].__setitem__("action_id", "310150600"),
+            ),
+            ("grant items wrong", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("items", [[21400001, 2]])),
+            ("grant items missing", lambda r: r["item_handin_waits"][0]["grant_events"][0].pop("items", None)),
+            ("grant step id wrong", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("step_id", "3101599")),
+            ("grant step idx wrong", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("step_idx", 6)),
+            ("grant step id missing", lambda r: r["item_handin_waits"][0]["grant_events"][0].pop("step_id", None)),
+            ("grant step idx missing", lambda r: r["item_handin_waits"][0]["grant_events"][0].pop("step_idx", None)),
+            ("grant ack 10304 false", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("ack_10304", False)),
+            ("grant ack flag missing", lambda r: r["item_handin_waits"][0]["grant_events"][0].pop("ack_10304", None)),
+            ("grant ack result nonzero", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("ack_result", 1)),
+            ("grant ack result missing", lambda r: r["item_handin_waits"][0]["grant_events"][0].pop("ack_result", None)),
+            ("grant ack progress zero", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("ack_progress", 0)),
+            ("grant ack progress missing", lambda r: r["item_handin_waits"][0]["grant_events"][0].pop("ack_progress", None)),
+            ("grant bag change false", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("bag_change_10212", False)),
+            ("grant award false", lambda r: r["item_handin_waits"][0]["grant_events"][0].__setitem__("award_10217", False)),
+            # Type2 hand-in ack, reason-31 spend frames, persisted bag.
+            ("handin ack 10304 false", lambda r: r["item_handin_waits"][0].__setitem__("ack_10304", False)),
+            ("handin ack result nonzero", lambda r: r["item_handin_waits"][0].__setitem__("ack_result", 1)),
+            ("handin ack progress zero", lambda r: r["item_handin_waits"][0].__setitem__("ack_progress", 0)),
+            ("handin spend frame false", lambda r: r["item_handin_waits"][0].__setitem__("spend_frame_10212", False)),
+            ("spend observed missing", lambda r: r["item_handin_waits"][0].pop("spend_observed", None)),
+            ("spend observed missing zero frame", lambda r: r["item_handin_waits"][0]["spend_observed"].pop()),
+            ("spend observed nonzero count", lambda r: r["item_handin_waits"][0]["spend_observed"][0].__setitem__(1, 1)),
+            ("spend observed malformed", lambda r: r["item_handin_waits"][0].__setitem__("spend_observed", [["bad", 0]])),
+            ("cost items pre seeded true", lambda r: r["item_handin_waits"][0].__setitem__("cost_items_pre_seeded", True)),
+            ("cost items pre seeded missing", lambda r: r["item_handin_waits"][0].pop("cost_items_pre_seeded", None)),
+            ("seeded cost items nonempty", lambda r: r["item_handin_waits"][0].__setitem__("seeded_cost_items", [[21400001, 1]])),
+            ("seeded cost items missing", lambda r: r["item_handin_waits"][0].pop("seeded_cost_items", None)),
+            ("persisted cost items nonzero", lambda r: r["item_handin_waits"][0]["persisted_cost_items"][0].__setitem__(1, 1)),
+            ("persisted cost items missing item", lambda r: r["item_handin_waits"][0]["persisted_cost_items"].pop()),
+            ("persisted cost items zero flag false", lambda r: r["item_handin_waits"][0].__setitem__("persisted_cost_items_zero", False)),
+            ("persisted cost items missing", lambda r: r["item_handin_waits"][0].pop("persisted_cost_items", None)),
+            ("persisted cost items malformed", lambda r: r["item_handin_waits"][0].__setitem__("persisted_cost_items", [["bad", 0]])),
+            ("row task updates no advance", lambda r: r["item_handin_waits"][0].__setitem__("row_task_updates", [[31015, "3101599", 0]])),
+            ("row task updates malformed", lambda r: r["item_handin_waits"][0].__setitem__("row_task_updates", [["bad"]])),
+            ("row task updates missing", lambda r: r["item_handin_waits"][0].pop("row_task_updates", None)),
+            ("row task update actions malformed", lambda r: r["item_handin_waits"][0].__setitem__("row_task_update_actions", [["bad"]])),
+            ("persisted finished false", lambda r: r["item_handin_waits"][0].__setitem__("persisted_finished", False)),
+            ("persisted past wait false", lambda r: r["item_handin_waits"][0].__setitem__("persisted_past_wait", False)),
+            ("persisted step idx missing", lambda r: r["item_handin_waits"][0].pop("persisted_step_idx", None)),
+            ("persisted step idx wrong type", lambda r: r["item_handin_waits"][0].__setitem__("persisted_step_idx", "x")),
+            ("persisted task id missing", lambda r: r["item_handin_waits"][0].pop("persisted_task_id", None)),
+            # Reconnect idempotence evidence.
+            ("reconnect checked false", lambda r: r["item_handin_waits"][0].__setitem__("reconnect_checked", False)),
+            ("reconnect state unchanged false", lambda r: r["item_handin_waits"][0].__setitem__("reconnect_state_unchanged", False)),
+            ("reconnect cost zero flag false", lambda r: r["item_handin_waits"][0].__setitem__("reconnect_cost_items_zero", False)),
+            ("reconnect cost items nonzero", lambda r: r["item_handin_waits"][0]["reconnect_cost_items"][0].__setitem__(1, 1)),
+            ("reconnect cost items missing item", lambda r: r["item_handin_waits"][0]["reconnect_cost_items"].pop()),
+            ("reconnect cost items missing", lambda r: r["item_handin_waits"][0].pop("reconnect_cost_items", None)),
+            ("reconnect cost items malformed", lambda r: r["item_handin_waits"][0].__setitem__("reconnect_cost_items", [["bad", 0]])),
+            ("reconnect ack count nonzero", lambda r: r["item_handin_waits"][0].__setitem__("reconnect_ack_10304_count", 1)),
+            ("reconnect ack count missing", lambda r: r["item_handin_waits"][0].pop("reconnect_ack_10304_count", None)),
+            ("reconnect spend frame true", lambda r: r["item_handin_waits"][0].__setitem__("reconnect_spend_frame_10212", True)),
+            ("reconnect spend frame missing", lambda r: r["item_handin_waits"][0].pop("reconnect_spend_frame_10212", None)),
+            ("row reconnect checked false", lambda r: r.__setitem__("reconnect_checked", False)),
+            ("row reconnect unchanged false", lambda r: r.__setitem__("reconnect_unchanged", False)),
+            ("row duplicate finish true", lambda r: r.__setitem__("reconnect_duplicate_finish", True)),
+            ("row persisted finish missing", lambda r: r.pop("persisted_finish", None)),
+            ("row finish false", lambda r: r.__setitem__("finish", False)),
+            (
+                "missing baseline seed marker",
+                lambda r: r["fixture_provenance"]["baseline_defaults"].pop("inventory_handin_seed", None),
+            ),
+            (
+                "wrong baseline seed marker",
+                lambda r: r["fixture_provenance"]["baseline_defaults"].__setitem__(
+                    "inventory_handin_seed", "seeded legacy inventory"
+                ),
+            ),
+        ]
+        for label, mutate in mutations:
+            expected_sub = None
+            if label == "grant events missing":
+                expected_sub = "ordered_item_handin_evidence_missing"
+            elif label == "spend observed nonzero count":
+                expected_sub = "ordered_item_handin_evidence_invalid"
+            with self.subTest(label=label):
+                check(label, mutate, expected_sub)
+
+    def test_ordered_item_handin_historical_legacy_row_preserved(self):
+        data = _ordered_item_handin_data()
+        progression_doc = _ordered_item_handin_progression()
+        compat = {"quests": [{"task_id": "31015", "unsupported_server_target_types": []}]}
+        legacy_row = _result(
+            "31015", actions=33, step_updates=31, reward_frames=9,
+        )
+        legacy = audit.verify_report(
+            {
+                "generated": "t",
+                "tested_commit": MODEL_COMMIT,
+                "counts": {"passed": 1},
+                "results": [legacy_row],
+            },
+            compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            progression_doc=progression_doc,
+        )
+        self.assertEqual(legacy["inputs"]["commit_basis"], "matched_tested_commit")
+        lq = legacy["quests"][0]
+        self.assertEqual(lq["category"], "protocol_fixture_assisted")
+        self.assertEqual(lq["subcategory"], "undeclared_fixture_audit")
+        self.assertEqual(lq["disposition"], "audit_detected_fixture")
+        self.assertEqual(lq["audit_completion_fixture_kinds"], ["pre_seeded_inventory_type2_3"])
+        self.assertEqual(legacy["fixture_kind_quests"], {"pre_seeded_inventory_type2_3": 1})
+        self.assertEqual(legacy["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(legacy["metadata"]["ordered_item_handin_legacy_fixture"], 1)
+        self.assertEqual(legacy["metadata"]["ordered_item_handin_observed_natural"], 0)
+        self.assertFalse(lq["item_handin_provenance"]["evidence_verified"])
+        self.assertEqual(lq["item_handin_provenance"]["expected_mode"], "legacy_seed_fallback")
+
+        # Older historical sweeps remain inferred unknown; current static code
+        # cannot prove past writes for 31015 either.
+        old = audit.verify_report(
+            {
+                "generated": "t",
+                "tested_commit": "16b55b2",
+                "counts": {"passed": 1},
+                "results": [legacy_row],
+            },
+            compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            progression_doc=progression_doc,
+        )
+        oq = old["quests"][0]
+        self.assertEqual(oq["category"], "protocol_unknown_unverified")
+        self.assertEqual(oq["subcategory"], "audit_basis_commit_mismatch_inferred_fixtures")
+        self.assertEqual(oq["disposition"], "inferred")
+        self.assertIn("pre_seeded_inventory_type2_3", oq["inferred_completion_fixture_kinds"])
+        self.assertEqual(oq["item_handin_provenance"]["expected_mode"], "legacy_seed_fallback")
+        self.assertEqual(old["metadata"]["ordered_item_handin_observed_natural"], 0)
+
+        # Fresh observed 31015 legacy fallback stays fixture-assisted, never
+        # upgraded to natural.
+        legacy_write = _runtime_write(
+            "pre_seeded_inventory_type2_3", True,
+            {"item_id": 21400001, "count": 1}, action_id="310152000",
+        )
+        row = _runtime_result(
+            "31015",
+            writes=[legacy_write],
+            baseline=_runtime_baseline("31015", 1),
+            item_handin_driver="legacy_seed_fallback",
+            item_handin_fallback_reason="legacy seeded fallback",
+            item_handin_waits=[],
+        )
+        doc, compat = _fresh_report([row], data=data)
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            progression_doc=progression_doc,
+        )
+        q = report["quests"][0]
+        self.assertEqual(q["category"], "protocol_fixture_assisted")
+        self.assertEqual(q["subcategory"], "explicit_fixture_declaration")
+        self.assertEqual(q["disposition"], "declared_fixture")
+        self.assertEqual(q["runtime_completion_fixture_kinds"], ["pre_seeded_inventory_type2_3"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["metadata"]["ordered_item_handin_legacy_fixture"], 1)
+        self.assertEqual(report["metadata"]["ordered_item_handin_observed_natural"], 0)
+
+        # Ordered driver plus a legacy seed write / fixture declaration is a
+        # contradictory tampered row and stays unknown.
+        data2, row2, _wait2 = _ordered_item_handin_row()
+        row2["fixture_writes"] = [legacy_write]
+        row2["fixture_provenance"]["fixture_writes"] = [legacy_write]
+        row2["fixture_provenance"]["completion_fixture_kinds"] = ["pre_seeded_inventory_type2_3"]
+        row2["fixture_provenance"]["completion_affecting"] = True
+        row2["fixture_provenance"]["setup_only"] = False
+        row2["completion_fixture_kinds"] = ["pre_seeded_inventory_type2_3"]
+        row2["fixture_assisted"] = True
+        row2["verification_category"] = "seeded_prerequisite"
+        row2["seeded_prerequisites"] = ["inventory:21400001:1"]
+        doc2, compat2 = _fresh_report([row2], data=data2)
+        report2 = audit.verify_report(
+            doc2, compat_doc=compat2, tasks_doc=data2, catalog_doc={}, npcs_doc={},
+            progression_doc=progression_doc,
+        )
+        q2 = report2["quests"][0]
+        self.assertEqual(q2["category"], "protocol_unknown_unverified")
+        self.assertEqual(q2["subcategory"], "ordered_item_handin_provenance_conflict")
+        self.assertEqual(q2["disposition"], "incoherent_provenance")
+        self.assertEqual(report2["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report2["categories"]["protocol_fixture_assisted"], 0)
+        self.assertTrue(q2["item_handin_provenance"]["invalid"])
+
+    def test_ordered_item_handin_requires_pinned_progression_dataset(self):
+        data, row, _wait = _ordered_item_handin_row()
+        progression_doc = _ordered_item_handin_progression()
+        base_datasets = {
+            "tasks.json": _sha("a"),
+            "case_catalog.json": _sha("b"),
+            "npcs.json": _sha("d"),
+            "progression.json": _sha("e"),
+        }
+
+        # Missing progression.json in the pinned report datasets fails closed.
+        missing = dict(base_datasets)
+        missing.pop("progression.json")
+        doc, compat = _fresh_report(
+            [row], data=data,
+            prov_over={
+                "datasets": missing,
+                "dataset_set_sha256": audit.dataset_set_digest(missing),
+            },
+        )
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+            progression_doc=progression_doc,
+        )
+        q = report["quests"][0]
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "unverified_build_input_association")
+        self.assertEqual(q["disposition"], "unknown")
+        self.assertFalse(q["item_handin_provenance"]["evidence_verified"])
+        self.assertTrue(q["item_handin_provenance"]["missing"])
+        self.assertIn("progression.json", " ".join(q["item_handin_provenance"]["problems"]))
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["metadata"]["runtime_build_association_unverified"], 1)
+
+        # Malformed progression digest fails the build/input pin association.
+        good_doc, _good_compat = _fresh_report([row], data=data)
+        malformed_doc = copy.deepcopy(good_doc)
+        malformed_doc["provenance"]["datasets"]["progression.json"] = "not-a-sha256"
+        malformed = audit.verify_report(
+            malformed_doc, compat_doc=compat, tasks_doc=data, catalog_doc={},
+            npcs_doc={}, progression_doc=progression_doc,
+        )
+        mq = malformed["quests"][0]
+        self.assertFalse(malformed["inputs"]["build_input_association"]["ok"])
+        self.assertIn(
+            "progression.json",
+            " ".join(malformed["inputs"]["build_input_association"]["problems"]),
+        )
+        self.assertEqual(mq["category"], "protocol_unknown_unverified")
+        self.assertEqual(mq["subcategory"], "unverified_build_input_association")
+        self.assertFalse(mq["item_handin_provenance"]["evidence_verified"])
+        self.assertEqual(malformed["categories"]["protocol_natural_pass"], 0)
+
+        # Well-formed pin whose progression digest does not match the repo table
+        # (and no explicit progression_doc argument) fails closed: the pinned
+        # fallback refuses the file and static audit cannot derive ordered mode.
+        mismatched = dict(base_datasets)
+        mismatched["progression.json"] = _sha("f")
+        doc, compat = _fresh_report(
+            [row], data=data,
+            prov_over={
+                "datasets": mismatched,
+                "dataset_set_sha256": audit.dataset_set_digest(mismatched),
+            },
+        )
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        q = report["quests"][0]
+        self.assertTrue(report["inputs"]["build_input_association"]["ok"])
+        self.assertEqual(q["category"], "protocol_unknown_unverified")
+        self.assertEqual(q["subcategory"], "runtime_provenance_static_conflict")
+        self.assertEqual(q["disposition"], "incoherent_provenance")
+        self.assertFalse(q["item_handin_provenance"]["evidence_verified"])
+        self.assertEqual(q["item_handin_provenance"]["expected_mode"], "legacy_seed_fallback")
+        self.assertFalse(report["inputs"]["progression_item_table_available"])
+        self.assertIsNone(report["inputs"]["progression_dataset_source"])
+        self.assertEqual(report["categories"]["protocol_natural_pass"], 0)
+        self.assertEqual(report["categories"]["protocol_fixture_assisted"], 0)
+
+        # Matching pinned digest loads the pinned repo progression table and
+        # certifies the ordered row even without an explicit argument.
+        actual_sha = hashlib.sha256(audit.DEFAULT_PROGRESSION.read_bytes()).hexdigest()
+        matched = dict(base_datasets)
+        matched["progression.json"] = actual_sha
+        doc, compat = _fresh_report(
+            [row], data=data,
+            prov_over={
+                "datasets": matched,
+                "dataset_set_sha256": audit.dataset_set_digest(matched),
+            },
+        )
+        report = audit.verify_report(
+            doc, compat_doc=compat, tasks_doc=data, catalog_doc={}, npcs_doc={},
+        )
+        q = report["quests"][0]
+        self.assertEqual(q["category"], "protocol_natural_pass")
+        self.assertEqual(q["subcategory"], "observed_clean_natural")
+        self.assertTrue(q["item_handin_provenance"]["evidence_verified"])
+        self.assertEqual(report["inputs"]["progression_dataset_source"], "pinned_default")
+        self.assertTrue(report["inputs"]["progression_item_table_available"])
+        self.assertEqual(report["metadata"]["ordered_item_handin_observed_natural"], 1)
 
     def test_cli_fixture_audit_and_verify(self):
         buf = io.StringIO()

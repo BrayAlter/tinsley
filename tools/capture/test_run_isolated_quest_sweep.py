@@ -79,6 +79,20 @@ def make_shard_docs(ids, shard_count=4, status="passed"):
     return docs
 
 
+def make_audit_docs(marker):
+    """Distinct valid JSON objects for the four audit-side staged datasets."""
+    return {
+        "case_catalog.json": {"marker": marker, "cases": {}},
+        "npcs.json": {"marker": marker, "npcs": []},
+        "gameplay.json": {
+            "marker": marker,
+            "p_letters": {"rows": {}},
+            "p_letter_replycontent": {"rows": {}},
+        },
+        "progression.json": {"marker": marker, "items": {}},
+    }
+
+
 class StagingTests(unittest.TestCase):
     def test_copies_only_allowlisted_datasets_with_hashes(self):
         with _tmpdir() as td:
@@ -149,6 +163,66 @@ class StagingTests(unittest.TestCase):
             (stage / "tasks.json").write_text("tampered")
             with self.assertRaises(sweep.SweepError):
                 sweep.verify_datasets_unchanged(stage, prov, "stage")
+
+    def test_frozen_audit_datasets_use_staged_bytes_and_strict_validation(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            staged_docs = make_audit_docs("staged")
+            live_docs = make_audit_docs("live-source")
+            for name, doc in staged_docs.items():
+                (source / name).write_text(json.dumps(doc), encoding="utf-8")
+            stage = base / "stage"
+            prov = sweep.stage_isolated_data(source, stage)
+            # Mutate the live source after the stage pin; frozen inputs must
+            # still come from the staged copies, never the live source.
+            for name, doc in live_docs.items():
+                (source / name).write_text(json.dumps(doc), encoding="utf-8")
+
+            frozen = sweep.load_frozen_audit_datasets(stage, prov)
+            for name, key in sweep.AUDIT_STAGED_DATASETS:
+                self.assertEqual(frozen[key], staged_docs[name])
+                self.assertNotEqual(frozen[key], live_docs[name])
+
+            # Missing pinned digest.
+            bad_prov = json.loads(json.dumps(prov))
+            del bad_prov["datasets"]["progression.json"]
+            with self.assertRaises(sweep.SweepError):
+                sweep.load_frozen_audit_datasets(stage, bad_prov)
+
+            # Altered staged bytes vs provenance digest.
+            original = (stage / "gameplay.json").read_bytes()
+            (stage / "gameplay.json").write_text(
+                json.dumps(live_docs["gameplay.json"]), encoding="utf-8"
+            )
+            with self.assertRaises(sweep.SweepError):
+                sweep.load_frozen_audit_datasets(stage, prov)
+
+            # Malformed JSON even when its digest matches provenance.
+            (stage / "gameplay.json").write_text("{not json", encoding="utf-8")
+            bad_json = json.loads(json.dumps(prov))
+            bad_json["datasets"]["gameplay.json"]["sha256"] = sweep.sha256_file(
+                stage / "gameplay.json"
+            )
+            with self.assertRaises(sweep.SweepError):
+                sweep.load_frozen_audit_datasets(stage, bad_json)
+
+            # Non-object JSON must also be rejected strictly.
+            (stage / "gameplay.json").write_text(
+                json.dumps(["not", "an", "object"]), encoding="utf-8"
+            )
+            bad_obj = json.loads(json.dumps(prov))
+            bad_obj["datasets"]["gameplay.json"]["sha256"] = sweep.sha256_file(
+                stage / "gameplay.json"
+            )
+            with self.assertRaises(sweep.SweepError):
+                sweep.load_frozen_audit_datasets(stage, bad_obj)
+
+            # Missing staged file.
+            (stage / "gameplay.json").write_bytes(original)
+            (stage / "progression.json").unlink()
+            with self.assertRaises(sweep.SweepError):
+                sweep.load_frozen_audit_datasets(stage, prov)
 
 
 class PortTests(unittest.TestCase):
@@ -382,6 +456,23 @@ class LockTests(unittest.TestCase):
                     report, tasks_doc, compat_doc, prov, pin_full, 910,
                     catalog_doc={}, npcs_doc={},
                 )
+                old_kwargs = dummy_audit.verify_report.call_args.kwargs
+                self.assertIsNone(old_kwargs["gameplay_doc"])
+                self.assertIsNone(old_kwargs["progression_doc"])
+                catalog_doc = {"marker": "staged-catalog"}
+                npcs_doc = {"marker": "staged-npcs"}
+                gameplay_doc = {"marker": "staged-gameplay"}
+                progression_doc = {"marker": "staged-progression"}
+                sweep.verify_merged_report(
+                    report, tasks_doc, compat_doc, prov, pin_full, 910,
+                    catalog_doc=catalog_doc, npcs_doc=npcs_doc,
+                    gameplay_doc=gameplay_doc, progression_doc=progression_doc,
+                )
+                audit_kwargs = dummy_audit.verify_report.call_args.kwargs
+                self.assertEqual(audit_kwargs["catalog_doc"], catalog_doc)
+                self.assertEqual(audit_kwargs["npcs_doc"], npcs_doc)
+                self.assertEqual(audit_kwargs["gameplay_doc"], gameplay_doc)
+                self.assertEqual(audit_kwargs["progression_doc"], progression_doc)
             self.assertEqual(summary["task_count"], 910)
             self.assertEqual(summary["counts"], {"not_drivable": 910})
             self.assertTrue(summary["audit"]["ok"])
@@ -673,6 +764,10 @@ class FullRunParallelTests(unittest.TestCase):
         with _tmpdir() as td:
             base = Path(td)
             source = make_source(base / "source")
+            staged_docs = make_audit_docs("staged")
+            live_docs = make_audit_docs("live-source")
+            for name, doc in staged_docs.items():
+                (source / name).write_text(json.dumps(doc), encoding="utf-8")
             work = base / "work"
             work.mkdir()
             tasks_doc, compat_doc, ids = make_task_universe(910)
@@ -713,6 +808,22 @@ class FullRunParallelTests(unittest.TestCase):
             calls = []
             calls_lock = threading.Lock()
             failed_once = {"done": False}
+            captured_audit = {}
+            real_ordered_results = sweep.ordered_results
+
+            def mutate_source_after_staging(*a, **kw):
+                result = real_ordered_results(*a, **kw)
+                # All stages are prepared by now; diverge the live source so a
+                # full-mode verifier reading it would capture the wrong docs.
+                for name, doc in live_docs.items():
+                    (source / name).write_text(json.dumps(doc), encoding="utf-8")
+                return result
+
+            def fake_verify_merged_report(*a, **kw):
+                captured_audit.update(kw)
+                for name, doc in staged_docs.items():
+                    (source / name).write_text(json.dumps(doc), encoding="utf-8")
+                return {"task_count": 910}
 
             def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
                                    *, shard_index=0, shard_count=1, task=None, timeout=1800.0):
@@ -757,7 +868,8 @@ class FullRunParallelTests(unittest.TestCase):
                  mock.patch.object(sweep, "_bind_probe", return_value=True), \
                  mock.patch.object(sweep, "run_validator", return_value={"ok": True}), \
                  mock.patch.object(sweep, "run_framework", side_effect=fake_run_framework), \
-                 mock.patch.object(sweep, "verify_merged_report", return_value={"task_count": 910}), \
+                 mock.patch.object(sweep, "ordered_results", side_effect=mutate_source_after_staging), \
+                 mock.patch.object(sweep, "verify_merged_report", side_effect=fake_verify_merged_report), \
                  mock.patch.object(sweep, "verify_context_end"), \
                  mock.patch.object(sweep.IsolatedStage, "start", fake_start), \
                  mock.patch.object(sweep.IsolatedStage, "stop", fake_stop):
@@ -784,6 +896,9 @@ class FullRunParallelTests(unittest.TestCase):
             self.assertEqual(len({a["stage"] for a in attempts if a["round"] == 0}), 4)
             self.assertEqual(sorted(stopped), sorted(s[0] for s in started))
             self.assertEqual(prov["stage"]["name"], "stage-main")
+            for name, key in sweep.AUDIT_STAGED_DATASETS:
+                self.assertEqual(captured_audit[key], staged_docs[name])
+                self.assertNotEqual(captured_audit[key], live_docs[name])
             for child in work.iterdir():
                 if child.is_dir():
                     self.assertFalse(child.name.startswith("stage-"))
@@ -822,6 +937,42 @@ class PartialSmokeReportTests(unittest.TestCase):
             report, tasks_doc, compat_doc, prov, pin, scope, 910,
             catalog_doc={}, npcs_doc={},
         )
+
+    def test_partial_report_forwards_all_staged_audit_inputs(self):
+        td, base, source, prov, tasks_doc, compat_doc, ids, pin, scope, rows, report = self._setup()
+        try:
+            unrun = [tid for tid in ids if tid not in set(scope)]
+            dummy_audit = mock.Mock()
+            dummy_audit.verify_report.return_value = {
+                "total": len(scope),
+                "categories": {"protocol_unknown_unverified": len(scope)},
+                "integrity": {"ok": True, "errors": [], "warnings": []},
+                "scope": {"declared": True, "valid": True, "problems": []},
+                "unrun": {
+                    "count": len(unrun),
+                    "task_ids_digest": sweep.tasks_digest(unrun),
+                },
+            }
+            docs = {
+                key: {"marker": key} for _name, key in sweep.AUDIT_STAGED_DATASETS
+            }
+            with mock.patch.dict(sys.modules, {"quest_verification_audit": dummy_audit}):
+                verification = sweep.verify_partial_report(
+                    report, tasks_doc, compat_doc, prov, pin, scope, 910,
+                    catalog_doc=docs["catalog_doc"],
+                    npcs_doc=docs["npcs_doc"],
+                    gameplay_doc=docs["gameplay_doc"],
+                    progression_doc=docs["progression_doc"],
+                )
+            kwargs = dummy_audit.verify_report.call_args.kwargs
+            for key in (
+                "catalog_doc", "npcs_doc", "gameplay_doc", "progression_doc",
+            ):
+                self.assertEqual(kwargs[key], docs[key])
+            self.assertTrue(verification["audit"]["ok"])
+            self.assertEqual(verification["audit"]["unrun"]["count"], len(unrun))
+        finally:
+            td.cleanup()
 
     def test_partial_report_pins_scope_and_separates_unrun(self):
         td, base, source, prov, tasks_doc, compat_doc, ids, pin, scope, rows, report = self._setup()
@@ -1089,6 +1240,104 @@ class PartialSmokeReportTests(unittest.TestCase):
             self.assertTrue(row.get("runner_error"))
             self.assertEqual(row["status"], "error")
         self.assertFalse(summary["smoke_ok"])
+
+    def test_run_smoke_feeds_staged_docs_not_live_source(self):
+        with _tmpdir() as td:
+            base = Path(td)
+            source = make_source(base / "source")
+            staged_docs = make_audit_docs("staged")
+            live_docs = make_audit_docs("live-source")
+            for name, doc in staged_docs.items():
+                (source / name).write_text(json.dumps(doc), encoding="utf-8")
+            work = base / "work"
+            work.mkdir()
+            tasks_doc, compat_doc, ids = make_task_universe(910)
+            scope = [ids[0], ids[5]]
+            pin = {
+                "commit": "a" * 40, "commit_short": "a" * 7,
+                "source_clean": True, "dirty_source_paths": [],
+                "server_path": "srv.exe", "server_sha256": "b" * 64,
+                "tools_path": "tools.exe", "tools_sha256": "c" * 64,
+                "framework_sha256": "d" * 64, "compat_report_sha256": "e" * 64,
+                "freshness": {
+                    "server_stale": False, "tools_stale": False, "stale": False,
+                    "server_newest_source": None, "server_newest_source_mtime_ns": 0,
+                    "tools_newest_source": None, "tools_newest_source_mtime_ns": 0,
+                },
+            }
+            ctx = {
+                "source_data": source, "tasks_doc": tasks_doc, "compat_doc": compat_doc,
+                "task_ids": ids, "pin": pin, "gate_port": 41120, "http_port": 8120,
+                "warnings": [], "lock": None,
+                "framework_path": str(base / "fw.py"),
+                "compat_report_path": str(base / "compat.json"),
+                "expected_task_count": 910,
+            }
+            args = SimpleNamespace(
+                smoke_tasks=",".join(scope), server_exe="srv.exe", tools_exe="tools.exe",
+                framework="fw.py", framework_timeout=60.0, keep_stage_data=False,
+            )
+            captured = {}
+
+            def fake_verify_partial(report, tasks, compat, prov, pin, scope_ids,
+                                    expected, **kw):
+                captured.update(kw)
+                return {
+                    "task_count": len(scope_ids),
+                    "counts": {},
+                    "audit": {"ok": True},
+                }
+
+            def mutate_source_after_source_check(stage_data):
+                # Runs after the source check but before frozen audit loading.
+                for name, doc in live_docs.items():
+                    (source / name).write_text(json.dumps(doc), encoding="utf-8")
+                return {"unexpected": [], "logs_dir_present": False}
+
+            def fake_start(self, server_exe, gate_port, http_port, timeout=20.0):
+                self.proc = mock.Mock(pid=9997)
+                self.ports = (gate_port, http_port)
+
+            def fake_stop(self):
+                rc = 0
+                if self.proc is not None:
+                    self.proc = None
+                return rc
+
+            def fake_run_framework(framework, tools_exe, port, data_dir, out_json, out_md,
+                                   *, shard_index=0, shard_count=1, task=None, timeout=1800.0):
+                row = {
+                    "task_id": task, "task_type": 1, "status": "passed",
+                    "verification_category": "natural_driver",
+                    "seeded_prerequisites": [], "errors": [],
+                }
+                return {
+                    "ok": True, "returncode": 0, "duration_seconds": 0.01,
+                    "stdout_tail": "", "stderr_tail": "",
+                    "out_json": str(out_json), "out_md": str(out_md),
+                    "doc": {"counts": {"passed": 1}, "results": [row]},
+                    "out_sha256": "a" * 64,
+                }
+
+            with mock.patch.object(sweep, "netstat_listeners", return_value={}), \
+                 mock.patch.object(sweep, "_bind_probe", return_value=True), \
+                 mock.patch.object(sweep, "run_validator", return_value={"ok": True}), \
+                 mock.patch.object(sweep, "run_framework", side_effect=fake_run_framework), \
+                 mock.patch.object(sweep, "verify_context_end"), \
+                 mock.patch.object(
+                     sweep, "check_stage_residue",
+                     side_effect=mutate_source_after_source_check,
+                 ), \
+                 mock.patch.object(
+                     sweep, "verify_partial_report", side_effect=fake_verify_partial,
+                 ), \
+                 mock.patch.object(sweep.IsolatedStage, "start", fake_start), \
+                 mock.patch.object(sweep.IsolatedStage, "stop", fake_stop):
+                rc = sweep.run_smoke(args, ctx, work)
+            self.assertEqual(rc, 0)
+            for name, key in sweep.AUDIT_STAGED_DATASETS:
+                self.assertEqual(captured[key], staged_docs[name])
+                self.assertNotEqual(captured[key], live_docs[name])
 
 
 if __name__ == "__main__":
