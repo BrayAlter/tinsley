@@ -174,6 +174,19 @@ fn level_reward_claim(ctx: &mut Ctx) -> Vec<u8> {
 // Sign-in activities
 // ---------------------------------------------------------------------------
 
+/// `ENM_TEXT_SIGNIN_ACTIVITY_ID_INVALID` from comm_macro.proto: activity id has
+/// no authored sign-in reward table rows.
+const SIGNIN_ACTIVITY_ID_INVALID: u64 = 3205;
+
+/// Both SC_SignIn_Activity_Data (20752) and SC_SignIn_Activity_Reward (20754)
+/// carry `int32 result = 1`. Reject an unknown activity id directly, without
+/// writing state or emitting frames.
+fn signin_invalid_activity() -> Vec<u8> {
+    let mut b = Vec::new();
+    put_varint_field(&mut b, 1, SIGNIN_ACTIVITY_ID_INVALID);
+    b
+}
+
 fn signin_table(activity_id: u32) -> Vec<(u32, Vec<(u32, u32)>)> {
     let mut rows: Vec<(u32, Vec<(u32, u32)>)> = Vec::new();
     if let Some(g) = gp::tables() {
@@ -244,7 +257,7 @@ fn signin_data(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let activity = field_varint(&f, 1).unwrap_or(1001) as u32;
     let rows = signin_table(activity);
     if rows.is_empty() {
-        return Vec::new();
+        return signin_invalid_activity();
     }
     let max_day = rows.iter().map(|(d, _)| *d).max().unwrap_or(7);
     let mut st = ctx.state.clone();
@@ -273,7 +286,7 @@ fn signin_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let activity = field_varint(&f, 1).unwrap_or(1001) as u32;
     let rows = signin_table(activity);
     if rows.is_empty() {
-        return Vec::new();
+        return signin_invalid_activity();
     }
     let max_day = rows.iter().map(|(d, _)| *d).max().unwrap_or(7);
     let mut st = ctx.state.clone();
@@ -881,6 +894,89 @@ mod tests {
         st
     }
 
+    fn signin_body(activity_id: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, activity_id);
+        b
+    }
+
+    #[test]
+    fn signin_data_unknown_activity_returns_invalid_id_error_without_side_effects() {
+        ensure_tables();
+        for unknown in [9999u64, 424242u64] {
+            assert!(signin_table(unknown as u32).is_empty(), "fixture id must be unknown");
+            let mut env = TestEnv::new(&format!("signin_data_invalid_{unknown}"), State::default());
+            let before = (
+                std::fs::read(pg::state_file(&env.dir, &env.account)).unwrap(),
+                std::fs::read(env.dir.join(crate::progress::Progress::file_for(&env.account))).unwrap(),
+            );
+
+            let (cmd, resp) = env.send(20751, &signin_body(unknown));
+            assert_eq!(cmd, CMD_SC_SIGNIN_DATA, "direct reply to an invalid sign-in query");
+            assert_eq!(result_of(&resp), 3205, "ENM_TEXT_SIGNIN_ACTIVITY_ID_INVALID");
+            let fields = parse_fields(&resp);
+            assert_eq!(fields.len(), 1, "error reply carries only the result field");
+            assert!(field_bytes(&fields, 2).is_none(), "invalid activity must not carry activity_data");
+            assert!(env.items.is_empty(), "no bag items may be granted");
+            assert!(env.state.motives.is_empty(), "no motives may be granted");
+            assert!(env.state.activity.signed_in.is_empty(), "no sign-in state may be recorded");
+            assert!(env.extra.is_empty(), "no frames may be emitted");
+
+            let after = (
+                std::fs::read(pg::state_file(&env.dir, &env.account)).unwrap(),
+                std::fs::read(env.dir.join(crate::progress::Progress::file_for(&env.account))).unwrap(),
+            );
+            assert_eq!(before, after, "invalid sign-in query must not write state or bag");
+
+            let (_, resp2) = env.send(20751, &signin_body(unknown));
+            assert_eq!(result_of(&resp2), 3205);
+            assert!(env.extra.is_empty());
+        }
+    }
+
+    #[test]
+    fn signin_reward_unknown_activity_returns_invalid_id_error_without_claim() {
+        ensure_tables();
+        for unknown in [9999u64, 424242u64] {
+            assert!(signin_table(unknown as u32).is_empty(), "fixture id must be unknown");
+            // A known ledger at day 3 would have a claimable day if the invalid
+            // id were silently treated as the default activity 1001.
+            let mut env = TestEnv::new(&format!("signin_reward_invalid_{unknown}"), signed_day(3));
+            let before = (
+                std::fs::read(pg::state_file(&env.dir, &env.account)).unwrap(),
+                std::fs::read(env.dir.join(crate::progress::Progress::file_for(&env.account))).unwrap(),
+            );
+
+            let (cmd, resp) = env.send(20753, &signin_body(unknown));
+            assert_eq!(cmd, CMD_SC_SIGNIN_REWARD, "direct reply to an invalid sign-in claim");
+            assert_eq!(result_of(&resp), 3205, "ENM_TEXT_SIGNIN_ACTIVITY_ID_INVALID");
+            let fields = parse_fields(&resp);
+            assert_eq!(fields.len(), 1, "error reply carries only the result field");
+            assert!(
+                fields.iter().all(|fl| !matches!(fl, Field::Bytes(4, _))),
+                "no reward_items may be returned"
+            );
+            assert!(env.items.is_empty(), "no bag items may be granted");
+            assert!(env.state.motives.is_empty(), "no motives may be granted");
+            assert!(env.extra.is_empty(), "no frames may be emitted");
+
+            let ledger = env.state.activity.signed_in.get("1001").expect("known ledger untouched");
+            assert_eq!(ledger.signed_day, 3);
+            assert!(ledger.claimed_days.is_empty());
+            assert_eq!(env.state.activity.signed_in.len(), 1, "no ledger row for invalid activity");
+
+            let after = (
+                std::fs::read(pg::state_file(&env.dir, &env.account)).unwrap(),
+                std::fs::read(env.dir.join(crate::progress::Progress::file_for(&env.account))).unwrap(),
+            );
+            assert_eq!(before, after, "invalid sign-in claim must not write state or bag");
+
+            let (_, resp2) = env.send(20753, &signin_body(unknown));
+            assert_eq!(result_of(&resp2), 3205);
+            assert!(env.items.is_empty() && env.extra.is_empty());
+        }
+    }
+
     #[test]
     fn unpurchased_sign_gift_claim_is_rejected_before_commit() {
         ensure_tables();
@@ -918,6 +1014,9 @@ mod tests {
     #[test]
     fn purchased_sign_gift_claim_grants_once_and_persists() {
         ensure_tables();
+        // Post-entitlement fixture only: the gift starts already purchased
+        // (gift.purchased = true). This exercises the claim path after
+        // entitlement; no local fiat payment or fulfillment is simulated.
         let mut st = signed_day(1);
         let mut gift = SignGiftState::default();
         gift.purchased = true;
