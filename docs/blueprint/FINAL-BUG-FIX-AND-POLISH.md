@@ -460,3 +460,120 @@ login instructions, shutdown procedure and clean-tree status follow in the
 handover addendum appended after the final build, release tests, sweep and
 isolated preview launch. The approved visual baseline (Gilded Workshop palette
 and rarity tokens) is unchanged; no Phase III work was started.
+
+
+---
+
+## Handover addendum — final build, sweep, preview and provenance
+
+### Commits and exact hashes
+
+- Implementation commit: `2869f1909c5f0d6b0558b66bc5907086c4324cda`
+  (`blueprint: final bugfix, metadata resolver accuracy and UI polish`).
+- Documentation handover commit: the commit containing this addendum
+  (`git log -1` on `feature/phase-ii-blueprint`). The preview binary was built
+  from the clean tree at `2869f19`; live `/api/overview` reports
+  `commit=2869f1909c5f0d6b0558b66bc5907086c4324cda`,
+  `commit_source=embedded_at_build`, `working_tree_dirty=false`,
+  `binary_sha256=8f92c2a47975b1498244741a43531908cf10e49377b330e9c13ab9e669c423a6`.
+- Release binaries rebuilt from clean `2869f19`:
+  - `target/release/tinsley-blueprint.exe`:
+    `8f92c2a47975b1498244741a43531908cf10e49377b330e9c13ab9e669c423a6`
+  - `target/release/tinsley-server.exe`:
+    `9c98da937f066432b9cb370d427883afd4ef79a4eb1415a38942d1dec6065603`
+  - `target/release/tinsley-tools.exe`:
+    `1bbe11826cc23a438d21cacae5f8ea08105d7b154a84317a9979d804668fc04e`
+- Artifact / audit hashes:
+  - `data/blueprint/entities.json`:
+    `229793986ff1fcbfdf42bf600e2615ecfcba2198836d05ba702daf186f8e0be5`
+  - `data/blueprint/metadata.json` (unchanged):
+    `73714d2a40a09b254cdcb09c28efba4c225366af201e00763e2f41cfedb3de59`
+  - `docs/blueprint/catalog-description-audit.json`:
+    `751bbc4607f1735befbf1aa770d73c2d5e3c1690c737d236fa00a29976bded63`
+  - Frontend production bundle in preview: `web/dist/assets/index-CzFlInGh.js`
+    and `web/dist/assets/index-5Uvf5AUW.css` referenced by `web/dist/index.html`.
+
+### Automated regression results
+
+- TypeScript `npx tsc --noEmit`: clean.
+- Vite production build: succeeded (`✓ built in 1.31s`).
+- Python resolver/artifact tests: **9 passed**.
+- Rust workspace debug: **326 passed, 0 failed**.
+- Rust workspace release: **326 passed, 0 failed**.
+- Blueprint/server cross-process integration check
+  (`tools/blueprint/test_blueprint_integration.py --target-dir target/release`):
+  **passed** — isolated login/save, SPA served, mail preview/send persisted,
+  gateway delivered and claimed attachment once without duplication, session
+  registry visible in Overview and cleared, reward policy schema v2 persisted.
+- Catalog drift check: **zero drift**; regenerated `entities.json`/`metadata.json`
+  match committed files (metadata unchanged).
+- Final isolated 910-quest sweep at clean `2869f19`
+  (`--expect-commit 2869f19... --expect-server-sha256 9c98... --expect-tools-sha256 1bbe...`):
+  **FULL SWEEP PASS**:
+
+| Metric | Result | Protected baseline | Match |
+|---|---:|---:|---|
+| Passed | 807 | 807 | yes |
+| Not drivable | 45 | 45 | yes |
+| Not eligible | 58 | 58 | yes |
+| Failed | 0 | 0 | yes |
+| Natural protocol passes | 648 | 648 | yes |
+| Fixture-assisted | 159 | 159 | yes |
+| Evidence-blocked | 103 | 103 | yes |
+| Real-client verified | 0 | 0 | yes |
+
+Dataset-lock SHA-256:
+`fa83ee9ad3336cad77b488640f05914159dd4772b125ef4a9caf6dfaaf7fd11d`.
+Sweep JSON SHA-256:
+`56c8e97d3d0a1cb89e7bf91b6f04a991ad4566f9285083a816ef17ab9d7c7d39`.
+Independent audit JSON SHA-256:
+`8fde555a6917be237fdf08a16a8dc0948c2d841e4127e9c3b68d4a6a3b6296ac`;
+integrity PASS (0 errors, existing task 11002 provisional warning only).
+
+### Final owner preview
+
+- URL: `http://127.0.0.1:18798/`
+- Login: username `owner`; staged password file:
+  `C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
+- Preview PID: `44688`; Blueprint port `18798`; reserved service ports
+  `49100, 49101, 49102, 49103`.
+- Running build: `tinsley-blueprint.exe` SHA-256 `8f92c2a4...`, embedded commit
+  `2869f19`, clean tree at build time. `/api/methods` health verified 200,
+  repository branch `feature/phase-ii-blueprint`, log WARN/ERROR lines `0`;
+  protected originals unchanged; 20 datasets and 1,011 save files staged;
+  tester5 supplemental state preserved; one sampler worker.
+- Shutdown procedure:
+  `python C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
+  (fallback `taskkill /PID 44688 /T /F`).
+- Only `tinsley-blueprint.exe` PID 44688 remains running from Tinsley; no
+  sweeper/tester/recorder processes remain.
+
+### Screenshot locations (local-only, gitignored)
+
+`docs/blueprint/screenshots/polish-*.png`:
+`polish-epiphany-hover.png`, `polish-epiphany-keyboard-focus.png`,
+`polish-epiphany-detail.png`, `polish-epiphany-after-close.png`,
+`polish-mobile-epiphany-overlay.png`, `polish-sets-catalog.png`,
+`polish-set-seance-detail.png`, `polish-cinderella-default.png`,
+`polish-cinderella-lv1.png`, `polish-cinderella-lv60.png`,
+`polish-selector-technical-collapsed.png`,
+`polish-selector-technical-open.png`, `polish-selector-character.png`,
+`polish-welcome-mail.png`, `polish-welcome-test-controls.png`,
+`polish-mobile-selector.png`, `polish-mobile-welcome.png`.
+Earlier approved screenshots (`new-*.png`, `af-*.png`) remain local for
+comparison.
+
+### Remaining blockers / notes
+
+- No blocking defect found for the requested items.
+- Explicit unresolved authored value remains `21501011` Sulfonate (invalid
+  params; displayed as unresolved with raw template/params in technical
+  details). Five sets retain explicit authored numeric conflicts (20 records)
+  between showcase records and member consensus; these are surfaced in UI and
+  audit, not silently normalized.
+- Real game-client verification was not performed; all verification is
+  browser/API/protocol/unit/integration evidence.
+- Working tree is clean after the documentation handover commit. The preview
+  process records its build commit `2869f19` while `git HEAD` advances to the
+  documentation commit, by design; the embedded build commit is authoritative
+  for the running binary.
