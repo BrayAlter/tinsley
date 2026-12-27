@@ -77,6 +77,33 @@ export interface ServiceStatus {
   healthy: boolean;
   pid: number | null;
   detail: unknown;
+  ownership?: string | null;
+  owned?: boolean | null;
+}
+
+export interface ProcessSnapshot {
+  pid: number;
+  name: string;
+  cpu_percent: number | null;
+  memory_mb: number | null;
+  uptime_s: number | null;
+  creation_time_ms?: number | null;
+}
+
+export interface HostTelemetry {
+  cpu_percent: number | null;
+  memory_used_mb: number | null;
+  memory_total_mb: number | null;
+  memory_percent: number | null;
+}
+
+export interface OverviewTelemetry {
+  sampled_at_ms: number | null;
+  game_server_process: ProcessSnapshot | null;
+  blueprint_process: ProcessSnapshot | null;
+  host: HostTelemetry;
+  definitions?: Record<string, string>;
+  unavailable?: Record<string, boolean>;
 }
 
 export interface AuditEntry {
@@ -99,45 +126,124 @@ export interface Overview {
   online_players: number | null;
   online_source: string;
   registered_accounts: number;
+  account_class_counts?: { player: number; tester: number; synthetic: number; unknown: number } | null;
+  account_class_confidence?: string | null;
+  account_class_authoritative?: boolean | null;
   uptime: { blueprint_seconds: number; gateway_seconds: number | null };
   cpu_percent: number | null;
   memory_mb: number | null;
+  metrics_sampled_at_ms?: number | null;
+  telemetry?: OverviewTelemetry | null;
   dataset: { files: number; task_count: number; source: string };
   last_backup: { name: string; created_at_ms: number } | null;
   recorder: { healthy: boolean; capture_files: number; latest_capture: unknown };
   maintenance: { enabled: boolean; message: string };
   recent_audit: AuditEntry[];
   recent_activity: { ts_ms: number; kind: string; message: string }[];
-  availability: { online_players: boolean; cpu_memory: boolean; last_backup: boolean };
+  availability: { online_players: boolean; cpu_memory: boolean; last_backup: boolean; blueprint_metrics?: boolean; host_metrics?: boolean; game_server_metrics?: boolean };
 }
 
 /* Players */
+
+export type AccountClassId = 'player' | 'tester' | 'synthetic' | 'unknown';
+
+export interface ResolvedLocation {
+  map_id: Id | number;
+  name: string | null;
+  display_name: string | null;
+  kind: string | null;
+  kind_label: string | null;
+  region_name: string | null;
+  subregion_name: string | null;
+  resolved: boolean;
+  source?: string | null;
+}
+
+export interface ResolvedQuest {
+  task_id: Id;
+  name: string | null;
+  display_name: string;
+  resolved: boolean;
+  category?: string | null;
+  category_id?: number | null;
+  kind?: string | null;
+  description?: string | null;
+  subtitle?: string | null;
+  area?: string | null;
+  set_name?: string | null;
+  set_title?: string | null;
+  hidden?: boolean;
+  source?: string | null;
+  status?: 'active' | 'completed' | string | null;
+  step_idx?: number | null;
+  step_id?: Id | null;
+  objective?: string | null;
+  objectives?: string[] | null;
+  unresolved_actions?: number | null;
+  objective_resolved?: boolean | null;
+  origin?: string | null;
+  tracked?: boolean | null;
+  accepted?: boolean | null;
+  progress_count?: number | null;
+}
 
 export interface PlayerSummary {
   account: string;
   uid: Id | null;
   online: boolean;
   level: number | null;
+  level_label?: string | null;
   world_level: number | null;
   team_exp: number | null;
   map_id: Id | null;
-  current_task: { task_id: Id; step_id: Id } | null;
+  map_name?: string | null;
+  map_label?: string | null;
+  map_kind?: string | null;
+  map_kind_label?: string | null;
+  current_task: {
+    task_id: Id;
+    step_id: Id | null;
+    name?: string | null;
+    display_name?: string | null;
+    category?: string | null;
+    kind?: string | null;
+    status?: string | null;
+    resolved?: boolean | null;
+    objective?: string | null;
+    objectives?: string[] | null;
+    step_idx?: number | null;
+    progress_count?: number | null;
+  } | null;
+  current_task_name?: string | null;
+  current_task_status?: string | null;
+  current_task_objective?: string | null;
+  active_task_name?: string | null;
+  active_task_id?: Id | null;
+  active_quest?: ResolvedQuest | null;
+  quests_active_count?: number | null;
   completed_tasks: number | null;
   roster_count: number | null;
   modified_ms: number | null;
   synthetic: boolean;
-  account_class?: 'player' | 'tester' | 'synthetic' | string | null;
+  account_class?: AccountClassId | string | null;
   account_class_basis?: string | null;
+  account_class_confidence?: string | null;
+  account_class_authoritative?: boolean | null;
 }
 
 export interface PlayerListResponse {
   total: number;
   players: PlayerSummary[];
+  class_counts?: { player: number; tester: number; synthetic: number; unknown: number; [k: string]: unknown } | null;
+  account_class_confidence?: string | null;
+  account_class_authoritative?: boolean | null;
 }
 
 export interface PlayerCharacter {
   inst_id: Id;
   character_id: Id;
+  name?: string | null;
+  icon_url?: string | null;
   level: number | null;
   break_level: number | null;
   motive_uniq_id: Id | null;
@@ -146,6 +252,25 @@ export interface PlayerCharacter {
 export interface PlayerWalletEntry {
   money_type: Id;
   amount: number;
+  name?: string | null;
+  display_name?: string | null;
+  resolved?: boolean | null;
+  item_id?: Id | null;
+  icon_url?: string | null;
+  icon_atlas_path?: string | null;
+  premium?: boolean | null;
+  source?: string | null;
+}
+
+export interface PlayerCurrencyMeta {
+  money_type: Id;
+  name: string | null;
+  display_name: string;
+  resolved: boolean;
+  item_id: Id | null;
+  icon_url: string | null;
+  premium: boolean;
+  source?: string | null;
 }
 
 export interface PlayerInventoryEntry {
@@ -153,18 +278,36 @@ export interface PlayerInventoryEntry {
   count: number;
   name: string | null;
   category: string | null;
+  icon_url?: string | null;
+  rarity?: number | null;
 }
 
 export interface PlayerSideTask {
   task_id: Id;
   step_id: Id | null;
   step_idx: number | null;
+  name?: string | null;
+  display_name?: string | null;
+  resolved?: boolean | null;
+  category?: string | null;
+  kind?: string | null;
+  objective?: string | null;
+  objectives?: string[] | null;
+  area?: string | null;
+  hidden?: boolean;
+  tracked?: boolean | null;
+  accepted?: boolean | null;
+  status?: string | null;
 }
 
 export interface PlayerQuests {
-  main: { task_id: Id; step_idx: number | null; step_id: Id | null; progress_count: number | null } | null;
+  main: ResolvedQuest | null;
   accepted_tasks: unknown;
+  accepted_quests?: ResolvedQuest[];
   side_tasks_active: PlayerSideTask[];
+  active_quests?: ResolvedQuest[];
+  primary_active?: ResolvedQuest | null;
+  tracked_quests?: ResolvedQuest[];
   completed_count: number | null;
   tracked_tasks: unknown;
 }
@@ -178,6 +321,7 @@ export interface PlayerGem {
 export interface PlayerTeamMember {
   inst_id: Id;
   character_id: Id;
+  name?: string | null;
   gems: PlayerGem[];
 }
 
@@ -214,18 +358,37 @@ export interface PlayerFile {
 
 export interface PlayerDetail {
   account: string;
+  account_class?: AccountClassId | string | null;
+  account_class_basis?: string | null;
+  account_class_confidence?: string | null;
+  account_class_authoritative?: boolean | null;
   uid: Id | null;
   online: boolean;
   level: number | null;
+  level_label?: string | null;
   world_level: number | null;
+  world_level_label?: string | null;
   team_exp: number | null;
+  team_exp_label?: string | null;
   map_id: Id | null;
+  map_name?: string | null;
+  map_label?: string | null;
+  map_kind?: string | null;
+  map_kind_label?: string | null;
+  location?: ResolvedLocation | null;
+  active_task_name?: string | null;
+  current_task_name?: string | null;
+  current_task_status?: string | null;
   stamina: number | null;
+  stamina_label?: string | null;
   characters: PlayerCharacter[] | null;
   roster: Id[] | null;
   wallet: PlayerWalletEntry[] | null;
+  currency_catalog?: PlayerCurrencyMeta[] | null;
   inventory: PlayerInventoryEntry[] | null;
   quests: PlayerQuests | null;
+  terminology?: Record<string, { label: string; source?: string | null; verified?: boolean }> | null;
+  metadata?: { loaded?: boolean; schema?: number | null; coverage?: unknown } | null;
   team: unknown;
   reactor: { gems: ReactorGem[] } | null;
   mail: PlayerMail | null;
@@ -397,18 +560,49 @@ export interface QuestInspect {
   main_task: {
     task_id: Id;
     name: string | null;
+    display_name?: string | null;
+    resolved?: boolean | null;
+    category?: string | null;
+    category_id?: number | null;
+    kind?: string | null;
+    description?: string | null;
+    subtitle?: string | null;
+    area?: string | null;
+    set_name?: string | null;
+    set_title?: string | null;
+    hidden?: boolean;
+    source?: string | null;
+    status?: 'active' | 'completed' | string | null;
+    is_active?: boolean | null;
     step_id: Id | null;
     step_idx: number | null;
     step_index: number | null;
     total_steps: number | null;
+    objective?: string | null;
+    objectives?: string[] | null;
+    unresolved_actions?: number | null;
+    objective_resolved?: boolean | null;
   } | null;
-  action: { action_id: Id | null; target_type: Id | null; server_target_type: Id | null; params: unknown } | null;
+  quest?: ResolvedQuest | null;
+  quests?: {
+    main: ResolvedQuest | null;
+    tracked: ResolvedQuest[];
+    accepted: ResolvedQuest[];
+    active: ResolvedQuest[];
+    active_side_tasks: ResolvedQuest[];
+    completed_count: number | null;
+    primary_active: ResolvedQuest | null;
+  } | null;
+  action: { action_id: Id | null; description?: string | null; resolved?: boolean | null; target_type: Id | null; server_target_type: Id | null; params: unknown } | null;
   conditions: QuestCondition[];
   dependencies: unknown;
   map_id: Id | null;
+  map_name?: string | null;
+  location?: ResolvedLocation | null;
   temp_team: unknown;
   blockers: string[];
-  actions: { action_id: Id; target_type: Id | null; necessary: boolean; status: string }[];
+  actions: { action_id: Id; description?: string | null; resolved?: boolean | null; target_type: Id | null; necessary: boolean; status: string }[];
+  metadata?: { loaded?: boolean; schema?: number | null; coverage?: unknown } | null;
   exported_at_ms: number;
 }
 
@@ -416,7 +610,18 @@ export interface QuestInspect {
 
 export interface MonitorStatus {
   services: ServiceStatus[];
-  system: { cpu_percent: number | null; memory_mb: number | null; process_uptime_s: number | null };
+  system: {
+    cpu_percent: number | null;
+    memory_mb: number | null;
+    process_uptime_s: number | null;
+    sampled_at_ms?: number | null;
+    game_process?: ProcessSnapshot | null;
+    blueprint_process?: ProcessSnapshot | null;
+    host_cpu_percent?: number | null;
+    host_memory_used_mb?: number | null;
+    host_memory_total_mb?: number | null;
+    host_memory_percent?: number | null;
+  };
   logs: Record<string, number | null>;
   updated_at_ms: number;
 }
@@ -428,6 +633,13 @@ export interface MonitorHistorySample {
   memory_mb: number | null;
   online_players: number | null;
   gateway_latency_ms: number | null;
+  gateway_listening: boolean | null;
+  game_pid: number | null;
+  blueprint_cpu_percent: number | null;
+  blueprint_memory_mb: number | null;
+  host_cpu_percent: number | null;
+  host_memory_used_mb: number | null;
+  host_memory_total_mb: number | null;
 }
 
 export interface MonitorHistory {
@@ -436,6 +648,8 @@ export interface MonitorHistory {
   retention_minutes: number;
   generated_at_ms: number;
   notes: string[];
+  last_valid?: Record<string, number | null> | null;
+  definitions?: Record<string, string> | null;
 }
 
 export interface LogEntry {

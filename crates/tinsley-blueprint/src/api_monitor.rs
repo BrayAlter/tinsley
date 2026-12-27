@@ -28,13 +28,34 @@ const METRICS_HISTORY_COMPACT_BYTES: u64 = 1_000_000;
 
 /// One real monitoring sample. Any measurement that could not be observed is
 /// `None` (serialized as JSON `null`); values are never fabricated.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct MetricSample {
     pub ts_ms: i64,
+    /// Game server process (`tinsley-server.exe`) CPU / memory, retained as
+    /// the primary fields for existing charts and older history files.
     pub cpu_percent: Option<f64>,
     pub memory_mb: Option<f64>,
     pub online_players: Option<u64>,
+    /// Loopback TCP connect time to the game gateway port. This is a
+    /// control-plane reachability probe, not a player's network latency.
     pub gateway_latency_ms: Option<f64>,
+    /// Whether the local gateway port accepted a TCP connection for this sample.
+    #[serde(default)]
+    pub gateway_listening: Option<bool>,
+    #[serde(default)]
+    pub game_pid: Option<u32>,
+    /// Blueprint backend process metrics, reported separately from the game server.
+    #[serde(default)]
+    pub blueprint_cpu_percent: Option<f64>,
+    #[serde(default)]
+    pub blueprint_memory_mb: Option<f64>,
+    /// Host-wide metrics, reported separately from both processes.
+    #[serde(default)]
+    pub host_cpu_percent: Option<f64>,
+    #[serde(default)]
+    pub host_memory_used_mb: Option<f64>,
+    #[serde(default)]
+    pub host_memory_total_mb: Option<f64>,
 }
 
 pub fn history_path(bp_dir: &Path) -> PathBuf {
@@ -121,25 +142,32 @@ pub fn push_metric_sample(st: &AppState, sample: MetricSample) {
     compact_history_if_needed(&path);
 }
 
-/// Collect one real sample from cached system metrics, the Blueprint session
-/// registry and a short TCP connect probe to the game gateway.
+/// Collect one real sample from native process/host metrics, the Blueprint
+/// session registry and a short TCP connect probe to the game gateway.
 pub async fn collect_metric_sample(st: &AppState) -> MetricSample {
     let now = now_ms();
-    let sys = crate::services::system_metrics(st.cfg.probe_system).await;
-    let (gateway_latency_ms, online_players) = sample_gateway(st, now).await;
+    let sys = crate::services::system_metrics(st.cfg.probe_system, st.cfg.game_gate_port).await;
+    let (gateway_latency_ms, online_players, gateway_listening) = sample_gateway(st, now).await;
     MetricSample {
         ts_ms: now,
         cpu_percent: sys.cpu_percent,
         memory_mb: sys.memory_mb,
         online_players,
         gateway_latency_ms,
+        gateway_listening,
+        game_pid: sys.game_process.as_ref().map(|p| p.pid),
+        blueprint_cpu_percent: sys.blueprint_process.as_ref().and_then(|p| p.cpu_percent),
+        blueprint_memory_mb: sys.blueprint_process.as_ref().and_then(|p| p.memory_mb),
+        host_cpu_percent: sys.host_cpu_percent,
+        host_memory_used_mb: sys.host_memory_used_mb,
+        host_memory_total_mb: sys.host_memory_total_mb,
     }
 }
 
-async fn sample_gateway(st: &AppState, now: i64) -> (Option<f64>, Option<u64>) {
+async fn sample_gateway(st: &AppState, now: i64) -> (Option<f64>, Option<u64>, Option<bool>) {
     let port = st.cfg.game_gate_port;
     if port == 0 {
-        return (None, None);
+        return (None, None, None);
     }
     let addr = format!("127.0.0.1:{port}");
     let started = Instant::now();
@@ -156,23 +184,51 @@ async fn sample_gateway(st: &AppState, now: i64) -> (Option<f64>, Option<u64>) {
                 Ok(Some(file)) => Some(crate::data::fresh_session_count(&file, now) as u64),
                 _ => None,
             };
-            (latency, online)
+            (latency, online, Some(true))
         }
-        _ => (None, None),
+        _ => (None, None, Some(false)),
     }
 }
 
-/// Spawn the background sampler: one sample immediately, then every 15s.
-pub fn spawn_sampler(state: Arc<AppState>) {
+/// Spawn the single background sampler: one sample immediately, then every
+/// 15s. Repeated calls are rejected so restarts cannot duplicate workers, and
+/// the watch channel provides graceful cancellation on shutdown.
+pub fn spawn_sampler(
+    state: Arc<AppState>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    use std::sync::atomic::Ordering;
     tokio::spawn(async move {
+        if state
+            .sampler_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            tracing::warn!("metric sampler already running; refusing to spawn duplicate worker");
+            return;
+        }
+        tracing::info!(
+            interval_seconds = SAMPLE_INTERVAL_SECONDS,
+            "metric sampler started (native Win32 probes; no subprocesses)"
+        );
         let mut ticker = tokio::time::interval(Duration::from_secs(SAMPLE_INTERVAL_SECONDS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            ticker.tick().await;
-            let sample = collect_metric_sample(&state).await;
-            push_metric_sample(&state, sample);
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let sample = collect_metric_sample(&state).await;
+                    push_metric_sample(&state, sample);
+                }
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
         }
-    });
+        state.sampler_running.store(false, Ordering::SeqCst);
+        tracing::info!("metric sampler stopped");
+    })
 }
 
 pub fn filter_history(
@@ -208,19 +264,52 @@ pub fn history_response(st: &AppState, minutes: u64) -> Value {
             METRICS_HISTORY_FILE
         ),
         "Missing or unobservable measurements are null, never fabricated.".to_string(),
-        "online_players and gateway_latency_ms are null while the game gateway is not listening; if the session registry is absent or stale online_players is also null.".to_string(),
+        "cpu_percent and memory_mb are the game server process (tinsley-server.exe), not Blueprint itself or the host.".to_string(),
+        "blueprint_cpu_percent / blueprint_memory_mb belong to the Blueprint backend process; host_* fields are host-wide.".to_string(),
+        "online_players and gateway_latency_ms are null while the game gateway is not listening; gateway_latency_ms is a loopback TCP connect probe, not a player's network latency.".to_string(),
     ];
     if !st.cfg.probe_system {
         notes.push(
-            "System probing is disabled (TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE); cpu_percent and memory_mb are null."
+            "System probing is disabled (TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE); process and host metrics are null."
                 .to_string(),
         );
     }
+    // Explicit last-valid timestamps let the UI mark gaps after an offline
+    // period instead of presenting old samples as current measurements.
+    let last_valid = |f: fn(&MetricSample) -> bool| -> Option<i64> {
+        samples
+            .iter()
+            .rev()
+            .find(|s| f(s))
+            .map(|s| s.ts_ms)
+    };
+    let last_valid_json = json!({
+        "any_sample_ms": last_valid(|_| true),
+        "game_cpu_ms": last_valid(|s| s.cpu_percent.is_some()),
+        "game_memory_ms": last_valid(|s| s.memory_mb.is_some()),
+        "online_players_ms": last_valid(|s| s.online_players.is_some()),
+        "gateway_latency_ms": last_valid(|s| s.gateway_latency_ms.is_some()),
+        "gateway_listening_ms": last_valid(|s| s.gateway_listening == Some(true)),
+        "blueprint_cpu_ms": last_valid(|s| s.blueprint_cpu_percent.is_some()),
+        "blueprint_memory_ms": last_valid(|s| s.blueprint_memory_mb.is_some()),
+        "host_cpu_ms": last_valid(|s| s.host_cpu_percent.is_some()),
+        "host_memory_ms": last_valid(|s| s.host_memory_used_mb.is_some()),
+    });
     json!({
         "samples": samples,
         "interval_seconds": SAMPLE_INTERVAL_SECONDS,
         "retention_minutes": RETENTION_MINUTES,
         "generated_at_ms": now,
+        "last_valid": last_valid_json,
+        "definitions": {
+            "cpu_percent": "game server process (tinsley-server.exe) average CPU since process start",
+            "memory_mb": "game server process working set",
+            "gateway_latency_ms": "loopback TCP connect probe to the game gateway port, not player network latency",
+            "blueprint_cpu_percent": "Blueprint backend process CPU",
+            "blueprint_memory_mb": "Blueprint backend process working set",
+            "host_cpu_percent": "host-wide CPU utilization between samples",
+            "host_memory_used_mb": "host-wide physical memory in use",
+        },
         "notes": notes,
     })
 }
@@ -348,8 +437,10 @@ pub async fn status(
     auth: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
-    let services = crate::services::collect_services(&st.cfg).await;
-    let sys = crate::services::system_metrics(st.cfg.probe_system).await;
+    let (services, sys) = tokio::join!(
+        crate::services::collect_services(&st.cfg),
+        crate::services::system_metrics(st.cfg.probe_system, st.cfg.game_gate_port)
+    );
     let size_of = |p: Option<PathBuf>| -> u64 {
         p.and_then(|p| std::fs::metadata(p).ok())
             .map(|m| m.len())
@@ -366,6 +457,18 @@ pub async fn status(
             "cpu_percent": sys.cpu_percent,
             "memory_mb": sys.memory_mb,
             "process_uptime_s": sys.process_uptime_s,
+            "sampled_at_ms": sys.sampled_at_ms,
+            "game_process": sys.game_process,
+            "blueprint_process": sys.blueprint_process,
+            "host_cpu_percent": sys.host_cpu_percent,
+            "host_memory_used_mb": sys.host_memory_used_mb,
+            "host_memory_total_mb": sys.host_memory_total_mb,
+            "host_memory_percent": sys.host_memory_percent,
+            "notes": {
+                "cpu_percent": "game server process (tinsley-server.exe)",
+                "blueprint_process": "Blueprint backend process",
+                "host_*": "host-wide metrics"
+            }
         },
         "logs": logs,
         "updated_at_ms": now_ms(),

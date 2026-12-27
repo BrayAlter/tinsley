@@ -229,7 +229,17 @@ function ProcessNode({
                 </div>
                 <div>
                   <dt>Ownership</dt>
-                  <dd>{ownership}</dd>
+                  <dd>
+                    {svc.ownership
+                      ? svc.ownership === 'blueprint_child'
+                        ? 'Blueprint child process'
+                        : svc.ownership === 'configured_binary'
+                          ? 'Configured service binary (verified)'
+                          : svc.ownership === 'unverified'
+                            ? 'Unverified — controls refused'
+                            : ownership
+                      : ownership}
+                  </dd>
                 </div>
               </dl>
               {controllable ? (
@@ -778,7 +788,8 @@ export function ServicesPage() {
               <li>
                 Only services with IDs <code className="mono">game_gateway</code> and <code className="mono">recorder_gateway</code> expose lifecycle controls.
               </li>
-              <li>Blueprint refuses to touch processes it does not own or ports that belong to unrelated programs.</li>
+              <li>Blueprint refuses to touch processes it does not own or ports that belong to unrelated programs. Process inspection, port lookup and termination use native Win32 APIs (no PowerShell, netstat or taskkill subprocesses).</li>
+              <li>Lifecycle actions are serialized and tracked child processes are checked by PID and creation time; duplicate service instances are refused.</li>
               <li>
                 Each action requires an owner/admin session, Developer Mode and a typed confirmation token (<code className="mono">START</code>,{' '}
                 <code className="mono">STOP</code> or <code className="mono">RESTART</code>).

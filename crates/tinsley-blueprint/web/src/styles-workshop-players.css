@@ -2611,3 +2611,210 @@
     transform: none;
   }
 }
+
+
+/* ------------------------------------------------------------------
+   Semantic enrichment + readability (Final Hardening)
+   ------------------------------------------------------------------ */
+
+.players-page .pl-chip-count {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(228, 234, 242, 0.08);
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.players-page .pl-class-unknown {
+  background: rgba(145, 161, 182, 0.14);
+  color: var(--slate);
+  border: 1px solid rgba(145, 161, 182, 0.3);
+}
+
+.pl-chip-dot.pl-class-unknown {
+  background: var(--slate);
+}
+
+.pl-quest-status {
+  color: var(--text-2);
+}
+
+.pl-quest-status.is-completed {
+  color: var(--ok);
+  font-weight: 650;
+}
+
+.players-page .pl-primary,
+.players-page .pl-secondary {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.players-page .pl-secondary {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.dossier-basis {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.players-page .dossier-now-value {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.players-page .dossier-now-label {
+  font-size: 10px;
+  letter-spacing: 0.09em;
+}
+
+.players-page .dossier-now-meta {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.quest-description {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.quest-main-value {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.quest-active-list,
+.wallet-active-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quest-active-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 10px;
+  background: rgba(8, 15, 23, 0.34);
+}
+
+.quest-active-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quest-active-name {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.quest-active-objective {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.quest-active-meta {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.dossier-sub-title {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 750;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ivory);
+}
+
+/* Wallet tiles: currency name is the primary readable label. */
+.wallet-tile-label {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ivory);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.wallet-tile-type {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.wallet-tile-art {
+  padding: 2px;
+  object-fit: contain;
+  background: rgba(7, 13, 21, 0.55);
+}
+
+.wallet-tile-unresolved {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--warn);
+}
+
+.wallet-tile-amount {
+  font-size: 1.55rem;
+}
+
+.wallet-picked {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 9px;
+  background: rgba(8, 15, 23, 0.36);
+}
+
+.wallet-picked-art {
+  flex-shrink: 0;
+  border-radius: 7px;
+  object-fit: contain;
+}
+
+@media (max-width: 720px) {
+  .players-page .dossier-now-value {
+    font-size: 14px;
+  }
+
+  .quest-main-value {
+    font-size: 12.5px;
+  }
+}

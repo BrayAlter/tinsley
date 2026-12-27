@@ -42,6 +42,16 @@ export function Shell() {
     window.scrollTo({ top: 0 });
   }, [routeKey]);
 
+  // Lock page scrolling behind the open mobile navigation drawer.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [mobileOpen]);
+
   // Close the mobile drawer on Escape.
   useEffect(() => {
     if (!mobileOpen) return;

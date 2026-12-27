@@ -20,14 +20,15 @@ pub fn capabilities_value() -> Value {
         json!({"id":"sparrow_post_mail","label":"Sparrow Post mail","status":"implemented","note":"Writes the shared admin mail file read by the game server (mail ids from 1000)."}),
         json!({"id":"reward_policy","label":"Reward policy engine","status":"implemented","note":"Deterministic preview, protected items, versioned immutable history."}),
         json!({"id":"economy_profiles","label":"Economy profiles","status":"partial","note":"Profiles are stored and activated in Blueprint state, but v1 has no server-side field application; unsupported_fields lists every stored field honestly."}),
-        json!({"id":"quest_inspector","label":"Quest inspector","status":"partial","note":"Read-only diagnostics over tasks.json and saves with static evidence-blocked predicates; authored task names are not present in local tables."}),
-        json!({"id":"monitoring","label":"Clockwork monitoring","status":"implemented","note":"Bounded log tails with secret redaction; CPU/RAM from the running tinsley-server process when available."}),
+        json!({"id":"quest_inspector","label":"Quest inspector","status":"partial","note":"Read-only diagnostics over tasks.json and saves with static evidence-blocked predicates, resolved quest/objective names and locations from local authored tables where available."}),
+        json!({"id":"monitoring","label":"Clockwork monitoring","status":"implemented","note":"Bounded log tails with secret redaction; native Win32 process/host telemetry without PowerShell or netstat subprocesses."}),
         json!({"id":"archive_checkpoints","label":"Archive checkpoints","status":"implemented","note":"List/inspect/verify/create/clone/restore; restore/clone require gateways stopped and refuse protected names."}),
         json!({"id":"developer_mode","label":"Developer Mode offline edits","status":"implemented","note":"Owner/admin + password re-entry + confirm token + automatic pre-edit checkpoint; gateway must be stopped."}),
         json!({"id":"foundry","label":"Foundry diagnostics","status":"implemented","note":"Dataset hashes, blocker registry rows, recordings, compat report and redacted diagnostic bundle."}),
-        json!({"id":"service_control","label":"Service control","status":"implemented","note":"Start/stop/restart for game_gateway and recorder_gateway with PID ownership verification; Developer Mode required."}),
+        json!({"id":"service_control","label":"Service control","status":"implemented","note":"Start/stop/restart for game_gateway and recorder_gateway with exact configured-binary and tracked-child ownership verification; Developer Mode required."}),
         json!({"id":"audit_log","label":"Persistent audit history","status":"implemented","note":"Append-only audit.jsonl with secret redaction."}),
         json!({"id":"builds","label":"Build information","status":"partial","note":"Read-only binary hashes; deployment/rollback actions are unavailable (P2)."}),
+        json!({"id":"semantic_metadata","label":"Semantic metadata resolution","status":"implemented","note":"Centralized read-only resolution of quest names/objectives, currency names/icons, map locations and gameplay terminology from local authored tables and c_en localization; unresolved values keep technical-ID fallbacks."}),
         json!({"id":"account_creation","label":"Account creation","status":"unavailable","note":"No gateway integration exists for creating game accounts; Blueprint does not fake it."}),
         json!({"id":"password_reset","label":"Player password reset","status":"unavailable","note":"No gateway integration exists for account credential reset."}),
         json!({"id":"kick_player","label":"Kick player","status":"unavailable","note":"Gateway exposes no kick operation to Blueprint."}),
@@ -84,9 +85,13 @@ fn mitm_stats(cfg: &crate::config::Config) -> (usize, Option<String>) {
 
 pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
     let now = now_ms();
-    let services = crate::services::collect_services(&st.cfg).await;
-    let sys = crate::services::system_metrics(st.cfg.probe_system).await;
-    let gateway_up = crate::services::tcp_open(st.cfg.game_gate_port).await;
+    let (services, sys) = tokio::join!(
+        crate::services::collect_services(&st.cfg),
+        crate::services::system_metrics(st.cfg.probe_system, st.cfg.game_gate_port)
+    );
+    let gateway_up = services
+        .iter()
+        .any(|s| s.id == "game_gateway" && s.healthy);
     let (online_players, online_source) = if !gateway_up {
         (
             None,
@@ -122,6 +127,15 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         }
     };
     let accounts = crate::data::discover_accounts(&st.cfg.data_dir);
+    let mut class_counts = serde_json::Map::new();
+    for key in ["player", "tester", "synthetic", "unknown"] {
+        class_counts.insert(key.to_string(), json!(0));
+    }
+    for info in &accounts {
+        let (class, _) = crate::api_players::classify_account(&info.account);
+        let cur = class_counts.get(class).and_then(|v| v.as_u64()).unwrap_or(0);
+        class_counts.insert(class.to_string(), json!(cur + 1));
+    }
     let last_backup = st
         .store
         .last_backup()
@@ -160,6 +174,8 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
 
     let blueprint_seconds = ((now - st.started_ms) as f64 / 1000.0).max(0.0);
     let cpu_available = sys.cpu_percent.is_some() || sys.memory_mb.is_some();
+    let telemetry_sampled_at_ms = sys.sampled_at_ms;
+    let game_unavailable = sys.game_process.is_none();
     Ok(json!({
         "environment": st.cfg.environment.to_json(),
         "server_time_ms": now,
@@ -175,12 +191,38 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         "online_players": online_players,
         "online_source": online_source,
         "registered_accounts": accounts.len(),
+        "account_class_counts": Value::Object(class_counts),
+        "account_class_confidence": "heuristic",
+        "account_class_authoritative": false,
         "uptime": {
             "blueprint_seconds": blueprint_seconds,
             "gateway_seconds": sys.process_uptime_s,
         },
         "cpu_percent": sys.cpu_percent,
         "memory_mb": sys.memory_mb,
+        "metrics_sampled_at_ms": telemetry_sampled_at_ms,
+        "telemetry": {
+            "sampled_at_ms": telemetry_sampled_at_ms,
+            "game_server_process": sys.game_process,
+            "blueprint_process": sys.blueprint_process,
+            "host": {
+                "cpu_percent": sys.host_cpu_percent,
+                "memory_used_mb": sys.host_memory_used_mb,
+                "memory_total_mb": sys.host_memory_total_mb,
+                "memory_percent": sys.host_memory_percent,
+            },
+            "definitions": {
+                "game_server_process": "tinsley-server.exe process metrics (cpu_percent/memory_mb at top level)",
+                "blueprint_process": "Blueprint backend process metrics",
+                "host": "host-wide CPU and physical memory",
+                "gateway_probe": "loopback TCP connect probe, not player network latency"
+            },
+            "unavailable": {
+                "game_server_process": game_unavailable,
+                "blueprint_process": sys.blueprint_process.is_none(),
+                "host_cpu": sys.host_cpu_percent.is_none(),
+            },
+        },
         "dataset": dataset_summary(&st.cfg),
         "last_backup": last_backup,
         "recorder": {
@@ -194,6 +236,9 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         "availability": {
             "online_players": online_players.is_some(),
             "cpu_memory": cpu_available,
+            "blueprint_metrics": sys.blueprint_process.is_some(),
+            "host_metrics": sys.host_memory_used_mb.is_some(),
+            "game_server_metrics": sys.game_process.is_some(),
             "last_backup": st.store.last_backup().is_some(),
         },
     }))
@@ -205,6 +250,30 @@ pub async fn overview(
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
     Ok(Json(overview_value(&st).await?))
+}
+
+pub async fn metadata_summary(
+    State(st): State<Arc<AppState>>,
+    auth: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let _ = auth;
+    let meta = &st.metadata;
+    let catalog = crate::catalog::load_catalog(&st.cfg);
+    let currencies = crate::semantic::resolve_currency_catalog(meta, &catalog);
+    Ok(Json(json!({
+        "loaded": meta.loaded,
+        "loaded_from": meta.loaded_from,
+        "schema": meta.schema,
+        "generated_by": meta.generated_by,
+        "sources": meta.sources,
+        "localization": meta.localization,
+        "coverage": meta.coverage,
+        "terminology": meta.terminology,
+        "categories": meta.categories,
+        "currencies": currencies,
+        "quests_count": meta.quests.len(),
+        "maps_count": meta.maps.len(),
+    })))
 }
 
 fn scan_binaries(cfg: &crate::config::Config) -> Vec<Value> {

@@ -4,6 +4,7 @@
 use crate::auth::AuthUser;
 use crate::data::{self, ActionDef, TasksTables};
 use crate::error::{ApiError, ApiResult};
+use crate::semantic;
 use crate::util::{now_ms, read_json};
 use crate::AppState;
 use axum::extract::{Query, State};
@@ -185,14 +186,19 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
     if !crate::util::is_safe_account(account) {
         return Err(ApiError::bad_request("invalid account name"));
     }
-    let progress = data::load_progress(&st.cfg.data_dir, account)
-        .or_else(|| data::load_prog(&st.cfg.data_dir, account))
-        .ok_or_else(|| ApiError::not_found(format!("account '{account}' not found")))?;
+    let progress_opt = data::load_progress(&st.cfg.data_dir, account);
+    let prog = data::load_prog(&st.cfg.data_dir, account);
+    if progress_opt.is_none() && prog.is_none() {
+        return Err(ApiError::not_found(format!("account '{account}' not found")));
+    }
     if !data::account_exists(&st.cfg.data_dir, account) {
         return Err(ApiError::not_found(format!("account '{account}' not found")));
     }
-    let prog = data::load_prog(&st.cfg.data_dir, account);
+    let progress = progress_opt
+        .clone()
+        .unwrap_or_else(|| prog.clone().unwrap_or(Value::Null));
     let tables = data::load_tasks(&st.cfg.data_dir);
+    let meta = &st.metadata;
     let report = report_status_map(st);
     let mut blockers: Vec<String> = Vec::new();
     let registry_path = st
@@ -225,23 +231,9 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
             }
         }
     }
-    let completed_set: HashSet<u64> = prog
-        .as_ref()
-        .and_then(|p| p.get("completed_tasks"))
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
-        .unwrap_or_default();
-    let finished_in_task = ptask
-        .and_then(|t| t.get("finished"))
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_array().and_then(|p| p.first()).and_then(|v| v.as_u64()))
-                .collect::<HashSet<u64>>()
-        })
-        .unwrap_or_default();
-    let task_completed = (task_id != 0 && completed_set.contains(&task_id))
-        || (task_id != 0 && finished_in_task.contains(&task_id));
+    let completed_set: HashSet<u64> = semantic::completed_set(progress_opt.as_ref(), prog.as_ref());
+    let task_completed = task_id != 0 && completed_set.contains(&task_id);
+    let task_status = if task_completed { "completed" } else { "active" };
 
     let task_def = tables
         .as_ref()
@@ -260,7 +252,12 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
             step_idx, task_id, total_steps
         ));
     }
-    let task_name: Option<String> = None; // authored task names are not present in local data tables
+    let task_name: Option<String> = meta.quest_name(&task_id.to_string()).map(|s| s.to_string());
+    let task_display_name = meta.quest_display(&task_id.to_string());
+    let (step_objectives, step_unresolved_actions) = step_id
+        .as_deref()
+        .map(|sid| semantic::step_objective(meta, tables.as_ref(), sid))
+        .unwrap_or_default();
 
     let acts = step_actions(tables.as_ref(), step_id.as_deref());
     let mut conditions = Vec::new();
@@ -306,8 +303,14 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
                 blockers.push(detail.clone());
             }
         }
+        let action_description = meta
+            .actions
+            .get(&aid.to_string())
+            .and_then(|a| a.description.clone());
         action_rows.push(json!({
             "action_id": aid,
+            "description": action_description,
+            "resolved": action_description.is_some(),
             "target_type": def.target_type,
             "necessary": def.necessary,
             "status": status,
@@ -321,6 +324,8 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
             if current_action.is_null() || def.necessary {
                 current_action = json!({
                     "action_id": aid,
+                    "description": meta.actions.get(&aid.to_string()).and_then(|a| a.description.clone()),
+                    "resolved": meta.actions.get(&aid.to_string()).and_then(|a| a.description.as_ref()).is_some(),
                     "target_type": def.target_type,
                     "server_target_type": def.server_target_type,
                     "params": {
@@ -356,24 +361,74 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
         .as_ref()
         .map(|d| serde_json::to_value(&d.next).unwrap_or(json!([])))
         .unwrap_or(json!([]));
+    let quest_state = semantic::resolve_player_quests(
+        meta,
+        tables.as_ref(),
+        progress_opt.as_ref(),
+        prog.as_ref(),
+    );
+    let resolved_quest = semantic::resolve_quest(
+        meta,
+        tables.as_ref(),
+        task_id,
+        step_idx,
+        task_status,
+    );
+    let location = semantic::resolve_location(meta, map_id);
+    let quest_meta = meta.quest(&task_id.to_string());
 
     Ok(json!({
         "account": account,
         "main_task": {
             "task_id": task_id,
             "name": task_name,
+            "display_name": task_display_name,
+            "resolved": task_name.is_some(),
+            "category": quest_meta.and_then(|q| q.category.clone()),
+            "category_id": quest_meta.and_then(|q| q.category_id),
+            "kind": quest_meta.and_then(|q| q.kind.clone()),
+            "description": quest_meta.and_then(|q| q.description.clone()),
+            "subtitle": quest_meta.and_then(|q| q.subtitle.clone()),
+            "area": quest_meta.and_then(|q| q.area.clone()),
+            "set_name": quest_meta.and_then(|q| q.set_name.clone()),
+            "set_title": quest_meta.and_then(|q| q.set_title.clone()),
+            "hidden": quest_meta.map(|q| q.hidden).unwrap_or(false),
+            "source": quest_meta.and_then(|q| q.source.clone()),
+            "status": task_status,
+            "is_active": !task_completed,
             "step_id": step_id,
             "step_idx": step_idx,
             "step_index": step_idx,
             "total_steps": total_steps,
+            "objective": step_objectives.first(),
+            "objectives": step_objectives,
+            "unresolved_actions": step_unresolved_actions,
+            "objective_resolved": step_objectives.first().is_some(),
+        },
+        "quest": resolved_quest,
+        "quests": {
+            "main": quest_state.main,
+            "tracked": quest_state.tracked,
+            "accepted": quest_state.accepted,
+            "active": quest_state.active_quests,
+            "active_side_tasks": quest_state.active_side_tasks,
+            "completed_count": quest_state.completed.len(),
+            "primary_active": quest_state.primary_active,
         },
         "action": current_action,
         "conditions": conditions,
         "dependencies": dependencies,
         "map_id": map_id,
+        "map_name": location.get("name"),
+        "location": location,
         "temp_team": prog.as_ref().and_then(|p| p.get("temp_team")).cloned().unwrap_or(Value::Null),
         "blockers": blockers,
         "actions": action_rows,
+        "metadata": {
+            "loaded": meta.loaded,
+            "schema": meta.schema,
+            "coverage": meta.coverage,
+        },
         "exported_at_ms": now_ms(),
     }))
 }

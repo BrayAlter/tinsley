@@ -263,7 +263,21 @@ export function OverviewPage() {
             value={fmtInt(data.online_players)}
             sub={<>Source: <span className="mono">{data.online_source || 'unknown'}</span></>}
           />
-          <Instrument icon="user" label="Registered accounts" value={fmtInt(data.registered_accounts)} sub="Accounts in the local save registry" />
+          <Instrument
+            icon="user"
+            label="Registered accounts"
+            value={fmtInt(data.registered_accounts)}
+            sub={
+              data.account_class_counts ? (
+                <span title="Account classes are heuristic classifications from account naming conventions, not authoritative identity metadata.">
+                  {fmtInt(data.account_class_counts.tester)} testers · {fmtInt(data.account_class_counts.synthetic)} synthetic ·{' '}
+                  {fmtInt(data.account_class_counts.unknown)} unclassified · {fmtInt(data.account_class_counts.player)} players (heuristic)
+                </span>
+              ) : (
+                'Accounts in the local save registry'
+              )
+            }
+          />
           <Instrument
             icon="server"
             label="Services healthy"
@@ -291,9 +305,9 @@ export function OverviewPage() {
             value={fmtDuration(data.uptime.blueprint_seconds)}
             sub={
               data.uptime.gateway_seconds === null || data.uptime.gateway_seconds === undefined ? (
-                <>Gateway process: <span className="unavailable-inline">Unavailable</span></>
+                <>Game server process: <span className="unavailable-inline">Offline / unavailable</span></>
               ) : (
-                <>Gateway process: {fmtDuration(data.uptime.gateway_seconds)}</>
+                <>Game server process: {fmtDuration(data.uptime.gateway_seconds)}</>
               )
             }
           />
@@ -303,16 +317,108 @@ export function OverviewPage() {
             value={
               <span className="ws-dual">
                 <span>
-                  {data.cpu_percent === null ? <span className="stat-unavailable sm">Unavailable</span> : fmtPct(data.cpu_percent)}
+                  {data.telemetry?.blueprint_process?.cpu_percent === null || data.telemetry?.blueprint_process?.cpu_percent === undefined ? (
+                    <span className="stat-unavailable sm">Unavailable</span>
+                  ) : (
+                    fmtPct(data.telemetry.blueprint_process.cpu_percent)
+                  )}
                   <small> CPU</small>
                 </span>
                 <span>
-                  {data.memory_mb === null ? <span className="stat-unavailable sm">Unavailable</span> : fmtMem(data.memory_mb)}
+                  {data.telemetry?.blueprint_process?.memory_mb === null || data.telemetry?.blueprint_process?.memory_mb === undefined ? (
+                    <span className="stat-unavailable sm">Unavailable</span>
+                  ) : (
+                    fmtMem(data.telemetry.blueprint_process.memory_mb)
+                  )}
                   <small> RAM</small>
                 </span>
               </span>
             }
-            sub={data.availability.cpu_memory ? 'Sampled from the host by Blueprint' : 'Host metrics not exposed — never estimated'}
+            sub={
+              data.telemetry?.blueprint_process
+                ? `Blueprint backend · PID ${data.telemetry.blueprint_process.pid} · average CPU since start`
+                : 'Blueprint process metrics unavailable'
+            }
+          />
+          <Instrument
+            icon="server"
+            label="Game server process"
+            unavailable={data.telemetry?.game_server_process === null || data.telemetry?.game_server_process === undefined}
+            value={
+              data.telemetry?.game_server_process ? (
+                <span className="ws-dual">
+                  <span>
+                    {data.telemetry.game_server_process.cpu_percent === null ? (
+                      <span className="stat-unavailable sm">Unavailable</span>
+                    ) : (
+                      fmtPct(data.telemetry.game_server_process.cpu_percent)
+                    )}
+                    <small> CPU</small>
+                  </span>
+                  <span>
+                    {data.telemetry.game_server_process.memory_mb === null ? (
+                      <span className="stat-unavailable sm">Unavailable</span>
+                    ) : (
+                      fmtMem(data.telemetry.game_server_process.memory_mb)
+                    )}
+                    <small> RAM</small>
+                  </span>
+                </span>
+              ) : (
+                'Offline'
+              )
+            }
+            sub={
+              data.telemetry?.game_server_process
+                ? `tinsley-server.exe · PID ${data.telemetry.game_server_process.pid} · average CPU since start`
+                : 'No game server process is running — never estimated'
+            }
+          />
+          <Instrument
+            icon="clock"
+            label="Last sample"
+            unavailable={data.telemetry?.sampled_at_ms === null || data.telemetry?.sampled_at_ms === undefined}
+            value={
+              data.telemetry?.sampled_at_ms !== null && data.telemetry?.sampled_at_ms !== undefined ? (
+                fmtRelative(data.telemetry.sampled_at_ms)
+              ) : (
+                'Unavailable'
+              )
+            }
+            sub={
+              data.telemetry?.sampled_at_ms !== null && data.telemetry?.sampled_at_ms !== undefined
+                ? `Native Win32 probe · ${fmtDateTime24(data.telemetry.sampled_at_ms)} · every 15 s`
+                : 'No telemetry sample recorded yet'
+            }
+          />
+          <Instrument
+            icon="activity"
+            label="Host"
+            value={
+              <span className="ws-dual">
+                <span>
+                  {data.telemetry?.host?.cpu_percent === null || data.telemetry?.host?.cpu_percent === undefined ? (
+                    <span className="stat-unavailable sm">Unavailable</span>
+                  ) : (
+                    fmtPct(data.telemetry.host.cpu_percent)
+                  )}
+                  <small> CPU</small>
+                </span>
+                <span>
+                  {data.telemetry?.host?.memory_used_mb === null || data.telemetry?.host?.memory_used_mb === undefined ? (
+                    <span className="stat-unavailable sm">Unavailable</span>
+                  ) : (
+                    fmtMem(data.telemetry.host.memory_used_mb)
+                  )}
+                  <small> used</small>
+                </span>
+              </span>
+            }
+            sub={
+              data.telemetry?.host?.memory_total_mb !== null && data.telemetry?.host?.memory_total_mb !== undefined
+                ? `Host-wide · ${fmtMem(data.telemetry.host.memory_total_mb)} total physical memory`
+                : 'Host-wide metrics unavailable'
+            }
           />
         </div>
       </section>
@@ -571,6 +677,7 @@ function Topology({ services }: { services: ServiceStatus[] }) {
             <div className="ws-endpoint-meta">
               <span>Port <span className="mono">{svc.port ?? '—'}</span></span>
               <span>PID <span className="mono">{svc.pid ?? '—'}</span></span>
+              <span>Ownership <span className="mono">{svc.ownership || 'not_running'}</span></span>
             </div>
             {text(svc.detail) ? <div className="ws-endpoint-detail">{text(svc.detail)}</div> : null}
           </div>
@@ -593,6 +700,8 @@ function ServiceLedgerRow({ svc }: { svc: ServiceStatus }) {
           Port <span className="mono">{svc.port ?? '—'}</span>
           <span className="sep">·</span>
           PID <span className="mono">{svc.pid ?? '—'}</span>
+          <span className="sep">·</span>
+          Ownership <span className="mono">{svc.ownership || 'not_running'}</span>
           {detail ? (
             <>
               <span className="sep">·</span>
@@ -612,7 +721,14 @@ function ServiceLedgerRow({ svc }: { svc: ServiceStatus }) {
 /* Telemetry (real /api/monitor/history samples only)                  */
 /* ------------------------------------------------------------------ */
 
-type MetricKey = 'cpu_percent' | 'memory_mb' | 'online_players' | 'gateway_latency_ms';
+type MetricKey =
+  | 'cpu_percent'
+  | 'memory_mb'
+  | 'online_players'
+  | 'gateway_latency_ms'
+  | 'blueprint_memory_mb'
+  | 'host_cpu_percent'
+  | 'host_memory_used_mb';
 
 const CHART_SERIES: {
   key: MetricKey;
@@ -621,17 +737,29 @@ const CHART_SERIES: {
   tone: 'gold' | 'slate' | 'sage' | 'warm';
   format: (v: number) => string;
   feature?: boolean;
+  meaning: string;
 }[] = [
-  { key: 'gateway_latency_ms', label: 'Gateway latency', icon: 'activity', tone: 'gold', format: (v) => fmtMs(v), feature: true },
-  { key: 'cpu_percent', label: 'Blueprint CPU', icon: 'cpu', tone: 'slate', format: (v) => fmtPct(v) },
-  { key: 'memory_mb', label: 'Blueprint memory', icon: 'database', tone: 'sage', format: (v) => fmtMem(v) },
-  { key: 'online_players', label: 'Online players', icon: 'users', tone: 'warm', format: (v) => fmtInt(v) },
+  {
+    key: 'gateway_latency_ms',
+    label: 'Gateway TCP probe',
+    icon: 'activity',
+    tone: 'gold',
+    format: (v) => fmtMs(v),
+    feature: true,
+    meaning: 'Loopback TCP connect time to the local game gateway port; this is a control-plane reachability probe, not player network latency.',
+  },
+  { key: 'cpu_percent', label: 'Game server CPU', icon: 'cpu', tone: 'slate', format: (v) => fmtPct(v), meaning: 'Game server process (tinsley-server.exe) average CPU since process start.' },
+  { key: 'memory_mb', label: 'Game server memory', icon: 'database', tone: 'sage', format: (v) => fmtMem(v), meaning: 'Game server process working set.' },
+  { key: 'blueprint_memory_mb', label: 'Blueprint process memory', icon: 'layers', tone: 'sage', format: (v) => fmtMem(v), meaning: 'Blueprint backend process working set.' },
+  { key: 'host_cpu_percent', label: 'Host CPU', icon: 'activity', tone: 'warm', format: (v) => fmtPct(v), meaning: 'Host-wide CPU utilization between samples.' },
+  { key: 'host_memory_used_mb', label: 'Host memory used', icon: 'database', tone: 'warm', format: (v) => fmtMem(v), meaning: 'Host-wide physical memory in use.' },
+  { key: 'online_players', label: 'Online players', icon: 'users', tone: 'warm', format: (v) => fmtInt(v), meaning: 'Fresh sessions reported by the gateway session registry.' },
 ];
 
 function samplingSummary(history: MonitorHistory | null): string {
   const interval = history?.interval_seconds ?? 15;
   const retention = history?.retention_minutes ?? 60;
-  return `Blueprint samples CPU, memory, online players and gateway latency every ${interval} seconds while it runs and keeps ${retention} minutes (${fmtWindowMinutes(retention)}) of history. Missing measurements are shown as gaps — never estimated or filled in.`;
+  return `Blueprint samples game server process, Blueprint process, host metrics, online players and the gateway TCP probe every ${interval} seconds while it runs and keeps ${retention} minutes (${fmtWindowMinutes(retention)}) of history. Missing or offline measurements are shown as gaps and marked Unavailable now — never estimated, back-filled or presented as current.`;
 }
 
 function TelemetrySection() {
@@ -725,7 +853,8 @@ function TelemetrySection() {
       <div className="ws-telemetry-note">
         <Icon name="info" size={14} />
         <div>
-          <strong>Real samples only.</strong> {samplingSummary(history.data)}
+          <strong>Real samples only. Current values come only from the latest sample; historical charts never present an old value as current.</strong>{' '}
+          {samplingSummary(history.data)}
           {notes.length > 0 ? (
             <details className="disclosure ws-telemetry-help">
               <summary>Sample notes</summary>
@@ -768,6 +897,7 @@ function HistoryChart({
   };
 
   const values = samples.map(valueOf).filter((v): v is number => v !== null);
+  const lastSampleValue = samples.length > 0 ? valueOf(samples[samples.length - 1]) : null;
   const latest = values.length > 0 ? values[values.length - 1] : null;
   const latestTs = (() => {
     for (let i = samples.length - 1; i >= 0; i -= 1) {
@@ -775,6 +905,8 @@ function HistoryChart({
     }
     return null;
   })();
+  const currentUnavailable = samples.length > 0 && lastSampleValue === null;
+  const hasHistory = latest !== null;
 
   const rawMin = values.length > 0 ? Math.min(...values) : 0;
   const rawMax = values.length > 0 ? Math.max(...values) : 1;
@@ -840,14 +972,34 @@ function HistoryChart({
   return (
     <div className={cx('ws-chart', `is-${metric.tone}`, feature && 'ws-chart-feature')}>
       <div className="ws-chart-head">
-        <span className="ws-chart-title">
+        <span className="ws-chart-title" title={metric.meaning}>
           <Icon name={metric.icon} size={13} />
           {metric.label}
         </span>
-        <span className="ws-chart-now" title={latestTs ? fmtDateTime24(latestTs) : undefined}>
-          {latest !== null ? metric.format(latest) : '—'}
+        <span
+          className={cx('ws-chart-now', currentUnavailable && 'is-unavailable')}
+          title={currentUnavailable ? 'The latest sample has no measurement (offline or unavailable).' : latestTs ? fmtDateTime24(latestTs) : undefined}
+        >
+          {currentUnavailable ? (
+            'Unavailable now'
+          ) : lastSampleValue !== null ? (
+            metric.format(lastSampleValue)
+          ) : (
+            '—'
+          )}
         </span>
       </div>
+      {currentUnavailable && hasHistory && latestTs !== null ? (
+        <div className="ws-chart-lastvalid">
+          Last valid measurement: {metric.format(latest as number)} at {fmtTime(latestTs)} ({fmtRelative(latestTs)})
+        </div>
+      ) : currentUnavailable ? (
+        <div className="ws-chart-lastvalid">No valid measurement in this window.</div>
+      ) : (
+        <div className="ws-chart-lastvalid is-live" title={metric.meaning}>
+          {metric.meaning}
+        </div>
+      )}
       <div className="ws-chart-plot">
         {enough ? (
           <svg
@@ -855,7 +1007,7 @@ function HistoryChart({
             viewBox={`0 0 ${CHART_W} ${CHART_H}`}
             preserveAspectRatio="none"
             role="img"
-            aria-label={`${metric.label} over the collected window: ${fmtInt(values.length)} real samples, latest ${latest !== null ? metric.format(latest) : 'unavailable'}${flat ? ', flat at a constant value' : ''}`}
+            aria-label={`${metric.label} history over the collected window: ${fmtInt(values.length)} real samples, ${currentUnavailable ? 'unavailable in the latest sample' : `current ${lastSampleValue !== null ? metric.format(lastSampleValue) : 'unavailable'}`}, last valid ${latest !== null ? metric.format(latest) : 'none'}${flat ? ', flat at a constant value' : ''}`}
           >
             <defs>
               <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">

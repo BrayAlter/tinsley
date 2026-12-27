@@ -1293,3 +1293,186 @@
     transition: none;
   }
 }
+
+
+/* ------------------------------------------------------------------
+   Semantic enrichment + readability (Final Hardening)
+   ------------------------------------------------------------------ */
+
+.fq-hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fq-hero-title-row .fq-hero-title {
+  min-width: 0;
+}
+
+.fq-hero-pills {
+  margin-top: 10px;
+}
+
+.fq-objective-block {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--w-line-soft);
+  border-left: 2px solid var(--gold);
+  border-radius: 0 10px 10px 0;
+  background: linear-gradient(90deg, rgba(198, 174, 125, 0.08), rgba(8, 15, 23, 0.36));
+  max-width: 100%;
+}
+
+.fq-objective-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.fq-objective-list {
+  margin: 5px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--ivory);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.fq-objective-missing {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.fq-quest-description {
+  max-width: 78ch;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.fq-fact dt {
+  font-size: 10px;
+  letter-spacing: 0.075em;
+  color: var(--muted);
+}
+
+.fq-fact dd {
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.fq-task-row.is-completed {
+  border-color: rgba(147, 203, 177, 0.26);
+  border-left-color: var(--ok);
+  background: linear-gradient(90deg, rgba(147, 203, 177, 0.08), rgba(8, 15, 23, 0.3) 72%);
+}
+
+.fq-task-row.is-completed .fq-task-node {
+  border-color: rgba(147, 203, 177, 0.36);
+  background: rgba(147, 203, 177, 0.1);
+  color: var(--ok);
+}
+
+.fq-task-name {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.fq-task-meta {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.fq-task-note {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.fq-active-quests {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--w-line-soft);
+}
+
+.fq-active-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fq-active-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 9px;
+  background: rgba(8, 15, 23, 0.34);
+}
+
+.fq-active-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fq-active-name {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.fq-active-objective {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.fq-active-meta {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .fq-hero-title-row {
+    gap: 7px;
+  }
+
+  .fq-objective-list {
+    font-size: 12.5px;
+  }
+
+  .fq-objective-block {
+    padding: 9px 10px;
+  }
+}

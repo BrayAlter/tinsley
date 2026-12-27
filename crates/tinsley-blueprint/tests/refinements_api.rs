@@ -320,6 +320,7 @@ async fn monitor_history_empty_loaded_filtered_and_persisted() {
             memory_mb: Some(256.0),
             online_players: Some(2),
             gateway_latency_ms: Some(1.25),
+            ..Default::default()
         },
         MetricSample {
             ts_ms: now - 30 * 60_000,
@@ -327,6 +328,7 @@ async fn monitor_history_empty_loaded_filtered_and_persisted() {
             memory_mb: None,
             online_players: None,
             gateway_latency_ms: None,
+            ..Default::default()
         },
         MetricSample {
             ts_ms: now - 5 * 60_000,
@@ -334,6 +336,7 @@ async fn monitor_history_empty_loaded_filtered_and_persisted() {
             memory_mb: None,
             online_players: None,
             gateway_latency_ms: None,
+            ..Default::default()
         },
     ];
     let mut body = String::new();
@@ -382,6 +385,7 @@ async fn monitor_history_empty_loaded_filtered_and_persisted() {
         memory_mb: None,
         online_players: None,
         gateway_latency_ms: None,
+        ..Default::default()
     };
     push_metric_sample(&ctx.state, appended.clone());
     let raw = fs::read_to_string(&history_file).unwrap();
@@ -613,14 +617,22 @@ async fn players_classification_filter_and_names() {
             p["account_class_basis"].as_str().unwrap().to_string(),
         )
     };
-    assert_eq!(class_of("alice"), ("player".into(), "default".into()));
-    assert_eq!(class_of("bob"), ("player".into(), "default".into()));
-    // qa_tester stays a player for the explicit classification even though the
-    // legacy synthetic heuristic still flags it.
-    assert_eq!(class_of("qa_tester"), ("player".into(), "default".into()));
-    assert_eq!(class_of("ordinary"), ("player".into(), "default".into()));
-    assert_eq!(class_of("tester"), ("tester".into(), "prefix".into()));
-    assert_eq!(class_of("tester5"), ("tester".into(), "prefix".into()));
+    let player_basis = "Heuristic: no automated-test naming marker was found; treated as a regular player account";
+    let tester_basis = "Heuristic: account name is tester or tester followed only by digits";
+    assert_eq!(class_of("alice"), ("player".into(), player_basis.into()));
+    assert_eq!(class_of("bob"), ("player".into(), player_basis.into()));
+    // qa_tester matches the QA account naming pattern (qa + underscore), so it
+    // is classified as synthetic with a readable heuristic basis.
+    assert_eq!(
+        class_of("qa_tester"),
+        (
+            "synthetic".into(),
+            "Heuristic: account name matches QA-prefixed account pattern".into()
+        )
+    );
+    assert_eq!(class_of("ordinary"), ("player".into(), player_basis.into()));
+    assert_eq!(class_of("tester"), ("tester".into(), tester_basis.into()));
+    assert_eq!(class_of("tester5"), ("tester".into(), tester_basis.into()));
     for acct in [
         "itestfoo",
         "qareadinessprobe1",
@@ -635,7 +647,9 @@ async fn players_classification_filter_and_names() {
         "bpe2e1",
         "bp-abc",
     ] {
-        assert_eq!(class_of(acct), ("synthetic".into(), "prefix".into()), "{acct}");
+        let (cls, basis) = class_of(acct);
+        assert_eq!(cls, "synthetic", "{acct}");
+        assert!(basis.starts_with("Heuristic:"), "{acct}: {basis}");
     }
     // Existing fields remain present and unchanged.
     let alice = players.iter().find(|p| p["account"] == "alice").unwrap();
@@ -656,12 +670,18 @@ async fn players_classification_filter_and_names() {
         .iter()
         .all(|p| p["account_class"] == "tester"));
     let synthetic = ctx.get("/api/players?class=synthetic&limit=500", &owner).await;
-    assert_eq!(synthetic.body["total"], 12);
+    assert_eq!(synthetic.body["total"], 13);
     assert!(synthetic.body["players"]
         .as_array()
         .unwrap()
         .iter()
         .all(|p| p["account_class"] == "synthetic"));
+    // qa_tester is included in the synthetic bucket by the new pattern.
+    assert!(synthetic.body["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["account"] == "qa_tester"));
     let ordinary_players = ctx.get("/api/players?class=player&limit=500", &owner).await;
     let names: Vec<&str> = ordinary_players.body["players"]
         .as_array()
@@ -670,7 +690,8 @@ async fn players_classification_filter_and_names() {
         .map(|p| p["account"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"alice"));
-    assert!(names.contains(&"qa_tester"));
+    assert!(names.contains(&"ordinary"));
+    assert!(!names.contains(&"qa_tester"));
     assert!(!names.contains(&"tester5"));
     let bogus = ctx.get("/api/players?class=bogus", &owner).await;
     assert_eq!(bogus.status, StatusCode::BAD_REQUEST);
@@ -679,7 +700,7 @@ async fn players_classification_filter_and_names() {
     let detail = ctx.get("/api/players/alice", &owner).await;
     assert_eq!(detail.status, StatusCode::OK);
     assert_eq!(detail.body["account_class"], "player");
-    assert_eq!(detail.body["account_class_basis"], "default");
+    assert_eq!(detail.body["account_class_basis"], player_basis);
     assert_eq!(detail.body["map_id"], 100001001001u64);
     assert_eq!(detail.body["map_name"], Value::Null);
     assert_eq!(detail.body["active_task_name"], Value::Null);

@@ -59,10 +59,49 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 - [ ] Live operations (announcements, scheduled mail, redeem codes, events)
 - [ ] Custom item feasibility and future extension
 
+## Final hardening, semantic enrichment and acceptance pass
+
+- [x] Native Win32 process/port/host telemetry (`winprobe.rs`): no PowerShell, netstat or
+      taskkill subprocesses; parallel bounded service probes; CREATE_NO_WINDOW for remaining
+      subprocesses; reliable sampler cancellation, duplicate-worker guard and graceful
+      shutdown; isolated owned-child cleanup.
+- [x] Service ownership verified against exact configured binary + tracked creation time;
+      start/restart/stop exercised against an isolated owned game server (duplicate start
+      refused; restart/stop clean up; no visible console windows; no orphan processes).
+- [x] Centralized read-only semantic metadata layer (`metadata.rs`, `semantic.rs`,
+      `data/blueprint/metadata.json`) generated deterministically from local authored
+      tables + `c_en`; coverage and source SHA-256 recorded.
+- [x] Quest names/categories/completion, objectives, active/tracked/accepted quests,
+      currency names/icons, map locations, terminology and account-class heuristics
+      rendered consistently across Overview, Players, Quest Inspector, Rewards, Clockwork
+      and Developer surfaces; unresolved values keep explicit technical fallbacks.
+- [x] Completed quests are never labelled active; completed step progression is labelled
+      `Last recorded`; `Level`/`Stamina`/`basis prefix` replaced with verified terminology
+      or explicit heuristic explanations.
+- [x] Sidebar branding overflow fixed without hiding overflow or widening the sidebar;
+      measured fit inside 252 px (text right edge 228.5 px) and responsive variants kept.
+- [x] Impeccable visual/usability pass against rendered screenshots: typography
+      readability, wallet/quest density, portrait loading, mobile drawer opacity and
+      footer clearance, scroll lock, mobile tab wrapping, telemetry unavailable styling,
+      eight-instrument 4×2 grid, chart detail lines.
+- [x] Element-level layout audit on 13 routes × 8 widths (1920/1440/1280/1024/768/390 plus
+      1152 and 960 effective zoom widths): 104 checks, 0 document overflow, 0 leaking
+      elements, 0 clipped text, 0 runtime JS errors.
+- [x] Sustained isolated runtime test (106.7 s): 0 visible console windows, 0
+      PowerShell/netstat/taskkill processes, 1 sampler worker, service transitions and
+      metrics reflected accurately, clean stop with no remaining children.
+- [x] Restart continuity check: history preserved 94 → 95 unique monotonic samples after
+      restart, one Blueprint process, one sampler start line.
+- [x] Reward policy draft preview verified non-mutating (saved v1 and multiplier 1.0
+      remain unchanged; draft preview evaluates ×1.5 → 2 items read-only).
+- [x] Local-only acceptance screenshots copied to gitignored
+      `docs/blueprint/screenshots/`; restricted artwork excluded from commits/distribution.
+
 ## Verification
 
-- [x] `cargo test --workspace` and Blueprint-specific tests (305 passed, 0 failed in
-      both debug and release after the UI refinement backend pass; earlier 297 baseline)
+- [x] `cargo test --workspace` and `cargo test --workspace --release` (312 passed, 0 failed
+      in both profiles: 9 Blueprint unit + 9 auth + 9 data + 6 ops + 7 refinements + 3
+      semantic metadata + 12 policy + 257 server; earlier baseline 305)
 - [x] Isolated Blueprint server launch, auth/RBAC/CSRF tests, API tests
 - [x] Frontend build (`tsc --noEmit`, `npm run build`) + headless browser visual/responsive
       inspection on 14 desktop routes and 12 mobile routes (390 px, zero horizontal
@@ -83,10 +122,11 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 - Unavailable gateway capabilities (kick/ban/password reset/account creation, build
   deployment/rollback, economy scheduling) are exposed through `/api/capabilities` as
   unavailable rather than faked.
-- Catalog icon coverage is 64.9% (2,278 of 3,511 entries; 824 extracted PNGs). The other
-  783 ItemUI rows reference textures missing from the recorded unpacked dump and keep
-  explicit fallback tiles; no image is fabricated or downloaded.
+- Catalog artwork coverage is 86.0% (3,019 of 3,511 entries; 826 local PNGs + 224 private
+  exact-path WebP fills). The remaining 492 entries (8 unresolved atlas paths + 484 with
+  no authored icon path) keep the explicit fallback tile; no image is fabricated.
 - Reward policy sources beyond `quest`, `quest_completion` and `collection` are preview-only
   and listed as such in `REWARD-POLICY-AND-ECONOMY.md`.
-- Blueprint state (`data/blueprint/*` except committed `catalog_enrichment.json`) and
-  checkpoints remain gitignored runtime state.
+- Blueprint state (`data/blueprint/*` except explicitly committed
+  `catalog_enrichment.json` and `metadata.json`), artwork under `assets/`/`brand/`,
+  local screenshots and checkpoints remain gitignored runtime state.

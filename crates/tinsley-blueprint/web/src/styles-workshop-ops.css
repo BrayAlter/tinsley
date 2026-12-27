@@ -2229,3 +2229,26 @@
     transition: none;
   }
 }
+
+
+/* Telemetry readability + current/offline state (Final Hardening) */
+.cw-metric-value.is-unavailable {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.cw-metric-title h3 {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-2);
+}
+
+.cw-metric-cap {
+  color: var(--muted);
+  font-size: 11px;
+}

@@ -19,7 +19,7 @@ export function Sidebar({
   return (
     <aside id="app-sidebar" className={cx('sidebar', collapsed && 'is-collapsed', mobileOpen && 'is-open')} aria-label="Sidebar">
       <a className="brand" href={routeHref('overview')} onClick={onNavigate} aria-label="BLUEPRINT — Tinsley Administration Suite, go to Overview">
-        <BrandLogo size={42} />
+        <BrandLogo size={36} />
       </a>
 
       <nav className="nav" aria-label="Modules">

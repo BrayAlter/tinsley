@@ -19,10 +19,13 @@ pub mod catalog;
 pub mod config;
 pub mod data;
 pub mod error;
+pub mod metadata;
+pub mod semantic;
 pub mod services;
 pub mod sha256;
 pub mod store;
 pub mod util;
+pub mod winprobe;
 
 use auth::{RateState, Session};
 use axum::body::Body;
@@ -69,6 +72,10 @@ pub struct AppState {
     pub build: BuildMeta,
     pub bp_logs: Mutex<VecDeque<BpLogEntry>>,
     pub metrics_history: Mutex<VecDeque<api_monitor::MetricSample>>,
+    /// Resolved Silver Palace names/terminology (read-only).
+    pub metadata: metadata::Metadata,
+    /// Guards against spawning more than one background metric sampler.
+    pub sampler_running: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
@@ -84,6 +91,7 @@ impl AppState {
         api_rewards::ensure_policy_file(&store);
         api_economy::ensure_economy_file(&store);
         let build = compute_build(&cfg);
+        let metadata = metadata::Metadata::load(&cfg);
         let metrics_history = api_monitor::load_history_tail(
             &api_monitor::history_path(&cfg.bp_dir),
             api_monitor::MAX_HISTORY_SAMPLES,
@@ -97,6 +105,8 @@ impl AppState {
             build,
             bp_logs: Mutex::new(VecDeque::with_capacity(512)),
             metrics_history: Mutex::new(metrics_history),
+            metadata,
+            sampler_running: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -110,11 +120,14 @@ impl AppState {
 }
 
 fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args).current_dir(repo);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -287,6 +300,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         // Capabilities / overview / builds / audit
         .route("/api/capabilities", get(api_misc::capabilities))
+        .route("/api/metadata", get(api_misc::metadata_summary))
         .route("/api/overview", get(api_misc::overview))
         .route("/api/builds", get(api_misc::builds))
         .route("/api/audit", get(api_misc::audit))

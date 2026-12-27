@@ -9,7 +9,7 @@ rarities or icons.
 - Output: `data/blueprint/catalog_enrichment.json`
   (`{"items": {...}, "assets_dir": "assets", "generated_at_ms": <ms>, "notes": [...]}`)
 - Assets directory: `data/blueprint/assets/` (generated local runtime assets, gitignored)
-- Extraction scripts: `tools/blueprint/extract_icons.py` (UE5 Zen texture decoder to PNG) and `tools/blueprint/extract_catalog.py` (name/description/category enrichment and icon mapping)
+- Extraction scripts: `tools/blueprint/extract_icons.py` (UE5 Zen texture decoder to PNG), `tools/blueprint/extract_catalog.py` (name/description/category enrichment and icon mapping), and `tools/blueprint/extract_metadata.py` (semantic quest/objective/currency/location/terminology metadata)
 - Reproduce: run `extract_icons.py` against the recorded unpacked UI asset dump, then `python3 tools/blueprint/extract_catalog.py`; enrichment reruns are deterministic except for `generated_at_ms`
 
 ## 1. Sources
@@ -300,3 +300,42 @@ the backend falls back:
 `generated_at_ms` and `notes` are informational metadata for humans and the UI;
 the backend's enrichment struct reads only `items` and `assets_dir` and ignores
 unknown top-level keys.
+
+
+## 10. Semantic metadata provenance (`data/blueprint/metadata.json`)
+
+`tools/blueprint/extract_metadata.py` deterministically builds schema-1
+`data/blueprint/metadata.json` (1,042,628 bytes, SHA-256
+`73714d2a40a09b254cdcb09c28efba4c225366af201e00763e2f41cfedb3de59`) with Python stdlib
+only, no network and no client launch. Re-running to another output path reproduced the
+same SHA-256 byte-for-byte.
+
+- Sources: 22 authored tables extracted into the gitignored `recon/tables_meta/`
+  (`c_tasktaskuitable`, `c_tasktaskuitable_poi`, `c_tasktypeuitable`, `c_tasksetuitable`,
+  `c_taskstepuitable`, `c_taskstepuitable_poi`, `c_taskactionsuitable`, `c_moneytable`,
+  `p_moneytable`, `c_regiontable`, `p_regiontable`, `p_subregiontable`, `c_maptable`,
+  `c_mapconfigtable`, `p_mapconfigtable`, and related task/collection tables; 13 source
+  groups recorded with file path, row count and SHA-256) plus `recon/tables/c_en.data`
+  (28,429 localization rows, SHA-256 `844c7f07...`).
+- Method: generic protobuf wire decode of the recorded `.data` dumps; localization ids
+  resolved through `c_en`; missing, empty, markup-bearing or placeholder text stays
+  `null` (never invented). Money types resolve through `c_moneytable + p_moneytable`
+  (14 types, all mapped to item ids); maps resolve through `p_mapdatatable` to
+  region/subregion names and kinds (`world`, `dungeon`, `instance`, `quest`,
+  `character_creation`). Authored `name` fields in `tasks.json`/`map_teams.json` are a
+  secondary fallback.
+- Coverage: 661/910 task ids named, 822/910 categorized, 410 with area; 3,516/5,940
+  referenced steps with objective text; 3,701/6,915 referenced actions with descriptions;
+  9/14 currencies named (types 8–12 have no authored `c_en` text and keep
+  `Money type N`); 12/186 maps named (96 world, 63 dungeon, 25 instance, 1 quest,
+  1 character creation); 10 quest categories (Major Cases, Anecdote Quest, Private
+  Requests, Business Expansion, Advancement Test, Incident, Curious Deduction,
+  Rendezvous Invitation, Silvernian Holiday, Special Investigation).
+- Character artwork: the metadata layer carries no images. It reuses the verified local
+  catalog artwork already covered above via currency `item_id` -> catalog icon mappings
+  and character `icon_url` (exact `CharacterBust` records for 1001 Munin and 1505).
+  No new images are fetched, and no artwork is fabricated.
+- Usage: read-only at runtime (`metadata.rs`, `semantic.rs`); never mutates player
+  progression. `data/blueprint/metadata.json` is committed explicitly
+  (`git add -f data/blueprint/metadata.json`) like `catalog_enrichment.json`; the raw
+  `recon/tables_meta/` tables and all artwork remain local/gitignored.

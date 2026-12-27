@@ -1,0 +1,305 @@
+/* ------------------------------------------------------------------
+   Final Hardening — targeted fixes from element-level layout QA
+   (imported last so these overrides win over module stylesheets).
+   ------------------------------------------------------------------ */
+
+/* Clockwork: "Sampling notes" disclosure lives inside a wrapping flex
+   meta row. Give it a real basis so its opened list never gets squeezed
+   into the remaining 60px of a line. */
+.clockwork-page .wops-section-meta > .cw-notes {
+  flex: 1 1 360px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.clockwork-page .cw-notes > ul {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+
+/* Rewards: policy state labels wrap instead of clipping when the
+   auto-fit fact columns narrow on laptop/mobile. */
+.rewards-page .rw-state-facts .rw-fact dt,
+.rewards-page .rw-state-facts .rw-fact dd {
+  overflow-wrap: anywhere;
+}
+
+.rewards-page .rw-state-facts .rw-fact dt {
+  white-space: normal;
+  line-height: 1.3;
+  letter-spacing: 0.065em;
+  font-size: 9.5px;
+}
+
+/* Keep newly resolved long names readable in dense tables and lists. */
+.rewards-page .rw-src-name,
+.rewards-page .rw-adj-name,
+.rewards-page .rw-pv-item-name,
+.clockwork-page .cw-metric-title h3,
+.services-page .wops-console-title {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 420px) {
+  /* Ensure reward state facts wrap to two columns instead of five tiny ones. */
+  .rewards-page .rw-state-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+
+/* Overview: eight instruments fill a 4x2 grid; chart status must not wrap
+   awkwardly next to long titles; telemetry grid uses 4 columns on wide
+   screens so the feature chart + 7 series fill complete rows. */
+.ws-chart-head {
+  align-items: flex-start;
+  gap: 6px 10px;
+}
+
+.ws-chart-now.is-unavailable {
+  white-space: nowrap;
+  max-width: none;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+@media (min-width: 1680px) {
+  .ws-telemetry-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .ws-instruments {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ws-instrument:nth-child(5) {
+    grid-column: auto;
+    border-right: 1px solid var(--w-line-soft);
+    border-bottom: 1px solid var(--w-line-soft);
+  }
+
+  .ws-instrument:nth-child(2n) {
+    border-right: none;
+  }
+
+  .ws-instrument:nth-last-child(-n + 2) {
+    border-bottom: none;
+  }
+}
+
+/* Player Dossier: give the long resolved quest title and objective more
+   room than the short status/step columns on desktop. */
+@media (min-width: 1101px) {
+  .players-page .dossier-panel .quest-main-grid {
+    grid-template-columns: minmax(0, 1.85fr) minmax(84px, 0.55fr) minmax(0, 1.45fr) minmax(84px, 0.45fr);
+  }
+}
+
+.players-page .dossier-now {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.players-page .dossier-now-meta {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.players-page .dossier-panel .quest-main-cell .mini-label,
+.players-page .dossier-idcell .mini-label {
+  font-size: 10px;
+  letter-spacing: 0.075em;
+  color: var(--muted);
+}
+
+.players-page .wallet-tile-icon {
+  width: 40px;
+  height: 40px;
+}
+
+.players-page .wallet-tile-art {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
+
+.players-page .wallet-tile-type {
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.players-page .wallet-tile-amount {
+  font-size: 1.65rem;
+}
+
+.players-page .dossier-portrait-icon,
+.players-page .dossier-portrait-icon img {
+  max-width: 100%;
+  object-fit: contain;
+}
+
+
+/* Resolved long quest names use readable sans type instead of condensed
+   display type at small body-card sizes. */
+.players-page .dossier-panel .quest-main-value:not(.mono) {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+.players-page .dossier-crumb-meta,
+.players-page .dossier-now-label {
+  color: var(--muted);
+}
+
+.players-page .dossier-inline-links .pill {
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .ws-chart-now.is-unavailable {
+    white-space: normal;
+  }
+}
+
+
+/* Final Impeccable polish pass */
+.ws-instrument.is-unavailable .ws-instrument-value {
+  color: var(--warn);
+  font-size: 1.15rem;
+}
+
+.ws-instrument-label {
+  color: var(--muted);
+}
+
+.ws-instrument-sub {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.ws-dual {
+  gap: 2px 12px;
+}
+
+.topbar-env {
+  flex-shrink: 0;
+}
+
+.topbar-env .env-badge-label {
+  overflow: visible;
+  text-overflow: clip;
+}
+
+@media (min-width: 1101px) {
+  .players-page .dossier-panel .quest-main-grid {
+    grid-template-columns: minmax(0, 1.6fr) minmax(108px, 0.55fr) minmax(0, 1.25fr) minmax(112px, 0.5fr);
+  }
+}
+
+.players-page .dossier-portrait-role {
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
+}
+
+.players-page .dossier-portrait-name {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+@media (max-width: 520px) {
+  .players-page .dossier-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 1.95rem;
+  }
+
+  .players-page .dossier-head-actions .btn {
+    min-height: 38px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .topbar-env .env-badge-label {
+    display: none;
+  }
+
+  .topbar-env .env-badge-short {
+    display: inline;
+  }
+}
+
+
+/* Sidebar: --w-rail was previously undefined, so the intended dark rail
+   background became transparent and mobile content showed through the drawer. */
+.sidebar {
+  background-color: #0B131D;
+  background-image: linear-gradient(180deg, rgba(22, 34, 49, 0.92), rgba(10, 17, 26, 0.985) 36%, #09101A);
+}
+
+@media (max-width: 1000px) {
+  .sidebar .nav {
+    padding: 12px 12px 48px;
+    scroll-padding-bottom: 64px;
+    padding-right: 18px;
+  }
+
+  .sidebar .nav-group {
+    margin-bottom: 10px;
+  }
+
+  .sidebar .nav-item {
+    min-height: 36px;
+    padding: 7px 10px;
+  }
+
+  .sidebar .sidebar-foot {
+    padding: 12px 18px 14px;
+  }
+}
+
+.players-page .dossier-portrait-role {
+  display: block;
+  white-space: normal;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.players-page .dossier-portrait-caption {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 560px) {
+  .players-page .dossier-tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    scroll-snap-type: none;
+  }
+
+  .players-page .dossier-tab {
+    flex: 1 1 auto;
+    padding: 10px 10px;
+    font-size: 12px;
+    scroll-snap-align: none;
+  }
+
+  .players-page .dossier-tab-count {
+    font-size: 8.5px;
+  }
+}
+
+.fq-step-tag.is-recorded {
+  color: var(--muted);
+  border-color: var(--w-line);
+  background: rgba(145, 161, 182, 0.08);
+}

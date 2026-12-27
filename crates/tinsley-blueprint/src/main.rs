@@ -59,15 +59,23 @@ async fn main() {
         web_dist = %state.cfg.web_dist.display(),
         "Tinsley Blueprint backend listening (independent of game server lifecycle)"
     );
-    tinsley_blueprint::api_monitor::spawn_sampler(state.clone());
-    let app = build_router(state);
-    if let Err(e) = axum::serve(
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut sampler = tinsley_blueprint::api_monitor::spawn_sampler(state.clone(), shutdown_rx);
+    let app = build_router(state.clone());
+    let serve_result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    {
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    })
+    .await;
+    // Stop the sampler within a bounded time, then clean up isolated QA
+    // services this Blueprint process owns. Live/staging services stay up.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut sampler).await;
+    tinsley_blueprint::services::cleanup_on_shutdown(&state.cfg);
+    if let Err(e) = serve_result {
         eprintln!("blueprint: server error: {e}");
         std::process::exit(1);
     }

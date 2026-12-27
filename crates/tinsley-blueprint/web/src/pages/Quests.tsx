@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { api, downloadFromApi, toApiError } from '../api';
 import { copyText, useAccounts, useAsync } from '../hooks';
 import { normalizeQuestInspect } from '../normalize';
-import type { QuestCondition, QuestInspect } from '../types';
+import type { QuestCondition, QuestInspect, ResolvedQuest } from '../types';
 import { navigate } from '../router';
 import type { Route } from '../router';
 import { cx, fileStamp, fmtDateTime, fmtNumber, fmtRelative, heuristicTone, text, titleCase } from '../format';
@@ -157,7 +157,7 @@ export function QuestsPage({ route }: { route: Route }) {
     <PageHeader
       eyebrow={null}
       title="Quest Inspector"
-      description="Read-only view of an account's active task, step and action, with each condition's verification status and any blockers."
+      description="Read-only view of an account's quest progression: resolved quest names, objectives and locations with each condition's verification status and any blockers."
       meta={
         data ? (
           <>
@@ -298,7 +298,7 @@ function PlanPanel({
 /* Progression stepper                                                 */
 /* ------------------------------------------------------------------ */
 
-function QuestStepper({ stepIdx, totalSteps }: { stepIdx: number | null; totalSteps: number | null }) {
+function QuestStepper({ stepIdx, totalSteps, completed }: { stepIdx: number | null; totalSteps: number | null; completed: boolean }) {
   if (totalSteps === null || totalSteps <= 0) {
     return <p className="fq-step-note">The inspector did not report a step count for this task.</p>;
   }
@@ -325,19 +325,28 @@ function QuestStepper({ stepIdx, totalSteps }: { stepIdx: number | null; totalSt
       {Array.from({ length: totalSteps }, (_, i) => {
         const state = current < 0 ? 'unknown' : i < current ? 'done' : i === current ? 'current' : 'upcoming';
         return (
-          <li key={i} className={cx('fq-step', `is-${state}`)} aria-current={state === 'current' ? 'step' : undefined}>
+          <li key={i} className={cx('fq-step', `is-${state}`)} aria-current={state === 'current' && !completed ? 'step' : undefined}>
             <span className="fq-step-node" aria-hidden="true">
               {state === 'done' ? <Icon name="check" size={11} strokeWidth={2.4} /> : fmtNumber(i + 1, true)}
             </span>
             <span className="fq-step-text">
               <span className="fq-step-label">Step {i + 1}</span>
-              {state === 'current' ? <span className="fq-step-tag">Current</span> : state === 'done' ? <span className="fq-step-tag is-done">Passed</span> : null}
+              {state === 'current' ? (
+                <span className={cx('fq-step-tag', completed && 'is-recorded')}>{completed ? 'Last recorded' : 'Current'}</span>
+              ) : state === 'done' ? (
+                <span className="fq-step-tag is-done">Passed</span>
+              ) : null}
             </span>
           </li>
         );
       })}
     </ol>
   );
+}
+
+function presentTrackedBeyondActive(tracked: ResolvedQuest[], active: ResolvedQuest[]): ResolvedQuest[] {
+  const activeIds = new Set(active.map((q) => text(q.task_id)));
+  return tracked.filter((q) => !activeIds.has(text(q.task_id)) && q.status === 'completed');
 }
 
 /* ------------------------------------------------------------------ */
@@ -350,6 +359,15 @@ function QuestView({ data }: { data: QuestInspect }) {
   const totalSteps = main ? main.total_steps : null;
   const stepNumber = stepIdx !== null && totalSteps !== null && totalSteps > 0 && stepIdx < totalSteps ? stepIdx + 1 : null;
   const stepText = stepNumber !== null ? `${fmtNumber(stepNumber, true)} / ${fmtNumber(totalSteps ?? 0, true)}` : '—';
+  const mainName = main?.display_name || main?.name || (main ? `Quest #${text(main.task_id)}` : null);
+  const mainStatus = main?.status ?? null;
+  const mainCompleted = mainStatus === 'completed' || main?.is_active === false;
+  const mainStatusLabel = mainCompleted ? 'Completed' : mainStatus === 'active' || main ? 'In progress' : null;
+  const locationLabel = data.location?.display_name || data.map_name || null;
+  const mainObjectives = main?.objectives && main.objectives.length > 0 ? main.objectives : main?.objective ? [main.objective] : [];
+  const activeQuests = data.quests?.active ?? [];
+  const trackedQuests = data.quests?.tracked ?? [];
+  const acceptedQuests = data.quests?.accepted ?? [];
 
   const counts = new Map<string, number>();
   for (const status of STATUS_ORDER) counts.set(status, 0);
@@ -367,33 +385,65 @@ function QuestView({ data }: { data: QuestInspect }) {
           <div className="fq-hero-main">
             <div className="fq-hero-kicker">
               <span className="fq-hero-kicker-mark" aria-hidden="true" />
-              <span>Field plan</span>
+              <span>Quest inspector</span>
               <span className="fq-hero-kicker-sep" aria-hidden="true">/</span>
-              <span>Current task</span>
+              <span>Main story cursor</span>
             </div>
             {main ? (
-              <h2 className="fq-hero-title">{main.name || `Task #${text(main.task_id)}`}</h2>
+              <div className="fq-hero-title-row">
+                <h2 className="fq-hero-title">{mainName}</h2>
+                <Pill tone={mainCompleted ? 'ok' : 'gold'} icon={mainCompleted ? 'check' : 'activity'}>
+                  {mainStatusLabel}
+                </Pill>
+              </div>
             ) : (
-              <h2 className="fq-hero-title is-empty">No active main task</h2>
+              <h2 className="fq-hero-title is-empty">No main story cursor recorded</h2>
             )}
             {main ? (
-              <dl className="fq-facts">
-                <div className="fq-fact">
-                  <dt>Task</dt>
-                  <dd className="mono">#{text(main.task_id)}</dd>
+              <>
+                {main.category || main.area || main.set_name ? (
+                  <div className="pill-row fq-hero-pills">
+                    {main.category ? <Pill tone="muted">{main.category}</Pill> : null}
+                    {main.set_name ? <Pill tone="muted">{main.set_name}</Pill> : null}
+                    {main.area && main.area !== locationLabel ? <Pill tone="muted" icon="map">{main.area}</Pill> : null}
+                    {locationLabel ? <Pill tone="muted" icon="map" title="Current map">{locationLabel}</Pill> : null}
+                  </div>
+                ) : null}
+                <div className="fq-objective-block">
+                  <span className="fq-objective-label">{mainCompleted ? 'Final objective' : 'Current objective'}</span>
+                  {mainObjectives.length > 0 ? (
+                    <ul className="fq-objective-list">
+                      {mainObjectives.map((o, i) => (
+                        <li key={i}>{o}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <span className="fq-objective-missing">No authored objective description for this step.</span>
+                  )}
                 </div>
-                <div className="fq-fact">
-                  <dt>Step</dt>
-                  <dd className="mono">{stepText}</dd>
-                </div>
-                <div className="fq-fact">
-                  <dt>Step ID</dt>
-                  <dd className="mono">{main.step_id !== null ? text(main.step_id) : '—'}</dd>
-                </div>
-              </dl>
+                {main.description ? <p className="fq-hero-note fq-quest-description">{main.description}</p> : null}
+                <dl className="fq-facts">
+                  <div className="fq-fact">
+                    <dt>Step</dt>
+                    <dd className="mono">{stepText}</dd>
+                  </div>
+                  <div className="fq-fact">
+                    <dt>Task ID</dt>
+                    <dd className="mono">#{text(main.task_id)}</dd>
+                  </div>
+                  <div className="fq-fact">
+                    <dt>Step ID</dt>
+                    <dd className="mono">{main.step_id !== null ? text(main.step_id) : '—'}</dd>
+                  </div>
+                  <div className="fq-fact">
+                    <dt>Location</dt>
+                    <dd>{locationLabel || <span className="mono">#{text(data.map_id ?? '—')}</span>}</dd>
+                  </div>
+                </dl>
+              </>
             ) : null}
             {!main ? (
-              <p className="fq-hero-note">No active main task is recorded for this account. The checks below still reflect recorded evidence.</p>
+              <p className="fq-hero-note">No main story cursor is recorded for this account. The checks below still reflect recorded evidence.</p>
             ) : null}
           </div>
 
@@ -430,7 +480,7 @@ function QuestView({ data }: { data: QuestInspect }) {
                 </span>
               ) : null}
             </div>
-            <QuestStepper stepIdx={stepIdx} totalSteps={totalSteps} />
+            <QuestStepper stepIdx={stepIdx} totalSteps={totalSteps} completed={mainCompleted} />
           </div>
         ) : null}
       </section>
@@ -512,7 +562,7 @@ function QuestView({ data }: { data: QuestInspect }) {
                     <tr>
                       <th scope="col">Action</th>
                       <th scope="col">Target type</th>
-                      <th scope="col">Necessary</th>
+                      <th scope="col">Required</th>
                       <th scope="col">Status</th>
                     </tr>
                   </thead>
@@ -521,7 +571,12 @@ function QuestView({ data }: { data: QuestInspect }) {
                       const meta = statusMeta(a.status);
                       return (
                         <tr key={`${text(a.action_id)}-${i}`}>
-                          <td className="mono">#{text(a.action_id)}</td>
+                          <td>
+                            <span className="pl-two-line">
+                              <span className="pl-primary">{a.description || 'No authored action description'}</span>
+                              <span className="pl-secondary mono">Action #{text(a.action_id)}</span>
+                            </span>
+                          </td>
                           <td className="mono">{a.target_type !== null ? text(a.target_type) : '—'}</td>
                           <td>
                             <Pill tone={a.necessary ? 'gold' : 'muted'}>{a.necessary ? 'Necessary' : 'Optional'}</Pill>
@@ -544,24 +599,28 @@ function QuestView({ data }: { data: QuestInspect }) {
         {/* Side column */}
         <div className="fq-col-side">
           <PlanPanel
-            title="Task list"
-            meta={<span className="fq-panel-count">{main ? '1 reported' : 'None reported'}</span>}
+            title="Quest state"
+            meta={<span className="fq-panel-count">{main ? mainStatusLabel : 'None reported'}</span>}
             className="fq-panel-tasks"
           >
             <ul className="fq-task-list">
               {main ? (
-                <li className="fq-task-row is-active">
+                <li className={cx('fq-task-row', mainCompleted ? 'is-completed' : 'is-active')}>
                   <span className="fq-task-node" aria-hidden="true">
-                    <Icon name="diamond" size={11} />
+                    <Icon name={mainCompleted ? 'check' : 'diamond'} size={11} />
                   </span>
                   <div className="fq-task-main">
-                    <span className="fq-task-name">{main.name || `Task #${text(main.task_id)}`}</span>
+                    <span className="fq-task-name">{mainName}</span>
+                    <span className="fq-task-meta">
+                      {main.category || 'Quest'} · Step {stepText}
+                      {main.area ? ` · ${main.area}` : ''}
+                    </span>
                     <span className="fq-task-meta mono">
-                      #{text(main.task_id)} · Step {stepText}
+                      #{text(main.task_id)} · Step ID {main.step_id !== null ? text(main.step_id) : '—'}
                     </span>
                   </div>
-                  <Pill tone={outcome.tone} icon={outcome.icon} title={outcome.hint}>
-                    {outcome.label}
+                  <Pill tone={mainCompleted ? 'ok' : 'gold'} icon={mainCompleted ? 'check' : 'activity'}>
+                    {mainStatusLabel}
                   </Pill>
                 </li>
               ) : (
@@ -570,7 +629,7 @@ function QuestView({ data }: { data: QuestInspect }) {
                     <Icon name="minus" size={11} />
                   </span>
                   <div className="fq-task-main">
-                    <span className="fq-task-name">No active main task</span>
+                    <span className="fq-task-name">No main story cursor recorded</span>
                     <span className="fq-task-meta">No task identifier in this inspection</span>
                   </div>
                   <Pill tone={outcome.tone} icon={outcome.icon} title={outcome.hint}>
@@ -579,10 +638,77 @@ function QuestView({ data }: { data: QuestInspect }) {
                 </li>
               )}
             </ul>
+            <div className="fq-inset">
+              <span className="mini-label">Condition evidence verdict</span>
+              <div className="pill-row">
+                <Pill tone={outcome.tone} icon={outcome.icon} title={outcome.hint}>
+                  {outcome.label}
+                </Pill>
+                <span className="muted-text small">{outcome.hint}</span>
+              </div>
+            </div>
             <p className="fq-task-note">
-              The inspector reports one active task entry per account. Its status is derived from the reported condition verdicts and blockers, not a
-              completion claim.
+              Completion comes from the save&apos;s finished/completed task lists. The condition verdict above describes the recorded step evidence only and never
+              turns a completed quest into an active one.
             </p>
+
+            <div className="fq-active-quests">
+              <h3 className="fq-tech-title">Active quests</h3>
+              {activeQuests.length === 0 ? (
+                <p className="muted-text small">No active tracked or side quests reported.</p>
+              ) : (
+                <ul className="fq-active-list">
+                  {activeQuests.map((q, i) => (
+                    <li key={`${text(q.task_id)}-${i}`} className="fq-active-item">
+                      <div className="fq-active-head">
+                        <span className="fq-active-name">{q.display_name}</span>
+                        {q.category ? <Pill tone="muted">{q.category}</Pill> : null}
+                        {q.tracked ? <Pill tone="gold">Tracked</Pill> : null}
+                      </div>
+                      <span className="fq-active-objective">{(q.objectives && q.objectives.length > 0 ? q.objectives.join(' · ') : q.objective) || 'No authored objective description'}</span>
+                      <span className="fq-active-meta mono">
+                        #{text(q.task_id)}
+                        {q.step_id !== null && q.step_id !== undefined ? ` / S${text(q.step_id)}` : ''}
+                        {q.area ? ` · ${q.area}` : ''}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {presentTrackedBeyondActive(trackedQuests, activeQuests).length > 0 ? (
+                <details className="fq-details fq-details-tight">
+                  <summary>Completed tracked quests</summary>
+                  <ul className="fq-active-list">
+                    {presentTrackedBeyondActive(trackedQuests, activeQuests).map((q, i) => (
+                      <li key={`${text(q.task_id)}-${i}`} className="fq-active-item">
+                        <div className="fq-active-head">
+                          <span className="fq-active-name">{q.display_name}</span>
+                          <Pill tone="ok">Completed</Pill>
+                          <span className="fq-active-meta mono">#{text(q.task_id)}</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+              {acceptedQuests.length > 0 ? (
+                <details className="fq-details fq-details-tight">
+                  <summary>Accepted quests</summary>
+                  <ul className="fq-active-list">
+                    {acceptedQuests.map((q, i) => (
+                      <li key={`${text(q.task_id)}-${i}`} className="fq-active-item">
+                        <div className="fq-active-head">
+                          <span className="fq-active-name">{q.display_name}</span>
+                          <Pill tone={q.status === 'completed' ? 'ok' : 'muted'}>{q.status === 'completed' ? 'Completed' : 'Accepted'}</Pill>
+                          <span className="fq-active-meta mono">#{text(q.task_id)}</span>
+                        </div>
+                        <span className="fq-active-objective">{(q.objectives && q.objectives.length > 0 ? q.objectives.join(' · ') : q.objective) || 'No authored objective description'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </div>
           </PlanPanel>
 
           <PlanPanel
@@ -616,6 +742,10 @@ function QuestView({ data }: { data: QuestInspect }) {
             ) : (
               <div className="fq-stack">
                 <dl className="kv kv-compact fq-kv">
+                  <div className="kv-row">
+                    <dt>Objective / action</dt>
+                    <dd>{data.action.description || 'No authored action description'}</dd>
+                  </div>
                   <div className="kv-row">
                     <dt>Action ID</dt>
                     <dd className="mono">{data.action.action_id !== null ? text(data.action.action_id) : '—'}</dd>
@@ -659,6 +789,10 @@ function QuestView({ data }: { data: QuestInspect }) {
             <details className="fq-details">
               <summary>Map &amp; temp team (technical)</summary>
               <dl className="kv kv-compact fq-details-body">
+                <div className="kv-row">
+                  <dt>Location</dt>
+                  <dd>{locationLabel || 'Unresolved location name'}{data.location?.kind_label ? ` · ${data.location.kind_label}` : ''}</dd>
+                </div>
                 <div className="kv-row">
                   <dt>Map ID</dt>
                   <dd className="mono">{data.map_id !== null ? text(data.map_id) : '—'}</dd>

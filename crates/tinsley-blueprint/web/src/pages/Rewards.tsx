@@ -1386,6 +1386,10 @@ function PreviewPanel({
     setRows((prev) => prev.filter((r) => r.key !== key));
   };
   const setRow = (key: number, patch: Partial<BaseRow>) => setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const sumUnits = (rows: { count: number }[]) => rows.reduce((sum, r) => sum + (Number.isFinite(r.count) ? r.count : 0), 0);
+  const originalUnits = result ? sumUnits(result.original) : 0;
+  const finalUnits = result ? sumUnits(result.final) : 0;
+
   const clearPreview = () => {
     setSource('');
     setCategory('');
@@ -1581,8 +1585,8 @@ function PreviewPanel({
               <div className="rw-flow-cell">
                 <span className="rw-flow-label">Original reward</span>
                 <span className="rw-flow-num">
-                  {fmtNumber(result.original.length, true)}
-                  <small> item{result.original.length === 1 ? '' : 's'}</small>
+                  {fmtNumber(originalUnits, true)}
+                  <small> item{originalUnits === 1 ? '' : 's'}</small>
                 </span>
                 <span className="rw-flow-sub">As authored</span>
               </div>
@@ -1600,8 +1604,8 @@ function PreviewPanel({
               <div className="rw-flow-cell is-out">
                 <span className="rw-flow-label">Calculated reward</span>
                 <span className="rw-flow-num">
-                  {fmtNumber(result.final.length, true)}
-                  <small> item{result.final.length === 1 ? '' : 's'}</small>
+                  {fmtNumber(finalUnits, true)}
+                  <small> item{finalUnits === 1 ? '' : 's'}</small>
                 </span>
                 <span className="rw-flow-sub">Final result</span>
               </div>
@@ -1744,7 +1748,7 @@ function PreviewPanel({
               <div className="rw-final-head">
                 <span className="rw-kicker">Calculated reward (final)</span>
                 <span className="rw-final-count mono">
-                  {fmtNumber(result.final.length, true)} item{result.final.length === 1 ? '' : 's'}
+                  {fmtNumber(finalUnits, true)} item{finalUnits === 1 ? '' : 's'} · {fmtNumber(result.final.length, true)} line{result.final.length === 1 ? '' : 's'}
                 </span>
               </div>
               {result.final.length === 0 ? (

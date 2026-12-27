@@ -27,23 +27,36 @@ ports against isolated data stages. See `VERIFICATION.md` for evidence.
 
 | Area | Capabilities |
 |---|---|
-| Overview | Real service health (netstat + TCP/HTTP probes), 15 s persisted metrics history with real SVG charts (nulls shown as gaps), account count, build/dataset posture, recorder stats, recent audit activity. Unavailable metrics are reported as null, never estimated. |
-| Players | Real saves discovered from `prog_<account>.json` / `progress_<account>.json`: progression summary, roster, team, bag, mail state, quest summary, account dossier. |
+| Overview | Real service health from native Win32 TCP/port probes with parallel bounded timeouts, 15 s persisted metrics history with real SVG charts (nulls shown as gaps and offline values marked `Unavailable now` with last-valid time), heuristic account-class breakdown, build/dataset posture, recorder stats, recent audit activity. Game server, Blueprint process and host metrics are separate labelled groups; unavailable values stay null, never estimated. |
+| Players | Real saves discovered from `prog_<account>.json` / `progress_<account>.json`: progression summary, resolved active-team-leader portrait/name, owned roster, team, bag, mail state, resolved quests (names, categories, objectives, completed/tracked state), resolved wallet currency names/icons, location, and account dossier. Account classes (`player`, `tester`, `synthetic`, `unknown`) are explicit heuristics with a readable basis. |
 | Developer Mode | Elevated owner/admin only; requires both game and recorder gateways stopped; typed confirmation; automatic checkpoint; audit entry. Operations: edit bag items and wallet via `/api/players/{account}/dev/items` and `/dev/wallet`. |
-| Game Catalog | All 3,486 authored items plus 25 character entries (3,511 total) with names/descriptions/rarity/category from local enrichment and real extracted icons/portraits on 2,278 entries (824 validated PNGs from UE5 Zen textures; 64.9% coverage); wrapping category rail, rarity tiers, optional variant grouping, grid/list views, server-side search/filters/sort/numbered pagination; explicit fallback tile when no extracted icon exists. |
+| Game Catalog | All 3,486 authored items plus 25 character entries (3,511 total) with names/descriptions/rarity/category from local enrichment and real local artwork on 3,019 entries (86.0%: 826 local PNGs + 224 private exact-path WebP fills); wrapping category rail, rarity tiers, optional variant grouping, grid/list views, server-side search/filters/sort/numbered pagination; explicit fallback tile for the remaining 492 entries (8 unresolved atlas paths + 484 with no authored icon path). |
 | Sparrow Post | Admin mail composer with recipient selector, catalog attachments, preview, typed confirmation, audit, delivery history and per-recipient claim status. Sends land in `blueprint/mail.json` and are delivered by the real in-game mailbox protocol. |
-| Quest Inspector | Read-only inspection of an account's current main task, steps, actions, conditions and compatibility evidence; JSON copy/export. |
+| Quest Inspector | Read-only inspection of an account's resolved quests: main quest title/category/completion, current/final objective, location, active/tracked/accepted quests, steps, actions with authored descriptions, conditions/blockers and evidence; technical IDs remain visible as secondary metadata; JSON copy/export. |
 | Rewards & Economy | Versioned reward policy editor with explicit active-vs-draft state, non-mutating draft preview, danger-zone reset, plus economy profiles for supported Vitality overrides; see `REWARD-POLICY-AND-ECONOMY.md`. |
-| Clockwork | Service status, real historical CPU/memory/online/latency charts, bounded secret-redacted log tails per service (`blueprint`, `gateway`, `recorder`, `server`), diagnostic export. |
+| Clockwork | Service status and ownership, real historical game-server/Blueprint/host CPU and memory, online players and gateway TCP probe charts with explicit current vs last-valid state, bounded secret-redacted log tails per service (`blueprint`, `gateway`, `recorder`, `server`), diagnostic export. Native Win32 probes; no PowerShell/netstat/taskkill subprocesses. |
 | Archive | Checkpoint list/inspect/verify/create/clone/restore under `data/checkpoints`; mutations require both gateways stopped and typed confirmation. Protected checkpoints are read-only immutable clone sources; restore always creates a pre-restore checkpoint. |
 | Foundry | Build posture, dataset integrity, compatibility report summary, blocker registry, recordings inventory, diagnostic bundle export. |
-| Services & Builds | Start/stop/restart owned game services (confirmed, audited, PID/port scoped), recorded build posture. |
+| Services & Builds | Start/stop/restart owned game services (Developer Mode, typed confirmation, audited, serialized, PID/port scoped); ownership is verified against the exact configured binary and, for Blueprint children, recorded creation time. Native Win32 termination; no arbitrary command execution. |
 | Audit Log | Append-only `blueprint/audit.jsonl`, filterable, secret fields excluded server-side. |
 | Settings & Admins | Owner/admin management, password change, own password, capability matrix. |
 
 Capabilities marked unavailable by the backend (`/api/capabilities`) are never rendered as
 working controls: account creation, password reset, kick, ban, unban, build deployment and
 rollback, economy scheduling. Blueprint roles: `owner`, `admin`, `gm`, `readonly`.
+
+## Semantic metadata layer
+
+`tools/blueprint/extract_metadata.py` deterministically builds `data/blueprint/metadata.json`
+(schema 1) from local authored tables (`recon/tables_meta/*.data`: task/task-UI, step,
+action, task-type, task-set, task-POI, money, region/subregion, map/map-config and related
+tables) plus `recon/tables/c_en.data` localization. The backend loads it read-only through
+`metadata.rs`; `semantic.rs` resolves quests, objectives, wallet currencies, locations and
+terminology for every API surface and the UI falls back to explicit technical identifiers
+when authored text is absent. Provenance (source file, row count, SHA-256) and coverage
+counts are stored in the artifact. Authored `name` fields in `tasks.json`/`map_teams.json`
+remain a secondary fallback. `metadata.json` contains no artwork; it is committed explicitly
+like `catalog_enrichment.json` because `data/` is otherwise gitignored runtime state.
 
 ## Architecture
 
@@ -59,7 +72,8 @@ tinsley-blueprint (Axum, default 127.0.0.1:8787)
    |-- api_mail.rs                mail.json writer (shared with server gateway)
    |-- api_rewards.rs             -> tinsley-policy (same evaluator as server)
    |-- api_economy.rs             -> economy_profiles.json / economy_active.json
-   |-- api_archive.rs / services.rs / api_monitor.rs / api_foundry.rs / api_quests.rs
+   |-- api_archive.rs / services.rs / winprobe.rs / api_monitor.rs / api_foundry.rs / api_quests.rs
+   |-- metadata.rs / semantic.rs (read-only authored-name, objective, currency, location resolution)
    |-- static serving of web/dist with SPA fallback and security headers
    |
    +-- reads/writes <data_dir> and <data_dir>/blueprint (same data dir as server)
@@ -87,7 +101,7 @@ economy files fall back safely to authored behavior).
 | `TINSLEY_BLUEPRINT_GATE_PORT` / `HTTP_PORT` | `41000` / `8080` | Game service ports probed and supervised. |
 | `TINSLEY_BLUEPRINT_RECORDER_GATE_PORT` / `RECORDER_HTTP_PORT` | `40000` / `18080` | Recorder ports. |
 | `TINSLEY_BLUEPRINT_GATEWAY_BIN` / `RECORDER_BIN` | `target/release/tinsley-server.exe` | Binaries used by service control. |
-| `TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE` | unset | Set to skip the PowerShell CPU/memory sample. |
+| `TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE` | unset | Set to skip native system metrics sampling (metrics stay unavailable rather than estimated). |
 | `TINSLEY_BLUEPRINT_ENVIRONMENT` | `isolated` | Environment indicator: `isolated`, `staging` or `live` (case-insensitive; invalid values warn and fall back to `isolated`). |
 
 The server reads Blueprint files from `<TINSLEY_DATA_DIR>/blueprint/`. In production the
@@ -103,11 +117,13 @@ Blueprint backend and game server should point at the same data directory.
 | `sessions.json` | tinsley-server | Live session registry (`schema:1`, gateway pid, entries with account/role/map/timestamps), throttled updates, removed on disconnect. |
 | `reward_policy.json` | Blueprint | Policy store (`schema:1`, `current`, `history`) read by server reward hooks. |
 | `economy_profiles.json`, `economy_active.json` | Blueprint | Versioned profiles and active supported overrides read by server `stamina_config()`. |
-| `catalog_enrichment.json`, `assets/` | tools/operator | Enrichment data (`tools/blueprint/extract_catalog.py`) and extracted icons/portraits (`tools/blueprint/extract_icons.py`, 824 PNGs / 119.2 MiB, local gitignored runtime assets). |
+| `catalog_enrichment.json`, `metadata.json`, `assets/` | tools/operator | Enrichment data (`tools/blueprint/extract_catalog.py`), resolved authored names/objectives/currencies/locations (`tools/blueprint/extract_metadata.py`) and local icons/portraits (`tools/blueprint/extract_icons.py`; 826 PNG + 224 private WebP fills, gitignored runtime assets). |
 | `metrics_history.jsonl` | Blueprint | Bounded 15-second telemetry samples (CPU, memory, online players, gateway latency); 12 h retention. |
 
-`catalog_enrichment.json` is committed explicitly (`git add -f data/blueprint/catalog_enrichment.json`)
-because the rest of `data/` is gitignored runtime state.
+`catalog_enrichment.json` and `metadata.json` are committed explicitly
+(`git add -f data/blueprint/catalog_enrichment.json data/blueprint/metadata.json`) because
+the rest of `data/` is gitignored runtime state. Artwork under `data/blueprint/assets/` and
+`data/blueprint/brand/` remains local-only and is never committed.
 
 ## Startup and operations
 
@@ -144,7 +160,10 @@ Rules for safe operation:
 - Reward policy and economy changes apply only to future grants; already-claimed rewards
   and drop probabilities/gacha rates are never touched.
 - Service control only targets PIDs listening on the configured repository ports and
-  verifies executable ownership before stopping.
+  verifies executable ownership (exact configured binary plus creation time for tracked
+  children) before stopping. Port/process/telemetry reads use native Win32 APIs; remaining
+  subprocesses (`git` build metadata, service children) use `CREATE_NO_WINDOW` and bounded
+  timeouts.
 - `data/` and `blueprint/` state are gitignored; never commit operator state, checkpoints
   or passwords.
 
@@ -157,5 +176,9 @@ Rules for safe operation:
   preview-only reward sources, Vitality economy override scope.
 - `docs/blueprint/ASSET-PROVENANCE.md`: catalog enrichment methods, coverage, icon status.
 - `docs/blueprint/VERIFICATION.md`: exact test, build, browser and cross-process evidence.
+- `docs/blueprint/FINAL-HARDENING-AND-ACCEPTANCE.md`: final hardening, semantic enrichment,
+  Impeccable polish, sustained runtime verification and acceptance handover.
+- Local-only visual evidence: `docs/blueprint/screenshots/` (gitignored, excluded from
+  distribution because captures include private catalog/character artwork).
 - `docs/architecture/PHASE-II-AUDIT.md` and `ARCHITECTURE-DECISIONS.md`: baseline audit and
   ADRs.

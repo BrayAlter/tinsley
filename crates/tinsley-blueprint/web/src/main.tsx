@@ -16,6 +16,7 @@ import './styles-workshop-quests.css';
 import './styles-workshop-ops.css';
 import './styles-workshop-records.css';
 import './styles-workshop-admin.css';
+import './styles-workshop-hardening.css';
 
 const container = document.getElementById('root');
 if (!container) {

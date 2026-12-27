@@ -48,15 +48,23 @@ import {
 /* Account class + backend extras                                      */
 /* ================================================================== */
 
-type AccountClass = 'player' | 'tester' | 'synthetic';
+type AccountClass = 'player' | 'tester' | 'synthetic' | 'unknown';
 
-const ACCOUNT_CLASSES: AccountClass[] = ['player', 'tester', 'synthetic'];
-const CLASS_LABEL: Record<AccountClass, string> = { player: 'Player', tester: 'Tester', synthetic: 'Synthetic' };
-const CLASS_PLURAL: Record<AccountClass, string> = { player: 'Players', tester: 'Testers', synthetic: 'Synthetic' };
+const ACCOUNT_CLASSES: AccountClass[] = ['player', 'tester', 'synthetic', 'unknown'];
+const CLASS_LABEL: Record<AccountClass, string> = { player: 'Player', tester: 'Tester', synthetic: 'Synthetic', unknown: 'Unclassified' };
+const CLASS_PLURAL: Record<AccountClass, string> = { player: 'Players', tester: 'Testers', synthetic: 'Synthetic', unknown: 'Unclassified' };
+const CLASS_MEANING: Record<AccountClass, string> = {
+  player: 'No automated-test naming marker; treated as a regular player account (heuristic).',
+  tester: 'Account name is tester or tester followed only by digits (heuristic).',
+  synthetic: 'Account name matches an automated-test or probe naming pattern (heuristic).',
+  unknown: 'Ambiguous account name that could not be confidently classified (heuristic).',
+};
 
 interface PlayerExtra {
   account_class: AccountClass | null;
   account_class_basis: string | null;
+  account_class_confidence: string | null;
+  account_class_authoritative: boolean | null;
   map_name: string | null;
   active_task_name: string | null;
 }
@@ -66,6 +74,8 @@ type PlayerRow = PlayerSummary & PlayerExtra;
 type PlayerDetailRow = PlayerDetail & {
   account_class?: AccountClass | string | null;
   account_class_basis?: string | null;
+  account_class_confidence?: string | null;
+  account_class_authoritative?: boolean | null;
   map_name?: string | null;
   active_task_name?: string | null;
 };
@@ -79,7 +89,7 @@ function strOrNull(value: unknown): string | null {
 }
 
 function isAccountClass(value: unknown): value is AccountClass {
-  return value === 'player' || value === 'tester' || value === 'synthetic';
+  return value === 'player' || value === 'tester' || value === 'synthetic' || value === 'unknown';
 }
 
 /** Only trusts account_class reported by the backend — never inferred from names. */
@@ -92,6 +102,8 @@ function extraFromRaw(raw: unknown): PlayerExtra {
   return {
     account_class: readAccountClass(r.account_class),
     account_class_basis: strOrNull(r.account_class_basis),
+    account_class_confidence: strOrNull(r.account_class_confidence),
+    account_class_authoritative: typeof r.account_class_authoritative === 'boolean' ? r.account_class_authoritative : null,
     map_name: strOrNull(r.map_name),
     active_task_name: strOrNull(r.active_task_name),
   };
@@ -102,7 +114,11 @@ function extraFromRaw(raw: unknown): PlayerExtra {
  * optional Phase II fields (account_class, account_class_basis, map_name, active_task_name)
  * straight from the payload so the UI does not depend on the shared normaliser keeping them.
  */
-function normalizePlayerRows(raw: unknown): { total: number; players: PlayerRow[] } {
+function normalizePlayerRows(raw: unknown): {
+  total: number;
+  players: PlayerRow[];
+  classCounts: { player: number; tester: number; synthetic: number; unknown: number } | null;
+} {
   const base = normalizePlayerList(raw);
   const obj = asRecord(raw);
   const rawList = Array.isArray(obj.players) ? obj.players : Array.isArray(raw) ? raw : [];
@@ -114,6 +130,7 @@ function normalizePlayerRows(raw: unknown): { total: number; players: PlayerRow[
   return {
     total: base.total,
     players: base.players.map((p) => ({ ...p, ...extraFromRaw(byAccount.get(p.account)) })),
+    classCounts: base.class_counts ?? null,
   };
 }
 
@@ -124,6 +141,8 @@ function normalizePlayerDetailExt(raw: unknown): PlayerDetailRow {
     ...base,
     account_class: readAccountClass(r.account_class),
     account_class_basis: strOrNull(r.account_class_basis),
+    account_class_confidence: strOrNull(r.account_class_confidence),
+    account_class_authoritative: typeof r.account_class_authoritative === 'boolean' ? r.account_class_authoritative : null,
     map_name: strOrNull(r.map_name),
     active_task_name: strOrNull(r.active_task_name),
   };
@@ -134,11 +153,11 @@ function classPillFor(accountClass: AccountClass | null, basis: string | null, s
     return {
       label: CLASS_LABEL[accountClass],
       cls: `pl-class-${accountClass}`,
-      title: `Account class reported by the backend${basis ? ` (basis: ${basis})` : ''}`,
+      title: basis || CLASS_MEANING[accountClass],
     };
   }
   if (synthetic) {
-    return { label: 'Synthetic', cls: 'pl-class-synthetic', title: 'Synthetic or derived test data reported by the backend' };
+    return { label: 'Synthetic', cls: 'pl-class-synthetic', title: 'Legacy synthetic heuristic reported by the backend' };
   }
   return null;
 }
@@ -206,6 +225,7 @@ interface PlayerListResult {
   players: PlayerRow[];
   aggregate: { scanned: number; total: number } | null;
   classesSeen: boolean;
+  classCounts: { player: number; tester: number; synthetic: number; unknown: number } | null;
 }
 
 const AGGREGATE_PAGE = 200;
@@ -240,6 +260,7 @@ function PlayerListView() {
         players: rows.players,
         aggregate: null,
         classesSeen: rows.players.some((p) => p.account_class !== null),
+        classCounts: rows.classCounts,
       };
     }
     // The list endpoint has no status or account-class filter, so filtering honestly means
@@ -268,6 +289,7 @@ function PlayerListView() {
       players: filtered.slice(offset, offset + limit),
       aggregate: { scanned: all.length, total },
       classesSeen: all.some((p) => p.account_class !== null),
+      classCounts: null,
     };
   }, [debouncedQuery, statusFilter, classFilter, offset, limit]);
 
@@ -316,7 +338,7 @@ function PlayerListView() {
         <div className="pl-controls">
           <div className="pl-search-row">
             <label className="sr-only" htmlFor="players-search">
-              Search players by account
+              Search players by account, UID, quest or location
             </label>
             <div className="search-input search-input-lg pl-search">
               <Icon name="search" size={16} />
@@ -324,7 +346,7 @@ function PlayerListView() {
                 id="players-search"
                 className="input"
                 type="search"
-                placeholder="Search by account name…"
+                placeholder="Search account, UID, quest or location…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 autoComplete="off"
@@ -366,7 +388,7 @@ function PlayerListView() {
                 aria-pressed={classFilter === 'all'}
                 onClick={() => onClass('all')}
               >
-                All accounts
+                All accounts{data?.classCounts ? ` · ${fmtNumber(Object.values(data.classCounts).reduce((a, b) => a + b, 0), true)}` : ''}
               </button>
               {ACCOUNT_CLASSES.map((c) => (
                 <button
@@ -375,12 +397,20 @@ function PlayerListView() {
                   className={cx('pl-chip', `pl-chip-${c}`, classFilter === c && 'is-active')}
                   aria-pressed={classFilter === c}
                   onClick={() => onClass(c)}
-                  title={`Show accounts the backend classifies as ${c}`}
+                  title={CLASS_MEANING[c]}
                 >
                   <span className={cx('pl-chip-dot', `pl-class-${c}`)} aria-hidden="true" />
                   {CLASS_PLURAL[c]}
+                  {data?.classCounts ? <span className="pl-chip-count mono">{fmtNumber(data.classCounts[c], true)}</span> : null}
                 </button>
               ))}
+            </div>
+          ) : null}
+
+          {showClassChips ? (
+            <div className="pl-aggregate-note">
+              <Icon name="info" size={14} />
+              Account classes are heuristic classifications based on account naming conventions, not authoritative identity metadata. No account is modified.
             </div>
           ) : null}
 
@@ -443,11 +473,11 @@ function PlayerListView() {
                   <tr>
                     <th scope="col">Account</th>
                     <th scope="col">Status</th>
-                    <th scope="col" className="num">Level</th>
+                    <th scope="col" className="num">Reputation level</th>
                     <th scope="col" className="num">World level</th>
-                    <th scope="col" className="num">Team EXP</th>
-                    <th scope="col">Map</th>
-                    <th scope="col">Current task</th>
+                    <th scope="col" className="num">Reputation EXP</th>
+                    <th scope="col">Location</th>
+                    <th scope="col">Quest</th>
                     <th scope="col" className="num">Roster</th>
                     <th scope="col" className="num">Completed</th>
                     <th scope="col">Modified</th>
@@ -457,6 +487,22 @@ function PlayerListView() {
                   {data.players.map((p) => {
                     const classPill = classPillFor(p.account_class, p.account_class_basis, p.synthetic);
                     const href = routeHref(`players/${encodePath(p.account)}`);
+                    const activeQuest = p.active_quest ?? null;
+                    const primaryQuestName =
+                      strOrNull(p.active_task_name) ||
+                      strOrNull(activeQuest?.display_name) ||
+                      strOrNull(p.current_task_name) ||
+                      strOrNull(p.current_task?.display_name) ||
+                      (p.current_task ? `Quest #${text(p.current_task.task_id)}` : null);
+                    const questStatus = activeQuest ? 'active' : p.current_task_status;
+                    const questIsMain = !activeQuest && Boolean(p.current_task);
+                    const questObjective = activeQuest?.objective || (questIsMain ? p.current_task_objective : null);
+                    const questTechnical = activeQuest
+                      ? `T${text(activeQuest.task_id)}${activeQuest.step_id !== null && activeQuest.step_id !== undefined ? ` / S${text(activeQuest.step_id)}` : ''}`
+                      : p.current_task
+                        ? `T${text(p.current_task.task_id)} / S${p.current_task.step_id !== null && p.current_task.step_id !== undefined ? text(p.current_task.step_id) : '—'}`
+                        : null;
+                    const locationName = strOrNull(p.map_name) || strOrNull(p.map_label);
                     return (
                       <tr key={p.account}>
                         <td>
@@ -484,30 +530,45 @@ function PlayerListView() {
                             {p.online ? 'Online' : 'Offline'}
                           </Pill>
                         </td>
-                        <td className="num mono">{fmtNumber(p.level, true)}</td>
-                        <td className="num mono">{fmtNumber(p.world_level, true)}</td>
-                        <td className="num mono pl-quiet">{fmtNumber(p.team_exp, true)}</td>
+                        <td className="num mono" title={p.level_label || 'Reputation Level'}>{fmtNumber(p.level, true)}</td>
+                        <td className="num mono" title="World Level">{fmtNumber(p.world_level, true)}</td>
+                        <td className="num mono pl-quiet" title="Reputation EXP">{fmtNumber(p.team_exp, true)}</td>
                         <td>
-                          {p.map_name ? (
+                          {locationName ? (
                             <span className="pl-two-line">
-                              <span className="pl-primary">{p.map_name}</span>
-                              <span className="pl-secondary mono">{p.map_id !== null ? `#${text(p.map_id)}` : 'map'}</span>
+                              <span className="pl-primary">{locationName}</span>
+                              <span className="pl-secondary">
+                                {p.map_kind_label ? `${p.map_kind_label} · ` : ''}
+                                <span className="mono">{p.map_id !== null ? `#${text(p.map_id)}` : 'map'}</span>
+                              </span>
+                            </span>
+                          ) : p.map_id !== null ? (
+                            <span className="pl-two-line">
+                              <span className="pl-primary">Location #{text(p.map_id)}</span>
+                              <span className="pl-secondary">{p.map_kind_label || 'Unresolved location name'}</span>
                             </span>
                           ) : (
-                            <span className="mono pl-raw">{p.map_id !== null ? text(p.map_id) : '—'}</span>
+                            <span className="dv-empty">—</span>
                           )}
                         </td>
                         <td>
-                          {p.current_task ? (
+                          {primaryQuestName ? (
                             <span className="pl-two-line">
-                              {p.active_task_name ? <span className="pl-primary">{p.active_task_name}</span> : null}
-                              <span className={cx('task-chip', !p.active_task_name && 'mono')}>
-                                {p.active_task_name ? `T${text(p.current_task.task_id)} / S${text(p.current_task.step_id)}` : (
+                              <span className="pl-primary">{primaryQuestName}</span>
+                              <span className="pl-secondary">
+                                {questIsMain ? (
                                   <>
-                                    T{text(p.current_task.task_id)} <span className="sep">/</span> S{text(p.current_task.step_id)}
+                                    Main story ·{' '}
+                                    <span className={cx('pl-quest-status', questStatus === 'completed' && 'is-completed')}>
+                                      {questStatus === 'completed' ? 'Completed' : 'In progress'}
+                                    </span>
                                   </>
+                                ) : (
+                                  <span className="pl-quest-status">Active{activeQuest?.category ? ` · ${activeQuest.category}` : ''}</span>
                                 )}
+                                {questObjective ? ` · ${questObjective}` : ''}
                               </span>
+                              {questTechnical ? <span className="pl-secondary mono">{questTechnical}</span> : null}
                             </span>
                           ) : (
                             <span className="dv-empty">—</span>
@@ -647,13 +708,44 @@ function PlayerDetailView({ account }: { account: string }) {
   const mail = data.mail;
   const files = data.files ?? [];
   const mapName = strOrNull(data.map_name);
-  const taskName = strOrNull(data.active_task_name);
+  const mainQuest = quests?.main ?? null;
+  const primaryActive = quests?.primary_active ?? null;
+  const mainQuestName =
+    strOrNull(mainQuest?.display_name) ||
+    strOrNull(mainQuest?.name) ||
+    (mainQuest ? `Quest #${text(mainQuest.task_id)}` : null);
+  const activeQuestName = strOrNull(primaryActive?.display_name) || strOrNull(data.active_task_name);
+  const mainStatus = strOrNull(mainQuest?.status) || strOrNull(data.current_task_status);
+  const mainStatusLabel = mainStatus === 'completed' ? 'Completed' : mainStatus === 'active' ? 'In progress' : null;
+  const mapDisplay = mapName || strOrNull(data.map_label) || (data.map_id !== null ? `Location #${text(data.map_id)}` : '—');
+  const mapKindLabel = strOrNull(data.map_kind_label) || strOrNull(data.location?.kind_label);
+  const levelLabel = strOrNull(data.level_label) || 'Reputation Level';
+  const worldLevelLabel = strOrNull(data.world_level_label) || 'World Level';
+  const teamExpLabel = strOrNull(data.team_exp_label) || 'Reputation EXP';
+  const staminaLabel = strOrNull(data.stamina_label) || 'Vitality';
   const detailClass = isAccountClass(data.account_class) ? data.account_class : null;
   const classBasis = strOrNull(data.account_class_basis);
 
-  const primaryCharId: Id | null = roster.length > 0 ? roster[0] : characters.length > 0 ? characters[0].character_id : null;
+  // Active team leader comes from the first team slot's first member;
+  // fall back to the active roster and then the owned character list. The
+  // character record returned by the backend carries the verified portrait
+  // URL resolved from the exact character ID. The owned roster and the team
+  // are separate concepts and stay labelled separately.
+  const teamLeader = team.flatMap((slot) => slot.members)[0] ?? null;
+  const primaryCharId: Id | null =
+    teamLeader?.character_id ??
+    (roster.length > 0 ? roster[0] : characters.length > 0 ? characters[0].character_id : null);
   const primaryChar = primaryCharId !== null ? catalog[itemKey(primaryCharId)] ?? null : null;
-  const primaryCharName = primaryChar?.name || (primaryCharId !== null ? `Character ${text(primaryCharId)}` : null);
+  const primaryCharRecord =
+    primaryCharId !== null
+      ? characters.find((c) => text(c.character_id) === text(primaryCharId)) ?? null
+      : null;
+  const primaryCharName =
+    primaryCharRecord?.name ||
+    teamLeader?.name ||
+    primaryChar?.name ||
+    (primaryCharId !== null ? `Character ${text(primaryCharId)}` : null);
+  const primaryCharIconUrl = primaryCharRecord?.icon_url || primaryChar?.icon_url || null;
 
   const inventoryTotal = inventory.reduce((sum, i) => sum + (i.count || 0), 0);
   const bagRows = inventory.map((inv, i) => {
@@ -680,7 +772,6 @@ function PlayerDetailView({ account }: { account: string }) {
     { id: 'technical', label: 'Technical', icon: 'terminal' },
   ];
 
-  const mapLabel = mapName || (data.map_id !== null ? `#${text(data.map_id)}` : '—');
 
   return (
     <div className="players-page players-dossier-page">
@@ -735,15 +826,15 @@ function PlayerDetailView({ account }: { account: string }) {
                     name: primaryCharName,
                     category: 'characters',
                     rarity: primaryChar?.rarity ?? null,
-                    icon_url: primaryChar?.icon_url ?? null,
+                    icon_url: primaryCharIconUrl,
                   }}
                   size="xl"
                   portrait
                   className="dossier-portrait-icon"
                 />
                 {primaryCharName ? (
-                  <span className="dossier-portrait-caption" title={`Lead character portrait: ${primaryCharName}`}>
-                    <span className="dossier-portrait-role">Lead character</span>
+                  <span className="dossier-portrait-caption" title={`Active team leader portrait: ${primaryCharName}`}>
+                    <span className="dossier-portrait-role">Active team leader</span>
                     <span className="dossier-portrait-name">{primaryCharName}</span>
                   </span>
                 ) : null}
@@ -774,7 +865,7 @@ function PlayerDetailView({ account }: { account: string }) {
 
             <div className="dossier-idrow">
               <div className="dossier-idcell">
-                <span className="mini-label">Lead character</span>
+                <span className="mini-label">Active team leader</span>
                 <span className="dossier-idvalue">{primaryCharName ?? 'No character recorded'}</span>
               </div>
               <div className="dossier-idcell">
@@ -787,14 +878,9 @@ function PlayerDetailView({ account }: { account: string }) {
                   {detailClass ? (
                     <>
                       <span className={cx('pl-class', `pl-class-${detailClass}`)}>{CLASS_LABEL[detailClass]}</span>
+                      <Pill tone="muted" title="Account classes are heuristic, not authoritative identity metadata">Heuristic</Pill>
                       <span className="dossier-basis">
-                        {classBasis ? (
-                          <>
-                            basis <span className="mono">{classBasis}</span>
-                          </>
-                        ) : (
-                          'reported by backend'
-                        )}
+                        {classBasis || CLASS_MEANING[detailClass]}
                       </span>
                     </>
                   ) : (
@@ -804,32 +890,48 @@ function PlayerDetailView({ account }: { account: string }) {
               </div>
             </div>
 
-            {taskName || quests?.main ? (
+            {primaryActive ? (
               <div className="dossier-now">
-                <span className="dossier-now-label">Active task</span>
-                <span className="dossier-now-value">{taskName || `Task #${quests?.main ? text(quests.main.task_id) : '—'}`}</span>
-                {quests?.main ? (
-                  <span className="dossier-now-meta mono">
-                    T{text(quests.main.task_id)} / S{quests.main.step_id !== null ? text(quests.main.step_id) : '—'}
-                    {quests.main.step_idx !== null ? ` · step ${fmtNumber(quests.main.step_idx, true)}` : ''}
-                  </span>
-                ) : null}
+                <span className="dossier-now-label">Active quest</span>
+                <span className="dossier-now-value">{activeQuestName}</span>
+                <span className="dossier-now-meta">
+                  {primaryActive.category ? `${primaryActive.category} · ` : ''}
+                  {primaryActive.objective || 'No authored objective text'}
+                </span>
+                <span className="dossier-now-meta mono">
+                  T{text(primaryActive.task_id)}
+                  {primaryActive.step_id !== null && primaryActive.step_id !== undefined ? ` / S${text(primaryActive.step_id)}` : ''}
+                </span>
+              </div>
+            ) : mainQuest ? (
+              <div className="dossier-now">
+                <span className="dossier-now-label">Main story{mainStatusLabel ? ` · ${mainStatusLabel}` : ''}</span>
+                <span className="dossier-now-value">{mainQuestName}</span>
+                {mainQuest.objective ? <span className="dossier-now-meta">{mainQuest.objective}</span> : null}
+                <span className="dossier-now-meta mono">
+                  T{text(mainQuest.task_id)} / S{mainQuest.step_id !== null && mainQuest.step_id !== undefined ? text(mainQuest.step_id) : '—'}
+                  {mainQuest.step_idx !== null && mainQuest.step_idx !== undefined ? ` · step ${fmtNumber(mainQuest.step_idx, true)}` : ''}
+                </span>
               </div>
             ) : null}
           </div>
         </div>
 
         <div className="dossier-instruments">
-          <Vital label="Level" value={fmtNumber(data.level, true)} />
-          <Vital label="World level" value={fmtNumber(data.world_level, true)} />
-          <Vital label="Team EXP" value={fmtNumber(data.team_exp, true)} />
-          <Vital label="Stamina" value={fmtNumber(data.stamina, true)} />
+          <Vital label={levelLabel} value={fmtNumber(data.level, true)} />
+          <Vital label={worldLevelLabel} value={fmtNumber(data.world_level, true)} />
+          <Vital label={teamExpLabel} value={fmtNumber(data.team_exp, true)} />
+          <Vital label={staminaLabel} value={fmtNumber(data.stamina, true)} />
           <Vital
-            label="Map"
-            value={mapLabel}
-            mono={!mapName}
-            text={Boolean(mapName)}
-            sub={mapName && data.map_id !== null ? `#${text(data.map_id)}` : undefined}
+            label="Location"
+            value={mapDisplay}
+            mono={!mapName && !strOrNull(data.map_label)}
+            text={Boolean(mapName || strOrNull(data.map_label))}
+            sub={
+              data.map_id !== null
+                ? `${mapKindLabel ? `${mapKindLabel} · ` : ''}#${text(data.map_id)}`
+                : mapKindLabel || undefined
+            }
           />
           <Vital label="Active roster" value={fmtNumber(roster.length, true)} />
           <Vital label="Completed tasks" value={fmtNumber(quests?.completed_count, true)} />
@@ -885,32 +987,101 @@ function PlayerDetailView({ account }: { account: string }) {
             <div className="dossier-cols">
               <div className="dossier-col">
                 <Section
-                  title="Current quest"
-                  sub="Main task recorded on this save. Named titles appear when the backend maps them; raw IDs stay available as technical references."
-                  actions={quests?.main ? <Pill tone="gold" mono>Task {text(quests.main.task_id)}</Pill> : null}
+                  title="Main story"
+                  sub="The persisted main-story cursor is resolved through authored quest tables. Completed tasks are labelled Completed, never Active."
+                  actions={
+                    mainQuest ? (
+                      <>
+                        <Pill tone={mainStatus === 'completed' ? 'ok' : 'gold'} icon={mainStatus === 'completed' ? 'check' : 'activity'}>
+                          {mainStatusLabel || 'Recorded'}
+                        </Pill>
+                        <Pill tone="muted" mono title="Internal task identifier">Task {text(mainQuest.task_id)}</Pill>
+                      </>
+                    ) : null
+                  }
                 >
                   {!quests ? (
                     <EmptyState compact icon="map" title="No quest state recorded" hint="This save has no readable quest progress block." />
                   ) : (
                     <div className="stack">
-                      <div className="quest-main-grid">
-                        <div className="quest-main-cell">
-                          <span className="mini-label">Main task</span>
-                          <span className="quest-main-value">{quests.main ? taskName || `Task #${text(quests.main.task_id)}` : '—'}</span>
-                        </div>
-                        <div className="quest-main-cell">
-                          <span className="mini-label">Step index</span>
-                          <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.step_idx, true) : '—'}</span>
-                        </div>
-                        <div className="quest-main-cell">
-                          <span className="mini-label">Step ID</span>
-                          <span className="quest-main-value mono">{quests.main && quests.main.step_id !== null ? text(quests.main.step_id) : '—'}</span>
-                        </div>
-                        <div className="quest-main-cell">
-                          <span className="mini-label">Progress count</span>
-                          <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.progress_count, true) : '—'}</span>
-                        </div>
+                      {mainQuest ? (
+                        <>
+                          <div className="quest-main-grid">
+                            <div className="quest-main-cell">
+                              <span className="mini-label">Quest</span>
+                              <span className="quest-main-value">{mainQuestName}</span>
+                            </div>
+                            <div className="quest-main-cell">
+                              <span className="mini-label">Status</span>
+                              <span className="quest-main-value">{mainStatusLabel || 'Recorded'}</span>
+                            </div>
+                            <div className="quest-main-cell">
+                              <span className="mini-label">Objective</span>
+                              <span className="quest-main-value">
+                                {mainQuest.objective || (mainQuest.objective_resolved === false ? 'No authored objective description' : '—')}
+                              </span>
+                            </div>
+                            <div className="quest-main-cell">
+                              <span className="mini-label">Step</span>
+                              <span className="quest-main-value">
+                                {mainQuest.step_idx !== null && mainQuest.step_idx !== undefined
+                                  ? fmtNumber((mainQuest.step_idx ?? 0) + 1, true)
+                                  : '—'}
+                                <span className="muted-text small"> recorded index {fmtNumber(mainQuest.step_idx, true)}</span>
+                              </span>
+                            </div>
+                          </div>
+                          {mainQuest.category || mainQuest.area || mainQuest.set_name ? (
+                            <div className="dossier-inline-links">
+                              {mainQuest.category ? <Pill tone="muted">{mainQuest.category}</Pill> : null}
+                              {mainQuest.area ? <Pill tone="muted" icon="map">{mainQuest.area}</Pill> : null}
+                              {mainQuest.set_name ? <Pill tone="muted">{mainQuest.set_name}</Pill> : null}
+                            </div>
+                          ) : null}
+                          {mainQuest.description ? <p className="muted-text quest-description">{mainQuest.description}</p> : null}
+                          <details className="disclosure">
+                            <summary>Technical quest identifiers</summary>
+                            <dl className="kv kv-compact">
+                              <div className="kv-row"><dt>Task ID</dt><dd className="mono">{text(mainQuest.task_id)}</dd></div>
+                              <div className="kv-row"><dt>Step ID</dt><dd className="mono">{mainQuest.step_id !== null && mainQuest.step_id !== undefined ? text(mainQuest.step_id) : '—'}</dd></div>
+                              <div className="kv-row"><dt>Step index</dt><dd className="mono">{fmtNumber(mainQuest.step_idx, true)}</dd></div>
+                              <div className="kv-row"><dt>Progress count</dt><dd className="mono">{fmtNumber(mainQuest.progress_count, true)}</dd></div>
+                              <div className="kv-row"><dt>Source table</dt><dd className="mono">{mainQuest.source || '—'}</dd></div>
+                            </dl>
+                          </details>
+                        </>
+                      ) : (
+                        <p className="muted-text">No main-story cursor is recorded on this save.</p>
+                      )}
+
+                      <div>
+                        <h3 className="dossier-sub-title">Active quests</h3>
+                        {(quests.active_quests ?? []).length === 0 ? (
+                          <p className="muted-text">No active quests are recorded for this account.</p>
+                        ) : (
+                          <ul className="quest-active-list">
+                            {(quests.active_quests ?? []).map((q, i) => (
+                              <li key={`${text(q.task_id)}-${i}`} className="quest-active-item">
+                                <div className="quest-active-head">
+                                  <span className="quest-active-name">{q.display_name}</span>
+                                  {q.category ? <Pill tone="muted">{q.category}</Pill> : null}
+                                  {q.hidden ? <Pill tone="muted" title="Hidden in the in-game quest panel">Hidden in panel</Pill> : null}
+                                  {q.tracked ? <Pill tone="gold">Tracked</Pill> : null}
+                                </div>
+                                <span className="quest-active-objective">
+                                  {(q.objectives && q.objectives.length > 0 ? q.objectives.join(' · ') : q.objective) || 'No authored objective description'}
+                                </span>
+                                <span className="quest-active-meta mono">
+                                  T{text(q.task_id)}
+                                  {q.step_id !== null && q.step_id !== undefined ? ` / S${text(q.step_id)}` : ''}
+                                  {q.area ? ` · ${q.area}` : ''}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
+
                       <div className="dossier-inline-links">
                         <button type="button" className="link-btn" onClick={() => setTab('mail')}>
                           Open quest &amp; mail details <Icon name="arrowRight" size={13} />
@@ -927,27 +1098,36 @@ function PlayerDetailView({ account }: { account: string }) {
               <div className="dossier-col">
                 <Section
                   title="Wallet"
-                  sub="Currency balances stored on this save."
+                  sub="Currency balances resolved to Silver Palace currency names with verified catalog artwork."
                   actions={<span className="meta-stamp">{wallet.length} {wallet.length === 1 ? 'currency' : 'currencies'}</span>}
                 >
                   {wallet.length === 0 ? (
                     <EmptyState compact icon="coins" title="No wallet entries" hint={data.wallet === null ? 'The save did not expose a wallet block.' : 'No currency balances are stored on this save.'} />
                   ) : (
                     <ul className="wallet-grid">
-                      {wallet.map((w, i) => (
-                        <li key={`${text(w.money_type)}-${i}`} className="wallet-tile">
-                          <span className="wallet-tile-icon" aria-hidden="true">
-                            <Icon name="coins" size={16} />
-                          </span>
-                          <span className="wallet-tile-main">
-                            <span className="wallet-tile-label">Money type</span>
-                            <span className="wallet-tile-type mono" title="Money type ID">
-                              Type {text(w.money_type)}
+                      {wallet.map((w, i) => {
+                        const resolved = Boolean(w.resolved ?? w.name);
+                        const displayName = strOrNull(w.display_name) || strOrNull(w.name) || `Money type ${text(w.money_type)}`;
+                        return (
+                          <li key={`${text(w.money_type)}-${i}`} className="wallet-tile">
+                            {w.icon_url ? (
+                              <img className="wallet-tile-icon wallet-tile-art" src={w.icon_url} alt="" width={40} height={40} loading="eager" decoding="async" />
+                            ) : (
+                              <span className="wallet-tile-icon" aria-hidden="true">
+                                <Icon name="coins" size={16} />
+                              </span>
+                            )}
+                            <span className="wallet-tile-main">
+                              <span className="wallet-tile-label">{displayName}</span>
+                              <span className="wallet-tile-type mono" title="Internal money type identifier">
+                                Money type {text(w.money_type)}{w.item_id !== null && w.item_id !== undefined ? ` · Item #${text(w.item_id)}` : ''}
+                              </span>
+                              {!resolved ? <span className="wallet-tile-unresolved">Currency name unresolved in authored tables</span> : null}
                             </span>
-                          </span>
-                          <span className="wallet-tile-amount">{fmtNumber(w.amount, true)}</span>
-                        </li>
-                      ))}
+                            <span className="wallet-tile-amount">{fmtNumber(w.amount, true)}</span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </Section>
@@ -979,8 +1159,9 @@ function PlayerDetailView({ account }: { account: string }) {
                 <div className="roster-grid">
                   {characters.map((c, i) => {
                     const info = catalog[itemKey(c.character_id)] ?? null;
-                    const label = info?.name || `Character ${text(c.character_id)}`;
+                    const label = c.name || info?.name || `Character ${text(c.character_id)}`;
                     const rarity = info?.rarity ?? null;
+                    const artUrl = c.icon_url || info?.icon_url || null;
                     return (
                       <article className="roster-card" key={`${text(c.inst_id)}-${i}`}>
                         <div className={cx('roster-art', `rarity-${rarityTone(rarity)}`)}>
@@ -990,7 +1171,7 @@ function PlayerDetailView({ account }: { account: string }) {
                               name: label,
                               category: 'characters',
                               rarity,
-                              icon_url: info?.icon_url ?? null,
+                              icon_url: artUrl,
                             }}
                             size="lg"
                             portrait
@@ -1268,52 +1449,88 @@ function PlayerDetailView({ account }: { account: string }) {
           <div className="stack-lg">
             <Section
               title="Quest state"
-              sub="Main task, active side tasks and accepted/tracked task lists."
-              actions={quests?.main ? <Pill tone="gold" mono>Task {text(quests.main.task_id)}</Pill> : null}
+              sub="Resolved main story, active tracked and side quests, and completed/historical lists. Technical identifiers remain available."
+              actions={
+                mainQuest ? (
+                  <>
+                    <Pill tone={mainStatus === 'completed' ? 'ok' : 'gold'}>{mainStatusLabel || 'Recorded'}</Pill>
+                    <Pill tone="muted" mono>Task {text(mainQuest.task_id)}</Pill>
+                  </>
+                ) : null
+              }
             >
               {!quests ? (
                 <EmptyState compact icon="map" title="No quest state recorded" hint="This save has no readable quest progress block." />
               ) : (
                 <div className="stack">
-                  <div className="quest-main-grid">
-                    <div className="quest-main-cell">
-                      <span className="mini-label">Main task</span>
-                      <span className="quest-main-value">{quests.main ? taskName || `Task #${text(quests.main.task_id)}` : '—'}</span>
-                    </div>
-                    <div className="quest-main-cell">
-                      <span className="mini-label">Step index</span>
-                      <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.step_idx, true) : '—'}</span>
-                    </div>
-                    <div className="quest-main-cell">
-                      <span className="mini-label">Step ID</span>
-                      <span className="quest-main-value mono">{quests.main && quests.main.step_id !== null ? text(quests.main.step_id) : '—'}</span>
-                    </div>
-                    <div className="quest-main-cell">
-                      <span className="mini-label">Progress count</span>
-                      <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.progress_count, true) : '—'}</span>
-                    </div>
-                  </div>
+                  {mainQuest ? (
+                    <>
+                      <div className="quest-main-grid">
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Main story</span>
+                          <span className="quest-main-value">{mainQuestName}</span>
+                        </div>
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Status</span>
+                          <span className="quest-main-value">{mainStatusLabel || 'Recorded'}</span>
+                        </div>
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Objective</span>
+                          <span className="quest-main-value">{mainQuest.objective || 'No authored objective description'}</span>
+                        </div>
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Step</span>
+                          <span className="quest-main-value">
+                            {mainQuest.step_idx !== null && mainQuest.step_idx !== undefined ? fmtNumber((mainQuest.step_idx ?? 0) + 1, true) : '—'}
+                            <span className="muted-text small"> of recorded steps · index {fmtNumber(mainQuest.step_idx, true)}</span>
+                          </span>
+                        </div>
+                      </div>
+                      <details className="disclosure">
+                        <summary>Main story technical identifiers</summary>
+                        <dl className="kv kv-compact">
+                          <div className="kv-row"><dt>Task ID</dt><dd className="mono">{text(mainQuest.task_id)}</dd></div>
+                          <div className="kv-row"><dt>Step ID</dt><dd className="mono">{mainQuest.step_id !== null && mainQuest.step_id !== undefined ? text(mainQuest.step_id) : '—'}</dd></div>
+                          <div className="kv-row"><dt>Category</dt><dd>{mainQuest.category || '—'}</dd></div>
+                          <div className="kv-row"><dt>Area</dt><dd>{mainQuest.area || '—'}</dd></div>
+                          <div className="kv-row"><dt>Set</dt><dd>{mainQuest.set_name || '—'}</dd></div>
+                        </dl>
+                      </details>
+                    </>
+                  ) : (
+                    <p className="muted-text">No main-story cursor is recorded on this save.</p>
+                  )}
 
                   <div>
-                    <h3 className="dossier-sub-title">Active side tasks</h3>
+                    <h3 className="dossier-sub-title">Active side quests and world activities</h3>
                     {quests.side_tasks_active.length === 0 ? (
-                      <p className="muted-text">No active side tasks.</p>
+                      <p className="muted-text">No active side quests or world activities.</p>
                     ) : (
                       <div className="table-wrap">
                         <table className="table table-compact">
                           <thead>
                             <tr>
-                              <th scope="col">Task</th>
-                              <th scope="col">Step</th>
-                              <th scope="col" className="num">Step index</th>
+                              <th scope="col">Quest</th>
+                              <th scope="col">Objective</th>
+                              <th scope="col">Category</th>
+                              <th scope="col">Flags</th>
+                              <th scope="col">Technical</th>
                             </tr>
                           </thead>
                           <tbody>
                             {quests.side_tasks_active.map((t, i) => (
                               <tr key={`${text(t.task_id)}-${i}`}>
-                                <td className="mono">#{text(t.task_id)}</td>
-                                <td className="mono">{t.step_id !== null ? text(t.step_id) : '—'}</td>
-                                <td className="num mono">{fmtNumber(t.step_idx, true)}</td>
+                                <td>{t.display_name || t.name || `Quest #${text(t.task_id)}`}</td>
+                                <td>{(t.objectives && t.objectives.length > 0 ? t.objectives.join(' · ') : t.objective) || <span className="muted-text">No authored objective text</span>}</td>
+                                <td>{t.category || 'Point of Interest'}</td>
+                                <td>
+                                  <span className="pill-row">
+                                    {t.tracked ? <Pill tone="gold">Tracked</Pill> : null}
+                                    {t.accepted ? <Pill tone="muted">Accepted</Pill> : null}
+                                    {t.hidden ? <Pill tone="muted">Hidden in panel</Pill> : null}
+                                  </span>
+                                </td>
+                                <td className="mono">#{text(t.task_id)} / S{t.step_id !== null && t.step_id !== undefined ? text(t.step_id) : '—'}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -1324,14 +1541,58 @@ function PlayerDetailView({ account }: { account: string }) {
 
                   <div className="grid grid-2">
                     <div className="panel-inset">
-                      <span className="mini-label">Accepted tasks</span>
-                      <DataValue value={quests.accepted_tasks} empty="None recorded" />
+                      <span className="mini-label">Tracked quests</span>
+                      {(quests.tracked_quests ?? []).length === 0 ? (
+                        <p className="muted-text">None recorded.</p>
+                      ) : (
+                        <ul className="quest-active-list">
+                          {(quests.tracked_quests ?? []).map((q, i) => (
+                            <li key={`${text(q.task_id)}-${i}`} className="quest-active-item">
+                              <div className="quest-active-head">
+                                <span className="quest-active-name">{q.display_name}</span>
+                                <Pill tone={q.status === 'completed' ? 'ok' : 'gold'}>{q.status === 'completed' ? 'Completed' : 'Active'}</Pill>
+                              </div>
+                              <span className="quest-active-objective">{(q.objectives && q.objectives.length > 0 ? q.objectives.join(' · ') : q.objective) || 'No authored objective description'}</span>
+                              <span className="quest-active-meta mono">#{text(q.task_id)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                     <div className="panel-inset">
-                      <span className="mini-label">Tracked tasks</span>
-                      <DataValue value={quests.tracked_tasks} empty="None recorded" />
+                      <span className="mini-label">Accepted quests</span>
+                      {(quests.accepted_quests ?? []).length === 0 ? (
+                        <p className="muted-text">None recorded.</p>
+                      ) : (
+                        <ul className="quest-active-list">
+                          {(quests.accepted_quests ?? []).map((q, i) => (
+                            <li key={`${text(q.task_id)}-${i}`} className="quest-active-item">
+                              <div className="quest-active-head">
+                                <span className="quest-active-name">{q.display_name}</span>
+                                <Pill tone={q.status === 'completed' ? 'ok' : 'muted'}>{q.status === 'completed' ? 'Completed' : 'Accepted'}</Pill>
+                              </div>
+                              <span className="quest-active-objective">{(q.objectives && q.objectives.length > 0 ? q.objectives.join(' · ') : q.objective) || 'No authored objective description'}</span>
+                              <span className="quest-active-meta mono">#{text(q.task_id)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   </div>
+
+                  <details className="disclosure">
+                    <summary>Raw progression lists (technical)</summary>
+                    <div className="grid grid-2">
+                      <div className="panel-inset">
+                        <span className="mini-label">Accepted task IDs</span>
+                        <DataValue value={quests.accepted_tasks} empty="None recorded" />
+                      </div>
+                      <div className="panel-inset">
+                        <span className="mini-label">Tracked task IDs</span>
+                        <DataValue value={quests.tracked_tasks} empty="None recorded" />
+                      </div>
+                    </div>
+                  </details>
                 </div>
               )}
             </Section>
@@ -1429,21 +1690,28 @@ function PlayerDetailView({ account }: { account: string }) {
                   {detailClass ? (
                     <>
                       <span className={cx('pl-class', `pl-class-${detailClass}`)}>{CLASS_LABEL[detailClass]}</span>
-                      {classBasis ? <span className="muted-text small"> · reported by backend (basis: <span className="mono">{classBasis}</span>)</span> : <span className="muted-text small"> · reported by backend</span>}
+                      <span className="muted-text small"> · heuristic classification: {classBasis || CLASS_MEANING[detailClass]}</span>
                     </>
                   ) : (
                     <span className="dv-empty">Not reported by the backend</span>
                   )}
                 </dd>
-                <dt>Map</dt>
+                <dt>Location</dt>
                 <dd>
-                  {mapName ? <span>{mapName} </span> : null}
+                  {mapDisplay !== '—' ? <span>{mapDisplay} </span> : null}
+                  {mapKindLabel ? <span>{mapKindLabel} </span> : null}
                   <span className="mono">{data.map_id !== null ? `#${text(data.map_id)}` : '—'}</span>
                 </dd>
-                <dt>Active task</dt>
+                <dt>Main story cursor</dt>
                 <dd>
-                  {taskName ? <span>{taskName} </span> : null}
-                  <span className="mono">{quests?.main ? `T${text(quests.main.task_id)} / S${quests.main.step_id !== null ? text(quests.main.step_id) : '—'}` : '—'}</span>
+                  {mainQuestName ? <span>{mainQuestName} </span> : null}
+                  {mainStatusLabel ? <span>({mainStatusLabel}) </span> : null}
+                  <span className="mono">{quests?.main ? `T${text(quests.main.task_id)} / S${quests.main.step_id !== null && quests.main.step_id !== undefined ? text(quests.main.step_id) : '—'}` : '—'}</span>
+                </dd>
+                <dt>Active quest</dt>
+                <dd>
+                  {activeQuestName ? <span>{activeQuestName} </span> : null}
+                  <span className="mono">{primaryActive ? `T${text(primaryActive.task_id)}` : '—'}</span>
                 </dd>
               </dl>
             </Section>
@@ -1779,6 +2047,18 @@ function DevActionDialog({
   const countValue = count ?? 0;
   const amountValue = amount ?? 0;
   const matchedWallet = wallet.find((w) => text(w.money_type) === moneyType.trim());
+  const currencyOptions = player.currency_catalog ?? wallet.map((w) => ({
+    money_type: w.money_type,
+    name: w.name ?? null,
+    display_name: w.display_name || w.name || `Money type ${text(w.money_type)}`,
+    resolved: Boolean(w.resolved ?? w.name),
+    item_id: w.item_id ?? null,
+    icon_url: w.icon_url ?? null,
+    premium: Boolean(w.premium),
+    source: w.source ?? null,
+  }));
+  const selectedCurrency = currencyOptions.find((c) => text(c.money_type) === moneyType.trim());
+  const selectedCurrencyName = selectedCurrency?.display_name || matchedWallet?.display_name || matchedWallet?.name || `Money type ${moneyType.trim() || '—'}`;
   const currentBalance = matchedWallet ? matchedWallet.amount : 0;
   const walletDeltaValue = walletDelta(walletMode, amountValue, currentBalance);
 
@@ -1800,7 +2080,7 @@ function DevActionDialog({
       if (countValue > inv.count) return `Only ${inv.count} owned in this stack.`;
       return null;
     }
-    if (!moneyType.trim()) return 'Enter the money type ID to adjust.';
+    if (!moneyType.trim()) return 'Enter the currency type ID to adjust.';
     if (!Number.isInteger(amountValue) || amountValue < 0) return 'Amount must be a whole number of 0 or more.';
     if (walletMode !== 'set' && amountValue < 1) return 'Amount must be at least 1.';
     if (walletDeltaValue === 0) return 'The new amount equals the current balance — enter a different value.';
@@ -1948,24 +2228,41 @@ function DevActionDialog({
 
           {mode === 'wallet' ? (
             <>
-              <Field label="Money type" htmlFor="dev-wallet-type" required hint={`Current balance: ${matchedWallet ? fmtNumber(matchedWallet.amount, true) : 'not held on this save'}.`}>
-                <input
+              <Field
+                label="Currency"
+                htmlFor="dev-wallet-type"
+                required
+                hint={`Selected: ${selectedCurrencyName}. Current balance: ${matchedWallet ? fmtNumber(matchedWallet.amount, true) : 'not held on this save'}.`}
+              >
+                <select
                   id="dev-wallet-type"
-                  className="input mono"
-                  type="text"
-                  list="dev-wallet-types"
+                  className="select"
                   value={moneyType}
                   onChange={(e) => setMoneyType(e.target.value)}
-                  placeholder="e.g. 1"
-                  autoComplete="off"
-                  spellCheck={false}
                   autoFocus
-                />
-                <datalist id="dev-wallet-types">
-                  {wallet.map((w) => (
-                    <option key={text(w.money_type)} value={text(w.money_type)} />
+                >
+                  <option value="">Choose a currency…</option>
+                  {currencyOptions.map((c) => (
+                    <option key={text(c.money_type)} value={text(c.money_type)}>
+                      {c.display_name} — type {text(c.money_type)}{!c.resolved ? ' (unresolved name)' : ''}
+                    </option>
                   ))}
-                </datalist>
+                </select>
+                {selectedCurrency || matchedWallet ? (
+                  <div className="picked-row wallet-picked">
+                    {(selectedCurrency?.icon_url || matchedWallet?.icon_url) ? (
+                      <img className="wallet-picked-art" src={selectedCurrency?.icon_url || matchedWallet?.icon_url || ''} alt="" width={28} height={28} />
+                    ) : (
+                      <Icon name="coins" size={18} />
+                    )}
+                    <span className="picked-text">
+                      <span className="picked-name">{selectedCurrencyName}</span>
+                      <span className="picked-meta mono">
+                        Money type {text(moneyType)}{selectedCurrency?.item_id !== null && selectedCurrency?.item_id !== undefined ? ` · Item #${text(selectedCurrency.item_id)}` : ''}
+                      </span>
+                    </span>
+                  </div>
+                ) : null}
               </Field>
               <Field label="Adjustment">
                 <Segmented

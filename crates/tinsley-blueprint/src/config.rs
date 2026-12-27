@@ -225,6 +225,10 @@ impl Config {
         self.data_dir.join("blueprint").join("catalog_enrichment.json")
     }
 
+    pub fn metadata_file(&self) -> PathBuf {
+        self.data_dir.join("blueprint").join("metadata.json")
+    }
+
     pub fn assets_dir(&self) -> PathBuf {
         self.data_dir.join("blueprint").join("assets")
     }

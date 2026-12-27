@@ -40,8 +40,12 @@ import type {
   RewardPolicy,
   RewardPreview,
   RewardSourceRule,
+  ResolvedLocation,
+  ResolvedQuest,
   RestoreResult,
   ServiceStatus,
+  ProcessSnapshot,
+  OverviewTelemetry,
   VerifyResult,
 } from './types';
 
@@ -110,6 +114,8 @@ export function normalizeServices(raw: unknown): ServiceStatus[] {
         healthy: Boolean(r.healthy),
         pid: toNum(r.pid),
         detail: r.detail ?? null,
+        ownership: nullableStr(r.ownership),
+        owned: typeof r.owned === 'boolean' ? r.owned : null,
       } satisfies ServiceStatus;
     })
     .filter((s) => s.id !== '');
@@ -149,6 +155,77 @@ export function normalizeAuthStatus(raw: unknown): import('./types').AuthStatus 
   };
 }
 
+/* Semantic metadata helpers */
+
+export function normalizeProcessSnapshot(raw: unknown): ProcessSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = rec(raw);
+  const pid = toNum(r.pid);
+  if (pid === null) return null;
+  return {
+    pid,
+    name: str(r.name, 'process'),
+    cpu_percent: toNum(r.cpu_percent),
+    memory_mb: toNum(r.memory_mb),
+    uptime_s: toNum(r.uptime_s),
+    creation_time_ms: toNum(r.creation_time_ms),
+  };
+}
+
+export function normalizeLocation(raw: unknown): ResolvedLocation | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = rec(raw);
+  const mapId = idOrNull(r.map_id);
+  if (mapId === null) return null;
+  return {
+    map_id: mapId,
+    name: nullableStr(r.name),
+    display_name: nullableStr(r.display_name),
+    kind: nullableStr(r.kind),
+    kind_label: nullableStr(r.kind_label),
+    region_name: nullableStr(r.region_name),
+    subregion_name: nullableStr(r.subregion_name),
+    resolved: Boolean(r.resolved),
+    source: nullableStr(r.source),
+  };
+}
+
+export function normalizeResolvedQuest(raw: unknown): ResolvedQuest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = rec(raw);
+  const taskId = idOrNull(r.task_id);
+  if (taskId === null) return null;
+  const name = nullableStr(r.name);
+  const displayName = nullableStr(r.display_name) ?? name ?? `Quest #${text(taskId)}`;
+  return {
+    task_id: taskId,
+    name,
+    display_name: displayName,
+    resolved: r.resolved === undefined ? name !== null : Boolean(r.resolved),
+    category: nullableStr(r.category),
+    category_id: toNum(r.category_id),
+    kind: nullableStr(r.kind),
+    description: nullableStr(r.description),
+    subtitle: nullableStr(r.subtitle),
+    area: nullableStr(r.area),
+    set_name: nullableStr(r.set_name),
+    set_title: nullableStr(r.set_title),
+    hidden: Boolean(r.hidden),
+    source: nullableStr(r.source),
+    status: nullableStr(r.status),
+    step_idx: toNum(r.step_idx),
+    step_id: idOrNull(r.step_id),
+    objective: nullableStr(r.objective),
+    objectives: Array.isArray(r.objectives) ? r.objectives.map((o) => text(o)).filter(Boolean) : null,
+    unresolved_actions: toNum(r.unresolved_actions),
+    objective_resolved: typeof r.objective_resolved === 'boolean' ? r.objective_resolved : null,
+    origin: nullableStr(r.origin),
+    tracked: typeof r.tracked === 'boolean' ? r.tracked : null,
+    accepted: typeof r.accepted === 'boolean' ? r.accepted : null,
+    progress_count: toNum(r.progress_count),
+  };
+}
+
 /* Overview */
 
 export function normalizeOverview(raw: unknown): import('./types').Overview {
@@ -160,6 +237,38 @@ export function normalizeOverview(raw: unknown): import('./types').Overview {
   const maintenance = rec(o.maintenance);
   const availability = rec(o.availability);
   const backup = o.last_backup && typeof o.last_backup === 'object' ? rec(o.last_backup) : null;
+  const telemetryRaw = o.telemetry && typeof o.telemetry === 'object' ? rec(o.telemetry) : null;
+  const telemetry: OverviewTelemetry | null = telemetryRaw
+    ? {
+        sampled_at_ms: toNum(telemetryRaw.sampled_at_ms),
+        game_server_process: normalizeProcessSnapshot(telemetryRaw.game_server_process),
+        blueprint_process: normalizeProcessSnapshot(telemetryRaw.blueprint_process),
+        host: (() => {
+          const h = rec(telemetryRaw.host);
+          return {
+            cpu_percent: toNum(h.cpu_percent),
+            memory_used_mb: toNum(h.memory_used_mb),
+            memory_total_mb: toNum(h.memory_total_mb),
+            memory_percent: toNum(h.memory_percent),
+          };
+        })(),
+        definitions: telemetryRaw.definitions && typeof telemetryRaw.definitions === 'object'
+          ? Object.fromEntries(Object.entries(rec(telemetryRaw.definitions)).map(([k, v]) => [k, str(v)]))
+          : undefined,
+        unavailable: telemetryRaw.unavailable && typeof telemetryRaw.unavailable === 'object'
+          ? Object.fromEntries(Object.entries(rec(telemetryRaw.unavailable)).map(([k, v]) => [k, Boolean(v)]))
+          : undefined,
+      }
+    : null;
+  const classCountsRaw = o.account_class_counts && typeof o.account_class_counts === 'object' ? rec(o.account_class_counts) : null;
+  const classCounts = classCountsRaw
+    ? {
+        player: toNum(classCountsRaw.player) ?? 0,
+        tester: toNum(classCountsRaw.tester) ?? 0,
+        synthetic: toNum(classCountsRaw.synthetic) ?? 0,
+        unknown: toNum(classCountsRaw.unknown) ?? 0,
+      }
+    : null;
   return {
     server_time_ms: toNum(o.server_time_ms) ?? Date.now(),
     environment: normalizeEnvironment(o.environment),
@@ -175,9 +284,14 @@ export function normalizeOverview(raw: unknown): import('./types').Overview {
     online_players: toNum(o.online_players),
     online_source: str(o.online_source, 'unknown'),
     registered_accounts: toNum(o.registered_accounts) ?? 0,
+    account_class_counts: classCounts,
+    account_class_confidence: nullableStr(o.account_class_confidence),
+    account_class_authoritative: typeof o.account_class_authoritative === 'boolean' ? o.account_class_authoritative : null,
     uptime: { blueprint_seconds: toNum(uptime.blueprint_seconds) ?? 0, gateway_seconds: toNum(uptime.gateway_seconds) },
     cpu_percent: toNum(o.cpu_percent),
     memory_mb: toNum(o.memory_mb),
+    metrics_sampled_at_ms: toNum(o.metrics_sampled_at_ms),
+    telemetry,
     dataset: { files: toNum(dataset.files) ?? 0, task_count: toNum(dataset.task_count) ?? 0, source: str(dataset.source, 'unknown') },
     last_backup:
       backup && backup.name
@@ -198,6 +312,9 @@ export function normalizeOverview(raw: unknown): import('./types').Overview {
       online_players: Boolean(availability.online_players),
       cpu_memory: Boolean(availability.cpu_memory),
       last_backup: Boolean(availability.last_backup),
+      blueprint_metrics: typeof availability.blueprint_metrics === 'boolean' ? availability.blueprint_metrics : undefined,
+      host_metrics: typeof availability.host_metrics === 'boolean' ? availability.host_metrics : undefined,
+      game_server_metrics: typeof availability.game_server_metrics === 'boolean' ? availability.game_server_metrics : undefined,
     },
   };
 }
@@ -233,21 +350,67 @@ export function normalizePlayerSummary(raw: unknown): PlayerSummary {
     uid: idOrNull(r.uid),
     online: Boolean(r.online),
     level: toNum(r.level),
+    level_label: nullableStr(r.level_label),
     world_level: toNum(r.world_level),
     team_exp: toNum(r.team_exp),
     map_id: idOrNull(r.map_id),
-    current_task: task ? { task_id: idValue(task.task_id), step_id: idValue(task.step_id) } : null,
+    map_name: nullableStr(r.map_name),
+    map_label: nullableStr(r.map_label),
+    map_kind: nullableStr(r.map_kind),
+    map_kind_label: nullableStr(r.map_kind_label),
+    current_task: task
+      ? {
+          task_id: idValue(task.task_id),
+          step_id: idOrNull(task.step_id),
+          name: nullableStr(task.name),
+          display_name: nullableStr(task.display_name),
+          category: nullableStr(task.category),
+          kind: nullableStr(task.kind),
+          status: nullableStr(task.status),
+          resolved: typeof task.resolved === 'boolean' ? task.resolved : null,
+          objective: nullableStr(task.objective),
+          objectives: Array.isArray(task.objectives) ? task.objectives.map((o) => text(o)).filter(Boolean) : null,
+          step_idx: toNum(task.step_idx),
+          progress_count: toNum(task.progress_count),
+        }
+      : null,
+    current_task_name: nullableStr(r.current_task_name),
+    current_task_status: nullableStr(r.current_task_status),
+    current_task_objective: nullableStr(r.current_task_objective),
+    active_task_name: nullableStr(r.active_task_name),
+    active_task_id: idOrNull(r.active_task_id),
+    active_quest: normalizeResolvedQuest(r.active_quest),
+    quests_active_count: toNum(r.quests_active_count),
     completed_tasks: toNum(r.completed_tasks),
     roster_count: toNum(r.roster_count),
     modified_ms: toNum(r.modified_ms),
     synthetic: Boolean(r.synthetic),
+    account_class: nullableStr(r.account_class),
+    account_class_basis: nullableStr(r.account_class_basis),
+    account_class_confidence: nullableStr(r.account_class_confidence),
+    account_class_authoritative: typeof r.account_class_authoritative === 'boolean' ? r.account_class_authoritative : null,
   };
 }
 
 export function normalizePlayerList(raw: unknown): PlayerListResponse {
   const obj = rec(raw);
   const players = asArray<unknown>(obj.players ?? raw).map(normalizePlayerSummary);
-  return { total: toNum(obj.total) ?? players.length, players };
+  const rawCounts = obj.class_counts && typeof obj.class_counts === 'object' ? rec(obj.class_counts) : null;
+  const classCounts = rawCounts
+    ? {
+        player: toNum(rawCounts.player) ?? 0,
+        tester: toNum(rawCounts.tester) ?? 0,
+        synthetic: toNum(rawCounts.synthetic) ?? 0,
+        unknown: toNum(rawCounts.unknown) ?? 0,
+      }
+    : null;
+  return {
+    total: toNum(obj.total) ?? players.length,
+    players,
+    class_counts: classCounts,
+    account_class_confidence: nullableStr(obj.account_class_confidence),
+    account_class_authoritative: typeof obj.account_class_authoritative === 'boolean' ? obj.account_class_authoritative : null,
+  };
 }
 
 export function normalizeTeam(team: unknown): PlayerTeamSlot[] {
@@ -264,6 +427,7 @@ export function normalizeTeam(team: unknown): PlayerTeamSlot[] {
           return {
             inst_id: idValue(mr.inst_id, '—'),
             character_id: idValue(mr.character_id, '—'),
+            name: nullableStr(mr.name),
             gems: asArray<unknown>(mr.gems).map((g) => {
               const gr = rec(g);
               return { slot: idValue(gr.slot, '—'), item_id: idValue(gr.item_id, '—'), state: gr.state ?? null };
@@ -282,18 +446,36 @@ export function normalizePlayerDetail(raw: unknown): PlayerDetail {
   const reactorRaw = r.reactor && typeof r.reactor === 'object' ? rec(r.reactor) : null;
   return {
     account: str(r.account),
+    account_class: nullableStr(r.account_class),
+    account_class_basis: nullableStr(r.account_class_basis),
+    account_class_confidence: nullableStr(r.account_class_confidence),
+    account_class_authoritative: typeof r.account_class_authoritative === 'boolean' ? r.account_class_authoritative : null,
     uid: idOrNull(r.uid),
     online: Boolean(r.online),
     level: toNum(r.level),
+    level_label: nullableStr(r.level_label),
     world_level: toNum(r.world_level),
+    world_level_label: nullableStr(r.world_level_label),
     team_exp: toNum(r.team_exp),
+    team_exp_label: nullableStr(r.team_exp_label),
     map_id: idOrNull(r.map_id),
+    map_name: nullableStr(r.map_name),
+    map_label: nullableStr(r.map_label),
+    map_kind: nullableStr(r.map_kind),
+    map_kind_label: nullableStr(r.map_kind_label),
+    location: normalizeLocation(r.location),
+    active_task_name: nullableStr(r.active_task_name),
+    current_task_name: nullableStr(r.current_task_name),
+    current_task_status: nullableStr(r.current_task_status),
     stamina: toNum(r.stamina),
+    stamina_label: nullableStr(r.stamina_label),
     characters: r.characters === undefined || r.characters === null ? null : asArray<unknown>(r.characters).map((c) => {
       const cr = rec(c);
       return {
         inst_id: idValue(cr.inst_id, '—'),
         character_id: idValue(cr.character_id, '—'),
+        name: nullableStr(cr.name),
+        icon_url: nullableStr(cr.icon_url),
         level: toNum(cr.level),
         break_level: toNum(cr.break_level),
         motive_uniq_id: idOrNull(cr.motive_uniq_id),
@@ -305,7 +487,34 @@ export function normalizePlayerDetail(raw: unknown): PlayerDetail {
         ? null
         : asArray<unknown>(r.wallet).map((w) => {
             const wr = rec(w);
-            return { money_type: idValue(wr.money_type, '—'), amount: toNum(wr.amount) ?? 0 };
+            return {
+              money_type: idValue(wr.money_type, '—'),
+              amount: toNum(wr.amount) ?? 0,
+              name: nullableStr(wr.name),
+              display_name: nullableStr(wr.display_name),
+              resolved: typeof wr.resolved === 'boolean' ? wr.resolved : null,
+              item_id: idOrNull(wr.item_id),
+              icon_url: nullableStr(wr.icon_url),
+              icon_atlas_path: nullableStr(wr.icon_atlas_path),
+              premium: typeof wr.premium === 'boolean' ? wr.premium : null,
+              source: nullableStr(wr.source),
+            };
+          }),
+    currency_catalog:
+      r.currency_catalog === undefined || r.currency_catalog === null
+        ? null
+        : asArray<unknown>(r.currency_catalog).map((c) => {
+            const cr = rec(c);
+            return {
+              money_type: idValue(cr.money_type, '—'),
+              name: nullableStr(cr.name),
+              display_name: nullableStr(cr.display_name) ?? `Money type ${text(cr.money_type)}`,
+              resolved: Boolean(cr.resolved),
+              item_id: idOrNull(cr.item_id),
+              icon_url: nullableStr(cr.icon_url),
+              premium: Boolean(cr.premium),
+              source: nullableStr(cr.source),
+            };
           }),
     inventory:
       r.inventory === undefined || r.inventory === null
@@ -317,25 +526,55 @@ export function normalizePlayerDetail(raw: unknown): PlayerDetail {
               count: toNum(ir.count) ?? 0,
               name: nullableStr(ir.name),
               category: nullableStr(ir.category),
+              icon_url: nullableStr(ir.icon_url),
+              rarity: toNum(ir.rarity),
             };
           }),
     quests: questsRaw
       ? {
-          main: main
-            ? {
-                task_id: idValue(main.task_id, '—'),
-                step_idx: toNum(main.step_idx),
-                step_id: idOrNull(main.step_id),
-                progress_count: toNum(main.progress_count),
-              }
-            : null,
+          main: main ? normalizeResolvedQuest(main) : null,
           accepted_tasks: questsRaw.accepted_tasks ?? null,
+          accepted_quests: asArray<unknown>(questsRaw.accepted_quests).map(normalizeResolvedQuest).filter((q): q is ResolvedQuest => q !== null),
           side_tasks_active: asArray<unknown>(questsRaw.side_tasks_active).map((t) => {
             const tr = rec(t);
-            return { task_id: idValue(tr.task_id, '—'), step_id: idOrNull(tr.step_id), step_idx: toNum(tr.step_idx) };
+            return {
+              task_id: idValue(tr.task_id, '—'),
+              step_id: idOrNull(tr.step_id),
+              step_idx: toNum(tr.step_idx),
+              name: nullableStr(tr.name),
+              display_name: nullableStr(tr.display_name),
+              resolved: typeof tr.resolved === 'boolean' ? tr.resolved : null,
+              category: nullableStr(tr.category),
+              kind: nullableStr(tr.kind),
+              objective: nullableStr(tr.objective),
+              objectives: Array.isArray(tr.objectives) ? tr.objectives.map((o) => text(o)).filter(Boolean) : null,
+              area: nullableStr(tr.area),
+              hidden: Boolean(tr.hidden),
+              tracked: typeof tr.tracked === 'boolean' ? tr.tracked : null,
+              accepted: typeof tr.accepted === 'boolean' ? tr.accepted : null,
+              status: nullableStr(tr.status),
+            };
           }),
+          active_quests: asArray<unknown>(questsRaw.active_quests).map(normalizeResolvedQuest).filter((q): q is ResolvedQuest => q !== null),
+          primary_active: normalizeResolvedQuest(questsRaw.primary_active),
+          tracked_quests: asArray<unknown>(questsRaw.tracked_quests).map(normalizeResolvedQuest).filter((q): q is ResolvedQuest => q !== null),
           completed_count: toNum(questsRaw.completed_count),
           tracked_tasks: questsRaw.tracked_tasks ?? null,
+        }
+      : null,
+    terminology: r.terminology && typeof r.terminology === 'object'
+      ? Object.fromEntries(
+          Object.entries(rec(r.terminology)).map(([k, v]) => {
+            const tv = rec(v);
+            return [k, { label: str(tv.label), source: nullableStr(tv.source), verified: Boolean(tv.verified) }];
+          }),
+        )
+      : null,
+    metadata: r.metadata && typeof r.metadata === 'object'
+      ? {
+          loaded: Boolean(rec(r.metadata).loaded),
+          schema: toNum(rec(r.metadata).schema),
+          coverage: rec(r.metadata).coverage ?? null,
         }
       : null,
     team: r.team ?? null,
@@ -627,24 +866,57 @@ export function normalizeQuestInspect(raw: unknown): import('./types').QuestInsp
   const r = rec(raw);
   const mt = r.main_task && typeof r.main_task === 'object' ? rec(r.main_task) : null;
   const mainTaskId = mt ? idOrNull(mt.task_id) : null;
-  // task_id == 0 means "no active task" in the player save (api_quests.rs).
-  const hasActiveTask = Boolean(mt && mainTaskId !== null && text(mainTaskId) !== '0' && text(mainTaskId) !== '');
+  // task_id == 0 means "no task cursor" in the player save (api_quests.rs).
+  const hasTask = Boolean(mt && mainTaskId !== null && text(mainTaskId) !== '0' && text(mainTaskId) !== '');
   const action = r.action && typeof r.action === 'object' ? rec(r.action) : null;
+  const questsRaw = r.quests && typeof r.quests === 'object' ? rec(r.quests) : null;
   return {
     account: str(r.account),
-    main_task: hasActiveTask && mt
+    main_task: hasTask && mt
       ? {
           task_id: mainTaskId as Id,
           name: nullableStr(mt.name),
+          display_name: nullableStr(mt.display_name),
+          resolved: typeof mt.resolved === 'boolean' ? mt.resolved : null,
+          category: nullableStr(mt.category),
+          category_id: toNum(mt.category_id),
+          kind: nullableStr(mt.kind),
+          description: nullableStr(mt.description),
+          subtitle: nullableStr(mt.subtitle),
+          area: nullableStr(mt.area),
+          set_name: nullableStr(mt.set_name),
+          set_title: nullableStr(mt.set_title),
+          hidden: Boolean(mt.hidden),
+          source: nullableStr(mt.source),
+          status: nullableStr(mt.status),
+          is_active: typeof mt.is_active === 'boolean' ? mt.is_active : null,
           step_id: idOrNull(mt.step_id),
           step_idx: toNum(mt.step_idx),
           step_index: toNum(mt.step_index),
           total_steps: toNum(mt.total_steps),
+          objective: nullableStr(mt.objective),
+          objectives: Array.isArray(mt.objectives) ? mt.objectives.map((o) => text(o)).filter(Boolean) : null,
+          unresolved_actions: toNum(mt.unresolved_actions),
+          objective_resolved: typeof mt.objective_resolved === 'boolean' ? mt.objective_resolved : null,
+        }
+      : null,
+    quest: normalizeResolvedQuest(r.quest),
+    quests: questsRaw
+      ? {
+          main: normalizeResolvedQuest(questsRaw.main),
+          tracked: asArray<unknown>(questsRaw.tracked).map(normalizeResolvedQuest).filter((q): q is ResolvedQuest => q !== null),
+          accepted: asArray<unknown>(questsRaw.accepted).map(normalizeResolvedQuest).filter((q): q is ResolvedQuest => q !== null),
+          active: asArray<unknown>(questsRaw.active).map(normalizeResolvedQuest).filter((q): q is ResolvedQuest => q !== null),
+          active_side_tasks: asArray<unknown>(questsRaw.active_side_tasks).map(normalizeResolvedQuest).filter((q): q is ResolvedQuest => q !== null),
+          completed_count: toNum(questsRaw.completed_count),
+          primary_active: normalizeResolvedQuest(questsRaw.primary_active),
         }
       : null,
     action: action
       ? {
           action_id: idOrNull(action.action_id),
+          description: nullableStr(action.description),
+          resolved: typeof action.resolved === 'boolean' ? action.resolved : null,
           target_type: idOrNull(action.target_type),
           server_target_type: idOrNull(action.server_target_type),
           params: action.params ?? null,
@@ -657,12 +929,24 @@ export function normalizeQuestInspect(raw: unknown): import('./types').QuestInsp
     // dependencies is task.def.next: always an array from the backend ([] when none).
     dependencies: Array.isArray(r.dependencies) ? r.dependencies : r.dependencies ?? [],
     map_id: idOrNull(r.map_id),
+    map_name: nullableStr(r.map_name),
+    location: normalizeLocation(r.location),
     temp_team: r.temp_team ?? null,
     blockers: asArray<unknown>(r.blockers).map((b) => text(b)).filter(Boolean),
     actions: asArray<unknown>(r.actions).map((a) => {
       const ar = rec(a);
-      return { action_id: idValue(ar.action_id, '—'), target_type: idOrNull(ar.target_type), necessary: Boolean(ar.necessary), status: str(ar.status, 'unknown') };
+      return {
+        action_id: idValue(ar.action_id, '—'),
+        description: nullableStr(ar.description),
+        resolved: typeof ar.resolved === 'boolean' ? ar.resolved : null,
+        target_type: idOrNull(ar.target_type),
+        necessary: Boolean(ar.necessary),
+        status: str(ar.status, 'unknown'),
+      };
     }),
+    metadata: r.metadata && typeof r.metadata === 'object'
+      ? { loaded: Boolean(rec(r.metadata).loaded), schema: toNum(rec(r.metadata).schema), coverage: rec(r.metadata).coverage ?? null }
+      : null,
     exported_at_ms: toNum(r.exported_at_ms) ?? Date.now(),
   };
 }
@@ -694,6 +978,13 @@ export function normalizeMonitorStatus(raw: unknown): MonitorStatus {
       cpu_percent: toNum(system.cpu_percent),
       memory_mb: toNum(system.memory_mb),
       process_uptime_s: toNum(system.process_uptime_s),
+      sampled_at_ms: toNum(system.sampled_at_ms),
+      game_process: normalizeProcessSnapshot(system.game_process),
+      blueprint_process: normalizeProcessSnapshot(system.blueprint_process),
+      host_cpu_percent: toNum(system.host_cpu_percent),
+      host_memory_used_mb: toNum(system.host_memory_used_mb),
+      host_memory_total_mb: toNum(system.host_memory_total_mb),
+      host_memory_percent: toNum(system.host_memory_percent),
     },
     logs,
     updated_at_ms: toNum(r.updated_at_ms) ?? Date.now(),
@@ -717,6 +1008,13 @@ export function normalizeMonitorHistory(raw: unknown): MonitorHistory {
         memory_mb: toNum(sr.memory_mb),
         online_players: toNum(sr.online_players),
         gateway_latency_ms: toNum(sr.gateway_latency_ms),
+        gateway_listening: typeof sr.gateway_listening === 'boolean' ? sr.gateway_listening : null,
+        game_pid: toNum(sr.game_pid),
+        blueprint_cpu_percent: toNum(sr.blueprint_cpu_percent),
+        blueprint_memory_mb: toNum(sr.blueprint_memory_mb),
+        host_cpu_percent: toNum(sr.host_cpu_percent),
+        host_memory_used_mb: toNum(sr.host_memory_used_mb),
+        host_memory_total_mb: toNum(sr.host_memory_total_mb),
       } satisfies MonitorHistorySample;
     })
     .filter((s): s is MonitorHistorySample => s !== null)
@@ -728,6 +1026,12 @@ export function normalizeMonitorHistory(raw: unknown): MonitorHistory {
     retention_minutes: toNum(r.retention_minutes) ?? 60,
     generated_at_ms: generated,
     notes: asArray<unknown>(r.notes).map((n) => str(n)).filter(Boolean),
+    last_valid: r.last_valid && typeof r.last_valid === 'object'
+      ? Object.fromEntries(Object.entries(rec(r.last_valid)).map(([k, v]) => [k, toNum(v)]))
+      : null,
+    definitions: r.definitions && typeof r.definitions === 'object'
+      ? Object.fromEntries(Object.entries(rec(r.definitions)).map(([k, v]) => [k, str(v)]))
+      : null,
   };
 }
 

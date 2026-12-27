@@ -4,6 +4,8 @@ script_names.txt
 data/
 captures/
 recordings/
+# local Blueprint acceptance screenshots (private; includes restricted artwork)
+docs/blueprint/screenshots/
 clientpatch/src/
 clientpatch/out/
 

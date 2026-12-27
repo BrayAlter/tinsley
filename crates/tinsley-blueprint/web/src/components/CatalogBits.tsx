@@ -100,8 +100,8 @@ export function ItemIcon({
         <img
           src={src}
           alt=""
-          loading="lazy"
-          decoding="async"
+          loading={portrait ? 'eager' : 'lazy'}
+          decoding={portrait ? 'sync' : 'async'}
           draggable={false}
           onLoad={(e) => {
             const img = e.currentTarget;

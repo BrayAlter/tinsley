@@ -289,8 +289,8 @@ a {
 
 .brand {
   height: 88px;
-  padding: 0 20px;
-  gap: 14px;
+  padding: 0 16px;
+  gap: 11px;
   border-bottom: 1px solid var(--w-line-soft);
   background: linear-gradient(180deg, rgba(18, 29, 42, 0.75), transparent);
 }
@@ -299,8 +299,33 @@ a {
   color: var(--gold-bright);
 }
 
+/* Sidebar branding fits inside 252px: 36px emblem + 11px gap + 16px side
+   padding leaves 172px for the text lockup. The full subtitle wraps cleanly
+   when zoom/text scaling needs it instead of clipping or overflowing. */
+.brand .brand-logo {
+  gap: 11px;
+  max-width: 100%;
+}
+
+.brand .brand-logo-text {
+  gap: 2px;
+  max-width: 100%;
+  white-space: normal;
+}
+
 .brand .brand-logo-name {
-  font-size: 26px;
+  font-size: 24px;
+  letter-spacing: 0.12em;
+}
+
+.brand .brand-logo-sub {
+  font-size: 9.5px;
+  letter-spacing: 0.065em;
+  line-height: 1.22;
+  white-space: normal;
+  text-wrap: balance;
+  max-width: 100%;
+  color: var(--muted);
 }
 
 .nav {
@@ -1821,10 +1846,18 @@ a {
 .ws-instruments {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0 -26px;
   border-top: 1px solid var(--w-line);
   background: rgba(7, 13, 21, 0.3);
+}
+
+.ws-instrument:nth-child(4n) {
+  border-right: none;
+}
+
+.ws-instrument:nth-child(n + 5) {
+  border-top: 1px solid var(--w-line-soft);
 }
 
 .ws-instrument {
@@ -2012,6 +2045,27 @@ a {
   color: var(--ivory);
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.ws-chart-now.is-unavailable {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--warn);
+  max-width: 46%;
+}
+
+.ws-chart-lastvalid {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.ws-chart-lastvalid.is-live {
+  color: var(--faint);
 }
 
 .ws-chart-now small {
@@ -2394,7 +2448,12 @@ a {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .ws-instrument:nth-child(3) {
+  .ws-instrument {
+    border-right: 1px solid var(--w-line-soft);
+    border-top: none;
+  }
+
+  .ws-instrument:nth-child(3n) {
     border-right: none;
   }
 
@@ -2711,4 +2770,53 @@ a {
   .ws-dial-value {
     transition: none;
   }
+}
+
+
+/* ------------------------------------------------------------------
+   Impeccable readability corrections — larger operational labels and
+   condensed display type reserved for headings/prominent metrics.
+   ------------------------------------------------------------------ */
+
+.ws-instrument-label {
+  font-size: 10.5px;
+  letter-spacing: 0.075em;
+  color: var(--muted);
+}
+
+.ws-instrument-sub {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.ws-chart-title {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  letter-spacing: 0.055em;
+  color: var(--muted);
+  text-transform: none;
+}
+
+.ws-chart-now {
+  font-size: 24px;
+}
+
+.ws-telemetry-note,
+.ws-telemetry-help-body {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.meta-stamp {
+  font-size: 11px;
+  letter-spacing: 0.035em;
+  color: var(--muted);
+}
+
+.mini-label {
+  font-size: 10.5px;
+  letter-spacing: 0.075em;
+  color: var(--muted);
 }

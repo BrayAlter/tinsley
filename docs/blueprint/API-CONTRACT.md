@@ -72,46 +72,87 @@ writes it to `<blueprint_data>/bootstrap-owner-password.txt` (gitignored under `
 - `GET /api/overview` ->
   `{environment:{id,label,description,is_live}, server_time_ms,
     build:{commit,branch,client_version,dataset_version,binary_sha256,verified_tag},
-    services:[{id,label,port,healthy,pid,detail}],
+    services:[{id,label,port,healthy,pid,detail,ownership,owned}],
     online_players:number|null, online_source:string,
-    registered_accounts:number, uptime:{blueprint_seconds,gateway_seconds|null},
+    registered_accounts:number, account_class_counts:{player,tester,synthetic,unknown},
+    uptime:{blueprint_seconds,gateway_seconds|null},
     cpu_percent:number|null, memory_mb:number|null,
+    telemetry:{sampled_at_ms,gateway_listening,gateway_latency_ms,online_players,
+      game_server_process,blueprint_process,host:{cpu_percent,memory_used_mb,
+      memory_total_mb,memory_percent}}|null,
     dataset:{files,task_count,source},
     last_backup:{name,created_at_ms}|null,
     recorder:{healthy,capture_files,latest_capture},
     maintenance:{enabled,message},
     recent_audit:[AuditEntry], recent_activity:[{ts_ms,kind,message}],
-    availability:{online_players:boolean,cpu_memory:boolean,last_backup:boolean}}`
+    availability:{online_players,cpu_memory,last_backup,blueprint_metrics,host_metrics,
+      game_server_metrics}}`
+  `ownership` is `not_running|blueprint_child|configured_binary|unverified`; only
+  verified PIDs are `owned:true`. Telemetry groups are explicit: the top-level
+  `cpu_percent`/`memory_mb` are the game server process (`tinsley-server.exe`), never
+  Blueprint or host values. `gateway_latency_ms` is a loopback TCP connect probe (not
+  player network latency) and is null while the gateway is not listening.
+- `GET /api/metadata` (any authenticated role) -> `{loaded,loaded_from,schema,
+    generated_by,sources:{table:{file,rows,sha256}},localization,coverage,terminology,
+    categories,currencies:[{money_type,name,display_name,resolved,item_id,icon_url,
+    premium,source}],quests_count,maps_count}`. Read-only summary of
+  `data/blueprint/metadata.json`; unresolved names are `null` and the UI keeps explicit
+  technical-ID fallbacks.
 
 ## Players
 
-- `GET /api/players?q=&limit=&offset=&class=player|tester|synthetic` ->
-  `{total,players:[{account,account_class:"player"|"tester"|"synthetic",
-    account_class_basis:"prefix"|"default",uid,online,level,world_level,team_exp,map_id,
-    map_name:string|null,current_task:{task_id,step_id}|null,
-    active_task_name:string|null,completed_tasks,roster_count,modified_ms,synthetic}]}`
-  Classification is conservative and prefix-based: `tester\d*` -> `tester`
-  (`account_class_basis:"prefix"`); harness prefixes `itest*`, `itestwait*`,
-  `qareadinessprobe*`, `probe*`, `conformance*`, `regress*`, `verify-replay*`,
-  `official-replay*`, `sysreplay*`, `sys-*`, `dbg*`, `bpe2e*`, `bp-*` -> `synthetic`
-  (`"prefix"`); everything else -> `player` (`"default"`). The legacy `synthetic`
-  boolean remains for compatibility but is not used for `account_class`.
-  `class` filters on `account_class`; an unknown value returns HTTP 400.
-  `map_name` / `active_task_name` are populated only from explicit authored `name`
-  fields in local tables (`tasks.json`, `map_teams.json`) and are `null` otherwise;
-  IDs remain the source of truth.
+- `GET /api/players?q=&limit=&offset=&class=player|tester|synthetic|unknown` ->
+  `{total,players:[{account,account_class:"player"|"tester"|"synthetic"|"unknown",
+    account_class_basis:string,account_class_confidence:"heuristic",
+    account_class_authoritative:false,uid,online,level,level_label,world_level,
+    world_level_label,team_exp,team_exp_label,map_id,map_name:string|null,
+    map_label:string|null,map_kind,map_kind_label,location:{...}|null,
+    current_task:{task_id,step_id}|null,current_task_name:string|null,
+    current_task_status:string|null,active_task_name:string|null,
+    completed_tasks,roster_count,modified_ms,synthetic}]}`
+  Classification is heuristic and explicitly non-authoritative:
+  `tester` or `tester\d+` -> `tester`; QA/harness prefixes (`qa*`, `qareadinessprobe*`,
+  `itest*`, `itestwait*`, `probe*`, `conformance*`, `regress*`, `verify-replay*`,
+  `official-replay*`, `sysreplay*`, `sys-*`, `dbg*`, `bpe2e*`, `bp-*`, `qa_*`) ->
+  `synthetic`; single-character/unclassifiable names -> `unknown`; otherwise `player`.
+  `account_class_basis` is a readable `Heuristic: ...` explanation (never `basis prefix`).
+  The legacy `synthetic` boolean remains for compatibility. `class` filters on
+  `account_class`; an unknown value returns HTTP 400.
+  `current_task_name`/`active_task_name` are populated only from resolved authored metadata
+  (or secondary `tasks.json` names) and are `null` when unresolved; IDs remain the source
+  of truth. `map_label`/`location` resolve through metadata and fall back explicitly.
 - `GET /api/players/{account}` ->
-  `{account,account_class,account_class_basis,uid,online,level,world_level,team_exp,map_id,
-    map_name:string|null,active_task_name:string|null,stamina,
-    characters:[{inst_id,character_id,level,break_level,motive_uniq_id,break_level?}],
-    roster:[character_id], wallet:[{money_type,amount}], inventory:[{item_id,count,name,category}],
-    quests:{main:{task_id,step_idx,step_id,progress_count},accepted_tasks,
-      side_tasks_active:[{task_id,step_id,step_idx}],completed_count,tracked_tasks},
-    team:{slot,members:[{inst_id,character_id,gems:[{slot,item_id,state}]}]},
+  `{account,account_class,account_class_basis,account_class_confidence,
+    account_class_authoritative,uid,online,level,level_label,world_level,world_level_label,
+    team_exp,team_exp_label,map_id,map_name,map_label,map_kind,map_kind_label,
+    location:{map_id,name,display_name,region_name,subregion_name,kind,kind_label,resolved,
+    source},active_task_name,current_task_name,current_task_status,stamina,stamina_label,
+    characters:[{inst_id,character_id,name,icon_url,level,break_level,motive_uniq_id}],
+    roster:[character_id],
+    wallet:[{money_type,amount,name,display_name,resolved,item_id,icon_url,premium,source}],
+    currency_catalog:[...], inventory:[{item_id,count,name,category}],
+    quests:{main:{task_id,name,display_name,category,category_id,area,set_name,description,
+      status:"active"|"completed",is_active,objective,objectives,objective_resolved,
+      step_id,step_idx,total_steps,progress_count,source,resolved},
+      primary_active:{...}|null,tracked:[ResolvedQuest],accepted:[ResolvedQuest],
+      active_quests:[ResolvedQuest],active:[ResolvedQuest],active_side_tasks:[ResolvedQuest],
+      side_tasks_active:[...],completed:[task_id],completed_count,tracked_tasks,
+      accepted_tasks},
+    team:{slot,members:[{inst_id,character_id,name,gems:[{slot,item_id,state}]}]},
     reactor:{gems:[{inst_id,slot,item_id,state}]},
     mail:{claimed_ids,deleted_ids,admin_mails:[{mail_id,subject,claimed,delivered_at_ms}]},
+    terminology:{...},metadata:{loaded,schema,coverage},
     files:[{name,size,modified_ms}]}`
-  (never include raw secrets; missing files are reported as absent, not fabricated).
+  Resolved quests include `resolved:boolean`, `display_name` (authored name or
+  `Quest #<id>` fallback), category, area/location, objectives/objective text, and
+  `status` derived from the save's finished/completed lists before active tracking —
+  a completed task is never labelled active because its ID remains in a progression
+  field. Characters carry their verified portrait `icon_url`; the dossier labels the
+  active team leader separately from the owned roster. Wallet entries use
+  `c_moneytable + p_moneytable` names/items and catalog icon URLs; unresolved money
+  types keep `Money type N`. `level_label`/`stamina_label` use verified terminology
+  (`Reputation Level`, `Vitality`) with fallbacks where unverified. Never include
+  raw secrets; missing files are reported as absent, not fabricated.
 - Supported moderation/account actions in v1: reward delivery via Sparrow Post only.
   Account creation, password reset, kick, ban, unban are reported `unavailable` in
   `/api/capabilities` until gateway integration exists; UI must not fake them.
@@ -200,27 +241,44 @@ file at startup (Vitality cap/regen if integrated); everything else is reported 
 
 ## Quest inspector
 
-- `GET /api/quests/inspect?account=` -> `{account,main_task:{task_id,name,step_id,step_idx,
-    step_index,total_steps},action:{action_id,target_type,server_target_type,params},
+- `GET /api/quests/inspect?account=` -> `{account,main_task:{task_id,name,display_name,
+    category,area,set_name,description,status,is_active,step_id,step_idx,step_index,
+    total_steps,objective,objectives,objective_resolved,resolved},location:{...}|null,
+    action:{action_id,description,target_type,server_target_type,params},
     conditions:[{kind,status:"verified"|"failed"|"unsupported"|"unknown"|
     "missing_evidence",detail}],dependencies,map_id,temp_team,blockers:[string],
-    actions:[{action_id,target_type,necessary,status}],exported_at_ms}`
+    actions:[{action_id,description,target_type,necessary,status}],
+    quests:{active:[ResolvedQuest],tracked:[ResolvedQuest],accepted:[ResolvedQuest]},
+    exported_at_ms}`
+  Task/step/action IDs remain secondary technical metadata; authored names, objective
+  descriptions and locations come from the read-only metadata layer when available.
 - `GET /api/quests/export?account=` -> same JSON with `Content-Disposition: attachment`.
 
 ## Clockwork monitoring
 
-- `GET /api/monitor/status` -> `{services:[...],system:{cpu_percent,memory_mb,process_uptime_s},
-    logs:{server,recorder,gateway} sizes, updated_at_ms}`
+- `GET /api/monitor/status` -> `{services:[...with ownership/owned],system:{cpu_percent,
+    memory_mb,process_uptime_s,sampled_at_ms,game_process:{pid,name,cpu_percent,
+    memory_mb,uptime_s,creation_time_ms}|null,blueprint_process:{...}|null,
+    host_cpu_percent,host_memory_used_mb,host_memory_total_mb,host_memory_percent,
+    notes:{cpu_percent,blueprint_process,host_*}},logs:{server,recorder,gateway} sizes,
+    updated_at_ms}`
 - `GET /api/monitor/logs?service=gateway|recorder|server|blueprint&severity=&q=&limit=`
   -> `{entries:[{ts,service,severity,line}],total,truncated}` (bounded tail, secrets redacted)
 - `GET /api/monitor/history?minutes=60` (any authenticated role; default 60, clamped
   to 1..=720) -> `{samples:[{ts_ms,cpu_percent,memory_mb,online_players,
-  gateway_latency_ms}],interval_seconds:15,retention_minutes:720,
-  generated_at_ms,notes:[string]}`. The backend sampler records real samples
+  gateway_latency_ms,gateway_listening,game_pid,blueprint_cpu_percent,
+  blueprint_memory_mb,host_cpu_percent,host_memory_used_mb,host_memory_total_mb}],
+  interval_seconds:15,retention_minutes:720,generated_at_ms,notes:[string],
+  last_valid:{any_sample_ms,blueprint_cpu_ms,blueprint_memory_ms,game_cpu_ms,
+  game_memory_ms,gateway_latency_ms,gateway_listening_ms,host_cpu_ms,host_memory_ms,
+  online_players_ms},definitions:{...}}`. The backend sampler records real samples
   immediately at startup and every 15 seconds into an in-memory ring (2880 samples)
   and `<bp_dir>/metrics_history.jsonl` (tail reloaded at startup). Measurements are
-  `null` when unavailable (probe disabled, gateway not listening, session registry
-  absent/stale); nothing is fabricated. Works with zero samples.
+  `null` when unavailable (offline service, probe disabled, gateway not listening,
+  session registry absent/stale); nothing is fabricated. Current values are only the
+  latest sample; offline charts keep their history and expose `last_valid` separately.
+  Works with zero samples. Legacy `cpu_percent`/`memory_mb` remain the game server
+  process; Blueprint and host values are separate fields.
 - `GET /api/monitor/export?limit=` -> diagnostic JSON bundle download.
 
 ## Archive (checkpoints)
@@ -260,10 +318,14 @@ modified by Blueprint; they remain readable clone sources.
 
 ## Services (server control center)
 
-- `GET /api/services` -> same service status list as overview.
+- `GET /api/services` -> same service status list as overview, including `ownership`
+  and `owned`.
 - `POST /api/services/{id}/start|stop|restart` `{confirm:"START"|"STOP"|"RESTART"}`
-  (owner/admin + Developer Mode; ids `game_gateway`, `recorder_gateway`; refuses to
-  kill processes not owned by this repo or unrelated ports; logs audit).
+  (owner/admin + Developer Mode; ids `game_gateway`, `recorder_gateway`; serialized;
+  refuses duplicate instances and refuses to manage any PID whose executable is not
+  the exact configured service binary or whose tracked creation time changed; uses
+  native Win32 termination; logs audit). Blueprint remains accessible while supervised
+  services are stopped.
 - Build info: `GET /api/builds` -> `{current_binary_sha256,verified_baseline_binary_sha256,
     verified_tag,available_binaries:[{path,sha256,modified_ms}],deployment_supported:false,
     note}` (deployment/rollback actions are P2, reported unavailable rather than faked).

@@ -47,21 +47,13 @@ Headless Edge via Playwright at `1440×1000` and `390×844` against an isolated 
 
 ### Screenshots
 
-Stored under `docs/blueprint/screenshots/` (compressed WebP, 1.5 MB total).
-
-Before (previous refined UI) vs after (Gilded Workshop):
-
-| Module | Before | After |
-| --- | --- | --- |
-| Login | `before-login.webp` | `after-login.webp`, `after-mobile-login.webp` |
-| Overview | `before-overview.webp` | `after-overview.webp` |
-| Players | `before-player.webp` | `after-player.webp`, `after-mobile-player.webp` |
-| Game Catalog | `before-catalog.webp` | `after-catalog.webp`, `after-catalog-drawer.webp`, `after-mobile-catalog.webp` |
-| Sparrow Post | `before-sparrow.webp` | `after-sparrow-attachment.webp` |
-| Rewards | — | `after-rewards-preview.webp` |
-| Clockwork / Archive / Foundry / Services / Audit / Settings | `before-settings.webp` | `after-clockwork.webp`, `after-archive.webp`, `after-foundry.webp`, `after-services.webp`, `after-audit.webp`, `after-settings.webp` |
-
-QA run logs and full-resolution captures remain in the local scratch directory `C:/Users/brian/AppData/Local/hermes/cache/scratch/blueprint-refinement/` (`workshop-final`, `workshop-final2`, `workshop-final3`, `workshop-final4`) and `scratch/blueprint-qa/`.
+The earlier Git-tracked WebP captures were removed from tracked documentation during the
+final hardening pass because they contained private catalog/character artwork. Current
+acceptance captures are kept **local-only** under the gitignored
+`docs/blueprint/screenshots/` directory (excluded from commits and distribution) and are
+listed with their evidence in `FINAL-HARDENING-AND-ACCEPTANCE.md`. QA run logs and
+full-resolution captures remain in local scratch directories; no restricted artwork is
+committed.
 
 ## 4. Automated verification
 

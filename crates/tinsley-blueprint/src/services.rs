@@ -1,15 +1,23 @@
 //! Service health probes, PID ownership checks and controlled process control.
+//!
+//! Native Win32 APIs are used for process metrics, port ownership and
+//! termination so polling never spawns PowerShell, netstat or taskkill.
 
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
-use crate::util::{now_ms, read_json};
+use crate::util::now_ms;
+use crate::winprobe;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use tokio::net::TcpStream;
+use tokio::sync::Mutex as AsyncMutex;
+
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ServiceStatus {
@@ -19,13 +27,81 @@ pub struct ServiceStatus {
     pub healthy: bool,
     pub pid: Option<u32>,
     pub detail: String,
+    /// Whether the process behind `pid` was verified as belonging to Blueprint:
+    /// `blueprint_child`, `configured_binary`, `unverified` or `not_running`.
+    pub ownership: String,
+    pub owned: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct ProcessSnapshot {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: Option<f64>,
+    pub memory_mb: Option<f64>,
+    pub uptime_s: Option<f64>,
+    pub creation_time_ms: Option<i64>,
+}
+
+impl ProcessSnapshot {
+    fn from_metrics(m: winprobe::ProcessMetrics) -> Self {
+        Self {
+            pid: m.pid,
+            name: m.name,
+            cpu_percent: m.cpu_percent,
+            memory_mb: m.memory_mb,
+            uptime_s: m.uptime_s,
+            creation_time_ms: m.creation_time_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
 pub struct SystemMetrics {
+    /// Game server process metrics (kept as the primary fields for existing
+    /// clients and metrics history). Null when no game server process exists.
     pub cpu_percent: Option<f64>,
     pub memory_mb: Option<f64>,
     pub process_uptime_s: Option<f64>,
+    /// Explicit, separately labelled process groups.
+    pub game_process: Option<ProcessSnapshot>,
+    pub blueprint_process: Option<ProcessSnapshot>,
+    /// Host-wide metrics, separated from both process groups.
+    pub host_cpu_percent: Option<f64>,
+    pub host_memory_used_mb: Option<f64>,
+    pub host_memory_total_mb: Option<f64>,
+    pub host_memory_percent: Option<f64>,
+    pub sampled_at_ms: i64,
+}
+
+#[derive(Clone, Debug)]
+struct OwnedChild {
+    service: String,
+    pid: u32,
+    creation_time_ms: Option<i64>,
+}
+
+fn owned_children() -> &'static StdMutex<HashMap<u32, OwnedChild>> {
+    static OWNED: OnceLock<StdMutex<HashMap<u32, OwnedChild>>> = OnceLock::new();
+    OWNED.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn control_lock() -> &'static AsyncMutex<()> {
+    static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| AsyncMutex::new(()))
+}
+
+fn prune_owned_children() {
+    let mut map = owned_children().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, c| winprobe::alive(c.pid, c.creation_time_ms));
+}
+
+fn tracked_child(pid: u32) -> Option<OwnedChild> {
+    owned_children()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&pid)
+        .cloned()
 }
 
 pub async fn tcp_open(port: u16) -> bool {
@@ -33,7 +109,7 @@ pub async fn tcp_open(port: u16) -> bool {
         return false;
     }
     let addr = format!("127.0.0.1:{port}");
-    match tokio::time::timeout(Duration::from_millis(250), TcpStream::connect(&addr)).await {
+    match tokio::time::timeout(Duration::from_millis(200), TcpStream::connect(&addr)).await {
         Ok(Ok(_)) => true,
         _ => false,
     }
@@ -66,68 +142,19 @@ pub async fn http_server_info_ok(port: u16) -> bool {
             && (text.contains("server_info") || text.contains("\"Code\""));
         Some(ok)
     };
-    match tokio::time::timeout(Duration::from_millis(700), fut).await {
+    match tokio::time::timeout(Duration::from_millis(450), fut).await {
         Ok(Some(v)) => v,
         _ => false,
     }
 }
 
-fn run_ps(script: &str) -> Option<String> {
-    #[cfg(not(windows))]
-    {
-        let _ = script;
-        None
-    }
-    #[cfg(windows)]
-    {
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
-    }
-}
-
-pub fn ports_pids() -> std::collections::HashMap<u16, u32> {
-    let mut out = std::collections::HashMap::new();
-    #[cfg(windows)]
-    {
-        let Ok(res) = Command::new("netstat").args(["-ano"]).stdin(Stdio::null()).output() else {
-            return out;
-        };
-        let text = String::from_utf8_lossy(&res.stdout);
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 5 || !parts[0].eq_ignore_ascii_case("TCP") {
-                continue;
-            }
-            if !parts[3].eq_ignore_ascii_case("LISTENING") {
-                continue;
-            }
-            let Some((_, port_s)) = parts[1].rsplit_once(':') else {
-                continue;
-            };
-            let (Ok(port), Ok(pid)) = (port_s.parse::<u16>(), parts[4].parse::<u32>()) else {
-                continue;
-            };
-            out.entry(port).or_insert(pid);
-        }
-    }
-    out
+/// Port -> owning PID for listening TCP sockets, read natively via
+/// `GetExtendedTcpTable` (no `netstat.exe` child process).
+pub fn ports_pids() -> HashMap<u16, u32> {
+    winprobe::ports_pids()
 }
 
 pub async fn pid_for_port(port: u16) -> Option<u32> {
-    // `netstat -ano` is an order of magnitude faster than spawning PowerShell
-    // for each port and gives the same owning PID on Windows.
     tokio::task::spawn_blocking(move || ports_pids().get(&port).copied())
         .await
         .ok()
@@ -142,28 +169,36 @@ pub struct ProcInfo {
     pub executable_path: Option<String>,
     #[serde(default, alias = "CommandLine")]
     pub command_line: Option<String>,
+    #[serde(default)]
+    pub creation_time_ms: Option<i64>,
 }
 
+/// Inspect a process natively (image path + creation time). Command line is not
+/// probed because reading the remote PEB is unnecessary for ownership checks.
 pub async fn process_info(pid: u32) -> Option<ProcInfo> {
-    let script = format!(
-        "Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\" | Select-Object Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
-    );
-    let s = tokio::task::spawn_blocking(move || run_ps(&script))
-        .await
-        .ok()??;
-    serde_json::from_str::<ProcInfo>(&s).ok()
+    tokio::task::spawn_blocking(move || {
+        let (name, executable_path, creation_time_ms) = winprobe::process_info(pid)?;
+        Some(ProcInfo {
+            name,
+            executable_path,
+            command_line: None,
+            creation_time_ms,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
-pub async fn system_metrics(probe: bool) -> SystemMetrics {
+pub async fn system_metrics(probe: bool, game_gate_port: u16) -> SystemMetrics {
     if !probe {
         return SystemMetrics {
-            cpu_percent: None,
-            memory_mb: None,
-            process_uptime_s: None,
+            sampled_at_ms: now_ms(),
+            ..Default::default()
         };
     }
-    // PowerShell process inspection costs ~1s on this host; cache briefly so
-    // Overview and Clockwork polling stay responsive without fabricating data.
+    // Native probes are cheap, but a short cache keeps Overview/Clockwork
+    // polling from taking a snapshot per HTTP request.
     static CACHE: OnceLock<StdMutex<Option<(i64, SystemMetrics)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| StdMutex::new(None));
     let now0 = now_ms();
@@ -172,64 +207,75 @@ pub async fn system_metrics(probe: bool) -> SystemMetrics {
             return val;
         }
     }
-    let metrics = compute_system_metrics().await;
+    let metrics = compute_system_metrics(game_gate_port).await;
     *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now0, metrics.clone()));
     metrics
 }
 
-async fn compute_system_metrics() -> SystemMetrics {
-    let script = r#"$ErrorActionPreference='SilentlyContinue'; $p = Get-Process -Name 'tinsley-server' -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1; if ($p) { try { $start=[DateTimeOffset]$p.StartTime; $cpu=[double]$p.CPU; $mem=[int64]$p.WorkingSet64; @{cpu=$cpu; mem=$mem; start_ms=$start.ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress } catch { } }"#;
-    let raw = tokio::task::spawn_blocking(move || run_ps(script))
-        .await
-        .ok()
-        .flatten();
-    let Some(raw) = raw else {
-        return SystemMetrics {
-            cpu_percent: None,
-            memory_mb: None,
-            process_uptime_s: None,
-        };
-    };
-    let v: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(_) => {
-            return SystemMetrics {
-                cpu_percent: None,
-                memory_mb: None,
-                process_uptime_s: None,
+async fn compute_system_metrics(game_gate_port: u16) -> SystemMetrics {
+    tokio::task::spawn_blocking(move || {
+        let host = winprobe::host_metrics();
+        let blueprint_process = winprobe::process_metrics(std::process::id());
+
+        // Locate the game server process: prefer the process listening on the
+        // configured gateway port, otherwise any running `tinsley-server.exe`.
+        let ports = winprobe::ports_pids();
+        let mut candidate: Option<u32> = ports.get(&game_gate_port).copied();
+        if let Some(pid) = candidate {
+            let name = winprobe::process_name(pid).unwrap_or_default();
+            if !name.eq_ignore_ascii_case("tinsley-server.exe") {
+                candidate = None;
             }
         }
-    };
-    let start_ms = v.get("start_ms").and_then(|x| x.as_i64()).unwrap_or(0);
-    let now = now_ms();
-    let uptime_s = if start_ms > 0 {
-        ((now - start_ms) as f64 / 1000.0).max(0.001)
-    } else {
-        0.0
-    };
-    let cpu_secs = v.get("cpu").and_then(|x| x.as_f64()).unwrap_or(0.0);
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get() as f64)
-        .unwrap_or(1.0)
-        .max(1.0);
-    let cpu_percent = if uptime_s > 0.0 {
-        Some((cpu_secs / uptime_s * 100.0 / cores).clamp(0.0, 100.0))
-    } else {
-        Some(0.0)
-    };
-    let memory_mb = v.get("mem").and_then(|x| x.as_f64()).map(|b| b / (1024.0 * 1024.0));
-    SystemMetrics {
-        cpu_percent,
-        memory_mb,
-        process_uptime_s: if start_ms > 0 { Some(uptime_s) } else { None },
-    }
+        let mut game_metrics: Option<winprobe::ProcessMetrics> = None;
+        if let Some(pid) = candidate {
+            game_metrics = winprobe::process_metrics(pid);
+        }
+        if game_metrics.is_none() {
+            let mut best: Option<winprobe::ProcessMetrics> = None;
+            for pid in winprobe::pids_by_name("tinsley-server.exe") {
+                if let Some(m) = winprobe::process_metrics(pid) {
+                    let better = best
+                        .as_ref()
+                        .map(|b| m.memory_mb.unwrap_or(0.0) > b.memory_mb.unwrap_or(0.0))
+                        .unwrap_or(true);
+                    if better {
+                        best = Some(m);
+                    }
+                }
+            }
+            game_metrics = best;
+        }
+
+        let game_process = game_metrics.map(ProcessSnapshot::from_metrics);
+        let blueprint_process = blueprint_process.map(ProcessSnapshot::from_metrics);
+        SystemMetrics {
+            cpu_percent: game_process.as_ref().and_then(|p| p.cpu_percent),
+            memory_mb: game_process.as_ref().and_then(|p| p.memory_mb),
+            process_uptime_s: game_process.as_ref().and_then(|p| p.uptime_s),
+            game_process,
+            blueprint_process,
+            host_cpu_percent: host.cpu_percent,
+            host_memory_used_mb: host.memory_used_mb,
+            host_memory_total_mb: host.memory_total_mb,
+            host_memory_percent: host.memory_percent,
+            sampled_at_ms: now_ms(),
+        }
+    })
+    .await
+    .unwrap_or_default()
 }
 
 pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
-    let game_gate_ok = tcp_open(cfg.game_gate_port).await;
-    let game_http_ok = http_server_info_ok(cfg.game_http_port).await;
-    let rec_gate_ok = tcp_open(cfg.recorder_gate_port).await;
-    let rec_http_ok = tcp_open(cfg.recorder_http_port).await;
+    // Probe all four endpoints concurrently. When services are offline a
+    // Windows loopback connect can take the full timeout; sequential probes
+    // used to add ~1.5 s to every Overview/Clockwork/Services request.
+    let (game_gate_ok, game_http_ok, rec_gate_ok, rec_http_ok) = tokio::join!(
+        tcp_open(cfg.game_gate_port),
+        http_server_info_ok(cfg.game_http_port),
+        tcp_open(cfg.recorder_gate_port),
+        tcp_open(cfg.recorder_http_port)
+    );
 
     let mut out = Vec::new();
     let mut push = |id: &str, label: &str, port: u16, healthy: bool, detail_ok: String, detail_no: String| {
@@ -240,6 +286,8 @@ pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
             healthy,
             pid: None,
             detail: if healthy { detail_ok } else { detail_no },
+            ownership: "not_running".to_string(),
+            owned: false,
         });
     };
     push(
@@ -280,8 +328,44 @@ pub async fn collect_services(cfg: &Config) -> Vec<ServiceStatus> {
             .await
             .unwrap_or_default();
         for svc in out.iter_mut() {
-            if svc.healthy {
-                svc.pid = pids.get(&svc.port).copied();
+            if !svc.healthy {
+                continue;
+            }
+            if let Some(pid) = pids.get(&svc.port).copied() {
+                svc.pid = Some(pid);
+                let tracked = tracked_child(pid);
+                if let Some(info) = process_info(pid).await {
+                    let service_kind = match svc.id.as_str() {
+                        "game_gateway" | "game_directory" => Some(ServiceId::GameGateway),
+                        "recorder_gateway" | "recorder_http" => Some(ServiceId::RecorderGateway),
+                        _ => None,
+                    };
+                    let verified = service_kind
+                        .map(|id| verify_pid_ownership(cfg, id, pid, &info).is_ok())
+                        .unwrap_or(false);
+                    let tracked_ok = tracked
+                        .as_ref()
+                        .map(|c| {
+                            match (c.creation_time_ms, info.creation_time_ms) {
+                                (Some(a), Some(b)) => (a - b).abs() <= 2000,
+                                _ => true,
+                            }
+                        })
+                        .unwrap_or(false);
+                    if verified && tracked_ok && tracked.is_some() {
+                        svc.ownership = "blueprint_child".into();
+                        svc.owned = true;
+                    } else if verified {
+                        svc.ownership = "configured_binary".into();
+                        svc.owned = true;
+                    } else {
+                        svc.ownership = "unverified".into();
+                        svc.owned = false;
+                    }
+                } else {
+                    svc.ownership = "unverified".into();
+                    svc.owned = false;
+                }
             }
         }
     }
@@ -342,7 +426,8 @@ fn norm_path(s: &str) -> String {
     s.replace('/', "\\").to_ascii_lowercase()
 }
 
-/// Verify that a PID belongs to the configured service binary before any kill.
+/// Verify that a PID belongs to the exact configured service binary before any
+/// control operation. No name-only or repository-wide fallback is allowed.
 pub fn verify_pid_ownership(cfg: &Config, id: ServiceId, pid: u32, info: &ProcInfo) -> Result<(), String> {
     let bin = id.bin(cfg);
     let bin_norm = norm_path(&bin.to_string_lossy());
@@ -354,27 +439,11 @@ pub fn verify_pid_ownership(cfg: &Config, id: ServiceId, pid: u32, info: &ProcIn
         .as_deref()
         .map(norm_path)
         .unwrap_or_default();
-    let cmd = info
-        .command_line
-        .as_deref()
-        .map(norm_path)
-        .unwrap_or_default();
-    if exe == bin_canon || exe == bin_norm {
-        return Ok(());
-    }
-    if !cmd.is_empty() && (cmd.contains(&bin_canon) || cmd.contains(&bin_norm)) {
-        return Ok(());
-    }
-    let repo = norm_path(&cfg.repo_root.to_string_lossy());
-    let bin_name = bin
-        .file_name()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    if !exe.is_empty() && exe.contains(&repo) && exe.ends_with(&bin_name) {
+    if !exe.is_empty() && (exe == bin_canon || exe == bin_norm) {
         return Ok(());
     }
     Err(format!(
-        "refusing to manage PID {pid}: executable '{}' is not owned by this repository/binary ({})",
+        "refusing to manage PID {pid}: executable '{}' is not the configured service binary ({})",
         info.executable_path.as_deref().unwrap_or("unknown"),
         bin.display()
     ))
@@ -391,36 +460,35 @@ async fn owned_pid(cfg: &Config, id: ServiceId) -> ApiResult<Option<u32>> {
         ))
     })?;
     verify_pid_ownership(cfg, id, pid, &info).map_err(ApiError::conflict)?;
+    if let Some(tracked) = tracked_child(pid) {
+        if let (Some(expected), Some(actual)) = (tracked.creation_time_ms, info.creation_time_ms) {
+            if (expected - actual).abs() > 2000 {
+                return Err(ApiError::conflict(format!(
+                    "refusing to manage PID {pid}: process creation time does not match the child Blueprint started"
+                )));
+            }
+        }
+    }
     Ok(Some(pid))
 }
 
 pub async fn stop_service(cfg: &Config, id: ServiceId) -> ApiResult<String> {
+    let _guard = control_lock().lock().await;
     let port = id.port(cfg);
     let Some(pid) = owned_pid(cfg, id).await? else {
         return Ok(format!("{} already stopped (port {} free)", id.as_str(), port));
     };
-    #[cfg(windows)]
-    {
-        let status = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| ApiError::internal(format!("taskkill failed: {e}")))?;
-        if !status.status.success() {
-            let msg = String::from_utf8_lossy(&status.stderr);
-            return Err(ApiError::internal(format!(
-                "failed to stop {} PID {pid}: {}",
-                id.as_str(),
-                msg.trim()
-            )));
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = pid;
-        return Err(ApiError::internal("service control is only supported on Windows"));
-    }
-    for _ in 0..30 {
+    let info = process_info(pid).await;
+    let expected_creation = info.as_ref().and_then(|i| i.creation_time_ms);
+    tokio::task::spawn_blocking(move || winprobe::terminate(pid, expected_creation))
+        .await
+        .map_err(|e| ApiError::internal(format!("termination task failed: {e}")))?
+        .map_err(|e| ApiError::internal(format!("failed to stop {} PID {pid}: {e}", id.as_str())))?;
+    owned_children()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&pid);
+    for _ in 0..50 {
         if !tcp_open(port).await {
             return Ok(format!("{} stopped (PID {pid})", id.as_str()));
         }
@@ -433,12 +501,27 @@ pub async fn stop_service(cfg: &Config, id: ServiceId) -> ApiResult<String> {
 }
 
 pub async fn start_service(cfg: &Config, id: ServiceId) -> ApiResult<Option<u32>> {
+    let _guard = control_lock().lock().await;
+    prune_owned_children();
     let port = id.port(cfg);
     if tcp_open(port).await {
         return Err(ApiError::conflict(format!(
             "{} port {port} is already listening",
             id.as_str()
         )));
+    }
+    {
+        let map = owned_children().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((pid, _child)) = map
+            .iter()
+            .find(|(_, c)| c.service == id.as_str() && winprobe::alive(c.pid, c.creation_time_ms))
+        {
+            return Err(ApiError::conflict(format!(
+                "{} is already starting or running as Blueprint child PID {pid}; refusing to create a duplicate instance",
+                id.as_str()
+            )));
+        }
+        let _ = &map;
     }
     let bin = id.bin(cfg);
     if !bin.is_file() {
@@ -479,12 +562,54 @@ pub async fn start_service(cfg: &Config, id: ServiceId) -> ApiResult<Option<u32>
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW keeps the detached child from holding a console.
-        cmd.creation_flags(0x0800_0000);
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let child = cmd
         .spawn()
         .map_err(|e| ApiError::internal(format!("failed to start {}: {e}", id.as_str())))?;
-    Ok(Some(child.id()))
+    let pid = child.id();
+    drop(child);
+    // Record creation time so later control never touches a recycled PID.
+    let mut creation_time_ms = None;
+    for _ in 0..20 {
+        if let Some((_, _, Some(ct))) = winprobe::process_info(pid) {
+            creation_time_ms = Some(ct);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    owned_children()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            pid,
+            OwnedChild {
+                service: id.as_str().to_string(),
+                pid,
+                creation_time_ms,
+            },
+        );
+    Ok(Some(pid))
+}
+
+/// On graceful shutdown, clean up only service children this process started,
+/// and only in the isolated environment. Live/staging services keep running
+/// independently of Blueprint.
+pub fn cleanup_on_shutdown(cfg: &Config) {
+    let map = std::mem::take(&mut *owned_children().lock().unwrap_or_else(|e| e.into_inner()));
+    if cfg.environment != crate::config::Environment::Isolated {
+        return;
+    }
+    for (pid, child) in map {
+        if !winprobe::alive(pid, child.creation_time_ms) {
+            continue;
+        }
+        if let Err(e) = winprobe::terminate(pid, child.creation_time_ms) {
+            tracing::warn!(pid, service = %child.service, error = %e, "failed to clean up owned QA service on shutdown");
+        } else {
+            tracing::info!(pid, service = %child.service, "stopped owned QA service on shutdown");
+        }
+    }
 }
 
 pub fn load_verified_baseline(repo_root: &Path) -> Option<(String, String)> {
@@ -505,6 +630,51 @@ pub fn load_verified_baseline(repo_root: &Path) -> Option<(String, String)> {
     None
 }
 
-pub fn _unused_read_json_keep() {
-    let _ = read_json::<serde_json::Value>;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_probe_reads_current_process() {
+        let pid = std::process::id();
+        let info = winprobe::process_info(pid).expect("current process must be inspectable natively");
+        assert!(!info.0.is_empty());
+        assert!(info.1.is_some(), "image path should be readable");
+        assert!(info.2.unwrap_or(0) > 0, "creation time should be readable");
+        let m = winprobe::process_metrics(pid).expect("metrics for current process");
+        assert!(m.memory_mb.unwrap_or(0.0) > 0.0);
+        assert!(m.uptime_s.unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn native_port_table_matches_echo_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let table = winprobe::ports_pids();
+        let pid = table.get(&port).copied();
+        assert_eq!(pid, Some(std::process::id()), "listener port should map to this PID");
+    }
+
+    #[test]
+    fn native_ownership_rejects_unrelated_binary() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cfg = Config::test(
+            &root.join("data"),
+            &root.join("data/blueprint-test-tmp"),
+            &root.join("crates/tinsley-blueprint/web/dist"),
+            &root,
+        );
+        let pid = std::process::id();
+        let info = process_info_sync(pid);
+        let res = verify_pid_ownership(&cfg, ServiceId::GameGateway, pid, &info);
+        assert!(res.is_err(), "blueprint binary must not own game service PID");
+    }
+
+    fn process_info_sync(pid: u32) -> ProcInfo {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(process_info(pid)).expect("process info")
+    }
 }

@@ -2,6 +2,7 @@
 
 use crate::auth::AuthUser;
 use crate::catalog::load_catalog;
+use crate::semantic;
 use crate::data;
 use crate::error::{ApiError, ApiResult};
 use crate::util::{now_ms, read_json};
@@ -10,82 +11,97 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-use std::path::Path as FsPath;
+use std::collections::HashSet;
 use std::sync::Arc;
 
-/// Explicit account classification used by UI filter chips. Conservative:
-/// only well-known tester/harness prefixes are classified; everything else is
-/// a player. This is separate from the legacy `synthetic` heuristic.
+/// Explicit account classification used by UI filter chips.
+///
+/// Classification is heuristic (based on account naming conventions) and is
+/// always reported with a human-readable basis plus `account_class_confidence`.
+/// It never modifies, deletes or resets accounts.
 pub fn classify_account(account: &str) -> (&'static str, &'static str) {
-    let a = account.to_ascii_lowercase();
+    let raw = account.trim();
+    let a = raw.to_ascii_lowercase();
     if let Some(rest) = a.strip_prefix("tester") {
-        if rest.is_empty() || rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            return ("tester", "prefix");
+        if rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit()) {
+            return (
+                "tester",
+                "Heuristic: account name is tester or tester followed only by digits",
+            );
         }
     }
-    const SYNTHETIC_PREFIXES: [&str; 13] = [
-        "itest",
-        "itestwait",
-        "qareadinessprobe",
-        "probe",
-        "conformance",
-        "regress",
-        "verify-replay",
-        "official-replay",
-        "sysreplay",
-        "sys-",
-        "dbg",
-        "bpe2e",
-        "bp-",
+    if raw.chars().count() <= 1 {
+        return (
+            "unknown",
+            "Heuristic: ambiguous single-character account name; not confirmed as a regular player or automated test",
+        );
+    }
+    const SYNTHETIC_PREFIXES: &[(&str, &str)] = &[
+        ("itest", "Heuristic: account name matches automated integration-test prefix itest"),
+        ("conformance", "Heuristic: account name matches automated conformance-test prefix"),
+        ("regress", "Heuristic: account name matches regression-test prefix"),
+        ("verify-replay", "Heuristic: account name matches verification replay prefix"),
+        ("official-replay", "Heuristic: account name matches replay harness prefix"),
+        ("sysreplay", "Heuristic: account name matches system replay prefix"),
+        ("sys-", "Heuristic: account name matches system harness prefix sys-"),
+        ("dbg", "Heuristic: account name matches debug probe prefix dbg"),
+        ("bpe2e", "Heuristic: account name matches Blueprint end-to-end test prefix"),
+        ("bp-", "Heuristic: account name matches Blueprint test prefix bp-"),
+        ("qareadinessprobe", "Heuristic: account name matches QA readiness probe prefix"),
+        ("qaud", "Heuristic: account name matches QA audit prefix qaud"),
+        ("probe", "Heuristic: account name matches probe prefix"),
+        ("fixture", "Heuristic: account name matches fixture prefix"),
+        ("synth", "Heuristic: account name matches synthetic account prefix"),
+        ("diag", "Heuristic: account name matches diagnostic probe prefix diag"),
+        ("eco-", "Heuristic: account name matches economy-test prefix eco-"),
+        ("gametest", "Heuristic: account name matches gameplay-test prefix"),
+        ("worldtest", "Heuristic: account name matches world-test prefix"),
+        ("motcheck", "Heuristic: account name matches motive-check probe prefix"),
+        ("mig", "Heuristic: account name matches migration-test prefix mig"),
+        ("test-", "Heuristic: account name matches test- prefix"),
     ];
-    if SYNTHETIC_PREFIXES.iter().any(|p| a.starts_with(p)) {
-        return ("synthetic", "prefix");
+    for (prefix, label) in SYNTHETIC_PREFIXES {
+        if a.starts_with(prefix) {
+            return ("synthetic", label);
+        }
     }
-    ("player", "default")
-}
-
-/// Authored human-readable name mappings, only when present as explicit
-/// `name` fields in local game tables. Missing mappings resolve to `None`
-/// so IDs remain the source of truth.
-#[derive(Default)]
-struct AuthoredNames {
-    task_names: HashMap<String, String>,
-    map_names: HashMap<String, String>,
-}
-
-fn load_authored_names(data_dir: &FsPath) -> AuthoredNames {
-    let mut out = AuthoredNames::default();
-    if let Some(v) = read_json::<Value>(&data_dir.join("tasks.json")) {
-        if let Some(tasks) = v.get("tasks").and_then(|t| t.as_object()) {
-            for (id, t) in tasks {
-                if let Some(name) = t
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    out.task_names.insert(id.clone(), name.to_string());
-                }
+    if a.starts_with("test") && !a.starts_with("tester") {
+        return (
+            "synthetic",
+            "Heuristic: account name starts with test (but not tester)",
+        );
+    }
+    if a.starts_with("qa") {
+        if let Some(c) = a.as_bytes().get(2) {
+            if c.is_ascii_digit() || *c == b'-' || *c == b'_' {
+                return (
+                    "synthetic",
+                    "Heuristic: account name matches QA-prefixed account pattern",
+                );
             }
         }
     }
-    if let Some(v) = read_json::<Value>(&data_dir.join("map_teams.json")) {
-        if let Some(maps) = v.get("maps").and_then(|m| m.as_object()) {
-            for (id, m) in maps {
-                if let Some(name) = m
-                    .get("name")
-                    .or_else(|| m.get("map_name"))
-                    .and_then(|n| n.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    out.map_names.insert(id.clone(), name.to_string());
-                }
-            }
-        }
+    (
+        "player",
+        "Heuristic: no automated-test naming marker was found; treated as a regular player account",
+    )
+}
+
+fn account_class_counts(accounts: &[data::AccountInfo]) -> Value {
+    let mut counts = serde_json::Map::new();
+    for key in ["player", "tester", "synthetic", "unknown"] {
+        counts.insert(key.to_string(), json!(0));
     }
-    out
+    for info in accounts {
+        let (class, _) = classify_account(&info.account);
+        let cur = counts.get(class).and_then(|v| v.as_u64()).unwrap_or(0);
+        counts.insert(class.to_string(), json!(cur + 1));
+    }
+    counts.insert(
+        "classification_method".to_string(),
+        json!("heuristic_from_account_name_not_authoritative"),
+    );
+    Value::Object(counts)
 }
 
 async fn online_accounts(st: &AppState) -> HashSet<String> {
@@ -102,16 +118,6 @@ async fn online_accounts(st: &AppState) -> HashSet<String> {
         }
     }
     set
-}
-
-fn arr_len(v: Option<&Value>) -> usize {
-    v.and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0)
-}
-
-fn resolve_step_id(tasks: Option<&data::TasksTables>, task_id: u64, step_idx: usize) -> Option<String> {
-    let t = tasks?;
-    let def = t.tasks.get(&task_id.to_string())?;
-    def.steps.get(step_idx).cloned()
 }
 
 #[derive(Deserialize, Default)]
@@ -131,7 +137,7 @@ pub async fn list_players(
     let accounts = data::discover_accounts(&st.cfg.data_dir);
     let online = online_accounts(&st).await;
     let tasks = data::load_tasks(&st.cfg.data_dir);
-    let authored = load_authored_names(&st.cfg.data_dir);
+    let meta = &st.metadata;
     let class_filter = match q
         .class
         .as_deref()
@@ -143,30 +149,26 @@ pub async fn list_players(
             "player" => Some("player"),
             "tester" => Some("tester"),
             "synthetic" => Some("synthetic"),
+            "unknown" => Some("unknown"),
+            "all" | "any" => None,
             _ => {
                 return Err(ApiError::bad_request(
-                    "class must be one of player, tester, synthetic",
+                    "class must be one of player, tester, synthetic, unknown, all",
                 ))
             }
         },
     };
+    let class_counts = account_class_counts(&accounts);
     let needle = q.q.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-    let filtered: Vec<&data::AccountInfo> = accounts
-        .iter()
-        .filter(|a| needle.is_empty() || a.account.to_ascii_lowercase().contains(&needle))
-        .filter(|a| {
-            class_filter
-                .map(|c| classify_account(&a.account).0 == c)
-                .unwrap_or(true)
-        })
-        .collect();
-    let total = filtered.len();
-    let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    let offset = q.offset.unwrap_or(0);
-    let mut players = Vec::new();
-    for info in filtered.into_iter().skip(offset).take(limit) {
+    let mut rows: Vec<Value> = Vec::new();
+    for info in &accounts {
         let account = &info.account;
         let (account_class, account_class_basis) = classify_account(account);
+        if let Some(want) = class_filter {
+            if account_class != want {
+                continue;
+            }
+        }
         let progress = data::load_progress(&st.cfg.data_dir, account);
         let prog = data::load_prog(&st.cfg.data_dir, account);
         let roster_count = data::load_roster(&st.cfg.data_dir, account)
@@ -188,45 +190,120 @@ pub async fn list_players(
             .and_then(|p| p.get("map_id"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        let map_name = authored.map_names.get(&map_id.to_string()).cloned();
-        let mut active_task_id: Option<u64> = None;
-        let current_task = progress
+        let location = semantic::resolve_location(meta, map_id);
+        let map_name = location.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let map_label = location
+            .get("display_name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let map_kind = location.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let map_kind_label = location
+            .get("kind_label")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let quest_state = semantic::resolve_player_quests(
+            meta,
+            tasks.as_ref(),
+            progress.as_ref(),
+            prog.as_ref(),
+        );
+        let main = &quest_state.main;
+        let main_obj = main.as_object();
+        let current_task = if main_obj.is_some() {
+            let status = main.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+            json!({
+                "task_id": main.get("task_id"),
+                "step_id": main.get("step_id"),
+                "step_idx": main.get("step_idx"),
+                "name": main.get("name"),
+                "display_name": main.get("display_name"),
+                "category": main.get("category"),
+                "kind": main.get("kind"),
+                "status": status,
+                "resolved": main.get("resolved"),
+                "objective": main.get("objective"),
+                "objectives": main.get("objectives"),
+                "progress_count": main.get("progress_count"),
+            })
+        } else {
+            Value::Null
+        };
+        let current_task_name = if main_obj.is_some() {
+            main.get("display_name").and_then(|v| v.as_str()).map(|s| s.to_string())
+        } else {
+            None
+        };
+        let current_task_status = if main_obj.is_some() {
+            main.get("status").and_then(|v| v.as_str()).map(|s| s.to_string())
+        } else {
+            None
+        };
+        let current_task_objective = if main_obj.is_some() {
+            main.get("objective").and_then(|v| v.as_str()).map(|s| s.to_string())
+        } else {
+            None
+        };
+        let primary_active = quest_state.primary_active.clone();
+        let active_task_name = primary_active
             .as_ref()
-            .and_then(|p| p.get("task"))
-            .and_then(|t| {
-                let tid = t.get("task_id").and_then(|v| v.as_u64())?;
-                active_task_id = Some(tid);
-                let step_idx = t.get("step_idx").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                let step_id = resolve_step_id(tasks.as_ref(), tid, step_idx)
-                    .or_else(|| t.get("step_id").and_then(|v| v.as_str()).map(|s| s.to_string()));
-                Some(json!({"task_id": tid, "step_id": step_id}))
-            });
-        let active_task_name = active_task_id
-            .and_then(|tid| authored.task_names.get(&tid.to_string()).cloned());
-        let completed_tasks = prog
+            .filter(|q| q.get("resolved").and_then(|v| v.as_bool()).unwrap_or(false))
+            .and_then(|q| q.get("name"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let active_task_id = primary_active
             .as_ref()
-            .map(|p| arr_len(p.get("completed_tasks")))
-            .unwrap_or(0);
-        players.push(json!({
+            .and_then(|q| q.get("task_id"))
+            .and_then(|v| v.as_u64());
+        let completed_tasks = quest_state.completed.len();
+        let row = json!({
             "account": account,
             "account_class": account_class,
             "account_class_basis": account_class_basis,
+            "account_class_confidence": "heuristic",
+            "account_class_authoritative": false,
             "uid": uid,
             "online": online.contains(account),
             "level": prog.as_ref().and_then(|p| p.get("team_level")).and_then(|v| v.as_u64()).unwrap_or(0),
+            "level_label": meta.terminology_label("team_level", "Reputation Level"),
             "world_level": prog.as_ref().and_then(|p| p.get("world_level")).and_then(|v| v.as_u64()).unwrap_or(0),
             "team_exp": prog.as_ref().and_then(|p| p.get("team_exp")).and_then(|v| v.as_i64()).unwrap_or(0),
             "map_id": map_id,
             "map_name": map_name,
+            "map_label": map_label,
+            "map_kind": map_kind,
+            "map_kind_label": map_kind_label,
             "current_task": current_task,
+            "current_task_name": current_task_name,
+            "current_task_status": current_task_status,
+            "current_task_objective": current_task_objective,
             "active_task_name": active_task_name,
+            "active_task_id": active_task_id,
+            "active_quest": primary_active,
+            "quests_active_count": quest_state.active_quests.len(),
             "completed_tasks": completed_tasks,
             "roster_count": roster_count,
             "modified_ms": if info.modified_ms > 0 { info.modified_ms } else { data::account_modified_ms(&st.cfg.data_dir, account) },
             "synthetic": info.synthetic,
-        }));
+        });
+        if !needle.is_empty() {
+            let hay = serde_json::to_string(&row).unwrap_or_default().to_ascii_lowercase();
+            if !hay.contains(&needle) {
+                continue;
+            }
+        }
+        rows.push(row);
     }
-    Ok(Json(json!({"total": total, "players": players})))
+    let total = rows.len();
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0);
+    let page: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    Ok(Json(json!({
+        "total": total,
+        "players": page,
+        "class_counts": class_counts,
+        "account_class_confidence": "heuristic",
+        "account_class_authoritative": false
+    })))
 }
 
 pub async fn get_player(
@@ -246,7 +323,7 @@ pub async fn get_player(
     let online = online_accounts(&st).await.contains(&account);
     let catalog = load_catalog(&st.cfg);
     let tasks = data::load_tasks(&st.cfg.data_dir);
-    let authored = load_authored_names(&st.cfg.data_dir);
+    let meta = &st.metadata;
 
     let uid = progress
         .as_ref()
@@ -258,7 +335,11 @@ pub async fn get_player(
         .and_then(|p| p.get("map_id"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let map_name = authored.map_names.get(&map_id.to_string()).cloned();
+    let location = semantic::resolve_location(meta, map_id);
+    let map_name = location.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let map_label = location.get("display_name").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let map_kind = location.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let map_kind_label = location.get("kind_label").and_then(|v| v.as_str()).map(|s| s.to_string());
     let stamina = prog
         .as_ref()
         .and_then(|p| p.get("stamina"))
@@ -290,9 +371,18 @@ pub async fn get_player(
         entries.sort_by_key(|(k, _)| *k);
         for (inst_id, v) in entries {
             let character_id = inst_id % 10000;
+            let cid_s = character_id.to_string();
+            let (char_name, char_icon) = catalog
+                .by_id
+                .get(&cid_s)
+                .map(|i| &catalog.items[*i])
+                .map(|c| (Some(c.name.clone()), c.icon_url.clone()))
+                .unwrap_or((None, None));
             characters.push(json!({
                 "inst_id": inst_id.to_string(),
                 "character_id": character_id,
+                "name": char_name,
+                "icon_url": char_icon,
                 "level": v.get("level").and_then(|x| x.as_u64()).unwrap_or(0),
                 "break_level": v.get("break_level").and_then(|x| x.as_u64()).unwrap_or(0),
                 "motive_uniq_id": v.get("motive_uniq_id").and_then(|x| x.as_u64()).unwrap_or(0),
@@ -300,23 +390,8 @@ pub async fn get_player(
         }
     }
 
-    let mut wallet = Vec::new();
-    if let Some(w) = prog
-        .as_ref()
-        .and_then(|p| p.get("wallet"))
-        .and_then(|w| w.as_object())
-    {
-        let mut items: Vec<(u32, u64)> = w
-            .iter()
-            .filter_map(|(k, v)| {
-                Some((k.parse::<u32>().ok()?, v.as_u64().unwrap_or(0)))
-            })
-            .collect();
-        items.sort_by_key(|(k, _)| *k);
-        for (money_type, amount) in items {
-            wallet.push(json!({"money_type": money_type, "amount": amount}));
-        }
-    }
+    let wallet = semantic::resolve_wallet(meta, prog.as_ref(), progress.as_ref(), Some(&catalog));
+    let currency_catalog = semantic::resolve_currency_catalog(meta, &catalog);
 
     let mut inventory = Vec::new();
     if let Some(items) = progress
@@ -331,84 +406,63 @@ pub async fn get_player(
             };
             let count = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(0);
             let id = iid.to_string();
-            let (name, category) = match catalog.by_id.get(&id).map(|i| &catalog.items[*i]) {
-                Some(it) => (it.name.clone(), it.category.clone()),
-                None => (format!("Unknown item {id}"), "unknown".to_string()),
-            };
+            let (name, category, icon_url, rarity) =
+                match catalog.by_id.get(&id).map(|i| &catalog.items[*i]) {
+                    Some(it) => (
+                        it.name.clone(),
+                        it.category.clone(),
+                        it.icon_url.clone(),
+                        it.rarity,
+                    ),
+                    None => (format!("Unknown item {id}"), "unknown".to_string(), None, None),
+                };
             inventory.push(json!({
                 "item_id": iid,
                 "count": count,
                 "name": name,
                 "category": category,
+                "icon_url": icon_url,
+                "rarity": rarity,
             }));
         }
     }
 
-    let mut active_task_id: Option<u64> = None;
-    let main_task = progress
+    let quest_state = semantic::resolve_player_quests(
+        meta,
+        tasks.as_ref(),
+        progress.as_ref(),
+        prog.as_ref(),
+    );
+    let main_task = quest_state.main.clone();
+    let main_obj = main_task.as_object();
+    let active_task_name = quest_state
+        .primary_active
         .as_ref()
-        .and_then(|p| p.get("task"))
-        .and_then(|t| {
-            let task_id = t.get("task_id").and_then(|v| v.as_u64())?;
-            active_task_id = Some(task_id);
-            let step_idx = t.get("step_idx").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let step_id = resolve_step_id(tasks.as_ref(), task_id, step_idx);
-            let progress_count: u64 = t
-                .get("progress")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|p| p.get(1).and_then(|x| x.as_u64()))
-                        .sum()
-                })
-                .unwrap_or(0);
-            Some(json!({
-                "task_id": task_id,
-                "step_idx": step_idx,
-                "step_id": step_id,
-                "progress_count": progress_count,
-            }))
-        });
-    let active_task_name =
-        active_task_id.and_then(|tid| authored.task_names.get(&tid.to_string()).cloned());
-
-    let completed_set: HashSet<u64> = prog
-        .as_ref()
-        .and_then(|p| p.get("completed_tasks"))
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
-        .unwrap_or_default();
-    let mut side_tasks_active = Vec::new();
-    if let Some(side) = prog
-        .as_ref()
-        .and_then(|p| p.get("side_tasks"))
-        .and_then(|s| s.as_object())
-    {
-        let mut keys: Vec<&String> = side.keys().collect();
-        keys.sort();
-        for k in keys {
-            let v = &side[k];
-            let Some(tid) = v.get("task_id").and_then(|x| x.as_u64()) else {
-                continue;
-            };
-            if completed_set.contains(&tid) {
-                continue;
-            }
-            let step_idx = v.get("step_idx").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
-            let step_id = resolve_step_id(tasks.as_ref(), tid, step_idx);
-            side_tasks_active.push(json!({
-                "task_id": tid,
-                "step_id": step_id,
-                "step_idx": step_idx,
-            }));
-        }
-    }
+        .filter(|q| q.get("resolved").and_then(|v| v.as_bool()).unwrap_or(false))
+        .and_then(|q| q.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let current_task_name = if main_obj.is_some() {
+        main_task.get("display_name").and_then(|v| v.as_str()).map(|s| s.to_string())
+    } else {
+        None
+    };
+    let current_task_status = if main_obj.is_some() {
+        main_task.get("status").and_then(|v| v.as_str()).map(|s| s.to_string())
+    } else {
+        None
+    };
+    let side_tasks_active = quest_state.active_side_tasks.clone();
 
     let quests = json!({
         "main": main_task,
         "accepted_tasks": prog.as_ref().and_then(|p| p.get("accepted_tasks")).cloned().unwrap_or(json!([])),
+        "accepted_quests": quest_state.accepted,
         "side_tasks_active": side_tasks_active,
-        "completed_count": completed_set.len(),
+        "active_quests": quest_state.active_quests,
+        "primary_active": quest_state.primary_active,
+        "tracked_quests": quest_state.tracked,
+        "completed_count": quest_state.completed.len(),
         "tracked_tasks": prog.as_ref().and_then(|p| p.get("tracked_tasks")).cloned().unwrap_or(json!([])),
     });
 
@@ -434,6 +488,10 @@ pub async fn get_player(
                 members.push(json!({
                     "inst_id": inst_id.to_string(),
                     "character_id": character_id,
+                    "name": catalog
+                        .by_id
+                        .get(&character_id.to_string())
+                        .map(|i| catalog.items[*i].name.clone()),
                     "gems": gems,
                 }));
             }
@@ -475,20 +533,39 @@ pub async fn get_player(
         "account": account,
         "account_class": account_class,
         "account_class_basis": account_class_basis,
+        "account_class_confidence": "heuristic",
+        "account_class_authoritative": false,
         "uid": uid,
         "online": online,
         "level": prog.as_ref().and_then(|p| p.get("team_level")).and_then(|v| v.as_u64()).unwrap_or(0),
+        "level_label": meta.terminology_label("team_level", "Reputation Level"),
         "world_level": prog.as_ref().and_then(|p| p.get("world_level")).and_then(|v| v.as_u64()).unwrap_or(0),
+        "world_level_label": meta.terminology_label("world_level", "World Level"),
         "team_exp": prog.as_ref().and_then(|p| p.get("team_exp")).and_then(|v| v.as_i64()).unwrap_or(0),
+        "team_exp_label": meta.terminology_label("team_exp", "Reputation EXP"),
         "map_id": map_id,
         "map_name": map_name,
+        "map_label": map_label,
+        "map_kind": map_kind,
+        "map_kind_label": map_kind_label,
+        "location": location,
         "active_task_name": active_task_name,
+        "current_task_name": current_task_name,
+        "current_task_status": current_task_status,
         "stamina": stamina,
+        "stamina_label": meta.terminology_label("stamina", "Vitality"),
         "characters": characters,
         "roster": roster,
         "wallet": wallet,
+        "currency_catalog": currency_catalog,
         "inventory": inventory,
         "quests": quests,
+        "terminology": meta.terminology_json(),
+        "metadata": {
+            "loaded": meta.loaded,
+            "schema": meta.schema,
+            "coverage": meta.coverage,
+        },
         "team": team,
         "reactor": {"gems": []},
         "mail": {
@@ -691,6 +768,7 @@ pub async fn dev_wallet(
             body.money_type
         )));
     }
+    let currency_name = st.metadata.currency_display(&body.money_type);
     let _g = st.store.lock();
     let mut prog: Value = read_json(&prog_path)
         .ok_or_else(|| ApiError::internal("player prog file unreadable"))?;
@@ -704,8 +782,8 @@ pub async fn dev_wallet(
         .ok_or_else(|| ApiError::bad_request("amount overflow"))?;
     if new_amount < 0 {
         return Err(ApiError::bad_request(format!(
-            "wallet adjustment would make money_type {} negative ({} + {})",
-            body.money_type, old, body.delta
+            "wallet adjustment would make {} (money type {}) negative ({} + {})",
+            currency_name, body.money_type, old, body.delta
         )));
     }
     let checkpoint = format!("auto_pre_wallet_{}_{}", account, now_ms());
@@ -723,14 +801,16 @@ pub async fn dev_wallet(
         &account,
         "ok",
         &format!(
-            "money_type {} {} -> {} (delta {}), checkpoint {}",
-            body.money_type, old, new_amount, body.delta, checkpoint
+            "{} [money type {}] {} -> {} (delta {}), checkpoint {}",
+            currency_name, body.money_type, old, new_amount, body.delta, checkpoint
         ),
     );
     Ok(Json(json!({
         "ok": true,
         "account": account,
         "money_type": body.money_type,
+        "currency_name": st.metadata.currency_name(&body.money_type),
+        "currency_display_name": currency_name,
         "previous_amount": old,
         "amount": new_amount,
         "delta": body.delta,

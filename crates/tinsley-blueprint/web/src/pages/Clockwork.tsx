@@ -90,7 +90,14 @@ interface LogsState {
 /* Monitor history — real samples only; missing values stay null       */
 /* ------------------------------------------------------------------ */
 
-type MetricKey = 'cpu_percent' | 'memory_mb' | 'online_players' | 'gateway_latency_ms';
+type MetricKey =
+  | 'cpu_percent'
+  | 'memory_mb'
+  | 'online_players'
+  | 'gateway_latency_ms'
+  | 'blueprint_memory_mb'
+  | 'host_cpu_percent'
+  | 'host_memory_used_mb';
 
 interface MetricSpec {
   key: MetricKey;
@@ -102,10 +109,13 @@ interface MetricSpec {
 }
 
 const METRICS: MetricSpec[] = [
-  { key: 'cpu_percent', label: 'CPU usage · Blueprint', icon: 'cpu', tone: 'cpu', format: (v) => fmtPercent(v), ceiling: 100 },
-  { key: 'memory_mb', label: 'Memory · Blueprint', icon: 'layers', tone: 'memory', format: (v) => fmtMemoryMb(v) },
+  { key: 'cpu_percent', label: 'Game server CPU', icon: 'cpu', tone: 'cpu', format: (v) => fmtPercent(v), ceiling: 100 },
+  { key: 'memory_mb', label: 'Game server memory', icon: 'layers', tone: 'memory', format: (v) => fmtMemoryMb(v) },
+  { key: 'blueprint_memory_mb', label: 'Blueprint process memory', icon: 'layers', tone: 'memory', format: (v) => fmtMemoryMb(v) },
+  { key: 'host_cpu_percent', label: 'Host CPU', icon: 'cpu', tone: 'cpu', format: (v) => fmtPercent(v), ceiling: 100 },
+  { key: 'host_memory_used_mb', label: 'Host memory used', icon: 'layers', tone: 'memory', format: (v) => fmtMemoryMb(v) },
   { key: 'online_players', label: 'Online players', icon: 'users', tone: 'players', format: (v) => fmtNumber(v, true) },
-  { key: 'gateway_latency_ms', label: 'Gateway latency · game gateway', icon: 'activity', tone: 'latency', format: (v) => `${fmtNumber(v)} ms` },
+  { key: 'gateway_latency_ms', label: 'Gateway TCP probe', icon: 'activity', tone: 'latency', format: (v) => `${fmtNumber(v)} ms` },
 ];
 
 interface MetricStats {
@@ -114,6 +124,8 @@ interface MetricStats {
   max: number;
   avg: number;
   latest: number;
+  latestTs: number;
+  current: number | null;
 }
 
 function computeStats(samples: HistorySample[], key: MetricKey): MetricStats | null {
@@ -122,17 +134,22 @@ function computeStats(samples: HistorySample[], key: MetricKey): MetricStats | n
   let max = -Infinity;
   let sum = 0;
   let latest: number | null = null;
+  let latestTs = 0;
   for (const s of samples) {
     const v = s[key];
-    if (v === null || !Number.isFinite(v)) continue;
+    if (v === null || typeof v !== 'number' || !Number.isFinite(v)) continue;
     count += 1;
     sum += v;
     if (v < min) min = v;
     if (v > max) max = v;
     latest = v;
+    latestTs = s.ts_ms;
   }
   if (count === 0 || latest === null) return null;
-  return { count, min, max, avg: sum / count, latest };
+  const last = samples.length > 0 ? samples[samples.length - 1] : null;
+  const lastValue = last ? last[key] : null;
+  const current = typeof lastValue === 'number' && Number.isFinite(lastValue) ? lastValue : null;
+  return { count, min, max, avg: sum / count, latest, latestTs, current };
 }
 
 function niceCeil(value: number): number {
@@ -312,8 +329,16 @@ function MetricPanel({ samples, spec, intervalSeconds }: { samples: HistorySampl
           <h3>{spec.label}</h3>
         </div>
         <div className="cw-metric-now">
-          <span className="cw-metric-value">{stats ? spec.format(stats.latest) : '—'}</span>
-          <span className="cw-metric-cap">{stats ? 'Latest sample' : 'No sample yet'}</span>
+          <span className={cx('cw-metric-value', stats && stats.current === null && 'is-unavailable')}>
+            {stats ? (stats.current === null ? 'Unavailable now' : spec.format(stats.current)) : '—'}
+          </span>
+          <span className="cw-metric-cap" title={stats ? `Last valid measurement at ${clockHms(stats.latestTs)}` : undefined}>
+            {stats
+              ? stats.current === null
+                ? `Last valid ${spec.format(stats.latest)} · ${clockHms(stats.latestTs)}`
+                : 'Current sample'
+              : 'No sample yet'}
+          </span>
         </div>
       </header>
       <MetricChart samples={samples} spec={spec} stats={stats} intervalSeconds={intervalSeconds} />
@@ -774,6 +799,7 @@ export function ClockworkPage() {
                     <span className="cw-rack-endpoint mono">
                       {s.port !== null ? `:${s.port}` : 'port —'}
                       {s.pid !== null ? ` · pid ${s.pid}` : ' · pid —'}
+                      {s.ownership ? ` · ${s.ownership}` : ''}
                     </span>
                     <span className="cw-rack-state">
                       <span className={cx('wops-lamp', s.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
