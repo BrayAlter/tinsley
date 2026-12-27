@@ -1,0 +1,1483 @@
+/* ==================================================================
+   BLUEPRINT — Records refinement styles
+   Foundry and Audit Log. Scoped under .foundry-page / .audit-page.
+   Imported after styles.css; uses only Core design tokens.
+   ================================================================== */
+
+/* ------------------------------------------------------------------
+   Shared page scoping
+   ------------------------------------------------------------------ */
+
+.foundry-page,
+.audit-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.foundry-page .page-head .eyebrow,
+.audit-page .page-head .eyebrow {
+  display: none;
+}
+
+.foundry-page > .page-head,
+.audit-page > .page-head {
+  margin-bottom: 4px;
+}
+
+.foundry-page .page-title,
+.audit-page .page-title {
+  margin-top: 0;
+}
+
+.foundry-page .detail-label,
+.audit-page .detail-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--slate);
+  line-height: 1.45;
+}
+
+.foundry-page .link-btn,
+.audit-page .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------------
+   Foundry — section headers (gold diamond + quiet rule)
+   ------------------------------------------------------------------ */
+
+.foundry-page .card-head {
+  align-items: center;
+  padding-bottom: 12px;
+}
+
+.foundry-page .card-head-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.foundry-page .card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.006em;
+  color: var(--ivory);
+}
+
+.foundry-page .card-title::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  background: var(--gold);
+  transform: rotate(45deg);
+}
+
+.foundry-page .card-title::after {
+  content: '';
+  flex: 1 1 auto;
+  min-width: 18px;
+  height: 1px;
+  margin-left: 2px;
+  background: var(--gold-line);
+  opacity: 0.62;
+}
+
+/* ------------------------------------------------------------------
+   Foundry — build posture strip
+   ------------------------------------------------------------------ */
+
+.foundry-page .foundry-posture {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.foundry-page .posture-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--surface);
+}
+
+.foundry-page .posture-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--slate);
+  line-height: 1.4;
+}
+
+.foundry-page .posture-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-sans);
+  font-size: 21px;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .posture-value.is-mono {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.foundry-page .posture-value.is-text {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.foundry-page .posture-value.is-muted {
+  color: var(--muted);
+}
+
+.foundry-page .posture-value.is-danger {
+  color: var(--danger);
+}
+
+.foundry-page .posture-value.is-warn {
+  color: var(--warn);
+}
+
+.foundry-page .posture-unit {
+  margin-left: 1px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.foundry-page .posture-missing {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.foundry-page .posture-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .posture-branch {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+/* ------------------------------------------------------------------
+   Foundry — layout columns
+   ------------------------------------------------------------------ */
+
+.foundry-page .foundry-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.foundry-page .foundry-grid {
+  gap: 16px;
+}
+
+.foundry-page .foundry-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.foundry-page .foundry-wide {
+  width: 100%;
+}
+
+/* ------------------------------------------------------------------
+   Foundry — severity filters
+   ------------------------------------------------------------------ */
+
+.foundry-page .foundry-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 11px 22px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.foundry-page .foundry-filters-label {
+  margin-right: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+
+.foundry-page .foundry-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(228, 234, 242, 0.03);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.foundry-page .foundry-filter-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--ivory);
+}
+
+.foundry-page .foundry-filter-chip.is-active {
+  background: var(--gold-soft);
+  border-color: var(--gold-line);
+  color: var(--gold-bright);
+}
+
+.foundry-page .foundry-filter-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.foundry-page .foundry-filter-chip.is-active .foundry-filter-count {
+  color: var(--gold-bright);
+}
+
+.foundry-page .foundry-filter-chip.is-severe {
+  border-color: var(--danger-line);
+  background: rgba(242, 147, 138, 0.06);
+  color: var(--danger);
+}
+
+.foundry-page .foundry-filter-chip.is-severe .foundry-filter-count {
+  color: var(--danger);
+}
+
+.foundry-page .foundry-filter-chip.is-severe:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.foundry-page .foundry-filter-chip.is-severe.is-active {
+  background: rgba(242, 147, 138, 0.17);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* ------------------------------------------------------------------
+   Foundry — evidence blockers
+   ------------------------------------------------------------------ */
+
+.foundry-page .blocker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.foundry-page .blocker-item {
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.foundry-page .blocker-item:last-child {
+  border-bottom: 0;
+}
+
+.foundry-page .blocker-item.is-severe {
+  background: rgba(242, 147, 138, 0.065);
+  border-bottom-color: rgba(242, 147, 138, 0.22);
+}
+
+.foundry-page .blocker-item.is-severe + .blocker-item.is-severe {
+  box-shadow: inset 0 1px 0 rgba(242, 147, 138, 0.18);
+}
+
+.foundry-page .blocker-item.is-severe .blocker-system {
+  color: var(--ivory);
+}
+
+.foundry-page .blocker-item.is-severe .blocker-note {
+  color: var(--text-2);
+}
+
+.foundry-page .blocker-p0-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 22px;
+  border-bottom: 1px solid var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.foundry-page .blocker-p0-summary .icon {
+  flex-shrink: 0;
+}
+
+.foundry-page .blocker-p0-summary strong {
+  font-weight: 700;
+}
+
+.foundry-page .blocker-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.foundry-page .blocker-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  min-width: 0;
+}
+
+.foundry-page .blocker-system {
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .blocker-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 27px;
+  margin-left: auto;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(228, 234, 242, 0.03);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.foundry-page .blocker-toggle:hover {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+}
+
+.foundry-page .blocker-toggle[aria-expanded='true'] {
+  border-color: var(--gold-line);
+  color: var(--gold-bright);
+}
+
+.foundry-page .blocker-toggle .icon {
+  color: var(--gold);
+}
+
+.foundry-page .blocker-affected {
+  max-width: 74ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .blocker-note {
+  margin: 0;
+  max-width: 74ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .blocker-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 11px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.foundry-page .blocker-detail-row {
+  display: grid;
+  grid-template-columns: minmax(112px, 0.26fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.foundry-page .blocker-detail-row dt {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--slate);
+  line-height: 1.5;
+}
+
+.foundry-page .blocker-detail-row dd {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------
+   Foundry — compatibility report
+   ------------------------------------------------------------------ */
+
+.foundry-page .compat-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.foundry-page .compat {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.foundry-page .compat-panel {
+  max-height: 520px;
+  overflow: auto;
+}
+
+.foundry-page .compat-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.foundry-page .compat-summary-text {
+  margin: 0;
+  max-width: 88ch;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.foundry-page .compat-ribbon {
+  display: flex;
+  gap: 2px;
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(228, 234, 242, 0.06);
+}
+
+.foundry-page .compat-ribbon-seg {
+  min-width: 5px;
+  border-radius: 999px;
+}
+
+.foundry-page .compat-ribbon-seg.is-ok {
+  background: var(--ok);
+  opacity: 0.82;
+}
+
+.foundry-page .compat-ribbon-seg.is-warn {
+  background: var(--warn);
+  opacity: 0.82;
+}
+
+.foundry-page .compat-ribbon-seg.is-danger {
+  background: var(--danger);
+  opacity: 0.82;
+}
+
+.foundry-page .compat-ribbon-seg.is-info {
+  background: var(--info);
+  opacity: 0.82;
+}
+
+.foundry-page .compat-ribbon-seg.is-muted {
+  background: var(--faint);
+  opacity: 0.7;
+}
+
+.foundry-page .compat-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.foundry-page .compat-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.foundry-page .compat-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.foundry-page .compat-subhead {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0;
+  color: var(--ivory);
+}
+
+.foundry-page .compat-block-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.foundry-page .compat-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.foundry-page .compat-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: rgba(9, 15, 23, 0.3);
+}
+
+.foundry-page .compat-metric dt {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--slate);
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .compat-metric dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ivory);
+}
+
+.foundry-page .compat-unsupported {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(9, 15, 23, 0.28);
+}
+
+.foundry-page .compat-unsupported-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.foundry-page .compat-unsupported-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+}
+
+.foundry-page .compat-unsupported-count {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.foundry-page .compat-id-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.foundry-page .compat-id-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(228, 234, 242, 0.04);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.foundry-page .compat-table-wrap {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+}
+
+.foundry-page .compat-table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(9, 15, 23, 0.22);
+}
+
+.foundry-page .compat-table-count {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.foundry-page .compat-table-count strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.foundry-page .compat-show-toggle {
+  white-space: nowrap;
+}
+
+.foundry-page .compat-show-toggle .icon {
+  color: var(--gold);
+}
+
+.foundry-page .compat-table {
+  min-width: 580px;
+}
+
+.foundry-page .compat-table th {
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+}
+
+.foundry-page .compat-type {
+  width: 72px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.foundry-page .compat-target-detail-row td {
+  padding: 0 16px 14px !important;
+  background: rgba(9, 15, 23, 0.4);
+  border-bottom: 1px solid var(--line);
+}
+
+.foundry-page .compat-target-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.foundry-page .compat-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 18px;
+}
+
+.foundry-page .compat-detail-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.foundry-page .compat-detail-grid p {
+  margin: 0;
+  max-width: 75ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .compat-target-more,
+.foundry-page .cond-more,
+.foundry-page .compat-disclosure {
+  border-color: var(--line-soft);
+}
+
+.foundry-page .compat-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 12px 12px;
+}
+
+.foundry-page .compat-ref {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.foundry-page .compat-json-body {
+  padding: 4px 12px 12px;
+}
+
+.foundry-page .cond-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.foundry-page .cond-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(9, 15, 23, 0.22);
+}
+
+.foundry-page .cond-item:last-child {
+  border-bottom: 0;
+}
+
+.foundry-page .cond-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.foundry-page .cond-id {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.foundry-page .cond-counts {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.foundry-page .cond-impl {
+  margin: 0;
+  max-width: 75ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.foundry-page .integrity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 6px 12px;
+}
+
+.foundry-page .integrity-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: rgba(9, 15, 23, 0.22);
+}
+
+.foundry-page .integrity-label {
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------
+   Foundry — datasets, recordings, docs, bundle
+   ------------------------------------------------------------------ */
+
+.foundry-page .foundry-datasets,
+.foundry-page .foundry-recordings {
+  min-width: 560px;
+  table-layout: fixed;
+}
+
+.foundry-page .foundry-datasets th:nth-child(2) {
+  width: 112px;
+}
+
+.foundry-page .foundry-datasets th:nth-child(3) {
+  width: 300px;
+}
+
+.foundry-page .foundry-recordings th:nth-child(2) {
+  width: 150px;
+}
+
+.foundry-page .foundry-recordings th:nth-child(3) {
+  width: 110px;
+}
+
+.foundry-page .foundry-recordings th:nth-child(4) {
+  width: 130px;
+}
+
+.foundry-page .foundry-path-cell {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.foundry-page .foundry-path {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.foundry-page .foundry-path-cell .copy-btn {
+  flex: 0 0 auto;
+}
+
+.foundry-page .foundry-hash {
+  display: inline-block;
+  max-width: 230px;
+  vertical-align: bottom;
+}
+
+.foundry-page .foundry-rec-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 22px 12px;
+}
+
+.foundry-page .foundry-rec-toolbar .search-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 360px;
+}
+
+.foundry-page .foundry-rec-toolbar .select {
+  width: auto;
+  max-width: 100%;
+}
+
+.foundry-page .doc-list {
+  max-height: 360px;
+  gap: 4px;
+}
+
+.foundry-page .doc-list li {
+  align-items: center;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(9, 15, 23, 0.22);
+}
+
+.foundry-page .doc-list .doc-icon {
+  margin-top: 0;
+}
+
+.foundry-page .doc-list .mono {
+  font-size: 11.5px;
+}
+
+.foundry-page .doc-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.foundry-page .doc-list .copy-btn {
+  flex: 0 0 auto;
+}
+
+.foundry-page .doc-scroll-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.foundry-page .foundry-bundle {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.foundry-page .foundry-bundle-text {
+  margin: 0;
+  max-width: 48ch;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.foundry-page .foundry-bundle-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.foundry-page .foundry-bundle-action:hover:not(:disabled) {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+}
+
+.foundry-page .foundry-bundle-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.foundry-page .foundry-bundle-action .icon {
+  color: var(--gold);
+}
+
+.foundry-page .foundry-bundle-safe {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: rgba(9, 15, 23, 0.28);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.foundry-page .foundry-bundle-safe .icon {
+  flex-shrink: 0;
+  color: var(--gold);
+}
+
+.foundry-page .foundry-bundle .fine-print {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.foundry-page .foundry-bundle .fine-print code {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* ------------------------------------------------------------------
+   Audit Log — toolbar
+   ------------------------------------------------------------------ */
+
+.audit-page .audit-toolbar {
+  gap: 10px 14px;
+  padding: 14px 22px;
+}
+
+.audit-page .audit-toolbar .search-input {
+  width: 100%;
+}
+
+.audit-page .audit-toolbar .toolbar-input {
+  width: 150px;
+}
+
+.audit-page .audit-clear {
+  margin-left: auto;
+}
+
+/* ------------------------------------------------------------------
+   Audit Log — table
+   ------------------------------------------------------------------ */
+
+.audit-page .audit-table-wrap {
+  max-width: 100%;
+}
+
+.audit-page .audit-table {
+  min-width: 920px;
+}
+
+.audit-page .audit-table thead th {
+  background: rgba(9, 15, 23, 0.42);
+}
+
+.audit-page .audit-table td {
+  padding-top: 12px;
+  padding-bottom: 12px;
+  vertical-align: middle;
+}
+
+.audit-page .audit-col-time {
+  width: 172px;
+}
+
+.audit-page .audit-time {
+  display: block;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.audit-page .audit-col-actor {
+  width: 208px;
+}
+
+.audit-page .audit-actor {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.audit-page .audit-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-3);
+  color: var(--gold-bright);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.audit-page .audit-actor-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.audit-page .audit-actor-name {
+  max-width: 156px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ivory);
+}
+
+.audit-page .audit-role {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.audit-page .audit-col-action {
+  width: 208px;
+}
+
+.audit-page .audit-action {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(228, 234, 242, 0.035);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.audit-page .audit-col-target {
+  max-width: 320px;
+}
+
+.audit-page .audit-target {
+  display: block;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.audit-page .audit-col-result {
+  width: 132px;
+}
+
+.audit-page .audit-expand {
+  width: 32px;
+  height: 32px;
+}
+
+.audit-page .audit-pager {
+  border-top: 1px solid var(--line);
+}
+
+/* ------------------------------------------------------------------
+   Audit Log — expanded detail
+   ------------------------------------------------------------------ */
+
+.audit-page .audit-detail-row td {
+  padding: 0 22px 16px !important;
+  background: rgba(9, 15, 23, 0.36);
+  border-bottom: 1px solid var(--line);
+}
+
+.audit-page .audit-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(14, 23, 34, 0.72);
+}
+
+.audit-page .audit-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 20px;
+}
+
+.audit-page .audit-detail-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.audit-page .audit-mono-copy {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.audit-page .audit-mono-copy > .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.audit-page .audit-detail-actor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.audit-page .audit-detail-time {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.audit-page .audit-detail-rel {
+  color: var(--muted);
+}
+
+.audit-page .audit-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.audit-page .audit-detail-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.audit-page .audit-detail-text {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.audit-page .audit-json {
+  border-color: var(--line-soft);
+}
+
+.audit-page .audit-json-body {
+  padding: 4px 12px 12px;
+}
+
+/* ------------------------------------------------------------------
+   Focus & motion
+   ------------------------------------------------------------------ */
+
+.foundry-page .foundry-filter-chip:focus-visible,
+.foundry-page .blocker-toggle:focus-visible,
+.audit-page .audit-expand:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .foundry-page .foundry-filter-chip {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------
+   Responsive
+   ------------------------------------------------------------------ */
+
+@media (max-width: 1240px) {
+  .foundry-page .foundry-posture {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .foundry-page .posture-cell:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .foundry-page .compat-metrics {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1120px) {
+  .foundry-page .foundry-top-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .foundry-page .compat-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .foundry-page .blocker-detail-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  .audit-page .audit-detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .foundry-page .foundry-posture {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .foundry-page .blocker-item {
+    padding: 12px 14px;
+  }
+
+  .foundry-page .blocker-p0-summary {
+    padding: 10px 14px;
+  }
+
+  .foundry-page .compat-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .foundry-page .compat-metric:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .foundry-page .foundry-filters {
+    padding: 10px 14px;
+  }
+
+  .foundry-page .foundry-rec-toolbar {
+    padding: 0 14px 10px;
+  }
+
+  .foundry-page .foundry-rec-toolbar .search-input {
+    max-width: none;
+    flex-basis: 100%;
+  }
+
+  .foundry-page .cond-counts {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .audit-page .audit-toolbar {
+    padding: 12px 14px;
+  }
+
+  .audit-page .audit-toolbar .toolbar-group:not(.grow) {
+    flex: 1 1 140px;
+  }
+
+  .audit-page .audit-toolbar .toolbar-group:not(.grow) .input,
+  .audit-page .audit-toolbar .toolbar-group:not(.grow) .select {
+    width: 100%;
+  }
+
+  .audit-page .audit-clear {
+    margin-left: 0;
+  }
+
+  .audit-page .audit-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .audit-page .audit-detail-row td {
+    padding: 0 14px 14px !important;
+  }
+}
+
+/* ------------------------------------------------------------------
+   Round-2 review fixes: table containment, posture split, mobile details
+   ------------------------------------------------------------------ */
+
+.foundry-page .table-wrap,
+.audit-page .table-wrap {
+  position: relative;
+}
+
+.foundry-page .foundry-top-grid > .foundry-col {
+  height: 100%;
+}
+
+.foundry-page .posture-breakdown {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.foundry-page .posture-sep {
+  color: var(--faint);
+}
+
+.foundry-page .posture-breakdown .is-danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.foundry-page .posture-breakdown .is-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.foundry-page .blocker-item.is-severe .pill-danger {
+  background: var(--danger-solid);
+  border-color: transparent;
+  color: #FFF7F5;
+}
+
+.foundry-page .blocker-list {
+  max-height: 620px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: 2px;
+}
+
+@media (max-width: 900px) {
+  .audit-page .audit-detail,
+  .foundry-page .compat-target-detail {
+    position: sticky;
+    left: 0;
+    width: calc(100vw - 74px);
+    max-width: calc(100vw - 74px);
+    box-sizing: border-box;
+  }
+
+  .audit-page .audit-detail-row td,
+  .foundry-page .compat-target-detail-row td {
+    overflow: visible;
+  }
+
+  .foundry-page .foundry-top-grid > .foundry-col {
+    height: auto;
+  }
+}

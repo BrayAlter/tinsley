@@ -20,6 +20,18 @@ pub fn protected_name(name: &str) -> bool {
     l.contains("pre_blueprint") || l.contains("tester5") || l.contains("protected")
 }
 
+/// Protection flag comes from an explicit manifest `protected` boolean when
+/// present, otherwise from the established checkpoint naming convention.
+fn checkpoint_protected(name: &str, manifest: Option<&Value>) -> bool {
+    if let Some(v) = manifest
+        .and_then(|m| m.get("protected"))
+        .and_then(|v| v.as_bool())
+    {
+        return v;
+    }
+    protected_name(name)
+}
+
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -161,10 +173,12 @@ fn summary_of(cfg: &crate::config::Config, name: &str, dir: &FsPath) -> Option<V
         }
     };
     let _ = cfg;
+    let protected = checkpoint_protected(name, manifest.as_ref());
     Some(json!({
         "name": name,
         "kind": kind,
-        "protected": protected_name(name),
+        "protected": protected,
+        "source_immutable": true,
         "files": files,
         "size_bytes": size_bytes,
         "created_ms": created_ms,
@@ -212,6 +226,7 @@ pub async fn inspect(
         return Err(ApiError::not_found(format!("checkpoint '{name}' not found")));
     }
     let manifest = checkpoint_manifest(&dir);
+    let protected = checkpoint_protected(&name, manifest.as_ref());
     let files: Vec<Value> = match &manifest {
         Some(m) if m.get("files").is_some() => manifest_files(m)
             .into_iter()
@@ -224,7 +239,8 @@ pub async fn inspect(
     };
     Ok(Json(json!({
         "name": name,
-        "protected": protected_name(&name),
+        "protected": protected,
+        "source_immutable": true,
         "manifest": manifest,
         "files": files,
     })))
@@ -240,8 +256,14 @@ pub async fn verify(
     if !dir.is_dir() {
         return Err(ApiError::not_found(format!("checkpoint '{name}' not found")));
     }
-    let Some(manifest) = checkpoint_manifest(&dir) else {
-        return Ok(Json(json!({
+    Ok(Json(verify_checkpoint_dir(&dir)))
+}
+
+/// Verify a checkpoint directory's files against its manifest (name, size,
+/// SHA256). Shared by the verify endpoint and clone source checks.
+pub fn verify_checkpoint_dir(dir: &FsPath) -> Value {
+    let Some(manifest) = checkpoint_manifest(dir) else {
+        return json!({
             "ok": false,
             "mismatches": [{
                 "name": "manifest.json",
@@ -249,11 +271,11 @@ pub async fn verify(
                 "actual_sha256": null,
                 "reason": "manifest missing",
             }],
-        })));
+        });
     };
     let listed = manifest_files(&manifest);
     if listed.is_empty() {
-        return Ok(Json(json!({
+        return json!({
             "ok": false,
             "mismatches": [{
                 "name": "manifest.json",
@@ -261,11 +283,11 @@ pub async fn verify(
                 "actual_sha256": null,
                 "reason": "manifest lists no files",
             }],
-        })));
+        });
     }
     let mut mismatches = Vec::new();
     for (fname, size, expected) in listed {
-        match actual_file_path(&dir, &fname) {
+        match actual_file_path(dir, &fname) {
             None => mismatches.push(json!({
                 "name": fname,
                 "expected_sha256": expected,
@@ -293,10 +315,10 @@ pub async fn verify(
             }
         }
     }
-    Ok(Json(json!({
+    json!({
         "ok": mismatches.is_empty(),
         "mismatches": mismatches,
-    })))
+    })
 }
 
 /// Create a checkpoint without taking the store lock (callers hold it).
@@ -483,6 +505,34 @@ pub async fn clone_checkpoint(
     if listed.is_empty() {
         return Err(ApiError::bad_request("checkpoint manifest lists no files"));
     }
+    let protected_source = checkpoint_protected(&req.checkpoint, Some(&manifest));
+
+    // Checkpoints (including protected ones) are read-only clone sources: the
+    // source manifest/SHA256SUMS and every listed file must verify before any
+    // target write, and must verify byte-for-byte unchanged afterwards.
+    let pre_verify = verify_checkpoint_dir(&dir);
+    if pre_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ApiError::conflict(format!(
+            "checkpoint '{}' failed integrity verification; refusing to clone",
+            req.checkpoint
+        )));
+    }
+    let manifest_path = dir.join("manifest.json");
+    let sums_path = dir.join("SHA256SUMS.txt");
+    let manifest_sha_before = sha256_file(&manifest_path).unwrap_or_default();
+    let sums_sha_before = sums_path
+        .is_file()
+        .then(|| sha256_file(&sums_path).unwrap_or_default());
+    let mut source_file_hashes: Vec<(String, String)> = Vec::with_capacity(listed.len());
+    for (fname, _, _) in &listed {
+        let Some(src_path) = actual_file_path(&dir, fname) else {
+            return Err(ApiError::internal(format!(
+                "checkpoint file {fname} is missing from checkpoint directory"
+            )));
+        };
+        source_file_hashes.push((fname.clone(), sha256_file(&src_path).unwrap_or_default()));
+    }
+
     gateways_off(&st).await?;
     let _g = st.store.lock();
     let mut pre_checkpoint: Option<String> = None;
@@ -493,15 +543,39 @@ pub async fn clone_checkpoint(
     }
     let mut cloned = 0usize;
     let mut new_names = Vec::new();
-    for (fname, _, _) in &listed {
+    let source_marker = format!("_{source_account}");
+    let target_marker = format!("_{target}");
+    for (fname, _, expected_sha) in &listed {
         let Some(src_path) = actual_file_path(&dir, fname) else {
             return Err(ApiError::internal(format!(
                 "checkpoint file {fname} is missing from checkpoint directory"
             )));
         };
         let bytes = fs::read(&src_path)?;
-        let new_name = fname.replacen(&format!("_{source_account}"), &format!("_{target}"), 1);
-        if new_name.contains('/') || new_name.contains('\\') || new_name.contains("..") {
+        if !expected_sha.is_empty()
+            && crate::sha256::sha256_hex(&bytes).to_ascii_lowercase()
+                != expected_sha.to_ascii_lowercase()
+        {
+            return Err(ApiError::internal(format!(
+                "checkpoint file {fname} changed after source verification; refusing to clone"
+            )));
+        }
+        // Only write renamed target-account save files. A file that does not
+        // reference the source account is refused rather than copied verbatim
+        // (which could overwrite live/source account data).
+        if !fname.contains(&source_marker) {
+            return Err(ApiError::internal(format!(
+                "checkpoint file {fname} does not reference source account {source_account}; refusing unsafe clone path"
+            )));
+        }
+        let new_name = fname.replacen(&source_marker, &target_marker, 1);
+        if new_name == *fname
+            || new_name.is_empty()
+            || new_name.contains('/')
+            || new_name.contains('\\')
+            || new_name.contains("..")
+            || !new_name.contains(&target_marker)
+        {
             return Err(ApiError::internal("unsafe checkpoint file name"));
         }
         let dest = st.cfg.data_dir.join(&new_name);
@@ -510,6 +584,38 @@ pub async fn clone_checkpoint(
         cloned += 1;
     }
     drop(_g);
+
+    let post_verify = verify_checkpoint_dir(&dir);
+    if post_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ApiError::internal(format!(
+            "checkpoint '{}' source failed integrity verification after clone",
+            req.checkpoint
+        )));
+    }
+    let manifest_sha_after = sha256_file(&manifest_path).unwrap_or_default();
+    let sums_sha_after = sums_path
+        .is_file()
+        .then(|| sha256_file(&sums_path).unwrap_or_default());
+    let mut source_unchanged =
+        manifest_sha_after == manifest_sha_before && sums_sha_after == sums_sha_before;
+    if source_unchanged {
+        for (fname, before) in &source_file_hashes {
+            match actual_file_path(&dir, fname) {
+                Some(p) if sha256_file(&p).unwrap_or_default() == *before => {}
+                _ => {
+                    source_unchanged = false;
+                    break;
+                }
+            }
+        }
+    }
+    if !source_unchanged {
+        return Err(ApiError::internal(format!(
+            "checkpoint '{}' source changed during clone",
+            req.checkpoint
+        )));
+    }
+
     st.store.append_audit(
         &auth.username,
         &auth.role_str,
@@ -517,12 +623,13 @@ pub async fn clone_checkpoint(
         target,
         "ok",
         &format!(
-            "cloned checkpoint {} ({}) to {} files {} pre_checkpoint {}",
+            "cloned checkpoint {} ({}) to {} files {} pre_checkpoint {} source_immutable true protected {}",
             req.checkpoint,
             source_account,
             target,
             cloned,
-            pre_checkpoint.as_deref().unwrap_or("none")
+            pre_checkpoint.as_deref().unwrap_or("none"),
+            protected_source
         ),
     );
     Ok(Json(json!({
@@ -533,6 +640,9 @@ pub async fn clone_checkpoint(
         "files_cloned": cloned,
         "files": new_names,
         "pre_checkpoint": pre_checkpoint,
+        "protected": protected_source,
+        "source_immutable": true,
+        "source_verified": true,
     })))
 }
 
@@ -572,6 +682,11 @@ pub async fn restore(
     }
     let manifest = checkpoint_manifest(&dir)
         .ok_or_else(|| ApiError::bad_request("checkpoint has no manifest; cannot restore"))?;
+    if checkpoint_protected(&req.checkpoint, Some(&manifest)) {
+        return Err(ApiError::forbidden(
+            "protected checkpoints (pre_blueprint, tester5, protected) cannot be restored by Blueprint",
+        ));
+    }
     let source_account = manifest
         .get("account")
         .and_then(|v| v.as_str())

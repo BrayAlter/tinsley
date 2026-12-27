@@ -3,8 +3,79 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+/// Explicit runtime environment. Never inferred from ports; configured only
+/// through `TINSLEY_BLUEPRINT_ENVIRONMENT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+    Isolated,
+    Staging,
+    Live,
+}
+
+impl Environment {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "isolated" => Some(Self::Isolated),
+            "staging" => Some(Self::Staging),
+            "live" => Some(Self::Live),
+            _ => None,
+        }
+    }
+
+    /// Resolve a raw value (case-insensitive) to an environment. Missing/empty
+    /// values default to isolated; invalid values fall back to isolated and
+    /// return the offending raw value so the caller can warn.
+    pub fn resolve(raw: Option<&str>) -> (Self, Option<String>) {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None => (Self::Isolated, None),
+            Some(value) => match Self::parse(value) {
+                Some(env) => (env, None),
+                None => (Self::Isolated, Some(value.to_string())),
+            },
+        }
+    }
+
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Isolated => "isolated",
+            Self::Staging => "staging",
+            Self::Live => "live",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Isolated => "Isolated development",
+            Self::Staging => "Staging",
+            Self::Live => "Live Tinsley",
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Isolated => "Staged data and isolated services; no live player impact.",
+            Self::Staging => "Pre-release validation environment; not the live Tinsley service.",
+            Self::Live => "Live Tinsley service; changes affect live players and data.",
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Live)
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id(),
+            "label": self.label(),
+            "description": self.description(),
+            "is_live": self.is_live(),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub environment: Environment,
     pub host: String,
     pub port: u16,
     /// Game data directory (read-only by default; archive/dev edits write saves).
@@ -81,7 +152,18 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(|_| gateway_bin.clone());
 
+        let (environment, invalid_environment) = Environment::resolve(
+            env::var("TINSLEY_BLUEPRINT_ENVIRONMENT").ok().as_deref(),
+        );
+        if let Some(raw) = invalid_environment {
+            tracing::warn!(
+                value = %raw,
+                "invalid TINSLEY_BLUEPRINT_ENVIRONMENT (expected isolated|staging|live); falling back to isolated"
+            );
+        }
+
         Self {
+            environment,
             host: var("TINSLEY_BLUEPRINT_HOST", "127.0.0.1"),
             port: var("TINSLEY_BLUEPRINT_PORT", "8787")
                 .parse()
@@ -117,6 +199,7 @@ impl Config {
             .join("release")
             .join("tinsley-server.exe");
         Self {
+            environment: Environment::Isolated,
             host: "127.0.0.1".into(),
             port: 0,
             data_dir: data_dir.to_path_buf(),
@@ -148,5 +231,50 @@ impl Config {
 
     pub fn checkpoints_dir(&self) -> PathBuf {
         self.data_dir.join("checkpoints")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_parse_is_case_insensitive_with_isolated_default() {
+        assert_eq!(Environment::parse("isolated"), Some(Environment::Isolated));
+        assert_eq!(Environment::parse("ISOLATED"), Some(Environment::Isolated));
+        assert_eq!(Environment::parse(" Staging "), Some(Environment::Staging));
+        assert_eq!(Environment::parse("LiVe"), Some(Environment::Live));
+        assert_eq!(Environment::parse("prod"), None);
+        assert_eq!(Environment::resolve(None), (Environment::Isolated, None));
+        assert_eq!(Environment::resolve(Some("")), (Environment::Isolated, None));
+        assert_eq!(
+            Environment::resolve(Some("nonsense")),
+            (Environment::Isolated, Some("nonsense".to_string()))
+        );
+        assert_eq!(Environment::resolve(Some("LIVE")), (Environment::Live, None));
+    }
+
+    #[test]
+    fn environment_labels_descriptions_and_json_are_explicit() {
+        let isolated = Environment::Isolated;
+        assert_eq!(isolated.id(), "isolated");
+        assert_eq!(isolated.label(), "Isolated development");
+        assert!(!isolated.is_live());
+        let v = isolated.to_json();
+        assert_eq!(v["id"], "isolated");
+        assert_eq!(v["label"], "Isolated development");
+        assert_eq!(v["is_live"], false);
+        assert!(v["description"].as_str().unwrap().contains("no live player impact"));
+
+        let staging = Environment::Staging;
+        assert_eq!(staging.id(), "staging");
+        assert_eq!(staging.label(), "Staging");
+        assert!(!staging.is_live());
+
+        let live = Environment::Live;
+        assert_eq!(live.id(), "live");
+        assert_eq!(live.label(), "Live Tinsley");
+        assert!(live.is_live());
+        assert_eq!(live.to_json()["is_live"], true);
     }
 }

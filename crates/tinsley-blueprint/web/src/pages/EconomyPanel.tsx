@@ -145,8 +145,8 @@ export function EconomyPanel() {
 
   const listCard = (
     <Card
-      eyebrow="Catalog of profiles"
       title="Economy profiles"
+      className="eco-list-card"
       actions={
         <>
           <button type="button" className="btn btn-sm" onClick={() => reload(true)} disabled={state.loading}>
@@ -183,6 +183,7 @@ export function EconomyPanel() {
             {profiles.map((p) => {
               const isActive = p.id === activeId;
               const isSelected = p.id === selectedId;
+              const fieldCount = Object.keys(p.fields).length;
               return (
                 <button
                   type="button"
@@ -206,11 +207,21 @@ export function EconomyPanel() {
                   <span className="profile-card-meta">
                     <span className="mono">v{p.version}</span>
                     <span className="sep">·</span>
-                    <span className="mono">{p.id}</span>
+                    <span className="mono profile-card-id" title={p.id}>
+                      {p.id}
+                    </span>
                     <span className="sep">·</span>
-                    <span>{fmtNumber(p.applied_fields.length, true)} applied</span>
+                    <span>{fmtNumber(fieldCount, true)} field{fieldCount === 1 ? '' : 's'}</span>
                     <span className="sep">·</span>
-                    <span className={p.unsupported_fields.length > 0 ? 'tone-warn-text' : undefined}>{fmtNumber(p.unsupported_fields.length, true)} unsupported</span>
+                    <span className="profile-card-status">
+                      {p.unsupported_fields.length > 0
+                        ? `${fmtNumber(p.unsupported_fields.length, true)} stored inert`
+                        : p.applied_fields.length > 0
+                          ? `${fmtNumber(p.applied_fields.length, true)} applied`
+                          : fieldCount > 0
+                            ? 'Not applied'
+                            : 'No fields'}
+                    </span>
                   </span>
                 </button>
               );
@@ -227,7 +238,7 @@ export function EconomyPanel() {
   );
 
   return (
-    <>
+    <div className="economy-panel">
       <CapabilityNotice id="economy_profiles" />
 
       {ecoBlocked ? (
@@ -235,9 +246,8 @@ export function EconomyPanel() {
           {ecoFeature?.note || 'The backend reports the economy profiles capability as unavailable.'}
         </InlineAlert>
       ) : (
-        <InlineAlert tone="info" compact icon="info">
-          <strong>Stored profiles are not yet applied by the server in v1.</strong> Blueprint stores profiles and records which one is active, but the backend
-          reports every stored field as unsupported and never applies them to gameplay.
+        <InlineAlert tone="info" compact icon="info" title="Stored only in v1">
+          Profiles are saved and one can be marked active, but the server does not apply stored fields to gameplay yet.
         </InlineAlert>
       )}
 
@@ -260,7 +270,7 @@ export function EconomyPanel() {
               }}
             />
           ) : (
-            <Card eyebrow="Profile details" title="Nothing selected">
+            <Card title="Nothing selected">
               <EmptyState compact icon="sliders" title="Select a profile" hint="Choose an economy profile on the left to inspect its fields and activation status." />
             </Card>
           )}
@@ -297,9 +307,8 @@ export function EconomyPanel() {
         {activateTarget ? (
           <div className="stack-sm">
             <p className="confirm-text">
-              The active profile id is written to <code className="mono">economy_active.json</code>. Activating does not restart the server, and{' '}
-              <strong>stored profiles are not yet applied by the server in v1</strong> — the backend reports every stored field as unsupported, so nothing in this
-              profile takes effect in-game yet.
+              The active profile id is written to <code className="mono">economy_active.json</code>. Activating does not restart the server, and stored
+              profiles are not yet applied in v1 — nothing in this profile takes effect in-game.
             </p>
             <dl className="kv kv-compact">
               <div className="kv-row">
@@ -314,7 +323,7 @@ export function EconomyPanel() {
               </div>
             </dl>
             {activateTarget.unsupported_fields.length > 0 ? (
-              <InlineAlert tone="warn" compact icon="alertTriangle" title={`${activateTarget.unsupported_fields.length} field${activateTarget.unsupported_fields.length === 1 ? '' : 's'} will stay inert`}>
+              <InlineAlert tone="warn" compact icon="alertTriangle" title={`${activateTarget.unsupported_fields.length} field${activateTarget.unsupported_fields.length === 1 ? '' : 's'} stay inert`}>
                 <ul className="plain-list">
                   {activateTarget.unsupported_fields.slice(0, 6).map((u) => (
                     <li key={u.field}>
@@ -326,7 +335,7 @@ export function EconomyPanel() {
               </InlineAlert>
             ) : (
               <InlineAlert tone="info" compact icon="info">
-                No fields are stored on this profile. Stored profiles are not yet applied by the server in v1.
+                No fields are stored on this profile.
               </InlineAlert>
             )}
           </div>
@@ -349,11 +358,11 @@ export function EconomyPanel() {
         {deactivateTarget ? (
           <p className="confirm-text">
             Deactivating removes the active profile override and makes the built-in default profile active again. The profile itself stays stored and can be
-            re-activated later. Stored profiles remain unapplied by the server in v1.
+            re-activated later.
           </p>
         ) : null}
       </ConfirmDialog>
-    </>
+    </div>
   );
 }
 
@@ -377,10 +386,16 @@ function ProfileDetail({
   onDeactivate: () => void;
 }) {
   const isActive = profile.id === activeId;
+  const appliedSet = new Set(profile.applied_fields);
+  const unsupportedMap = new Map(profile.unsupported_fields.map((u) => [u.field, u.reason]));
+  const fieldEntries = Object.entries(profile.fields);
+  const inertCount = profile.unsupported_fields.length;
+  const appliedCount = profile.applied_fields.length;
+
   return (
     <Card
-      eyebrow="Profile"
       title={profile.name}
+      className="eco-detail"
       actions={
         <>
           <button
@@ -420,36 +435,41 @@ function ProfileDetail({
       }
     >
       <div className="stack-sm">
-        <div className="pill-row">
-          {isActive ? (
-            <Pill tone="ok" dot>
-              Active profile
+        <div className="eco-detail-status">
+          <div className="pill-row">
+            {isActive ? (
+              <Pill tone="ok" dot>
+                Active profile
+              </Pill>
+            ) : (
+              <Pill tone="muted" dot>
+                Inactive
+              </Pill>
+            )}
+            {profile.is_default ? <Pill tone="gold">Default</Pill> : null}
+            <Pill tone="muted" mono>
+              v{profile.version}
             </Pill>
-          ) : (
-            <Pill tone="muted" dot>
-              Inactive
-            </Pill>
-          )}
-          {profile.is_default ? <Pill tone="gold">Default</Pill> : null}
-          <Pill tone="muted" mono>
-            v{profile.version}
-          </Pill>
+          </div>
+          <span className="eco-detail-status-text">
+            {isActive ? (
+              <>
+                Recorded in <span className="mono">economy_active.json</span>
+                {profile.is_default ? ' as the built-in default' : ''} — stored only, not applied in v1.
+              </>
+            ) : activeId ? (
+              <>
+                The active profile is <span className="mono">{activeId}</span>.
+              </>
+            ) : (
+              'No active profile is reported by the server.'
+            )}
+          </span>
         </div>
-
-        {isActive ? (
-          <InlineAlert tone="ok" compact icon="check" title="Currently active (stored only in v1)">
-            This profile is recorded in <code className="mono">economy_active.json</code>, but stored profiles are not yet applied by the server in v1.
-            {profile.is_default ? ' It is the built-in default profile.' : ''}
-          </InlineAlert>
-        ) : (
-          <p className="muted-text">
-            Not active. {activeId ? <>The active profile is <code className="mono">{activeId}</code>.</> : 'No active profile is reported by the server.'}
-          </p>
-        )}
 
         <p className="profile-desc">{profile.description || 'No description recorded for this profile.'}</p>
 
-        <dl className="kv">
+        <dl className="kv kv-compact eco-facts">
           <div className="kv-row">
             <dt>Profile ID</dt>
             <dd className="mono break-all">{profile.id}</dd>
@@ -464,73 +484,81 @@ function ProfileDetail({
           </div>
         </dl>
 
-        <div>
-          <span className="mini-label">Fields</span>
-          <div className="panel-inset">
-            {Object.keys(profile.fields).length === 0 ? (
-              <span className="dv-empty">This profile defines no fields.</span>
-            ) : (
-              <DataValue value={profile.fields} />
-            )}
+        <div className="eco-field-summary">
+          <div className="eco-field-count">
+            <span className="mini-label">Stored fields</span>
+            <span className="eco-count-num">{fmtNumber(fieldEntries.length, true)}</span>
+          </div>
+          <div className="eco-field-count">
+            <span className="mini-label">Applied</span>
+            <span className="eco-count-num">{fmtNumber(appliedCount, true)}</span>
+          </div>
+          <div className="eco-field-count">
+            <span className="mini-label">Stored inert</span>
+            <span className={cx('eco-count-num', inertCount > 0 && 'is-inert')}>{fmtNumber(inertCount, true)}</span>
           </div>
         </div>
 
-        <div>
-          <span className="mini-label">Applied by the server — v1: none reported ({profile.applied_fields.length})</span>
-          {profile.applied_fields.length === 0 ? (
-            <p className="muted-text small">
-              Stored profiles are not yet applied by the server: no fields are reported as applied for this profile. Every stored field is listed as unsupported
-              below.
-            </p>
+        <div className="eco-fields">
+          <span className="mini-label">Fields</span>
+          {fieldEntries.length === 0 ? (
+            <p className="muted-text small">This profile defines no fields.</p>
           ) : (
-            <div className="chip-row">
-              {profile.applied_fields.map((f) => (
-                <span className="chip chip-ok" key={f}>
-                  <Icon name="check" size={12} />
-                  <span className="mono">{f}</span>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div>
-          <span className="mini-label">Stored but not supported ({profile.unsupported_fields.length})</span>
-          {profile.unsupported_fields.length === 0 ? (
-            <InlineAlert tone="info" compact icon="info">
-              This profile stores no fields. Stored profiles are not yet applied by the server in v1.
-            </InlineAlert>
-          ) : (
-            <div className="stack-sm">
-              <InlineAlert tone="warn" compact icon="alertTriangle" title="These fields are stored only — not applied by the server">
-                Stored profiles are not yet applied by the server in v1; every stored field is reported as unsupported and never takes effect.
-              </InlineAlert>
-              <div className="table-wrap">
-                <table className="table table-compact">
-                  <thead>
-                    <tr>
-                      <th scope="col">Field</th>
-                      <th scope="col">Reason</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {profile.unsupported_fields.map((u) => (
-                      <tr key={u.field}>
-                        <td className="mono">{u.field}</td>
-                        <td>{u.reason || 'Not supported by this server build.'}</td>
+            <div className="table-wrap">
+              <table className="table table-compact eco-fields-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Field</th>
+                    <th scope="col">Value</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fieldEntries.map(([key, value]) => {
+                    const isApplied = appliedSet.has(key);
+                    const reason = unsupportedMap.get(key);
+                    const isUnsupported = reason !== undefined;
+                    return (
+                      <tr key={key}>
+                        <td className="mono eco-field-key">{key}</td>
+                        <td className="eco-field-value">
+                          <DataValue value={value} />
+                        </td>
+                        <td>
+                          {isApplied ? (
+                            <Pill tone="ok" icon="check">
+                              Applied
+                            </Pill>
+                          ) : isUnsupported ? (
+                            <div className="eco-field-status">
+                              <Pill tone="warn" icon="ban">
+                                Stored · inert
+                              </Pill>
+                              <span className="eco-field-reason">{reason || 'Not supported by this server build.'}</span>
+                            </div>
+                          ) : (
+                            <div className="eco-field-status">
+                              <Pill tone="muted" icon="info">
+                                Stored · not applied
+                              </Pill>
+                              <span className="eco-field-reason">Not reported as applied by the server.</span>
+                            </div>
+                          )}
+                        </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
 
-        <p className="fine-print">
-          <strong>Stored profiles are not yet applied by the server in v1.</strong> The backend reports every field as unsupported (applied fields are always empty)
-          and never silently treats a stored value as effective.
-        </p>
+        {appliedCount === 0 && inertCount > 0 ? (
+          <p className="eco-note">
+            <Icon name="info" size={13} /> Every stored field is listed as unsupported in v1, so none of them takes effect in-game.
+          </p>
+        ) : null}
       </div>
     </Card>
   );
@@ -661,9 +689,8 @@ function ProfileEditorDialog({
       }
     >
       <div className="form-stack">
-        <InlineAlert tone="info" compact icon="info">
-          Profiles are stored for the record only in v1: the server reports every field as unsupported and does not apply stored profiles to gameplay. After
-          saving, each field is listed under <strong>unsupported</strong> on the profile.
+        <InlineAlert tone="info" compact icon="info" title="Stored only in v1">
+          Saved as JSON for the record. The server reports every stored field as unsupported, so none apply to gameplay.
         </InlineAlert>
 
         {mode === 'edit' && profile ? (
@@ -672,17 +699,23 @@ function ProfileEditorDialog({
               {profile.unsupported_fields.map((u) => u.field).join(', ')}
             </InlineAlert>
           ) : (
-            <InlineAlert tone="info" compact icon="info">
-              No fields are stored on this profile. Stored profiles are not yet applied by the server in v1.
-            </InlineAlert>
+            <p className="muted-text small">
+              <Icon name="info" size={13} /> No fields are stored on this profile yet.
+            </p>
           )
         ) : null}
 
-        <Field label="Name" htmlFor={nameId} required hint="1–64 characters." error={name.trim().length > 64 ? 'Name must be at most 64 characters.' : undefined}>
+        <Field
+          label="Name"
+          htmlFor={nameId}
+          required
+          hint={`${name.trim().length} / 64 characters.`}
+          error={name.trim().length > 64 ? 'Name must be at most 64 characters.' : undefined}
+        >
           <input id={nameId} className="input" type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={64} placeholder="e.g. Tuned vitality economy" autoComplete="off" data-autofocus />
         </Field>
 
-        <Field label="Description" htmlFor={descriptionId}>
+        <Field label="Description" htmlFor={descriptionId} hint={`${description.length} / 400 characters.`}>
           <textarea id={descriptionId} className="textarea" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={400} placeholder="What does this profile change, and why?" />
         </Field>
 
@@ -735,7 +768,7 @@ function ProfileEditorDialog({
               Add field
             </button>
           </div>
-          <p className="fine-print">Values: numbers stay numbers, <code className="mono">true</code>/<code className="mono">false</code> become booleans, JSON lists or objects are stored as JSON, everything else is text.</p>
+          <p className="fine-print">Numbers stay numbers, <code className="mono">true</code>/<code className="mono">false</code> become booleans, JSON lists or objects are stored as JSON, everything else is text.</p>
         </div>
 
         {issues.length > 0 ? (

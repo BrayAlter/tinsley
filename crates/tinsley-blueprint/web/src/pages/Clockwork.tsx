@@ -1,26 +1,79 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, downloadFromApi, toApiError } from '../api';
-import { useAsync, useDebounced, useInterval } from '../hooks';
-import { normalizeLogs, normalizeMonitorStatus } from '../normalize';
+import { copyText, useAsync, useDebounced, useInterval } from '../hooks';
+import { normalizeLogs, normalizeMonitorHistory, normalizeMonitorStatus } from '../normalize';
 import { useCapability } from '../session';
-import type { LogEntry, MonitorStatus } from '../types';
-import { cx, fileStamp, fmtBytes, fmtClock, fmtDateTime, fmtDuration, fmtMemoryMb, fmtNumber, fmtPercent, fmtRelative, stripAnsi, titleCase } from '../format';
+import type { LogEntry, MonitorHistory, MonitorHistorySample as HistorySample, MonitorStatus } from '../types';
+import {
+  cx,
+  fileStamp,
+  fmtBytes,
+  fmtDuration,
+  fmtMemoryMb,
+  fmtRelative,
+  stripAnsi,
+  titleCase,
+  toNum,
+} from '../format';
 import type { Tone } from '../format';
 import { Icon } from '../components/Icons';
+import type { IconName } from '../components/Icons';
 import { useToast } from '../components/Toast';
-import {
-  CapabilityNotice,
-  Card,
-  EmptyState,
-  ErrorState,
-  InlineAlert,
-  PageHeader,
-  Pill,
-  SkeletonRows,
-  StatCard,
-} from '../components/ui';
+import { CapabilityNotice, EmptyState, ErrorState, InlineAlert, PageHeader, Pill, SkeletonRows } from '../components/ui';
 
 const LOG_BUFFER_CAP = 1000;
+const HISTORY_MINUTES = 60;
+const HISTORY_PATH = `/api/monitor/history?minutes=${HISTORY_MINUTES}`;
+
+/* ------------------------------------------------------------------ */
+/* Deterministic formatting (comma thousands, dot decimals, 24h clock) */
+/* ------------------------------------------------------------------ */
+
+const EN_INT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const EN_NUM = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const EN_ONE = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+
+function fmtNumber(value: unknown, integer = false): string {
+  const n = toNum(value);
+  if (n === null) return '—';
+  return integer ? EN_INT.format(n) : EN_NUM.format(n);
+}
+
+function fmtPercent(value: unknown): string {
+  const n = toNum(value);
+  if (n === null) return '—';
+  return `${EN_ONE.format(Math.round(n * 10) / 10)}%`;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function clockHms(ms: unknown): string {
+  const n = toNum(ms);
+  if (n === null) return '--:--:--';
+  const d = new Date(n);
+  if (Number.isNaN(d.getTime())) return '--:--:--';
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function dateTimeLocal(ms: number): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function formatCoverage(ms: number): string {
+  if (ms < 1000) return '<1s';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  if (m < 60) return sec ? `${m}m ${sec}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
 
 interface LogsState {
   entries: LogEntry[];
@@ -31,6 +84,236 @@ interface LogsState {
   error: ApiError | null;
   updatedAt: number | null;
 }
+
+/* ------------------------------------------------------------------ */
+/* Monitor history — real samples only; missing values stay null       */
+/* ------------------------------------------------------------------ */
+
+type MetricKey = 'cpu_percent' | 'memory_mb' | 'online_players' | 'gateway_latency_ms';
+
+interface MetricSpec {
+  key: MetricKey;
+  label: string;
+  icon: IconName;
+  tone: string;
+  format: (value: number) => string;
+  ceiling?: number;
+}
+
+const METRICS: MetricSpec[] = [
+  { key: 'cpu_percent', label: 'CPU usage · Blueprint', icon: 'cpu', tone: 'cpu', format: (v) => fmtPercent(v), ceiling: 100 },
+  { key: 'memory_mb', label: 'Memory · Blueprint', icon: 'layers', tone: 'memory', format: (v) => fmtMemoryMb(v) },
+  { key: 'online_players', label: 'Online players', icon: 'users', tone: 'players', format: (v) => fmtNumber(v, true) },
+  { key: 'gateway_latency_ms', label: 'Gateway latency · game gateway', icon: 'activity', tone: 'latency', format: (v) => `${fmtNumber(v)} ms` },
+];
+
+interface MetricStats {
+  count: number;
+  min: number;
+  max: number;
+  avg: number;
+  latest: number;
+}
+
+function computeStats(samples: HistorySample[], key: MetricKey): MetricStats | null {
+  let count = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  let sum = 0;
+  let latest: number | null = null;
+  for (const s of samples) {
+    const v = s[key];
+    if (v === null || !Number.isFinite(v)) continue;
+    count += 1;
+    sum += v;
+    if (v < min) min = v;
+    if (v > max) max = v;
+    latest = v;
+  }
+  if (count === 0 || latest === null) return null;
+  return { count, min, max, avg: sum / count, latest };
+}
+
+function niceCeil(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const exponent = Math.floor(Math.log10(value));
+  const base = Math.pow(10, exponent);
+  const fraction = value / base;
+  const nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
+  return nice * base;
+}
+
+const CHART_W = 600;
+const CHART_H = 150;
+const CHART_PAD_TOP = 10;
+const CHART_PAD_BOTTOM = 6;
+
+function MetricChart({
+  samples,
+  spec,
+  stats,
+  intervalSeconds,
+}: {
+  samples: HistorySample[];
+  spec: MetricSpec;
+  stats: MetricStats | null;
+  intervalSeconds: number | null;
+}) {
+  if (!stats || stats.count < 2) {
+    return (
+      <div className="ops-chart-empty">
+        <Icon name="activity" size={18} />
+        <strong>Collecting samples…</strong>
+        <span>
+          {stats ? `1 of 2 recorded ${spec.label.toLowerCase()} samples so far.` : `No ${spec.label.toLowerCase()} samples recorded yet.`}
+        </span>
+      </div>
+    );
+  }
+
+  const t0 = samples[0].ts_ms;
+  const t1 = samples[samples.length - 1].ts_ms;
+  const span = Math.max(1, t1 - t0);
+  const maxV = spec.ceiling !== undefined ? Math.max(spec.ceiling, stats.max) : niceCeil(stats.max * 1.15 || 1);
+  const plotH = CHART_H - CHART_PAD_TOP - CHART_PAD_BOTTOM;
+  const x = (ts: number) => ((ts - t0) / span) * CHART_W;
+  const y = (v: number) => CHART_PAD_TOP + (1 - Math.min(1, Math.max(0, v / maxV))) * plotH;
+  const flat = stats.min === stats.max;
+
+  // Null measurements (and missing sample periods wider than the recording
+  // interval) break the line into separate segments so gaps stay honest.
+  const segments: { x: number; y: number }[][] = [];
+  let current: { x: number; y: number }[] = [];
+  let previousTs: number | null = null;
+  const maxGapMs = intervalSeconds !== null && intervalSeconds > 0 ? intervalSeconds * 1000 * 3 : null;
+  for (const s of samples) {
+    const v = s[spec.key];
+    const missingPeriod = maxGapMs !== null && previousTs !== null && s.ts_ms - previousTs > maxGapMs;
+    if (missingPeriod && current.length > 0) {
+      segments.push(current);
+      current = [];
+    }
+    previousTs = s.ts_ms;
+    if (v === null || !Number.isFinite(v)) {
+      if (current.length > 0) {
+        segments.push(current);
+        current = [];
+      }
+      continue;
+    }
+    current.push({ x: x(s.ts_ms), y: y(v) });
+  }
+  if (current.length > 0) segments.push(current);
+
+  const linePath = (pts: { x: number; y: number }[]) =>
+    pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const areaPath = (pts: { x: number; y: number }[]) => {
+    if (pts.length < 2) return '';
+    const baseY = CHART_H - CHART_PAD_BOTTOM;
+    return `${linePath(pts)} L${pts[pts.length - 1].x.toFixed(1)} ${baseY} L${pts[0].x.toFixed(1)} ${baseY} Z`;
+  };
+
+  return (
+    <>
+      <div className="ops-chart-body">
+        <div className="ops-chart-plot">
+          <div className="ops-chart-scale" aria-hidden="true">
+            <span className="mono">{spec.format(maxV)}</span>
+            <span className="mono">{spec.format(maxV / 2)}</span>
+            <span className="mono">{spec.format(0)}</span>
+          </div>
+          <svg
+            className="ops-chart"
+            viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={`${spec.label}. Latest ${spec.format(stats.latest)}, minimum ${spec.format(stats.min)}, maximum ${spec.format(stats.max)} across ${stats.count} recorded samples from ${clockHms(t0)} to ${clockHms(t1)}.`}
+          >
+            <g aria-hidden="true">
+              {[0, 0.25, 0.5, 0.75].map((f) => {
+                const gy = CHART_PAD_TOP + (1 - f) * plotH;
+                return (
+                  <line
+                    key={f}
+                    className={cx('ops-chart-grid-line', f === 0 && 'is-baseline')}
+                    x1={0}
+                    x2={CHART_W}
+                    y1={gy}
+                    y2={gy}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              })}
+            </g>
+            {segments.map((pts, i) =>
+              pts.length >= 2 ? (
+                <g key={i}>
+                  <path className="ops-chart-area" d={areaPath(pts)} />
+                  <path
+                    className={cx('ops-chart-line', flat && 'is-flat')}
+                    d={linePath(pts)}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </g>
+              ) : (
+                <line
+                  key={i}
+                  className={cx('ops-chart-line', flat && 'is-flat')}
+                  x1={Math.max(0, pts[0].x - 1.5)}
+                  x2={Math.min(CHART_W, pts[0].x + 1.5)}
+                  y1={pts[0].y}
+                  y2={pts[0].y}
+                  vectorEffect="non-scaling-stroke"
+                />
+              ),
+            )}
+          </svg>
+        </div>
+        <div className="ops-chart-axis" aria-hidden="true">
+          <span className="mono">{clockHms(t0)}</span>
+          <span>{flat ? `${samples.length} samples · flat at ${spec.format(stats.latest)}` : `${samples.length} samples in window`}</span>
+          <span className="mono">{clockHms(t1)}</span>
+        </div>
+      </div>
+      <div className="ops-metric-foot">
+        <span>
+          Min <b className="mono">{spec.format(stats.min)}</b>
+        </span>
+        <span>
+          Avg <b className="mono">{spec.format(stats.avg)}</b>
+        </span>
+        <span>
+          Max <b className="mono">{spec.format(stats.max)}</b>
+        </span>
+      </div>
+    </>
+  );
+}
+
+function MetricPanel({ samples, spec, intervalSeconds }: { samples: HistorySample[]; spec: MetricSpec; intervalSeconds: number | null }) {
+  const stats = computeStats(samples, spec.key);
+  return (
+    <article className={cx('ops-metric-panel', `tone-${spec.tone}`)}>
+      <header className="ops-metric-head">
+        <div className="ops-metric-title">
+          <span className="ops-metric-icon" aria-hidden="true">
+            <Icon name={spec.icon} size={15} />
+          </span>
+          <h3>{spec.label}</h3>
+        </div>
+        <div className="ops-metric-now">
+          <span className="ops-metric-value mono">{stats ? spec.format(stats.latest) : '—'}</span>
+          <span className="ops-metric-sub">{stats ? 'latest sample' : 'no sample yet'}</span>
+        </div>
+      </header>
+      <MetricChart samples={samples} spec={spec} stats={stats} intervalSeconds={intervalSeconds} />
+    </article>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Log helpers                                                         */
+/* ------------------------------------------------------------------ */
 
 function severityTone(severity: string): Tone {
   const s = severity.toLowerCase();
@@ -47,12 +330,145 @@ const LOG_SERVICES = ['server', 'gateway', 'recorder', 'blueprint'] as const;
 /** Backend severities: error|warn|info|debug|trace. */
 const SEVERITIES = ['error', 'warn', 'info', 'debug', 'trace'] as const;
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const LEADING_ISO_RE = /^\[?(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?(Z|[+-]\d{2}:?\d{2})?/;
+const LEADING_TIME_RE = /^\[?(\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?/;
 
-/** File logs report a date-only string or null; blueprint logs report epoch ms. */
-function displayLogTs(ts: unknown): string {
-  if (typeof ts === 'string' && DATE_ONLY_RE.test(ts.trim())) return ts.trim();
-  return fmtClock(ts);
+interface ParsedLogTime {
+  time: string;
+  full: string | null;
 }
+
+function tsValueToMs(value: string): number | null {
+  if (/^-?\d+(\.\d+)?$/.test(value)) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return null;
+    return n < 1e11 ? n * 1000 : n;
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/**
+ * File logs report a date-only string (or null) while blueprint logs report epoch
+ * ms. When no clock time is structured, read the leading timestamp from the line.
+ * Only returns the placeholder when no time exists in either source.
+ */
+function parseLogTime(ts: unknown, line: string): ParsedLogTime {
+  const clean = stripAnsi(line).trimStart();
+  const isoMatch = clean.match(LEADING_ISO_RE);
+
+  if (typeof ts === 'number' && Number.isFinite(ts)) {
+    const ms = ts < 1e11 ? ts * 1000 : ts;
+    return { time: clockHms(ms), full: dateTimeLocal(ms) };
+  }
+
+  if (typeof ts === 'string') {
+    const trimmed = ts.trim();
+    if (trimmed && !DATE_ONLY_RE.test(trimmed)) {
+      const ms = tsValueToMs(trimmed);
+      if (ms !== null) return { time: clockHms(ms), full: dateTimeLocal(ms) };
+    }
+  }
+
+  if (isoMatch) {
+    const date = isoMatch[1];
+    const time = isoMatch[2];
+    const frac = isoMatch[3] ? `.${isoMatch[3]}` : '';
+    const zone = isoMatch[4] ?? '';
+    if (zone) {
+      const ms = Date.parse(`${date}T${time}${frac}${zone}`);
+      if (!Number.isNaN(ms)) {
+        return { time: clockHms(ms), full: dateTimeLocal(ms) };
+      }
+    }
+    return { time, full: `${date} ${time}${frac}${zone}` };
+  }
+
+  if (LEADING_TIME_RE.test(clean)) {
+    const match = clean.match(LEADING_TIME_RE);
+    if (match) {
+      const time = match[1];
+      const frac = match[2] ? `.${match[2]}` : '';
+      const datePrefix = typeof ts === 'string' && DATE_ONLY_RE.test(ts.trim()) ? ts.trim() : null;
+      return { time, full: datePrefix ? `${datePrefix} ${time}${frac}` : `${time}${frac}` };
+    }
+  }
+
+  if (typeof ts === 'string' && DATE_ONLY_RE.test(ts.trim())) {
+    return { time: '--:--:--', full: ts.trim() };
+  }
+  if (typeof ts === 'string' && ts.trim()) {
+    return { time: '--:--:--', full: ts.trim() };
+  }
+  if (typeof ts === 'number' && Number.isFinite(ts)) {
+    const ms = ts < 1e11 ? ts * 1000 : ts;
+    return { time: clockHms(ms), full: dateTimeLocal(ms) };
+  }
+  return { time: '--:--:--', full: null };
+}
+
+const LONG_LINE_LIMIT = 220;
+const LONG_HEX_RE = /(?:[0-9a-fA-F]{2}){60,}/;
+
+function isLongLogLine(line: string): boolean {
+  return line.length > LONG_LINE_LIMIT || LONG_HEX_RE.test(line);
+}
+
+const LogRow = memo(
+  function LogRow({ entry }: { entry: LogEntry }) {
+    const [expanded, setExpanded] = useState(false);
+    const [copied, setCopied] = useState(false);
+    const copyTimer = useRef<number | null>(null);
+    useEffect(
+      () => () => {
+        if (copyTimer.current) window.clearTimeout(copyTimer.current);
+      },
+      [],
+    );
+    const content = stripAnsi(entry.line) || ' ';
+    const collapsible = isLongLogLine(entry.line);
+    const parsed = parseLogTime(entry.ts, entry.line);
+    const onCopy = async () => {
+      const ok = await copyText(content);
+      if (!ok) return;
+      setCopied(true);
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
+    };
+    return (
+      <div className={cx('ops-log-line', collapsible && !expanded && 'is-collapsed')}>
+        <span className="ops-log-time" title={parsed.full ?? undefined}>
+          {parsed.time}
+        </span>
+        <span className={cx('ops-log-svc', `is-${entry.service.toLowerCase()}`)}>{entry.service || '—'}</span>
+        <span className={cx('ops-log-sev', `is-${severityTone(entry.severity)}`)}>{entry.severity || '—'}</span>
+        <span className="ops-log-msg">
+          <span className={cx('ops-log-text', collapsible && !expanded && 'is-clamped')}>{content}</span>
+          {collapsible ? (
+            <span className="ops-log-actions">
+              <button type="button" className="ops-log-act" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
+                {expanded ? 'Collapse' : `Expand (${fmtNumber(content.length)} chars)`}
+              </button>
+              <button type="button" className="ops-log-act" onClick={() => void onCopy()} title="Copy full message">
+                <Icon name={copied ? 'check' : 'copy'} size={12} />
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </span>
+          ) : null}
+        </span>
+      </div>
+    );
+  },
+  (a, b) =>
+    a.entry.ts === b.entry.ts &&
+    a.entry.service === b.entry.service &&
+    a.entry.severity === b.entry.severity &&
+    a.entry.line === b.entry.line,
+);
+
+/* ------------------------------------------------------------------ */
+/* Page                                                               */
+/* ------------------------------------------------------------------ */
 
 export function ClockworkPage() {
   const toast = useToast();
@@ -68,6 +484,9 @@ export function ClockworkPage() {
 
   const status = useAsync<MonitorStatus>((signal) => api<unknown>('/api/monitor/status', { signal }).then(normalizeMonitorStatus), []);
   useInterval(() => status.reload(true), 5000, !paused);
+
+  const history = useAsync<MonitorHistory>((signal) => api<unknown>(HISTORY_PATH, { signal }).then(normalizeMonitorHistory), []);
+  useInterval(() => history.reload(true), 15000, !paused);
 
   const logsPath = useMemo(() => {
     const params = new URLSearchParams();
@@ -134,6 +553,7 @@ export function ClockworkPage() {
   const refreshAll = () => {
     void fetchLogs(false);
     status.reload(true);
+    history.reload(true);
   };
 
   const exportDiag = async () => {
@@ -151,6 +571,15 @@ export function ClockworkPage() {
 
   const st = status.data;
   const system = st?.system;
+  const services = st?.services ?? [];
+  const healthyCount = services.filter((s) => s.healthy).length;
+  const historyData = history.data;
+  const historySamples = historyData?.samples ?? [];
+  const intervalSeconds = historyData?.interval_seconds ?? null;
+  const historyNotes = historyData?.notes ?? [];
+  const sampleSpanMs =
+    historySamples.length >= 2 ? historySamples[historySamples.length - 1].ts_ms - historySamples[0].ts_ms : 0;
+
   // status.logs reports server/recorder/gateway; blueprint is served from the in-memory ring.
   const serviceOptions = useMemo(() => {
     const set = new Set<string>(LOG_SERVICES);
@@ -170,12 +599,21 @@ export function ClockworkPage() {
     setLimit(200);
   };
 
+  const bandTone = monitoringBlocked ? 'is-warn' : !st ? 'is-idle' : services.length > 0 && healthyCount < services.length ? 'is-warn' : 'is-ok';
+  const bandTitle = monitoringBlocked
+    ? 'Monitoring unavailable'
+    : !st
+      ? 'Reading control plane status…'
+      : services.length === 0
+        ? 'Supervisor reported no services'
+        : `${healthyCount} of ${services.length} services healthy`;
+
   return (
-    <>
+    <div className="clockwork-page">
       <PageHeader
-        eyebrow="Operations"
+        eyebrow={undefined}
         title="Clockwork"
-        description="Supervised monitoring for the Blueprint control plane and the game services it watches, with a bounded, secret-redacted log tail."
+        description="Live telemetry, service health and a bounded, redacted log tail for the control plane and the game services it watches."
         actions={
           <>
             {logs.updatedAt ? <span className="meta-stamp">Logs updated {fmtRelative(logs.updatedAt)}</span> : null}
@@ -215,42 +653,63 @@ export function ClockworkPage() {
             </button>
           }
         >
-          Auto-refresh for status and logs is paused. {logs.updatedAt ? `The table below shows the buffer captured at ${fmtClock(logs.updatedAt)}.` : ''} Manual refresh and
-          filter changes still work.
+          Auto-refresh for status, history and logs is paused. {logs.updatedAt ? `The log tail shows the buffer captured at ${clockHms(logs.updatedAt)}.` : ''} Manual refresh and filter
+          changes still work.
         </InlineAlert>
       ) : null}
 
-      <div className="stat-grid">
-        <StatCard label="CPU" icon="cpu" unavailable={!st || system?.cpu_percent === null || system?.cpu_percent === undefined} value={st ? fmtPercent(system?.cpu_percent) : ''} sub="Sampled by the Blueprint process." />
-        <StatCard label="Memory" icon="layers" unavailable={!st || system?.memory_mb === null || system?.memory_mb === undefined} value={st ? fmtMemoryMb(system?.memory_mb) : ''} sub="Resident memory of the monitored process." />
-        <StatCard label="Process uptime" icon="clock" unavailable={!st || system?.process_uptime_s === null || system?.process_uptime_s === undefined} value={st ? fmtDuration(system?.process_uptime_s) : ''} sub={st ? `Status sampled ${fmtDateTime(st.updated_at_ms)}` : ''} />
-        <div className="stat-card">
-          <div className="stat-top">
-            <span className="eyebrow">Log files</span>
-            <span className="stat-icon">
-              <Icon name="file" size={17} />
-            </span>
+      <section className="ops-band" aria-label="Control plane summary">
+        <span className="ops-band-corner is-tr mono">{st ? `STATUS ${clockHms(st.updated_at_ms)}` : 'STATUS —'}</span>
+        <div className="ops-band-main">
+          <span className={cx('ops-band-dot', bandTone)} aria-hidden="true" />
+          <div className="ops-band-text">
+            <div className="ops-band-title">{bandTitle}</div>
+            <div className="ops-band-sub">
+              {monitoringBlocked
+                ? monitorFeature?.note || 'Monitoring is disabled by the backend capability report.'
+                : st
+                  ? `Blueprint control plane · status refreshed ${fmtRelative(st.updated_at_ms)}`
+                  : 'Loading the supervisor snapshot.'}
+            </div>
           </div>
-          {st && Object.keys(st.logs).length > 0 ? (
-            <ul className="logsize-list">
-              {Object.entries(st.logs).map(([name, size]) => (
-                <li key={name}>
-                  <span className="logsize-name">{titleCase(name)}</span>
-                  <span className="mono logsize-value">{size === null || size === undefined ? 'Unavailable' : fmtBytes(size)}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted-text small">{status.loading ? 'Loading log sizes…' : status.error ? 'Log sizes unavailable.' : 'No log files reported.'}</p>
-          )}
         </div>
-      </div>
+        <div className="ops-band-chips">
+          <span className="ops-chip" title="Uptime of the supervised game server process">
+            <span className="ops-chip-label">Uptime</span>
+            <span className="ops-chip-value mono">
+              {st ? (system?.process_uptime_s !== null && system?.process_uptime_s !== undefined ? fmtDuration(system.process_uptime_s) : '—') : '…'}
+            </span>
+          </span>
+          <span className="ops-chip" title="Monitor history samples currently available in the requested window">
+            <span className="ops-chip-label">Samples</span>
+            <span className="ops-chip-value mono">
+              {historyData
+                ? historySamples.length >= 2
+                  ? `${fmtNumber(historySamples.length, true)} · ${formatCoverage(sampleSpanMs)}`
+                  : fmtNumber(historySamples.length, true)
+                : '…'}
+            </span>
+          </span>
+          {historyData?.retention_minutes !== null && historyData?.retention_minutes !== undefined ? (
+            <span className="ops-chip" title="Backend history retention window">
+              <span className="ops-chip-label">Retention</span>
+              <span className="ops-chip-value mono">{fmtNumber(historyData.retention_minutes)} min</span>
+            </span>
+          ) : null}
+          {paused ? (
+            <span className="ops-chip is-warn">
+              <span className="ops-chip-label">Polling</span>
+              <span className="ops-chip-value">Paused</span>
+            </span>
+          ) : null}
+        </div>
+      </section>
 
-      <Card
-        eyebrow="Supervised processes"
-        title="Service status"
-        actions={st ? <span className="meta-stamp">Updated {fmtRelative(st.updated_at_ms)}</span> : null}
-      >
+      <section className="ops-section" aria-labelledby="clockwork-services-heading">
+        <div className="ops-section-head">
+          <h2 id="clockwork-services-heading">Service status</h2>
+          <div className="ops-section-meta">{st ? <span>Updated {fmtRelative(st.updated_at_ms)}</span> : null}</div>
+        </div>
         {status.loading && !st ? (
           <SkeletonRows rows={2} />
         ) : status.error && !st ? (
@@ -264,159 +723,268 @@ export function ClockworkPage() {
                 Status refresh failed — showing the last snapshot: {status.error.message}
               </InlineAlert>
             ) : null}
-            <ul className="svc-strip">
+            <ul className="ops-svc-list">
               {st.services.map((s) => (
-                <li className={cx('svc-strip-item', s.healthy ? 'is-ok' : 'is-bad')} key={s.id}>
-                  <span className={cx('status-dot', s.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
-                  <span className="svc-strip-main">
-                    <span className="svc-strip-name">{s.label}</span>
-                    <span className="svc-strip-meta mono">
+                <li className={cx('ops-svc-row', s.healthy ? 'is-ok' : 'is-bad')} key={s.id}>
+                  <span className={cx('ops-dot', s.healthy ? 'is-ok' : 'is-bad')} aria-hidden="true" />
+                  <span className="ops-svc-main">
+                    <span className="ops-svc-name">{s.label}</span>
+                    <span className="ops-svc-meta mono">
                       {s.id}
                       {s.port !== null ? ` · :${s.port}` : ''}
                       {s.pid !== null ? ` · pid ${s.pid}` : ''}
                     </span>
                   </span>
-                  <Pill tone={s.healthy ? 'ok' : 'danger'} dot>
-                    {s.healthy ? 'Healthy' : 'Unhealthy'}
-                  </Pill>
+                  <span className={cx('ops-ribbon', s.healthy ? 'is-ok' : 'is-bad')}>{s.healthy ? 'Healthy' : 'Unhealthy'}</span>
                 </li>
               ))}
             </ul>
           </>
         ) : null}
-      </Card>
+      </section>
 
-      <Card
-        eyebrow="Log tail"
-        title="Live logs"
-        flush
-        actions={
-          <span className="meta-stamp">
-            {logs.loading ? (
-              <>
-                <span className="spinner spinner-inline" aria-hidden="true" /> loading…
-              </>
-            ) : logs.updatedAt ? (
-              <>Buffer {fmtClock(logs.updatedAt)}</>
-            ) : null}
-          </span>
-        }
-      >
-        <div className="toolbar log-toolbar">
-          <label className="filter-select">
-            <span className="sr-only">Service</span>
-            <select className="select select-sm" value={service} onChange={(e) => setService(e.target.value)} aria-label="Log service">
-              {serviceOptions.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="filter-select">
-            <span className="sr-only">Severity</span>
-            <select className="select select-sm" value={severity} onChange={(e) => setSeverity(e.target.value)}>
-              <option value="">All severities</option>
-              {severityOptions.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="search-input grow">
-            <Icon name="search" size={15} />
-            <input
-              className="input input-sm"
-              type="search"
-              placeholder="Search log text…"
-              aria-label="Search log text"
-              value={queryInput}
-              onChange={(e) => setQueryInput(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            {queryInput ? (
-              <button type="button" className="search-clear" onClick={() => setQueryInput('')} aria-label="Clear log search">
-                <Icon name="close" size={13} />
-              </button>
+      <section className="ops-section" aria-labelledby="clockwork-telemetry-heading">
+        <div className="ops-section-head">
+          <h2 id="clockwork-telemetry-heading">Telemetry</h2>
+          <div className="ops-section-meta">
+            <span>
+              Last {HISTORY_MINUTES} min requested ·{' '}
+              {historyData
+                ? historySamples.length >= 2
+                  ? `${fmtNumber(historySamples.length, true)} samples covering ${formatCoverage(sampleSpanMs)}`
+                  : `${fmtNumber(historySamples.length, true)} sample${historySamples.length === 1 ? '' : 's'} · collecting`
+                : 'loading samples'}
+            </span>
+            {intervalSeconds !== null ? <span>{fmtNumber(intervalSeconds)} s interval</span> : null}
+            {historyData?.generated_at_ms ? <span>Generated {clockHms(historyData.generated_at_ms)}</span> : null}
+            {historyNotes.length > 0 ? (
+              <details className="ops-details ops-notes">
+                <summary>Sampling notes</summary>
+                <ul>
+                  {historyNotes.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+              </details>
             ) : null}
           </div>
-          <label className="filter-select">
-            <span className="sr-only">Tail size</span>
-            <select className="select select-sm" value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-              <option value={100}>Last 100 lines</option>
-              <option value={200}>Last 200 lines</option>
-              <option value={500}>Last 500 lines</option>
-              <option value={1000}>Last 1,000 lines</option>
-            </select>
-          </label>
-          {filtersActive ? (
-            <button type="button" className="link-btn" onClick={clearFilters}>
-              Clear filters
+        </div>
+
+        {history.error && historyData ? (
+          <InlineAlert tone="warn" compact>
+            History refresh failed — showing the last recorded samples: {history.error.message}
+          </InlineAlert>
+        ) : null}
+
+        {history.loading && !historyData ? (
+          <SkeletonRows rows={4} />
+        ) : history.error && !historyData ? (
+          <div className="ops-chart-empty ops-chart-empty-wide">
+            <Icon name="activity" size={20} />
+            <strong>Collecting samples…</strong>
+            <span>Historical telemetry could not be loaded: {history.error.message}</span>
+            <button type="button" className="btn btn-sm" onClick={() => history.reload(false)}>
+              <Icon name="refresh" size={14} />
+              Retry
             </button>
-          ) : null}
-        </div>
-
-        <div className="log-meta">
-          <span>
-            <strong className="mono">{fmtNumber(logs.entries.length, true)}</strong> lines shown · <strong className="mono">{fmtNumber(logs.total, true)}</strong> matched
-            {logs.truncated ? (
-              <Pill tone="warn" className="log-meta-pill">
-                {logs.capped ? `Client buffer capped at ${fmtNumber(LOG_BUFFER_CAP, true)} lines` : 'Server-truncated tail'}
-              </Pill>
-            ) : null}
-          </span>
-          <span className="muted-text">Secrets are redacted by the backend before logs leave the server.</span>
-        </div>
-
-        {logs.error && logs.entries.length === 0 ? (
-          <div className="pad">
-            <ErrorState error={logs.error} onRetry={() => void fetchLogs(false)} title="Could not load logs" />
           </div>
-        ) : logs.loading && logs.entries.length === 0 ? (
-          <div className="pad">
-            <SkeletonRows rows={8} />
-          </div>
-        ) : logs.entries.length === 0 ? (
-          <div className="pad">
-            <EmptyState
-              icon="terminal"
-              title="No log entries match the current filters"
-              hint={filtersActive ? 'Widen the service, severity or search filters to see more lines.' : 'No log lines are available yet. New output appears here as the services write logs.'}
-              action={
-                filtersActive ? (
-                  <button type="button" className="btn btn-sm" onClick={clearFilters}>
-                    Clear filters
-                  </button>
-                ) : undefined
-              }
-            />
+        ) : historySamples.length < 2 ? (
+          <div className="ops-chart-empty ops-chart-empty-wide">
+            <Icon name="activity" size={20} />
+            <strong>Collecting samples…</strong>
+            <span>
+              {intervalSeconds !== null
+                ? `Blueprint records one sample every ${fmtNumber(intervalSeconds)} seconds. Charts appear once at least two real samples exist (${historySamples.length} so far).`
+                : `Charts appear once at least two real samples exist (${historySamples.length} so far). Missing measurements are never filled in.`}
+            </span>
           </div>
         ) : (
           <>
-            {logs.error ? (
-              <div className="pad-x">
-                <InlineAlert tone="warn" compact>
-                  Log refresh failed — showing the last buffer: {logs.error.message}
-                </InlineAlert>
-              </div>
-            ) : null}
-            <div className="log-console" role="log" aria-label="Log tail" tabIndex={0}>
-              {logs.entries.map((e, i) => (
-                <div className="log-line" key={i}>
-                  <span className="log-time" title={e.ts !== null && e.ts !== undefined ? String(e.ts) : undefined}>
-                    {displayLogTs(e.ts)}
-                  </span>
-                  <span className={cx('log-svc', `log-svc-${e.service.toLowerCase()}`)}>{e.service || '—'}</span>
-                  <span className={cx('log-sev', `log-sev-${severityTone(e.severity)}`)}>{e.severity || '—'}</span>
-                  <span className="log-text">{stripAnsi(e.line) || ' '}</span>
-                </div>
+            <div className="ops-chart-grid">
+              {METRICS.map((spec) => (
+                <MetricPanel key={spec.key} spec={spec} samples={historySamples} intervalSeconds={intervalSeconds} />
               ))}
             </div>
+            <p className="ops-fine-note">
+              <Icon name="info" size={13} /> Null measurements and missing sample periods appear as gaps; points are only plotted from samples returned by the backend.
+            </p>
           </>
         )}
-      </Card>
-    </>
+      </section>
+
+      <section className="ops-section" aria-labelledby="clockwork-logs-heading">
+        <div className="ops-section-head">
+          <h2 id="clockwork-logs-heading">Log tail</h2>
+          <div className="ops-section-meta">
+            {logs.loading ? (
+              <span>
+                <span className="spinner spinner-inline" aria-hidden="true" /> loading…
+              </span>
+            ) : logs.updatedAt ? (
+              <span>Buffer {clockHms(logs.updatedAt)}</span>
+            ) : null}
+            <span>3 s poll while visible</span>
+          </div>
+        </div>
+
+        <div className="ops-log-shell">
+          <div className="ops-log-toolbar">
+            <label className="ops-field" htmlFor="clockwork-log-service">
+              <span className="ops-field-label">Service</span>
+              <select
+                id="clockwork-log-service"
+                className="select select-sm"
+                value={service}
+                onChange={(e) => setService(e.target.value)}
+                aria-label="Log service"
+              >
+                {serviceOptions.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="ops-field" htmlFor="clockwork-log-severity">
+              <span className="ops-field-label">Severity</span>
+              <select
+                id="clockwork-log-severity"
+                className="select select-sm"
+                value={severity}
+                onChange={(e) => setSeverity(e.target.value)}
+              >
+                <option value="">All severities</option>
+                {severityOptions.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="ops-field ops-field-grow">
+              <label className="ops-field-label" htmlFor="clockwork-log-search">
+                Search
+              </label>
+              <div className="search-input">
+                <Icon name="search" size={15} />
+                <input
+                  id="clockwork-log-search"
+                  className="input input-sm"
+                  type="search"
+                  placeholder="Filter log text…"
+                  aria-label="Search log text"
+                  value={queryInput}
+                  onChange={(e) => setQueryInput(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {queryInput ? (
+                  <button type="button" className="search-clear" onClick={() => setQueryInput('')} aria-label="Clear log search">
+                    <Icon name="close" size={13} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <label className="ops-field" htmlFor="clockwork-log-limit">
+              <span className="ops-field-label">Tail</span>
+              <select id="clockwork-log-limit" className="select select-sm" value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
+                <option value={100}>Last 100 lines</option>
+                <option value={200}>Last 200 lines</option>
+                <option value={500}>Last 500 lines</option>
+                <option value={1000}>Last 1,000 lines</option>
+              </select>
+            </label>
+            {filtersActive ? (
+              <button type="button" className="link-btn ops-clear-filters" onClick={clearFilters}>
+                Clear filters
+              </button>
+            ) : null}
+          </div>
+
+          <div className="ops-log-meta">
+            <div className="ops-log-counts">
+              <span>
+                <strong className="mono">{fmtNumber(logs.entries.length, true)}</strong> lines shown
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="mono">{fmtNumber(logs.total, true)}</strong> matched
+              </span>
+              {logs.truncated ? (
+                <Pill tone="warn" className="log-meta-pill">
+                  {logs.capped ? `Client buffer capped at ${fmtNumber(LOG_BUFFER_CAP, true)} lines` : 'Server-truncated tail'}
+                </Pill>
+              ) : null}
+            </div>
+            <div className="ops-log-meta-right">
+              <span className="ops-log-redact">Secrets redacted by the backend before logs leave the server.</span>
+              {st && Object.keys(st.logs).length > 0 ? (
+                <details className="ops-details ops-logfiles">
+                  <summary>Log files</summary>
+                  <ul className="ops-logfiles-list">
+                    {Object.entries(st.logs).map(([name, size]) => (
+                      <li key={name}>
+                        <span>{titleCase(name)}</span>
+                        <span className="mono">{size === null || size === undefined ? 'Unavailable' : fmtBytes(size)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </div>
+          </div>
+
+          {logs.error && logs.entries.length === 0 ? (
+            <div className="ops-pad">
+              <ErrorState error={logs.error} onRetry={() => void fetchLogs(false)} title="Could not load logs" />
+            </div>
+          ) : logs.loading && logs.entries.length === 0 ? (
+            <div className="ops-pad">
+              <SkeletonRows rows={8} />
+            </div>
+          ) : logs.entries.length === 0 ? (
+            <div className="ops-pad">
+              <EmptyState
+                icon="terminal"
+                title="No log entries match the current filters"
+                hint={
+                  filtersActive
+                    ? 'Widen the service, severity or search filters to see more lines.'
+                    : 'No log lines are available yet. New output appears here as the services write logs.'
+                }
+                action={
+                  filtersActive ? (
+                    <button type="button" className="btn btn-sm" onClick={clearFilters}>
+                      Clear filters
+                    </button>
+                  ) : undefined
+                }
+              />
+            </div>
+          ) : (
+            <>
+              {logs.error ? (
+                <div className="ops-pad-x">
+                  <InlineAlert tone="warn" compact>
+                    Log refresh failed — showing the last buffer: {logs.error.message}
+                  </InlineAlert>
+                </div>
+              ) : null}
+              <div className="ops-log-console" role="log" aria-label="Log tail" aria-live="off" tabIndex={0}>
+                <div className="ops-log-header" aria-hidden="true">
+                  <span>Time</span>
+                  <span>Service</span>
+                  <span>Severity</span>
+                  <span>Message</span>
+                </div>
+                {logs.entries.map((e, i) => (
+                  <LogRow key={`${i}:${e.service}:${e.line.slice(0, 24)}:${e.line.length}`} entry={e} />
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+    </div>
   );
 }

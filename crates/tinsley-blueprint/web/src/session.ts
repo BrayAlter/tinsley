@@ -1,9 +1,11 @@
 import { createContext, useContext } from 'react';
-import type { Feature, User } from './types';
+import type { EnvironmentInfo, Feature, User } from './types';
 import type { Tone } from './format';
 
 export interface SessionValue {
   user: User;
+  /** Backend-reported deployment environment (never inferred on the client). */
+  environment: EnvironmentInfo;
   features: Feature[];
   capabilitiesLoaded: boolean;
   reloadCapabilities: () => void;
@@ -18,6 +20,28 @@ export function useSession(): SessionValue {
   const value = useContext(SessionContext);
   if (!value) throw new Error('useSession must be used inside the BLUEPRINT app shell');
   return value;
+}
+
+/** Reads the session environment without throwing (useful for overlays and optional context). */
+export function useEnvironmentOrNull(): EnvironmentInfo | null {
+  const value = useContext(SessionContext);
+  return value ? value.environment : null;
+}
+
+/** Visual family for an environment: isolated (slate/blue), staging (amber), live (emerald/gold). */
+export function environmentKind(env: Pick<EnvironmentInfo, 'id' | 'is_live'>): 'isolated' | 'staging' | 'live' {
+  if (env.is_live || env.id.toLowerCase() === 'live') return 'live';
+  if (env.id.toLowerCase() === 'staging') return 'staging';
+  return 'isolated';
+}
+
+/** Short label for narrow viewports and tight chips. */
+export function environmentShortLabel(env: EnvironmentInfo): string {
+  const kind = environmentKind(env);
+  if (kind === 'live') return 'Live';
+  if (kind === 'staging') return 'Staging';
+  if (env.label.toLowerCase().includes('unknown')) return 'Unknown';
+  return 'Isolated';
 }
 
 export function isAdminRole(role: string): boolean {

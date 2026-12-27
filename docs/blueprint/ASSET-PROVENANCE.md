@@ -8,10 +8,9 @@ rarities or icons.
 
 - Output: `data/blueprint/catalog_enrichment.json`
   (`{"items": {...}, "assets_dir": "assets", "generated_at_ms": <ms>, "notes": [...]}`)
-- Assets directory: `data/blueprint/assets/` (gitignored; currently empty)
-- Single writer: `tools/blueprint/extract_catalog.py`
-- Reproduce: `python3 tools/blueprint/extract_catalog.py` (reruns are
-  deterministic except for `generated_at_ms`)
+- Assets directory: `data/blueprint/assets/` (generated local runtime assets, gitignored)
+- Extraction scripts: `tools/blueprint/extract_icons.py` (UE5 Zen texture decoder to PNG) and `tools/blueprint/extract_catalog.py` (name/description/category enrichment and icon mapping)
+- Reproduce: run `extract_icons.py` against the recorded unpacked UI asset dump, then `python3 tools/blueprint/extract_catalog.py`; enrichment reruns are deterministic except for `generated_at_ms`
 
 ## 1. Sources
 
@@ -85,8 +84,12 @@ character entries. Total emitted entries: 3,511.
 | Items with an ItemUI row but no description loc id | 83 (3,127 − 2,706 − 338) |
 | Rarity taken from ItemUI (all within 1–5) | 3,127 |
 | Rarity omitted (no ItemUI row, backend uses table rare) | 359 |
-| Rows with an icon path in ItemUI | 3,005 |
-| Icons emitted / PNG files in `data/blueprint/assets/` | 0 / 0 |
+| ItemUI rows with an icon path | 3,055 |
+| Extracted item icon PNGs / ItemUI rows covered | 804 / 2,272 |
+| Extracted character portrait PNGs | 20 of 30 character ids |
+| Total PNG files / bytes in `data/blueprint/assets/` | 824 / 119.2 MiB |
+| Catalog entries emitted with a real `icon` | 2,278 (2,258 item union + 20 character-only) |
+| Unresolved ItemUI rows (missing unpacked asset) | 783 rows across 236 distinct paths |
 | `show_type` from `progression.items` | 3,486 (fallback `p_itemtable`: 0, missing: 0) |
 | Character collision items (ids 101–105) | 5 |
 
@@ -170,31 +173,50 @@ back to `loc + 3`:
 Ids `101–108` and `15011` have no formula entry and resolve to no name; they are
 omitted rather than guessed.
 
-## 7. Icons — investigation outcome
+## 7. Icon and portrait extraction
 
-- The ItemUI table carries an icon object path for **3,005** rows (e.g.
-  `/Game/UI/Common/Atlas/Icon/Item_L/...`, `/Game/UI/Common/Atlas/Icon/Item_S/...`).
+- The ItemUI table carries an icon object path for **3,055** rows (for example
+  `Gem/icon_gem_009`, `Item_L/icon_item_11401001`, `Team/CharacterHead/icon_character_card_1002`).
   These are UE object references inside the private client's packages, not image
-  data.
-- **Textures were not extracted.** A bounded extraction attempt failed: `retoc
-  to-legacy` fails on UE5 Zen assets, so the icon textures remain inside the
-  private client's packages. The original asset/package provenance is kept in
-  the capture records in this repository; no private absolute paths or
-  client-specific archive locations are repeated here. Do not retry the same
-  `retoc to-legacy` path; it needs a different tool/approach.
-- Consequently no icon bytes exist in the repo, `data/blueprint/assets/` is
-  empty (and gitignored), and **no `icon` field is written** in
-  `catalog_enrichment.json`.
-- The script's icon rule is deterministic and conservative: take the icon
-  object path leaf (segment after the last `/`), take the part before the first
-  `.`, accept it only if it matches `^[A-Za-z0-9_-]{1,64}$`, and emit
-  `"icon": "<stem>.png"` only when `data/blueprint/assets/<stem>.png` is a real
-  file. Nothing is downloaded or generated.
+  data on their own.
+- **Textures are now extracted cleanly.** The earlier `retoc to-legacy` path
+  failed on UE5 Zen packages, so `tools/blueprint/extract_icons.py` parses the
+  already-unpacked `.uasset` files directly, read-only, without touching the
+  client installation:
+  - parses the UE5.4 `FZenPackageHeader` (name map, imports, exports, export
+    bundle, bulk-data map) and `FPropertyTag` stream (`ImportedSize` gives the
+    texture dimensions);
+  - locates the `PF_DXT5` (BC3) bulk payload at `header_size + serial_offset`
+    for `serial_size` bytes;
+  - builds a DDS header in memory and decodes BC3 to RGBA PNG with Pillow;
+  - writes safe filenames plus `assets/manifest.json` into
+    `data/blueprint/assets/` and removes stale files it previously wrote.
+- Results (current run): **804 item icon PNGs covering 2,272 ItemUI rows** and
+  **20 character portrait PNGs** (character ids 1002–1016, 1501–1504, 1507,
+  1509, 15011). Total: **824 PNGs, 124,972,774 bytes (119.2 MiB)**. Dimensions
+  are native texture sizes (512 square in 721 files, 256 square in 57, 256x364
+  in 18, 128 square in 18, 1024 square in 4, 272 square in 4, 800 square in 2);
+  all 824 files were reopened and validated as non-empty RGBA images.
+- `catalog_enrichment.json` maps **2,278 of 3,511 catalog entries** to a real
+  icon (2,258 item-union entries plus 20 character entries). Character portraits
+  prefer `Team/CharacterHead/icon_character_card_<cid>` then `_large_` then
+  `Character/CharacterHead/icon_character_head_<cid>`; `_skin_N` variants are
+  skipped. Nine character-category entries also inherit ItemUI `CharacterBust`
+  icons, so 29 of 51 character-category entries have real icons.
+- Unresolved: 783 ItemUI rows (236 distinct paths, such as `Item_L/icon_item_1`
+  for item `1` Ounce) reference textures not present in the unpacked dump. They
+  emit no `icon` field; the UI renders an explicit fallback tile. No asset is
+  guessed, substituted, or downloaded.
+- `extract_icons.py --max-size 272` can produce a smaller set (824 PNGs, about
+  58 MiB) when deployment size matters; default output keeps native dimensions.
 - Backend behavior: `assets_dir: "assets"` resolves to `data/blueprint/assets`
   (candidates: `<data>/assets`, `<repo>/assets`, `<data>/blueprint/assets`). The
-  backend also looks up `<item_id>.png` by convention. With no PNGs present,
-  `assets_extracted` is false, `icon_url` is null, and the UI must render an
-  explicit fallback tile — never an invented or internet-sourced image.
+  backend serves only files that actually exist under `/api/catalog/assets/<name>`
+  and also checks `<item_id>.png` by convention; missing or failed images always
+  fall back to the explicit fallback tile, never an internet-sourced image.
+- Asset bytes are local generated runtime data and are gitignored. The
+  extraction script, provenance record and regenerated enrichment JSON are
+  committed so the asset set can be reproduced from the recorded unpacked dump.
 
 ## 8. Localization filter and description limitations
 

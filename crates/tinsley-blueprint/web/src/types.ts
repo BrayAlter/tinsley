@@ -12,10 +12,30 @@ export interface User {
   developer_mode: boolean;
 }
 
+/**
+ * Deployment environment reported by the backend from TINSLEY_BLUEPRINT_ENVIRONMENT.
+ * Never inferred on the client — when absent the UI falls back to an explicit
+ * "Environment unknown" state with is_live: false.
+ */
+export interface EnvironmentInfo {
+  id: string;
+  label: string;
+  description: string;
+  is_live: boolean;
+}
+
+export const FALLBACK_ENVIRONMENT: EnvironmentInfo = {
+  id: 'isolated',
+  label: 'Environment unknown',
+  description: 'The backend did not report an environment. Treat every action as potentially live until confirmed.',
+  is_live: false,
+};
+
 export interface AuthStatus {
   initialized: boolean;
   product: string;
   tagline: string;
+  environment?: EnvironmentInfo;
 }
 
 export interface LoginResponse {
@@ -73,6 +93,7 @@ export interface AuditEntry {
 
 export interface Overview {
   server_time_ms: number;
+  environment: EnvironmentInfo;
   build: BuildInfo;
   services: ServiceStatus[];
   online_players: number | null;
@@ -105,6 +126,8 @@ export interface PlayerSummary {
   roster_count: number | null;
   modified_ms: number | null;
   synthetic: boolean;
+  account_class?: 'player' | 'tester' | 'synthetic' | string | null;
+  account_class_basis?: string | null;
 }
 
 export interface PlayerListResponse {
@@ -330,6 +353,8 @@ export interface RewardPreview {
   final: MailAttachment[];
   policy_version: number;
   warnings: string[];
+  evaluated_policy?: 'draft' | 'saved' | string;
+  saved_policy_version?: number | null;
 }
 
 /* Economy profiles */
@@ -394,6 +419,23 @@ export interface MonitorStatus {
   system: { cpu_percent: number | null; memory_mb: number | null; process_uptime_s: number | null };
   logs: Record<string, number | null>;
   updated_at_ms: number;
+}
+
+/** GET /api/monitor/history?minutes=60 — real samples only; missing values are null. */
+export interface MonitorHistorySample {
+  ts_ms: number;
+  cpu_percent: number | null;
+  memory_mb: number | null;
+  online_players: number | null;
+  gateway_latency_ms: number | null;
+}
+
+export interface MonitorHistory {
+  samples: MonitorHistorySample[];
+  interval_seconds: number;
+  retention_minutes: number;
+  generated_at_ms: number;
+  notes: string[];
 }
 
 export interface LogEntry {

@@ -48,8 +48,8 @@ export function initials(name: string): string {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
-const NUM_FMT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const INT_FMT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const NUM_FMT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const INT_FMT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 
 export function fmtNumber(value: unknown, integer = false): string {
   const n = toNum(value);
@@ -67,7 +67,7 @@ export function fmtMultiplier(value: unknown): string {
 export function fmtPercent(value: unknown): string {
   const n = toNum(value);
   if (n === null) return '—';
-  return `${(Math.round(n * 10) / 10).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
+  return `${(Math.round(n * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`;
 }
 
 export function fmtBytes(bytes: unknown): string {

@@ -58,6 +58,7 @@ pub async fn status(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> 
         "initialized": !admins.admins.is_empty(),
         "product": "BLUEPRINT",
         "tagline": "Engineer your own world.",
+        "environment": st.cfg.environment.to_json(),
     }))
 }
 

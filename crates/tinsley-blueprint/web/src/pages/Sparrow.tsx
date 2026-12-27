@@ -5,7 +5,7 @@ import { useAccounts, useAsync, useDebounced } from '../hooks';
 import { normalizeDeliveries, normalizeMailPreview, normalizeMailSend } from '../normalize';
 import { coerceItemId } from '../dev';
 import { fallbackItemLabel, itemKey, rememberItems, useItemNames } from '../names';
-import type { CatalogItem, MailAttachment, MailDelivery, MailPayload, MailPreview } from '../types';
+import type { CatalogItem, Id, MailAttachment, MailDelivery, MailPayload, MailPreview } from '../types';
 import { navigate } from '../router';
 import type { Route } from '../router';
 import { isStaffRole, useCapability, useSession } from '../session';
@@ -31,6 +31,95 @@ import {
 } from '../components/ui';
 
 type RecipientMode = 'single' | 'multiple' | 'all';
+
+/* ------------------------------------------------------------------ */
+/* Catalog icon lookup (icon_url is not part of the shared name cache) */
+/* ------------------------------------------------------------------ */
+
+const iconCache = new Map<string, string | null>();
+
+function useCatalogIcons(ids: Id[]): Record<string, string | null> {
+  const keys = useMemo(() => Array.from(new Set(ids.map(text).filter(Boolean))), [ids]);
+  const signature = keys.join('|');
+  const [icons, setIcons] = useState<Record<string, string | null>>(() => {
+    const out: Record<string, string | null> = {};
+    for (const key of keys) {
+      if (iconCache.has(key)) out[key] = iconCache.get(key) ?? null;
+    }
+    return out;
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const list = signature ? signature.split('|') : [];
+    if (list.length === 0) return;
+    const snapshot = (): Record<string, string | null> => {
+      const next: Record<string, string | null> = {};
+      for (const key of list) {
+        if (iconCache.has(key)) next[key] = iconCache.get(key) ?? null;
+      }
+      return next;
+    };
+    setIcons(snapshot());
+    const missing = list.filter((key) => !iconCache.has(key));
+    if (missing.length === 0) return;
+    void (async () => {
+      for (const key of missing) {
+        if (cancelled) return;
+        try {
+          const raw = await api<unknown>(`/api/catalog/${encodeURIComponent(key)}`);
+          const obj = raw && typeof raw === 'object' ? (raw as { icon_url?: unknown }) : null;
+          const url = obj && typeof obj.icon_url === 'string' ? obj.icon_url : null;
+          iconCache.set(key, url);
+        } catch {
+          iconCache.set(key, null);
+        }
+      }
+      if (cancelled) return;
+      setIcons(snapshot());
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [signature]);
+
+  return icons;
+}
+
+interface MailTileItem {
+  item_id: Id;
+  name: string;
+  category: string | null;
+  rarity: number | null;
+  count: number;
+  icon_url: string | null;
+}
+
+function MailItemTiles({ items, label }: { items: MailTileItem[]; label: string }) {
+  return (
+    <ul className="wfm-mail-items" aria-label={label}>
+      {items.map((item) => (
+        <li className="wfm-mail-item" key={text(item.item_id)}>
+          <ItemIcon
+            item={{ id: item.item_id, name: item.name, category: item.category, rarity: item.rarity, icon_url: item.icon_url }}
+            size="md"
+          />
+          <span className="wfm-mail-item-text">
+            <span className="wfm-mail-item-name">{item.name}</span>
+            {item.category ? <span className="wfm-mail-item-cat">{item.category.replace(/_/g, ' ')}</span> : null}
+          </span>
+          <span className="wfm-mail-item-qty mono" title={`Quantity ${fmtNumber(item.count, true)}`}>
+            ×{fmtNumber(item.count, true)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
 
 export function SparrowPage({ route }: { route: Route }) {
   const { user } = useSession();
@@ -102,6 +191,7 @@ export function SparrowPage({ route }: { route: Route }) {
   /* --------------------------- attachments --------------------------- */
   const attachmentIds = useMemo(() => attachments.map((a) => a.item_id), [attachments]);
   const nameMap = useItemNames(attachmentIds);
+  const iconMap = useCatalogIcons(attachmentIds);
 
   const addAttachment = (item: CatalogItem) => {
     rememberItems([item]);
@@ -315,11 +405,36 @@ export function SparrowPage({ route }: { route: Route }) {
     });
   };
 
+  /* --------------------------- derived view -------------------------- */
+  const recipientSummary =
+    mode === 'all'
+      ? `Broadcast — every account receives this mail${accounts.length > 0 ? ` (${fmtNumber(accounts.length, true)} registered now, plus any created later)` : ', including accounts created later'}.`
+      : recipients.length === 0
+        ? mode === 'single'
+          ? 'No account selected yet.'
+          : 'No accounts selected yet.'
+        : `${fmtNumber(recipients.length, true)} account${recipients.length === 1 ? '' : 's'} selected${mode === 'single' ? ' (individual delivery)' : ' (one mail each)'}.`;
+
+  const resolvedById = new Map((preview?.attachments_resolved ?? []).map((a) => [text(a.item_id), a]));
+  const previewTiles: MailTileItem[] = attachments.map((a) => {
+    const key = text(a.item_id);
+    const info = nameMap[itemKey(a.item_id)];
+    const resolved = resolvedById.get(key);
+    return {
+      item_id: a.item_id,
+      name: resolved?.name || info?.name || fallbackItemLabel(a.item_id),
+      category: resolved?.category ?? info?.category ?? null,
+      rarity: info?.rarity ?? null,
+      count: a.count,
+      icon_url: iconMap[key] ?? null,
+    };
+  });
+
   const header = (
     <PageHeader
-      eyebrow="World"
+      eyebrow={null}
       title="Sparrow Post"
-      description="Compose in-game mail delivered through the server's real mailbox protocol. Every send is previewed against the live catalog, confirmed with a typed token, audited, and tracked to per-recipient claim status. Preview, send and delivery history require an owner, admin or game master role."
+      description="Compose in-game mail, check the delivery preview, and send with a typed confirmation. Every dispatch is audited and tracked to claim status."
       actions={
         staff ? (
           <button type="button" className="btn btn-sm" onClick={() => history.reload(true)} disabled={history.loading || capabilityBlocked}>
@@ -333,228 +448,306 @@ export function SparrowPage({ route }: { route: Route }) {
 
   if (!staff) {
     return (
-      <>
+      <div className="sparrow-page">
         {header}
         <AccessNotice required="owner, admin or game master">
-          Sparrow Post mail preview, sending and delivery history are restricted to staff roles (owner, admin or game master). Your role can still read
-          players, the catalog and other read-only pages.
+          Mail preview, sending and delivery history require a staff role (owner, admin or game master).
         </AccessNotice>
-      </>
+      </div>
     );
   }
 
   return (
-    <>
+    <div className="sparrow-page">
       {header}
       <CapabilityNotice id="sparrow_post_mail" />
 
-      <div className="grid grid-sparrow">
-        <div className="col-span-2 stack">
-          <Card
-            eyebrow="Compose"
-            title="New dispatch"
-            actions={<Pill tone={capabilityBlocked ? 'muted' : 'ok'} icon={capabilityBlocked ? 'ban' : 'send'}>{capabilityBlocked ? 'Unavailable' : 'Send permitted'}</Pill>}
-          >
-            {capabilityBlocked ? (
-              <InlineAlert tone="warn" icon="ban" title="Sparrow Post is unavailable in this build">
-                {mailFeature?.note || 'The backend reports the Sparrow Post mail capability as unavailable.'}
-              </InlineAlert>
-            ) : (
-              <form className="composer" onSubmit={onSubmitForm}>
-                {prefillNote ? (
-                  <InlineAlert tone="gold" compact icon="info" actions={<button type="button" className="btn btn-sm btn-ghost" onClick={() => setPrefillNote(null)}>Dismiss</button>}>
-                    {prefillNote}
-                  </InlineAlert>
-                ) : null}
+      <div className="sparrow-grid">
+        {/* ------------------------------ composer ----------------------------- */}
+        <Card
+          title="New dispatch"
+          className="sparrow-compose"
+          actions={<Pill tone={capabilityBlocked ? 'muted' : 'ok'} icon={capabilityBlocked ? 'ban' : 'send'}>{capabilityBlocked ? 'Unavailable' : 'Role allows send'}</Pill>}
+        >
+          {capabilityBlocked ? (
+            <InlineAlert tone="warn" icon="ban" title="Sparrow Post is unavailable in this build">
+              {mailFeature?.note || 'The backend reports the Sparrow Post mail capability as unavailable.'}
+            </InlineAlert>
+          ) : (
+            <form className="composer" onSubmit={onSubmitForm}>
+              {prefillNote ? (
+                <InlineAlert tone="gold" compact icon="info" actions={<button type="button" className="btn btn-sm btn-ghost" onClick={() => setPrefillNote(null)}>Dismiss</button>}>
+                  {prefillNote}
+                </InlineAlert>
+              ) : null}
 
-                <div className="composer-grid">
-                  <div className="composer-main stack">
-                    <fieldset className="plain-fieldset">
-                      <legend className="field-label">Recipients</legend>
-                      <Segmented
-                        ariaLabel="Recipient mode"
-                        value={mode}
-                        onChange={setRecipientMode}
-                        options={[
-                          { value: 'single', label: 'Individual' },
-                          { value: 'multiple', label: 'Multiple' },
-                          { value: 'all', label: 'All accounts' },
-                        ]}
-                      />
-                      {mode === 'all' ? (
-                        <div className="picker-block">
-                          <InlineAlert tone="info" compact icon="users">
-                            Addressed to <code className="mono">"*"</code> — every account, including accounts created later.
-                            {accounts.length > 0 ? ` The account registry currently lists ${fmtNumber(accounts.length, true)} account${accounts.length === 1 ? '' : 's'}.` : ''}
-                          </InlineAlert>
-                        </div>
-                      ) : (
-                        <div className="picker-block">
-                          <AccountPicker
-                            accounts={accounts}
-                            loading={accountsState.loading}
-                            error={accountsState.error}
-                            onRetry={accountsState.reload}
-                            selected={mode === 'single' ? recipients.slice(0, 1) : recipients}
-                            onChange={changeRecipients}
-                            multiple={mode === 'multiple'}
-                            placeholder={mode === 'single' ? 'Search for an account…' : 'Search and add accounts…'}
-                          />
-                        </div>
-                      )}
-                    </fieldset>
+              <fieldset className="plain-fieldset">
+                <legend className="field-label">Recipients</legend>
+                <Segmented
+                  ariaLabel="Recipient mode"
+                  value={mode}
+                  onChange={setRecipientMode}
+                  options={[
+                    { value: 'single', label: 'Individual' },
+                    { value: 'multiple', label: 'Multiple' },
+                    { value: 'all', label: 'All accounts' },
+                  ]}
+                />
+                <div
+                  className={cx(
+                    'wfm-recipient-state',
+                    mode === 'all' && 'is-broadcast',
+                    mode !== 'all' && recipients.length > 0 && 'is-ready',
+                  )}
+                  role="status"
+                >
+                  <Icon name={mode === 'all' ? 'users' : recipients.length > 0 ? 'check' : 'user'} size={14} />
+                  <span className="wfm-recipient-text">{recipientSummary}</span>
+                  {mode !== 'all' && recipients.length > 0 ? (
+                    <>
+                      <span className="wfm-recipient-count mono">{fmtNumber(recipients.length, true)}</span>
+                      <button
+                        type="button"
+                        className="wfm-clear-btn"
+                        onClick={() => changeRecipients([])}
+                        title="Remove all selected recipients"
+                      >
+                        Clear
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+                {mode === 'all' ? null : (
+                  <div className="picker-block">
+                    <AccountPicker
+                      accounts={accounts}
+                      loading={accountsState.loading}
+                      error={accountsState.error}
+                      onRetry={accountsState.reload}
+                      selected={mode === 'single' ? recipients.slice(0, 1) : recipients}
+                      onChange={changeRecipients}
+                      multiple={mode === 'multiple'}
+                      placeholder={mode === 'single' ? 'Search for an account…' : 'Search and add accounts…'}
+                    />
+                  </div>
+                )}
+              </fieldset>
 
-                    <Field label="Subject" htmlFor="mail-subject" required>
+              <Field label="Subject" htmlFor="mail-subject" required>
+                <input
+                  id="mail-subject"
+                  className="input"
+                  type="text"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  maxLength={200}
+                  placeholder="e.g. Supply dispatch"
+                  autoComplete="off"
+                />
+              </Field>
+
+              <Field label="Message body" htmlFor="mail-body" hint={`${fmtNumber(body.length, true)} / 5,000 characters · optional · delivered verbatim in-game.`}>
+                <textarea
+                  id="mail-body"
+                  className="textarea"
+                  rows={6}
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  maxLength={5000}
+                  placeholder="Write the message players will read in their Sparrow Post mailbox…"
+                />
+              </Field>
+
+              <div className="wfm-compose-split">
+                <div className="wfm-block">
+                  <div className="field-label wfm-label-row">
+                    <span className="wfm-label-text">
+                      Attachments <span className="field-count" title={`${attachments.length} attached`}>{attachments.length}</span>
+                    </span>
+                    <span className="wfm-optional">Optional</span>
+                  </div>
+                  {attachments.length === 0 ? (
+                    <p className="muted-text small">No attachments yet. Search the catalog to attach items.</p>
+                  ) : (
+                    <ul className="attach-list">
+                      {attachments.map((a) => {
+                        const key = text(a.item_id);
+                        const info = nameMap[itemKey(a.item_id)];
+                        const label = info?.name || fallbackItemLabel(a.item_id);
+                        return (
+                          <li className="attach-row" key={key}>
+                            <ItemIcon
+                              item={{
+                                id: a.item_id,
+                                name: label,
+                                category: info?.category ?? null,
+                                rarity: info?.rarity ?? null,
+                                icon_url: iconMap[key] ?? null,
+                              }}
+                              size="xs"
+                            />
+                            <span className="attach-name">
+                              {label}
+                              <span className="mono muted-text small"> #{key}</span>
+                            </span>
+                            <NumberField
+                              size="sm"
+                              value={a.count}
+                              onChange={(v) => setAttachmentCount(key, v ?? 1)}
+                              integer
+                              min={1}
+                              max={9999}
+                              ariaLabel={`Quantity for ${label}`}
+                            />
+                            <button type="button" className="icon-btn" onClick={() => removeAttachment(key)} aria-label={`Remove ${label} from attachments`}>
+                              <Icon name="close" size={14} />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  <div className="attach-picker">
+                    <ItemPicker
+                      placeholder="Search the catalog to attach an item…"
+                      ariaLabel="Search catalog items to attach"
+                      onPick={addAttachment}
+                      excludeIds={attachments.map((a) => a.item_id)}
+                    />
+                  </div>
+                </div>
+
+                <div className="wfm-block expiry-block">
+                  <div className="field-label wfm-label-row">
+                    <span className="wfm-label-text">Expiry</span>
+                    <span className="wfm-optional">Optional</span>
+                  </div>
+                  <label className="check check-line">
+                    <input type="checkbox" checked={expiresEnabled} onChange={(e) => setExpiresEnabled(e.target.checked)} />
+                    <span>Set an expiry</span>
+                  </label>
+                  {expiresEnabled ? (
+                    <Field
+                      label="Expires at"
+                      htmlFor="mail-expiry"
+                      error={expiryInvalid ? (expiresLocal ? 'Choose a time in the future.' : 'Pick a date and time.') : undefined}
+                      className="mt-sm"
+                    >
                       <input
-                        id="mail-subject"
+                        id="mail-expiry"
                         className="input"
-                        type="text"
-                        value={subject}
-                        onChange={(e) => setSubject(e.target.value)}
-                        maxLength={200}
-                        placeholder="e.g. Supply dispatch"
-                        autoComplete="off"
+                        type="datetime-local"
+                        value={expiresLocal}
+                        min={msToLocalInput(Date.now())}
+                        onChange={(e) => setExpiresLocal(e.target.value)}
                       />
                     </Field>
-
-                    <Field label="Message body" htmlFor="mail-body" hint={`${fmtNumber(body.length, true)} / 5,000 characters · optional · delivered verbatim in-game.`}>
-                      <textarea
-                        id="mail-body"
-                        className="textarea"
-                        rows={7}
-                        value={body}
-                        onChange={(e) => setBody(e.target.value)}
-                        maxLength={5000}
-                        placeholder="Write the message players will read in their Sparrow Post mailbox…"
-                      />
-                    </Field>
-                  </div>
-
-                  <div className="composer-side stack">
-                    <div>
-                      <div className="field-label">
-                        Attachments <span className="field-count">{attachments.length}</span>
-                      </div>
-                      {attachments.length === 0 ? (
-                        <p className="muted-text small">No attachments yet. Search the catalog below to attach items.</p>
-                      ) : (
-                        <ul className="attach-list">
-                          {attachments.map((a) => {
-                            const key = text(a.item_id);
-                            const info = nameMap[itemKey(a.item_id)];
-                            const label = info?.name || fallbackItemLabel(a.item_id);
-                            return (
-                              <li className="attach-row" key={key}>
-                                <ItemIcon item={{ id: a.item_id, name: label, category: info?.category ?? null, rarity: info?.rarity ?? null }} size="xs" />
-                                <span className="attach-name">
-                                  {label}
-                                  <span className="mono muted-text small"> #{key}</span>
-                                </span>
-                                <NumberField
-                                  size="sm"
-                                  value={a.count}
-                                  onChange={(v) => setAttachmentCount(key, v ?? 1)}
-                                  integer
-                                  min={1}
-                                  max={9999}
-                                  ariaLabel={`Quantity for ${label}`}
-                                />
-                                <button type="button" className="icon-btn" onClick={() => removeAttachment(key)} aria-label={`Remove ${label} from attachments`}>
-                                  <Icon name="close" size={14} />
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                      <div className="attach-picker">
-                        <ItemPicker
-                          placeholder="Search the catalog to attach an item…"
-                          ariaLabel="Search catalog items to attach"
-                          onPick={addAttachment}
-                          excludeIds={attachments.map((a) => a.item_id)}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="expiry-block">
-                      <label className="check check-line">
-                        <input type="checkbox" checked={expiresEnabled} onChange={(e) => setExpiresEnabled(e.target.checked)} />
-                        <span>Set an expiry</span>
-                      </label>
-                      {expiresEnabled ? (
-                        <Field
-                          label="Expires at"
-                          htmlFor="mail-expiry"
-                          hint="Local time. After expiry the mail can no longer be claimed."
-                          error={expiryInvalid ? (expiresLocal ? 'Choose a time in the future.' : 'Pick a date and time.') : undefined}
-                          className="mt-sm"
-                        >
-                          <input
-                            id="mail-expiry"
-                            className="input"
-                            type="datetime-local"
-                            value={expiresLocal}
-                            min={msToLocalInput(Date.now())}
-                            onChange={(e) => setExpiresLocal(e.target.value)}
-                          />
-                        </Field>
-                      ) : (
-                        <p className="muted-text small">Mail without an expiry stays claimable until removed.</p>
-                      )}
-                    </div>
-                  </div>
+                  ) : (
+                    <p className="muted-text small">Without an expiry, mail stays claimable until removed.</p>
+                  )}
                 </div>
+              </div>
 
-                {sendError ? (
-                  <InlineAlert tone="danger" compact title="Not sent">
-                    {sendError}
-                  </InlineAlert>
-                ) : null}
+              {sendError ? (
+                <InlineAlert tone="danger" compact title="Not sent">
+                  {sendError}
+                </InlineAlert>
+              ) : null}
 
-                <div className="composer-actions">
-                  <button type="button" className="btn" onClick={handlePreviewClick} disabled={!basicReady || previewLoading}>
-                    {previewLoading ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="eye" size={15} />}
-                    Preview delivery
-                  </button>
-                  <button type="submit" className="btn btn-primary" disabled={issues.length > 0 || previewLoading} title={issues[0] ?? 'Review and send this mail'}>
-                    <Icon name="send" size={15} />
-                    Review &amp; send…
-                  </button>
-                  <span className="composer-hint">{issues.length > 0 ? issues[0] : 'A fresh server preview and a typed SEND confirmation are required before dispatch.'}</span>
-                </div>
-              </form>
-            )}
-          </Card>
-        </div>
+              <div className="composer-actions">
+                <button type="submit" className="btn btn-primary" disabled={issues.length > 0 || previewLoading} title={issues[0] ?? 'Review and send this mail'}>
+                  <Icon name="send" size={15} />
+                  Review &amp; send…
+                </button>
+                <button type="button" className="btn" onClick={handlePreviewClick} disabled={!basicReady || previewLoading}>
+                  {previewLoading ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="eye" size={15} />}
+                  Refresh preview
+                </button>
+                <span className="composer-hint">{issues.length > 0 ? issues[0] : 'A fresh server preview and a typed SEND confirmation are required before dispatch.'}</span>
+              </div>
+            </form>
+          )}
+        </Card>
 
-        <div className="stack">
-          <Card
-            eyebrow="Live preview"
-            title="Delivery preview"
-            className="sticky-card"
-            actions={
-              previewLoading ? (
+        {/* ------------------------------ preview ------------------------------ */}
+        <aside className="sparrow-preview" aria-label="Delivery preview and history">
+          <div className="wfm-panel">
+            <header className="wfm-panel-head">
+              <h2 className="wfm-panel-title">Delivery preview</h2>
+              {previewLoading ? (
                 <span className="meta-stamp">
                   <span className="spinner spinner-inline" aria-hidden="true" /> checking…
                 </span>
               ) : previewStamp ? (
                 <span className="meta-stamp">Checked {fmtRelative(previewStamp)}</span>
-              ) : null
-            }
-          >
+              ) : (
+                <span className="meta-stamp">In-game mailbox</span>
+              )}
+            </header>
+
             {capabilityBlocked ? (
               <p className="muted-text">Preview is unavailable while the Sparrow Post capability is blocked.</p>
             ) : (
-              <div className="stack-sm">
-                <ul className="checklist">
-                  <ChecklistRow ok={mode === 'all' || recipients.length > 0} label="Recipients chosen" detail={mode === 'all' ? 'All accounts ("*")' : `${recipients.length} selected`} />
-                  <ChecklistRow ok={subject.trim().length > 0 && subject.trim().length <= 200} label="Subject written (required, max 200)" />
-                  <ChecklistRow ok={body.length <= 5000} label="Message body (optional, max 5,000)" detail={`${fmtNumber(body.length, true)} characters`} />
+              <>
+                <div className={cx('wfm-mail', preview && preview.errors.length > 0 && 'has-errors')} aria-label="In-game mail preview">
+                  <header className="wfm-mail-head">
+                    <div className="wfm-mail-brand">
+                      <span className="wfm-mail-crest" aria-hidden="true">
+                        <Icon name="mail" size={15} />
+                      </span>
+                      <div className="wfm-mail-brand-text">
+                        <span className="wfm-mail-title">Sparrow Post</span>
+                        <span className="wfm-mail-from">Sender · Sparrow Post</span>
+                      </div>
+                    </div>
+                    <div className="wfm-mail-corner">
+                      <span className="wfm-mail-to">
+                        {mode === 'all'
+                          ? `To · All accounts${preview ? ` (${fmtNumber(preview.recipient_count, true)})` : ''}`
+                          : recipients.length === 0
+                            ? 'To · No recipient'
+                            : recipients.length === 1
+                              ? `To · ${recipients[0]}`
+                              : `To · ${fmtNumber(recipients.length, true)} accounts`}
+                      </span>
+                      <span className="wfm-mail-time">Delivered on send</span>
+                    </div>
+                  </header>
+
+                  <h3 className={cx('wfm-mail-subject', !subject.trim() && 'is-empty')}>{subject.trim() || 'Subject line'}</h3>
+                  <div className={cx('wfm-mail-body', !body && 'is-empty')}>
+                    {body || 'Your message appears here exactly as players will read it in their mailbox.'}
+                  </div>
+
+                  {previewTiles.length > 0 ? <MailItemTiles items={previewTiles} label="Preview of attached items" /> : null}
+
+                  <footer className="wfm-mail-foot">
+                    <span className="wfm-mail-expiry">
+                      <Icon name="clock" size={13} />
+                      {expiresEnabled
+                        ? expiresMs !== null && !expiryInvalid
+                          ? `Expires ${fmtDateTime(expiresMs)}`
+                          : 'Expiry needs a valid future time'
+                        : 'No expiry — claimable until removed'}
+                    </span>
+                    <span className="wfm-mail-seal" aria-hidden="true">
+                      SP
+                    </span>
+                  </footer>
+                </div>
+
+                <ul className="checklist wfm-checklist">
+                  <ChecklistRow ok={mode === 'all' || recipients.length > 0} label="Recipients chosen" detail={mode === 'all' ? 'All accounts' : `${recipients.length} selected`} />
+                  <ChecklistRow
+                    ok={subject.trim().length > 0 && subject.trim().length <= 200}
+                    label="Subject written (max 200)"
+                    detail={subject.trim().length === 0 ? 'Required' : `${subject.trim().length} / 200`}
+                  />
+                  <ChecklistRow ok={body.length <= 5000} label="Message body (max 5,000)" detail={`${fmtNumber(body.length, true)} / 5,000`} />
                   <ChecklistRow
                     ok={attachments.every((a) => Number.isInteger(a.count) && a.count >= 1 && a.count <= 9999)}
                     label="Attachment quantities valid (1–9,999)"
-                    detail={`${attachments.length} attachment${attachments.length === 1 ? '' : 's'} · catalog items only`}
+                    detail={`${attachments.length} attached`}
                   />
                   <ChecklistRow
                     ok={!expiryInvalid}
@@ -563,45 +756,40 @@ export function SparrowPage({ route }: { route: Route }) {
                   />
                 </ul>
 
-                {previewError ? (
-                  <ErrorState compact error={previewError} title="Preview request failed" onRetry={() => void handlePreviewClick()} />
-                ) : null}
+                {previewError ? <ErrorState compact error={previewError} title="Preview request failed" onRetry={() => void handlePreviewClick()} /> : null}
 
                 {!previewError && !preview && !previewLoading ? (
-                  <EmptyState
-                    compact
-                    icon="send"
-                    title="Preview appears here"
-                    hint="Pick recipients and write a subject (body is optional). The composer requests a live preview from the backend as you work."
-                  />
+                  <p className="wfm-hint">
+                    <Icon name="info" size={13} /> Server validation runs automatically once recipients and a subject are set.
+                  </p>
                 ) : null}
 
                 {preview ? (
-                  <>
+                  <div className="wfm-preview-result">
                     {!previewFresh ? (
-                      <p className="fine-print">
-                        <Icon name="clock" size={13} /> The composer changed after this preview — it refreshes automatically.
+                      <p className="wfm-stale">
+                        <Icon name="clock" size={13} /> The composer changed — the server check refreshes automatically.
                       </p>
                     ) : null}
 
-                    <div className="preview-count">
-                      <span className="preview-count-num">{fmtNumber(preview.recipient_count, true)}</span>
-                      <span className="preview-count-label">recipient{preview.recipient_count === 1 ? '' : 's'}</span>
+                    <div className="wfm-preview-recipients">
+                      <span className="wfm-preview-count">
+                        <strong className="mono">{fmtNumber(preview.recipient_count, true)}</strong> recipient{preview.recipient_count === 1 ? '' : 's'}
+                      </span>
+                      {preview.recipients.length > 0 ? (
+                        <div className="chip-row">
+                          {preview.recipients.slice(0, 8).map((r) => (
+                            <span className="chip mono" key={r}>
+                              {r}
+                            </span>
+                          ))}
+                          {preview.recipients.length > 8 ? <span className="dv-more">+{preview.recipients.length - 8} more</span> : null}
+                        </div>
+                      ) : null}
                     </div>
 
-                    {preview.recipients.length > 0 ? (
-                      <div className="chip-row">
-                        {preview.recipients.slice(0, 14).map((r) => (
-                          <span className="chip mono" key={r}>
-                            {r}
-                          </span>
-                        ))}
-                        {preview.recipients.length > 14 ? <span className="dv-more">+{preview.recipients.length - 14} more</span> : null}
-                      </div>
-                    ) : null}
-
                     {preview.errors.length > 0 ? (
-                      <InlineAlert tone="danger" compact title={`Preview reported ${preview.errors.length} issue${preview.errors.length === 1 ? '' : 's'}`}>
+                      <InlineAlert tone="danger" compact title={`Server check reported ${preview.errors.length} issue${preview.errors.length === 1 ? '' : 's'}`}>
                         <ul className="plain-list">
                           {preview.errors.map((e, i) => (
                             <li key={i}>{e}</li>
@@ -610,42 +798,21 @@ export function SparrowPage({ route }: { route: Route }) {
                       </InlineAlert>
                     ) : (
                       <InlineAlert tone="ok" compact icon="check">
-                        Preview validated — the server accepted this mail for delivery.
+                        Server check passed — this mail is ready for a typed SEND confirmation.
                       </InlineAlert>
                     )}
-
-                    <div>
-                      <span className="mini-label">Resolved attachments</span>
-                      {preview.attachments_resolved.length === 0 ? (
-                        <p className="muted-text small">No attachments on this mail.</p>
-                      ) : (
-                        <ul className="resolved-list">
-                          {preview.attachments_resolved.map((a, i) => (
-                            <li key={i}>
-                              <span className="resolved-name">{a.name || fallbackItemLabel(a.item_id)}</span>
-                              <span className="resolved-meta">
-                                {a.category || 'uncategorized'} · <span className="mono">#{text(a.item_id)}</span>
-                              </span>
-                              <span className="resolved-count mono">×{fmtNumber(a.count, true)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  </>
+                  </div>
                 ) : null}
-              </div>
+              </>
             )}
-          </Card>
-        </div>
-      </div>
+          </div>
 
-      <Card
-        eyebrow="History"
-        title="Delivery history"
-        actions={<span className="meta-stamp">{deliveries.length} batch{deliveries.length === 1 ? '' : 'es'}</span>}
-        className="history-card"
-      >
+        {/* ------------------------------ history ----------------------------- */}
+        <Card
+          title="Delivery history"
+          className="history-card sparrow-history"
+          actions={<span className="meta-stamp">{deliveries.length} batch{deliveries.length === 1 ? '' : 'es'}</span>}
+        >
         {capabilityBlocked ? (
           <InlineAlert tone="warn" icon="ban" compact title="Delivery history unavailable">
             The backend reports the Sparrow Post mail capability as unavailable.
@@ -723,17 +890,20 @@ export function SparrowPage({ route }: { route: Route }) {
                         {d.attachments.length > 0 ? (
                           <div>
                             <span className="mini-label">Attachments</span>
-                            <ul className="resolved-list">
-                              {d.attachments.map((a, ai) => (
-                                <li key={ai}>
-                                  <span className="resolved-name">{a.name || fallbackItemLabel(a.item_id)}</span>
-                                  <span className="resolved-meta">
-                                    item <span className="mono">#{text(a.item_id)}</span>
-                                  </span>
-                                  <span className="resolved-count mono">×{fmtNumber(a.count, true)}</span>
-                                </li>
-                              ))}
-                            </ul>
+                            <MailItemTiles
+                              label="Attachments on this delivery"
+                              items={d.attachments.map((a) => {
+                                const info = nameMap[itemKey(a.item_id)];
+                                return {
+                                  item_id: a.item_id,
+                                  name: a.name || info?.name || fallbackItemLabel(a.item_id),
+                                  category: info?.category ?? null,
+                                  rarity: info?.rarity ?? null,
+                                  count: a.count,
+                                  icon_url: iconMap[text(a.item_id)] ?? null,
+                                };
+                              })}
+                            />
                           </div>
                         ) : null}
 
@@ -792,11 +962,13 @@ export function SparrowPage({ route }: { route: Route }) {
             </ul>
           </>
         )}
-      </Card>
+        </Card>
+        </aside>
+      </div>
 
       <ConfirmDialog
         open={sendState !== null}
-        eyebrow="World · Sparrow Post"
+        eyebrow="Sparrow Post"
         title={sendState ? `Send “${sendState.payload.subject}”?` : 'Send mail?'}
         confirmWord="SEND"
         confirmLabel="Send mail"
@@ -859,12 +1031,12 @@ export function SparrowPage({ route }: { route: Route }) {
             </Field>
 
             <InlineAlert tone="info" compact icon="send">
-              Mail is delivered through the in-game Sparrow Post mailbox protocol (20600/20601). Dispatch is audited and cannot be recalled once sent.
+              Mail is delivered through the in-game Sparrow Post mailbox protocol. Dispatch is audited and cannot be recalled once sent.
             </InlineAlert>
           </div>
         ) : null}
       </ConfirmDialog>
-    </>
+    </div>
   );
 }
 

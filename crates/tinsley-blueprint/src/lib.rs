@@ -67,6 +67,7 @@ pub struct AppState {
     pub started_ms: i64,
     pub build: BuildMeta,
     pub bp_logs: Mutex<VecDeque<BpLogEntry>>,
+    pub metrics_history: Mutex<VecDeque<api_monitor::MetricSample>>,
 }
 
 impl AppState {
@@ -82,6 +83,10 @@ impl AppState {
         api_rewards::ensure_policy_file(&store);
         api_economy::ensure_economy_file(&store);
         let build = compute_build(&cfg);
+        let metrics_history = api_monitor::load_history_tail(
+            &api_monitor::history_path(&cfg.bp_dir),
+            api_monitor::MAX_HISTORY_SAMPLES,
+        );
         Ok(Arc::new(Self {
             cfg,
             store,
@@ -90,6 +95,7 @@ impl AppState {
             started_ms: now_ms(),
             build,
             bp_logs: Mutex::new(VecDeque::with_capacity(512)),
+            metrics_history: Mutex::new(metrics_history),
         }))
     }
 
@@ -319,6 +325,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Monitor
         .route("/api/monitor/status", get(api_monitor::status))
         .route("/api/monitor/logs", get(api_monitor::logs))
+        .route("/api/monitor/history", get(api_monitor::history))
         .route("/api/monitor/export", get(api_monitor::export))
         // Archive
         .route(

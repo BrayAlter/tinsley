@@ -1,12 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, toApiError } from '../api';
-import { useAccounts, useAsync } from '../hooks';
-import { normalizeCheckpointDetail, normalizeCheckpoints, normalizeCloneResult, normalizeRestoreResult, normalizeServices, normalizeVerify } from '../normalize';
+import { useAccounts, useAsync, useDebounced } from '../hooks';
+import { normalizeCheckpointDetail, normalizeCheckpoints, normalizeCloneResult, normalizeRestoreResult, normalizeServices, normalizeVerify, rec } from '../normalize';
 import { deriveGateway, gatewayBlockReason } from '../dev';
 import type { GatewayState } from '../dev';
-import type { CheckpointDetail, CheckpointSummary, ServiceStatus, VerifyResult } from '../types';
+import type { CheckpointDetail, CheckpointFile, CheckpointSummary, ServiceStatus, VerifyResult } from '../types';
 import { isAdminRole, isStaffRole, useCapability, useSession } from '../session';
-import { cx, fmtBytes, fmtDateTime, fmtNumber, fmtRelative, text, titleCase } from '../format';
+import { cx, fmtBytes, fmtRelative, text, titleCase, toNum } from '../format';
 import { Icon } from '../components/Icons';
 import { AccountPicker } from '../components/AccountPicker';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -16,7 +16,6 @@ import { useToast } from '../components/Toast';
 import {
   AccessNotice,
   CapabilityNotice,
-  Card,
   CopyButton,
   EmptyState,
   ErrorState,
@@ -25,21 +24,120 @@ import {
   PageHeader,
   Pill,
   SkeletonRows,
-  SubHead,
 } from '../components/ui';
 
-type ArchiveDialog = { kind: 'create' } | { kind: 'clone'; cp: CheckpointSummary } | { kind: 'restore'; cp: CheckpointSummary } | null;
+/** Backend archive additions may expose these flags; absent fields stay falsy. */
+interface CheckpointSummaryExt extends CheckpointSummary {
+  source_immutable?: boolean;
+}
+
+interface CheckpointDetailExt extends CheckpointDetail {
+  source_immutable?: boolean;
+}
+
+interface VerifyOutcome {
+  result: VerifyResult;
+  at: number;
+}
+
+/* Deterministic number/date formatting: comma thousands, dot decimals, 24h time. */
+const EN_INT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const EN_NUM = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+function fmtNumber(value: unknown, integer = false): string {
+  const n = toNum(value);
+  if (n === null) return '—';
+  return integer ? EN_INT.format(n) : EN_NUM.format(n);
+}
+
+function fmtDateTime(value: unknown): string {
+  const n = toNum(value);
+  if (n === null) return '—';
+  const d = new Date(n);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (v: number) => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+type ArchiveDialog = { kind: 'create' } | { kind: 'clone'; cp: CheckpointSummaryExt } | { kind: 'restore'; cp: CheckpointSummaryExt } | null;
+type ListFilter = 'all' | 'protected' | 'standard';
+
+interface MismatchRow {
+  name: string;
+  reason: string;
+  expected: string;
+  actual: string;
+}
+
+interface CompareRow {
+  name: string;
+  status: 'changed' | 'added' | 'removed';
+  mine: CheckpointFile | undefined;
+  other: CheckpointFile | undefined;
+}
+
+function isImmutableSource(cp: { protected: boolean; source_immutable?: boolean }): boolean {
+  return cp.protected || Boolean(cp.source_immutable);
+}
+
+function withSourceImmutableFlags(summaries: CheckpointSummary[], raw: unknown): CheckpointSummaryExt[] {
+  const list = Array.isArray(raw) ? raw : rec(raw).checkpoints;
+  const flags = new Map<string, boolean>();
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      const r = rec(item);
+      const name = typeof r.name === 'string' ? r.name : '';
+      if (name) flags.set(name, Boolean(r.source_immutable));
+    }
+  }
+  return summaries.map((c) => ({ ...c, source_immutable: flags.get(c.name) ?? c.protected }));
+}
+
+function withDetailSourceImmutable(raw: unknown): CheckpointDetailExt {
+  const detail = normalizeCheckpointDetail(raw);
+  return { ...detail, source_immutable: Boolean(rec(raw).source_immutable) || detail.protected };
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? 'null';
+  } catch {
+    return String(value);
+  }
+}
+
+function parseMismatches(list: unknown[]): MismatchRow[] | null {
+  if (list.length === 0) return null;
+  const rows: MismatchRow[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const r = item as Record<string, unknown>;
+    const name = text(r.name ?? r.file ?? r.path);
+    if (!name) return null;
+    rows.push({
+      name,
+      reason: text(r.reason ?? r.detail ?? r.kind ?? r.error ?? ''),
+      expected: text(r.expected_sha256 ?? r.expected ?? ''),
+      actual: text(r.actual_sha256 ?? r.actual ?? ''),
+    });
+  }
+  return rows;
+}
 
 export function ArchivePage() {
   const { user } = useSession();
   if (!isStaffRole(user.role)) {
     return (
-      <>
-        <PageHeader eyebrow="Operations" title="Archive" description="Immutable checkpoints of tester state, with integrity verification and guarded clone/restore." />
+      <div className="archive-page">
+        <PageHeader
+          eyebrow={undefined}
+          title="Archive"
+          description="Immutable checkpoints of tester state, with integrity verification and guarded clone/restore."
+        />
         <AccessNotice required="owner, admin or game master">
           Reading checkpoints requires an owner, admin or game master role. Cloning, restoring and creating snapshots require an owner or admin.
         </AccessNotice>
-      </>
+      </div>
     );
   }
   return <ArchiveView />;
@@ -51,8 +149,11 @@ function ArchiveView() {
   const { feature: archiveFeature, blocked: archiveBlocked } = useCapability('archive_checkpoints');
   const canMutate = isAdminRole(user.role) && !archiveBlocked;
 
-  const listState = useAsync<CheckpointSummary[]>(
-    (signal) => (archiveBlocked ? Promise.resolve([]) : api<unknown>('/api/archive/checkpoints', { signal }).then(normalizeCheckpoints)),
+  const listState = useAsync<CheckpointSummaryExt[]>(
+    (signal) =>
+      archiveBlocked
+        ? Promise.resolve([])
+        : api<unknown>('/api/archive/checkpoints', { signal }).then((raw) => withSourceImmutableFlags(normalizeCheckpoints(raw), raw)),
     [archiveBlocked],
   );
   const servicesState = useAsync<ServiceStatus[]>((signal) => api<unknown>('/api/services', { signal }).then(normalizeServices), []);
@@ -64,17 +165,115 @@ function ArchiveView() {
 
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [dialog, setDialog] = useState<ArchiveDialog>(null);
-  const [verifyResults, setVerifyResults] = useState<Record<string, VerifyResult>>({});
+  const [verifyResults, setVerifyResults] = useState<Record<string, VerifyOutcome>>({});
   const [verifying, setVerifying] = useState<string | null>(null);
+  const [queryInput, setQueryInput] = useState('');
+  const debouncedQuery = useDebounced(queryInput.trim(), 180);
+  const [filter, setFilter] = useState<ListFilter>('all');
+  const [compareName, setCompareName] = useState('');
+  const [compareState, setCompareState] = useState<{ loading: boolean; error: string | null; detail: CheckpointDetailExt | null }>({
+    loading: false,
+    error: null,
+    detail: null,
+  });
 
-  const detailState = useAsync<CheckpointDetail | null>(
+  useEffect(() => {
+    setCompareName('');
+    setCompareState({ loading: false, error: null, detail: null });
+  }, [selectedName]);
+
+  const runCompare = async () => {
+    if (!selectedName || !compareName || compareName === selectedName || compareState.loading) return;
+    setCompareState({ loading: true, error: null, detail: null });
+    try {
+      const raw = await api<unknown>(`/api/archive/checkpoints/${encodeURIComponent(compareName)}`);
+      setCompareState({ loading: false, error: null, detail: withDetailSourceImmutable(raw) });
+    } catch (err) {
+      setCompareState({ loading: false, error: toApiError(err).message, detail: null });
+    }
+  };
+
+  const detailState = useAsync<CheckpointDetailExt | null>(
     (signal) => {
       if (!selectedName) return Promise.resolve(null);
-      return api<unknown>(`/api/archive/checkpoints/${encodeURIComponent(selectedName)}`, { signal }).then(normalizeCheckpointDetail);
+      return api<unknown>(`/api/archive/checkpoints/${encodeURIComponent(selectedName)}`, { signal }).then(withDetailSourceImmutable);
     },
     [selectedName],
   );
   const detail = selectedName ? detailState.data : null;
+
+  const protectedCount = useMemo(() => checkpoints.filter((c) => c.protected).length, [checkpoints]);
+  const totalSize = useMemo(() => checkpoints.reduce((sum, c) => sum + c.size_bytes, 0), [checkpoints]);
+  const outcomes = Object.values(verifyResults);
+  const verifiedOk = outcomes.filter((o) => o.result.ok).length;
+  const mismatchCount = outcomes.filter((o) => !o.result.ok).length;
+  const anyResults = outcomes.length > 0;
+
+  const filtered = useMemo(() => {
+    const q = debouncedQuery.toLowerCase();
+    return checkpoints.filter((cp) => {
+      if (filter === 'protected' && !cp.protected) return false;
+      if (filter === 'standard' && cp.protected) return false;
+      if (!q) return true;
+      const haystack = [
+        cp.name,
+        cp.kind ?? '',
+        cp.task_id !== null ? `t${text(cp.task_id)}` : '',
+        cp.step_idx !== null ? `s${text(cp.step_idx)}` : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [checkpoints, filter, debouncedQuery]);
+
+  const selectedSummary = useMemo(() => checkpoints.find((c) => c.name === selectedName) ?? null, [checkpoints, selectedName]);
+  const selectedOutcome = selectedName ? verifyResults[selectedName] ?? null : null;
+  const mismatchRows = selectedOutcome && !selectedOutcome.result.ok ? parseMismatches(selectedOutcome.result.mismatches) : null;
+
+  const manifest = rec(detail?.manifest);
+  const stateSummary = rec(manifest.state_summary);
+  const detailHasManifest = detail?.manifest !== null && detail?.manifest !== undefined;
+  const manifestAccount = typeof manifest.account === 'string' ? manifest.account : null;
+  const manifestKind = typeof manifest.kind === 'string' ? manifest.kind : null;
+  const manifestCreated = toNum(manifest.created_at_ms);
+  const manifestSource = typeof manifest.source === 'string' ? manifest.source : null;
+  const manifestVersion = toNum(manifest.snapshot_version);
+  const manifestTask = toNum(stateSummary.task_id);
+  const manifestStep = toNum(stateSummary.step_idx);
+  const manifestMap = toNum(stateSummary.map_id);
+  const manifestRole = typeof stateSummary.role_name === 'string' ? stateSummary.role_name : null;
+  const manifestSynthetic = typeof manifest.synthetic === 'boolean' ? manifest.synthetic : null;
+  const detailSize = (detail?.files ?? []).reduce((sum, f) => sum + f.size_bytes, 0);
+
+  const compareRows = useMemo<CompareRow[] | null>(() => {
+    const other = compareState.detail;
+    if (!detail || !other) return null;
+    const mine = new Map(detail.files.map((f) => [f.name, f]));
+    const theirs = new Map(other.files.map((f) => [f.name, f]));
+    const names = new Set([...mine.keys(), ...theirs.keys()]);
+    const rows: CompareRow[] = [];
+    for (const name of names) {
+      const a = mine.get(name);
+      const b = theirs.get(name);
+      if (a && b) {
+        const same = a.size_bytes === b.size_bytes && a.sha256.toLowerCase() === b.sha256.toLowerCase();
+        if (!same) rows.push({ name, status: 'changed', mine: a, other: b });
+      } else if (a) {
+        rows.push({ name, status: 'removed', mine: a, other: undefined });
+      } else if (b) {
+        rows.push({ name, status: 'added', mine: undefined, other: b });
+      }
+    }
+    const order: Record<CompareRow['status'], number> = { changed: 0, added: 1, removed: 2 };
+    rows.sort((x, y) => order[x.status] - order[y.status] || x.name.localeCompare(y.name));
+    return rows;
+  }, [detail, compareState.detail]);
+  const compareOtherName = compareState.detail?.name || compareName;
+  const compareIdenticalCount =
+    compareState.detail && detail ? Math.max(0, detail.files.length - (compareRows?.filter((r) => r.status !== 'added').length ?? 0)) : 0;
+  const detailFilesEmpty = (detail?.files.length ?? 0) === 0;
+  const detailEmptyOrZero = detail !== null && (detail.files.length === 0 || detailSize === 0);
 
   const refreshAll = (selectName?: string) => {
     listState.reload(true);
@@ -92,7 +291,7 @@ function ArchiveView() {
     setVerifying(name);
     try {
       const res = normalizeVerify(await api<unknown>(`/api/archive/checkpoints/${encodeURIComponent(name)}/verify`, { method: 'POST', body: {} }));
-      setVerifyResults((prev) => ({ ...prev, [name]: res }));
+      setVerifyResults((prev) => ({ ...prev, [name]: { result: res, at: Date.now() } }));
       toast.push(
         res.ok ? `Every file in “${name}” matches its recorded SHA-256.` : `${res.mismatches.length} mismatch${res.mismatches.length === 1 ? '' : 'es'} reported for “${name}”.`,
         res.ok ? 'ok' : 'danger',
@@ -110,29 +309,69 @@ function ArchiveView() {
     toast.push('Verification results cleared.', 'info');
   };
 
-  const selectedResult = selectedName ? verifyResults[selectedName] ?? null : null;
-  const anyResults = Object.keys(verifyResults).length > 0;
+  const clearListFilters = () => {
+    setQueryInput('');
+    setFilter('all');
+  };
+
+  const cloneBlockMessage = archiveBlocked
+    ? `${archiveFeature?.label || 'Archive checkpoints'}: ${archiveFeature?.note || 'unavailable in this build'}.`
+    : !canMutate
+      ? 'Cloning requires an owner or admin role.'
+      : undefined;
+  const restoreRoleMessage = archiveBlocked
+    ? `${archiveFeature?.label || 'Archive checkpoints'}: ${archiveFeature?.note || 'unavailable in this build'}.`
+    : !canMutate
+      ? 'Restoring requires an owner or admin role.'
+      : undefined;
+  const inspectorCloneReason = cloneBlockMessage ?? (detailFilesEmpty ? 'Checkpoint lists no files — nothing to clone.' : undefined);
+  const inspectorRestoreReason =
+    restoreRoleMessage ??
+    (detail?.protected
+      ? 'Protected checkpoints cannot be restored over.'
+      : detailFilesEmpty
+        ? 'Checkpoint lists no files — nothing to restore.'
+        : undefined);
+
+  const serviceList = servicesState.data ?? [];
+  const gameGateway = serviceList.find((s) => s.id === 'game_gateway') ?? null;
+  const recorderGateway = serviceList.find((s) => s.id === 'recorder_gateway') ?? null;
+  const gameRunning = gateway.known && gateway.gameRunning;
+  const recorderRunning = gateway.known && gateway.recorderRunning;
+
+  const gateTone = gatewayRunning ? 'is-warn' : gateway.known ? 'is-ok' : 'is-idle';
+  const bandTitle = !gateway.known
+    ? gatewayUnknown
+      ? 'Gateway status unavailable'
+      : 'Gateway status not reported'
+    : gameRunning && recorderRunning
+      ? 'Game gateway and recorder gateway are both running'
+      : gameRunning
+        ? `Game gateway is running${gameGateway?.port != null ? ` on port ${gameGateway.port}` : ''}`
+        : recorderRunning
+          ? `Recorder gateway is running${recorderGateway?.port != null ? ` on port ${recorderGateway.port}` : ''}`
+          : 'Both gateways stopped — clone and restore unlocked';
+  const bandSub = !gateway.known
+    ? 'Blueprint cannot confirm gateway state from the service list; the server still refuses clone and restore while either gateway is running.'
+    : gateway.running
+      ? 'Stop the running gateway(s) in Services & Builds before cloning or restoring. Inspection and verification stay available.'
+      : 'Offline-only operations are safe to run. Clones read the source only; restores create an automatic pre-restore checkpoint first.';
+
+  const filterOptions: { value: ListFilter; label: string; count: number }[] = [
+    { value: 'all', label: 'All', count: checkpoints.length },
+    { value: 'protected', label: 'Protected', count: protectedCount },
+    { value: 'standard', label: 'Standard', count: checkpoints.length - protectedCount },
+  ];
 
   return (
-    <>
+    <div className="archive-page">
       <PageHeader
-        eyebrow="Operations"
+        eyebrow={undefined}
         title="Archive"
-        description="Immutable checkpoints of tester state. Inspect manifests, verify file hashes, create fresh snapshots, and clone or restore only when both the game gateway and recorder gateway are stopped."
-        meta={
-          <>
-            {listState.data ? <span className="meta-stamp">{fmtNumber(checkpoints.length, true)} checkpoint{checkpoints.length === 1 ? '' : 's'}</span> : null}
-            <GatePill gateway={gateway} gatewayUnknown={gatewayUnknown} />
-          </>
-        }
+        description="Immutable checkpoints of tester state. Inspect manifests, verify SHA-256 hashes and clone or restore only while both gateways are stopped."
         actions={
           <>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => refreshAll()}
-              disabled={listState.loading || archiveBlocked}
-            >
+            <button type="button" className="btn btn-sm" onClick={() => refreshAll()} disabled={listState.loading || archiveBlocked}>
               <Icon name="refresh" size={15} />
               {listState.loading && listState.data ? 'Refreshing…' : 'Refresh'}
             </button>
@@ -141,7 +380,13 @@ function ArchiveView() {
               className="btn btn-sm btn-primary"
               onClick={() => setDialog({ kind: 'create' })}
               disabled={!canMutate}
-              title={archiveBlocked ? 'Archive checkpoints capability is unavailable.' : canMutate ? 'Create a new snapshot of an account' : 'Creating snapshots requires an owner or admin role.'}
+              title={
+                archiveBlocked
+                  ? 'Archive checkpoints capability is unavailable.'
+                  : canMutate
+                    ? 'Create a new snapshot of an account'
+                    : 'Creating snapshots requires an owner or admin role.'
+              }
             >
               <Icon name="plus" size={15} />
               New snapshot
@@ -158,14 +403,65 @@ function ArchiveView() {
         </InlineAlert>
       ) : null}
 
+      <section className="ops-band" aria-label="Archive posture">
+        <span className="ops-band-corner is-tr mono">
+          {listState.data ? `${fmtNumber(checkpoints.length, true)} CHECKPOINTS` : 'CHECKPOINTS —'}
+        </span>
+        <div className="ops-band-main">
+          <span className={cx('ops-band-dot', gateTone)} aria-hidden="true" />
+          <div className="ops-band-text">
+            <div className="ops-band-title">{bandTitle}</div>
+            <div className="ops-band-sub">{bandSub}</div>
+          </div>
+        </div>
+        <div className="ops-band-chips">
+          <span
+            className={cx('ops-chip', gameGateway ? (gameRunning ? 'is-warn' : 'is-ok') : '')}
+            title="Game gateway state from the services endpoint. Both gateways must be stopped to clone or restore."
+          >
+            <span className="ops-chip-label">Game gateway</span>
+            <span className="ops-chip-value mono">
+              {!gateway.known ? 'Unknown' : gameGateway ? `${gameRunning ? 'Running' : 'Stopped'}${gameGateway.port != null ? ` :${gameGateway.port}` : ''}` : 'Not reported'}
+            </span>
+          </span>
+          <span
+            className={cx('ops-chip', recorderGateway ? (recorderRunning ? 'is-warn' : 'is-ok') : '')}
+            title="Recorder gateway state from the services endpoint. Both gateways must be stopped to clone or restore."
+          >
+            <span className="ops-chip-label">Recorder gateway</span>
+            <span className="ops-chip-value mono">
+              {!gateway.known ? 'Unknown' : recorderGateway ? `${recorderRunning ? 'Running' : 'Stopped'}${recorderGateway.port != null ? ` :${recorderGateway.port}` : ''}` : 'Not reported'}
+            </span>
+          </span>
+          <span className="ops-chip">
+            <span className="ops-chip-label">Protected</span>
+            <span className="ops-chip-value mono">{listState.data ? fmtNumber(protectedCount, true) : '…'}</span>
+          </span>
+          <span className="ops-chip">
+            <span className="ops-chip-label">Total size</span>
+            <span className="ops-chip-value mono">{listState.data ? fmtBytes(totalSize) : '…'}</span>
+          </span>
+          {anyResults ? (
+            <span className={cx('ops-chip', mismatchCount > 0 ? 'is-danger' : 'is-ok')}>
+              <span className="ops-chip-label">Verified</span>
+              <span className="ops-chip-value mono">
+                {verifiedOk} ok{mismatchCount > 0 ? ` · ${mismatchCount} mismatch` : ''}
+              </span>
+            </span>
+          ) : null}
+        </div>
+      </section>
+
       {archiveBlocked ? null : listState.error && !listState.data ? (
-        <ErrorState error={listState.error} onRetry={() => listState.reload(false)} title="Could not load checkpoints" />
+        <div className="ops-section">
+          <ErrorState error={listState.error} onRetry={() => listState.reload(false)} title="Could not load checkpoints" />
+        </div>
       ) : listState.loading && !listState.data ? (
-        <div className="card">
+        <div className="ops-section cp-empty-panel">
           <SkeletonRows rows={6} />
         </div>
       ) : checkpoints.length === 0 ? (
-        <div className="card">
+        <div className="ops-section cp-empty-panel">
           <EmptyState
             icon="archive"
             title="No checkpoints recorded"
@@ -187,192 +483,386 @@ function ArchiveView() {
               Refresh failed — showing the last successful list: {listState.error.message}
             </InlineAlert>
           ) : null}
+
           <div className="grid grid-archive">
+            <section className="cp-list-pane" aria-labelledby="archive-checkpoints-heading">
+              <div className="ops-section-head">
+                <h2 id="archive-checkpoints-heading">Checkpoints</h2>
+                <div className="ops-section-meta">
+                  {listState.loadedAt ? <span>Updated {fmtRelative(listState.loadedAt)}</span> : null}
+                </div>
+              </div>
+
+              <div className="cp-toolbar">
+                <div className="search-input cp-search">
+                  <Icon name="search" size={15} />
+                  <input
+                    className="input input-sm"
+                    type="search"
+                    placeholder="Search name, kind or task…"
+                    aria-label="Search checkpoints"
+                    value={queryInput}
+                    onChange={(e) => setQueryInput(e.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {queryInput ? (
+                    <button type="button" className="search-clear" onClick={() => setQueryInput('')} aria-label="Clear checkpoint search">
+                      <Icon name="close" size={13} />
+                    </button>
+                  ) : null}
+                </div>
+                <div className="ops-seg" role="group" aria-label="Filter checkpoints">
+                  {filterOptions.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={cx(filter === opt.value && 'is-active')}
+                      aria-pressed={filter === opt.value}
+                      onClick={() => setFilter(opt.value)}
+                    >
+                      {opt.label}
+                      <span className="ops-seg-count mono">{fmtNumber(opt.count, true)}</span>
+                    </button>
+                  ))}
+                </div>
+                <span className="cp-count">
+                  {fmtNumber(filtered.length, true)} of {fmtNumber(checkpoints.length, true)}
+                </span>
+              </div>
+
+              <p className="cp-list-legend">
+                <Icon name="lock" size={12} />
+                Protected checkpoints are read-only baseline sources: clone one into a disposable account freely; restoring over a protected checkpoint is blocked.
+              </p>
+
+              {filtered.length === 0 ? (
+                <div className="cp-list-empty">
+                  <EmptyState
+                    compact
+                    icon="search"
+                    title="No checkpoints match"
+                    hint="Adjust the search text or filter to see more checkpoints."
+                    action={
+                      <button type="button" className="btn btn-sm" onClick={clearListFilters}>
+                        Clear search and filters
+                      </button>
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="cp-list-scroll">
+                  <ul className="cp-list">
+                    {filtered.map((cp) => {
+                      const isSelected = cp.name === selectedName;
+                      const outcome = verifyResults[cp.name];
+                      const empty = cp.files === 0 || cp.size_bytes === 0;
+                      return (
+                        <li
+                          className={cx('cp-row', isSelected && 'is-selected', cp.protected && 'is-protected', empty && 'is-empty')}
+                          key={cp.name}
+                          aria-current={isSelected ? 'true' : undefined}
+                        >
+                          <div className="cp-row-main">
+                            <div className="cp-row-title">
+                              <button
+                                type="button"
+                                className="cp-name-btn"
+                                onClick={() => setSelectedName(cp.name)}
+                                title={cp.name}
+                              >
+                                {cp.name}
+                              </button>
+                              {cp.protected ? (
+                                <span
+                                  className="ops-ribbon is-gold"
+                                  title="Protected baseline: read-only source. Clone into a disposable account; restore is blocked."
+                                >
+                                  <Icon name="lock" size={11} />
+                                  Protected
+                                </span>
+                              ) : null}
+                              {isSelected ? <span className="ops-ribbon is-info">Inspecting</span> : null}
+                              {empty ? (
+                                <span className="ops-ribbon is-warn" title="Checkpoint lists 0 files or 0 bytes — empty or incomplete">
+                                  <Icon name="alertTriangle" size={11} />
+                                  Empty / incomplete
+                                </span>
+                              ) : null}
+                              {cp.kind ? <span className="cp-kind">{titleCase(cp.kind)}</span> : null}
+                              {outcome ? (
+                                outcome.result.ok ? (
+                                  <span className="ops-ribbon is-ok">
+                                    <Icon name="check" size={11} />
+                                    Verified
+                                  </span>
+                                ) : (
+                                  <span className="ops-ribbon is-bad">
+                                    <Icon name="alertTriangle" size={11} />
+                                    Mismatch
+                                  </span>
+                                )
+                              ) : null}
+                            </div>
+                            <div className="cp-row-meta">
+                              <span>
+                                <b className="mono">{fmtNumber(cp.files, true)}</b> files
+                              </span>
+                              <span>
+                                <b className="mono">{fmtBytes(cp.size_bytes)}</b> size
+                              </span>
+                              <span title={cp.created_ms ? fmtDateTime(cp.created_ms) : undefined}>
+                                {cp.created_ms ? fmtDateTime(cp.created_ms) : 'Created —'}
+                              </span>
+                              <span>
+                                Task / step{' '}
+                                <b className="mono">
+                                  {cp.task_id !== null ? `T${text(cp.task_id)}${cp.step_idx !== null ? ` / S${text(cp.step_idx)}` : ''}` : '—'}
+                                </b>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="cp-row-actions" role="group" aria-label={`${cp.name} actions`}>
+                            <button
+                              type="button"
+                              className={cx('btn btn-sm', isSelected && 'btn-active')}
+                              onClick={() => setSelectedName(cp.name)}
+                              aria-pressed={isSelected}
+                            >
+                              <Icon name="eye" size={14} />
+                              Inspect
+                            </button>
+                            <button type="button" className="btn btn-sm" onClick={() => void verify(cp.name)} disabled={verifying !== null}>
+                              {verifying === cp.name ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="check" size={14} />}
+                              Verify
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </section>
+
             <div className="stack">
-              {checkpoints.map((cp) => {
-                const isSelected = cp.name === selectedName;
-                const result = verifyResults[cp.name];
-                const blockedReason = archiveBlocked
-                  ? `${archiveFeature?.label || 'Archive checkpoints'}: ${archiveFeature?.note || 'unavailable in this build'}.`
-                  : cp.protected
-                    ? 'Protected baseline checkpoints cannot be cloned or restored over.'
-                    : !canMutate
-                      ? 'Cloning and restoring require an owner or admin role.'
-                      : undefined;
-                return (
-                  <article className={cx('cp-card', isSelected && 'is-selected', cp.protected && 'is-protected')} key={cp.name}>
-                    <div className="cp-head">
-                      <div className="cp-title-wrap">
-                        <h3 className="cp-name mono break-all">{cp.name}</h3>
-                        <div className="pill-row">
-                          {cp.protected ? (
-                            <Pill tone="gold" icon="lock">
-                              Protected baseline
-                            </Pill>
-                          ) : (
-                            <Pill tone="muted">{cp.kind ? titleCase(cp.kind) : 'Checkpoint'}</Pill>
-                          )}
-                          {cp.protected && cp.kind ? <Pill tone="muted">{titleCase(cp.kind)}</Pill> : null}
-                          {result ? (
-                            result.ok ? (
-                              <Pill tone="ok" icon="check">
-                                Verified
-                              </Pill>
-                            ) : (
-                              <Pill tone="danger" icon="alertTriangle">
-                                Mismatch
-                              </Pill>
-                            )
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
-
-                    <dl className="cp-meta">
-                      <div>
-                        <dt>Files</dt>
-                        <dd className="mono">{fmtNumber(cp.files, true)}</dd>
-                      </div>
-                      <div>
-                        <dt>Size</dt>
-                        <dd className="mono">{fmtBytes(cp.size_bytes)}</dd>
-                      </div>
-                      <div>
-                        <dt>Created</dt>
-                        <dd title={cp.created_ms ? fmtDateTime(cp.created_ms) : undefined}>{cp.created_ms ? fmtDateTime(cp.created_ms) : '—'}</dd>
-                      </div>
-                      <div>
-                        <dt>Task / step</dt>
-                        <dd className="mono">
-                          {cp.task_id !== null ? `T${text(cp.task_id)}${cp.step_idx !== null ? ` / S${text(cp.step_idx)}` : ''}` : '—'}
-                        </dd>
-                      </div>
-                    </dl>
-
-                    {cp.protected ? (
-                      <p className="cp-protected-note">
-                        <Icon name="lock" size={14} /> Protected checkpoints can be inspected and verified, but Blueprint never clones, restores over or deletes them.
-                      </p>
-                    ) : null}
-
-                    <div className="cp-actions">
-                      <button type="button" className={cx('btn btn-sm', isSelected && 'btn-active')} onClick={() => setSelectedName(cp.name)} aria-pressed={isSelected}>
-                        <Icon name="eye" size={14} />
-                        Inspect
-                      </button>
-                      <button type="button" className="btn btn-sm" onClick={() => void verify(cp.name)} disabled={verifying !== null}>
-                        {verifying === cp.name ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="check" size={14} />}
-                        Verify
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setDialog({ kind: 'clone', cp })}
-                        disabled={Boolean(blockedReason)}
-                        title={blockedReason ?? 'Clone this checkpoint into a disposable account (both gateways must be stopped)'}
-                      >
-                        <Icon name="copy" size={14} />
-                        Clone…
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger-ghost"
-                        onClick={() => setDialog({ kind: 'restore', cp })}
-                        disabled={Boolean(blockedReason)}
-                        title={blockedReason ?? 'Restore an account from this checkpoint (both gateways must be stopped)'}
-                      >
-                        <Icon name="restart" size={14} />
-                        Restore…
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-
-            <div className="stack">
-              <div className="sticky-wrap">
+              <div className="sticky-wrap cp-inspector-wrap">
                 {!selectedName ? (
-                  <Card eyebrow="Inspector" title="Checkpoint detail">
-                    <EmptyState compact icon="archive" title="Select a checkpoint" hint="Choose Inspect on a checkpoint to read its manifest, list files with SHA-256 hashes and verify integrity." />
-                  </Card>
+                  <div className="cp-inspector cp-inspector-empty">
+                    <EmptyState
+                      compact
+                      icon="archive"
+                      title="Select a checkpoint"
+                      hint="Choose Inspect on a checkpoint to read its manifest, list files with SHA-256 hashes and verify integrity."
+                    />
+                  </div>
                 ) : detailState.loading && !detail ? (
-                  <div className="card">
+                  <div className="cp-inspector">
                     <SkeletonRows rows={6} />
                   </div>
                 ) : detailState.error && !detail ? (
-                  <ErrorState error={detailState.error} onRetry={() => detailState.reload(false)} title={`Could not inspect “${selectedName}”`} />
+                  <div className="cp-inspector">
+                    <ErrorState error={detailState.error} onRetry={() => detailState.reload(false)} title={`Could not inspect “${selectedName}”`} />
+                  </div>
                 ) : detail ? (
-                  <Card
-                    eyebrow="Inspector"
-                    title={<span className="mono cp-detail-title">{detail.name || selectedName}</span>}
-                    actions={
-                      <>
-                        <button type="button" className="btn btn-sm" onClick={() => void verify(detail.name || selectedName)} disabled={verifying !== null}>
+                  <article className="cp-inspector">
+                    <header className="cp-inspector-head">
+                      <div className="cp-inspector-title">
+                        <h3 className="cp-detail-name mono" title={detail.name || selectedName || undefined}>
+                          {detail.name || selectedName}
+                        </h3>
+                        <div className="cp-badges">
+                          {detail.protected ? (
+                            <span className="ops-ribbon is-gold">
+                              <Icon name="lock" size={11} />
+                              Protected
+                            </span>
+                          ) : (
+                            <span className="ops-ribbon is-muted">Unprotected</span>
+                          )}
+                          {detailEmptyOrZero ? (
+                            <span className="ops-ribbon is-warn" title="Checkpoint lists 0 files or 0 bytes — empty or incomplete">
+                              <Icon name="alertTriangle" size={11} />
+                              Empty / incomplete
+                            </span>
+                          ) : null}
+                          <span className="ops-ribbon is-muted mono">{fmtNumber(detail.files.length, true)} files</span>
+                          <span className="ops-ribbon is-muted mono">{fmtBytes(detailSize)}</span>
+                        </div>
+                      </div>
+                      <div className="cp-inspector-head-actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void verify(detail.name || selectedName)}
+                          disabled={verifying !== null}
+                        >
                           {verifying === (detail.name || selectedName) ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="check" size={14} />}
                           Verify integrity
                         </button>
-                        {anyResults ? (
-                          <button type="button" className="btn btn-sm btn-ghost" onClick={clearResults}>
-                            Clear results
-                          </button>
-                        ) : null}
-                      </>
-                    }
-                  >
-                    <div className="stack-sm">
-                      <div className="pill-row">
-                        {detail.protected ? (
-                          <Pill tone="gold" icon="lock">
-                            Protected baseline
-                          </Pill>
-                        ) : (
-                          <Pill tone="muted">Unprotected</Pill>
-                        )}
-                        <Pill tone="muted" mono>
-                          {fmtNumber(detail.files.length, true)} files
-                        </Pill>
                       </div>
+                    </header>
 
-                      {selectedResult ? (
-                        selectedResult.ok ? (
-                          <InlineAlert tone="ok" icon="check" title="Integrity verified" actions={<button type="button" className="btn btn-sm btn-ghost" onClick={clearResults}>Clear result</button>}>
-                            Every file matches the SHA-256 hash recorded in the checkpoint manifest.
-                          </InlineAlert>
-                        ) : (
-                          <div className="stack-sm">
-                            <InlineAlert
-                              tone="danger"
-                              icon="alertTriangle"
-                              title={`Integrity mismatch — ${selectedResult.mismatches.length} entr${selectedResult.mismatches.length === 1 ? 'y' : 'ies'} differ`}
-                              actions={<button type="button" className="btn btn-sm btn-ghost" onClick={clearResults}>Clear result</button>}
-                            >
-                              Files in this checkpoint no longer match its manifest. Do not restore or clone from it until the differences are understood.
-                            </InlineAlert>
-                            <div className="table-wrap">
-                              <div className="panel-inset">
-                                <DataValue value={selectedResult.mismatches} empty="No mismatch detail was returned." />
+                    <div className="cp-inspector-body">
+                      {detail.protected ? (
+                        <p className="cp-source-note">
+                          <Icon name="lock" size={13} />
+                          <span>
+                            Protected baseline — read-only source. Clone it into a disposable account freely; the source is never modified, replaced or deleted, and
+                            protected checkpoints cannot be restored over.
+                          </span>
+                        </p>
+                      ) : null}
+
+                      {detailHasManifest ? (
+                        <section className="cp-detail-section" aria-label="Checkpoint manifest summary">
+                          <h4 className="cp-detail-subhead">Manifest summary</h4>
+                          <dl className="cp-detail-meta">
+                            {manifestAccount ? (
+                              <div>
+                                <dt>Account</dt>
+                                <dd className="mono">{manifestAccount}</dd>
                               </div>
+                            ) : null}
+                            <div>
+                              <dt>Kind</dt>
+                              <dd>{manifestKind ? titleCase(manifestKind) : '—'}</dd>
                             </div>
-                          </div>
-                        )
+                            <div>
+                              <dt>Created</dt>
+                              <dd title={manifestCreated ? fmtDateTime(manifestCreated) : undefined}>
+                                {manifestCreated ? fmtDateTime(manifestCreated) : '—'}
+                              </dd>
+                            </div>
+                            {manifestSource ? (
+                              <div>
+                                <dt>Source</dt>
+                                <dd className="mono">{manifestSource}</dd>
+                              </div>
+                            ) : null}
+                            {manifestSynthetic !== null ? (
+                              <div>
+                                <dt>Synthetic</dt>
+                                <dd>{manifestSynthetic ? 'Yes' : 'No'}</dd>
+                              </div>
+                            ) : null}
+                            {manifestVersion !== null ? (
+                              <div>
+                                <dt>Format version</dt>
+                                <dd className="mono">{fmtNumber(manifestVersion)}</dd>
+                              </div>
+                            ) : null}
+                            {manifestTask !== null ? (
+                              <div>
+                                <dt>Task</dt>
+                                <dd className="mono">{text(manifestTask)}</dd>
+                              </div>
+                            ) : null}
+                            {manifestStep !== null ? (
+                              <div>
+                                <dt>Step index</dt>
+                                <dd className="mono">{text(manifestStep)}</dd>
+                              </div>
+                            ) : null}
+                            {manifestMap !== null ? (
+                              <div>
+                                <dt>Map</dt>
+                                <dd className="mono">{text(manifestMap)}</dd>
+                              </div>
+                            ) : null}
+                            {manifestRole ? (
+                              <div>
+                                <dt>Role</dt>
+                                <dd>{manifestRole}</dd>
+                              </div>
+                            ) : null}
+                          </dl>
+                        </section>
                       ) : (
-                        <p className="fine-print">
-                          <Icon name="info" size={13} /> No verification result for this checkpoint yet. Verify integrity hashes every file against the manifest.
+                        <p className="ops-fine-note">
+                          <Icon name="info" size={13} /> This checkpoint has no manifest.json; only file hashes from the directory can be inspected.
                         </p>
                       )}
 
-                      <div>
-                        <SubHead title={`Files (${detail.files.length})`} hint="Recorded sizes and SHA-256 digests from the checkpoint manifest." />
-                        {detail.files.length === 0 ? (
-                          <p className="muted-text">This checkpoint reports no files.</p>
+                      <section className="cp-detail-section" aria-label="Integrity verification">
+                        <div className="cp-detail-subhead-row">
+                          <h4 className="cp-detail-subhead">Integrity</h4>
+                          {anyResults ? (
+                            <button type="button" className="btn btn-sm btn-ghost" onClick={clearResults}>
+                              Clear results
+                            </button>
+                          ) : null}
+                        </div>
+                        {selectedOutcome ? (
+                          selectedOutcome.result.ok ? (
+                            <InlineAlert tone="ok" icon="check" compact title={`Integrity verified ${fmtRelative(selectedOutcome.at)}`}>
+                              Every file matches the SHA-256 hash recorded in the checkpoint manifest ({fmtNumber(detail.files.length, true)} files).
+                            </InlineAlert>
+                          ) : (
+                            <div className="stack-sm">
+                              <InlineAlert
+                                tone="danger"
+                                icon="alertTriangle"
+                                compact
+                                title={`Integrity mismatch — ${selectedOutcome.result.mismatches.length} entr${selectedOutcome.result.mismatches.length === 1 ? 'y' : 'ies'} differ`}
+                              >
+                                Files no longer match the manifest. Do not restore or clone from this checkpoint until the differences are understood. Checked{' '}
+                                {fmtRelative(selectedOutcome.at)}.
+                              </InlineAlert>
+                              {mismatchRows ? (
+                                <div className="cp-table-wrap">
+                                  <table className="table table-compact cp-files">
+                                    <thead>
+                                      <tr>
+                                        <th scope="col">File</th>
+                                        <th scope="col">Reason</th>
+                                        <th scope="col">Expected SHA-256</th>
+                                        <th scope="col">Actual SHA-256</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {mismatchRows.map((m, i) => (
+                                        <tr key={`${m.name}-${i}`}>
+                                          <td className="mono break-all">{m.name}</td>
+                                          <td>{m.reason || '—'}</td>
+                                          <td className="mono">{m.expected ? <span title={m.expected}>{m.expected.length > 16 ? `${m.expected.slice(0, 16)}…` : m.expected}</span> : '—'}</td>
+                                          <td className="mono">{m.actual ? <span title={m.actual}>{m.actual.length > 16 ? `${m.actual.slice(0, 16)}…` : m.actual}</span> : '—'}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="panel-inset">
+                                  <DataValue value={selectedOutcome.result.mismatches} empty="No mismatch detail was returned." />
+                                </div>
+                              )}
+                            </div>
+                          )
                         ) : (
-                          <div className="table-wrap cp-files">
-                            <table className="table table-compact">
+                          <p className="ops-fine-note">
+                            <Icon name="info" size={13} /> No verification result for this checkpoint yet. Verify integrity hashes every file against the manifest.
+                          </p>
+                        )}
+                      </section>
+
+                      <section className="cp-detail-section" aria-label="Checkpoint files">
+                        <h4 className="cp-detail-subhead">
+                          Files <span className="cp-detail-count mono">{detail.files.length}</span>
+                        </h4>
+                        {detail.files.length === 0 ? (
+                          <p className="cp-empty-file-note">
+                            <Icon name="alertTriangle" size={13} /> This checkpoint lists no files — it is empty or incomplete, so there is nothing to clone or restore.
+                          </p>
+                        ) : (
+                          <div className="cp-table-wrap">
+                            <table className="table table-compact cp-files">
                               <thead>
                                 <tr>
                                   <th scope="col">File</th>
-                                  <th scope="col" className="num">Size</th>
+                                  <th scope="col" className="num">
+                                    Size
+                                  </th>
                                   <th scope="col">SHA-256</th>
                                 </tr>
                               </thead>
@@ -399,16 +889,113 @@ function ArchiveView() {
                             </table>
                           </div>
                         )}
-                      </div>
+                      </section>
 
-                      <details className="disclosure">
+                      {checkpoints.length > 1 ? (
+                        <section className="cp-detail-section" aria-label="Compare with another checkpoint">
+                          <h4 className="cp-detail-subhead">Compare</h4>
+                          <div className="cp-compare-controls">
+                            <label className="sr-only" htmlFor="cp-compare-select">
+                              Checkpoint to compare against {(detail.name || selectedName) ?? ''}
+                            </label>
+                            <select
+                              id="cp-compare-select"
+                              className="select select-sm"
+                              value={compareName}
+                              onChange={(e) => {
+                                setCompareName(e.target.value);
+                                setCompareState({ loading: false, error: null, detail: null });
+                              }}
+                            >
+                              <option value="">Choose a checkpoint…</option>
+                              {checkpoints
+                                .filter((c) => c.name !== (detail.name || selectedName))
+                                .map((c) => (
+                                  <option key={c.name} value={c.name}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                            </select>
+                            <button type="button" className="btn btn-sm" onClick={() => void runCompare()} disabled={!compareName || compareState.loading}>
+                              {compareState.loading ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="layers" size={14} />}
+                              Compare
+                            </button>
+                          </div>
+                          {compareState.error ? (
+                            <InlineAlert tone="warn" compact>
+                              Could not load the comparison checkpoint: {compareState.error}
+                            </InlineAlert>
+                          ) : null}
+                          {compareRows ? (
+                            <div className="cp-compare-result">
+                              <div className="cp-badges">
+                                {(() => {
+                                  const changed = compareRows.filter((r) => r.status === 'changed').length;
+                                  const added = compareRows.filter((r) => r.status === 'added').length;
+                                  const removed = compareRows.filter((r) => r.status === 'removed').length;
+                                  return (
+                                    <>
+                                      <span className={cx('ops-ribbon', changed > 0 ? 'is-warn' : 'is-muted')}>Changed {changed}</span>
+                                      <span className={cx('ops-ribbon', added > 0 ? 'is-info' : 'is-muted')} title={`Files present in ${compareOtherName} but not this checkpoint`}>
+                                        Added in other {added}
+                                      </span>
+                                      <span className={cx('ops-ribbon', removed > 0 ? 'is-bad' : 'is-muted')} title="Files present in this checkpoint but not the other">
+                                        Only here {removed}
+                                      </span>
+                                      <span className="ops-ribbon is-muted">Unchanged {compareIdenticalCount}</span>
+                                    </>
+                                  );
+                                })()}
+                              </div>
+                              {compareRows.length === 0 ? (
+                                <InlineAlert tone="ok" icon="check" compact title="Identical file manifests">
+                                  Every file name, size and SHA-256 matches “{compareOtherName}”.
+                                </InlineAlert>
+                              ) : (
+                                <div className="cp-table-wrap">
+                                  <table className="table table-compact cp-files">
+                                    <thead>
+                                      <tr>
+                                        <th scope="col">File</th>
+                                        <th scope="col">Change</th>
+                                        <th scope="col">This checkpoint</th>
+                                        <th scope="col">{compareOtherName}</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {compareRows.map((r, i) => (
+                                        <tr key={`${r.name}-${i}`}>
+                                          <td className="mono break-all">{r.name}</td>
+                                          <td>
+                                            <span className={cx('ops-ribbon', r.status === 'changed' ? 'is-warn' : r.status === 'added' ? 'is-info' : 'is-bad')}>
+                                              {r.status === 'changed' ? 'Changed' : r.status === 'added' ? 'Added' : 'Removed'}
+                                            </span>
+                                          </td>
+                                          <td className="mono nowrap">
+                                            {r.mine ? `${fmtBytes(r.mine.size_bytes)} · ${r.mine.sha256 ? r.mine.sha256.slice(0, 10) : '—'}` : '—'}
+                                          </td>
+                                          <td className="mono nowrap">
+                                            {r.other ? `${fmtBytes(r.other.size_bytes)} · ${r.other.sha256 ? r.other.sha256.slice(0, 10) : '—'}` : '—'}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          ) : null}
+                        </section>
+                      ) : null}
+
+                      <details className="disclosure cp-manifest">
                         <summary>
                           <Icon name="file" size={14} />
                           Manifest JSON
                         </summary>
                         <div className="manifest-wrap">
                           <div className="manifest-bar">
-                            <span className="eyebrow">checkpoint manifest</span>
+                            <span className="cp-manifest-label">checkpoint manifest</span>
                             <CopyButton value={safeJson(detail.manifest)} label="manifest JSON" />
                           </div>
                           <pre className="json-block" tabIndex={0} aria-label="Checkpoint manifest JSON">
@@ -416,8 +1003,43 @@ function ArchiveView() {
                           </pre>
                         </div>
                       </details>
+
+                      <div className="cp-inspector-actions">
+                        <div className="cp-inspector-action-buttons">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => selectedSummary && setDialog({ kind: 'clone', cp: selectedSummary })}
+                            disabled={Boolean(inspectorCloneReason) || !selectedSummary}
+                            title={inspectorCloneReason ?? 'Clone this checkpoint into a disposable account (both gateways must be stopped)'}
+                          >
+                            <Icon name="copy" size={14} />
+                            Clone into disposable account…
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger-ghost"
+                            onClick={() => selectedSummary && setDialog({ kind: 'restore', cp: selectedSummary })}
+                            disabled={Boolean(inspectorRestoreReason) || !selectedSummary}
+                            title={inspectorRestoreReason ?? 'Restore an account from this checkpoint (both gateways must be stopped)'}
+                          >
+                            <Icon name="restart" size={14} />
+                            Restore account…
+                          </button>
+                        </div>
+                        {inspectorRestoreReason ? (
+                          <p className="cp-action-reason">
+                            <Icon name="ban" size={12} /> Restore unavailable: {inspectorRestoreReason}
+                          </p>
+                        ) : null}
+                        {inspectorCloneReason ? (
+                          <p className="cp-action-reason">
+                            <Icon name="ban" size={12} /> Clone unavailable: {inspectorCloneReason}
+                          </p>
+                        ) : null}
+                      </div>
                     </div>
-                  </Card>
+                  </article>
                 ) : null}
               </div>
             </div>
@@ -462,32 +1084,7 @@ function ArchiveView() {
           }}
         />
       ) : null}
-    </>
-  );
-}
-
-function safeJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2) ?? 'null';
-  } catch {
-    return String(value);
-  }
-}
-
-function GatePill({ gateway, gatewayUnknown }: { gateway: GatewayState; gatewayUnknown: boolean }) {
-  if (gateway.known) {
-    return (
-      <Pill tone={gateway.running ? 'warn' : 'ok'} dot icon="server">
-        {gateway.running
-          ? `${gateway.label}: running${gateway.port ? ` :${gateway.port}` : ''}`
-          : 'Game + recorder gateways: stopped'}
-      </Pill>
-    );
-  }
-  return (
-    <Pill tone={gatewayUnknown ? 'warn' : 'muted'} dot icon="server">
-      Gateway status {gatewayUnknown ? 'unknown' : 'not reported'}
-    </Pill>
+    </div>
   );
 }
 
@@ -536,7 +1133,6 @@ function CreateSnapshotDialog({ onClose, onDone }: { onClose: () => void; onDone
         if (!busy) onClose();
       }}
       dismissible={!busy}
-      eyebrow="Archive"
       title="Create checkpoint snapshot"
       size="md"
       footer={
@@ -553,18 +1149,28 @@ function CreateSnapshotDialog({ onClose, onDone }: { onClose: () => void; onDone
     >
       <div className="form-stack">
         <InlineAlert tone="info" compact icon="info">
-          Blueprint writes the snapshot under <code className="mono">data/checkpoints/&lt;name&gt;/</code> with a manifest and <code className="mono">SHA256SUMS</code>. Existing checkpoints are
-          never overwritten.
+          Writes <code className="mono">data/checkpoints/&lt;name&gt;/</code> with a manifest and <code className="mono">SHA256SUMS</code>. Existing checkpoints are never overwritten.
         </InlineAlert>
 
         <Field
           label="Snapshot name"
           htmlFor="cp-name"
           required
-          hint="Used as the directory name and checkpoint identifier. Choose something descriptive and unique."
+          hint="Used as the directory name and checkpoint identifier; choose something descriptive and unique."
           error={name && !nameValid ? 'Invalid name — use 2–64 letters, digits, dots, underscores or hyphens.' : undefined}
         >
-          <input id="cp-name" className="input mono" data-autofocus type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. pre_event_20261227" autoComplete="off" spellCheck={false} maxLength={64} />
+          <input
+            id="cp-name"
+            className="input mono"
+            data-autofocus
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. pre_event_20261227"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={64}
+          />
         </Field>
 
         <div>
@@ -585,7 +1191,17 @@ function CreateSnapshotDialog({ onClose, onDone }: { onClose: () => void; onDone
         </div>
 
         <Field label="Kind (optional)" htmlFor="cp-kind" hint="Free-form label recorded in the manifest, e.g. manual or pre_event.">
-          <input id="cp-kind" className="input mono" type="text" value={kind} onChange={(e) => setKind(e.target.value)} placeholder="manual" autoComplete="off" spellCheck={false} maxLength={32} />
+          <input
+            id="cp-kind"
+            className="input mono"
+            type="text"
+            value={kind}
+            onChange={(e) => setKind(e.target.value)}
+            placeholder="manual"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={32}
+          />
         </Field>
 
         {error ? (
@@ -598,6 +1214,25 @@ function CreateSnapshotDialog({ onClose, onDone }: { onClose: () => void; onDone
   );
 }
 
+function GateRow({ gateway, gatewayRunning }: { gateway: GatewayState; gatewayRunning: boolean }) {
+  return (
+    <div className="ops-dialog-gate">
+      <span className="ops-dialog-label">Gateways</span>
+      {gateway.known ? (
+        <Pill tone={gatewayRunning ? 'warn' : 'ok'} dot>
+          {gatewayRunning
+            ? `${gateway.label} running${gateway.port ? ` on port ${gateway.port}` : ''}`
+            : 'Game gateway and recorder gateway stopped'}
+        </Pill>
+      ) : (
+        <Pill tone="warn" dot>
+          Unknown
+        </Pill>
+      )}
+    </div>
+  );
+}
+
 function CloneDialog({
   cp,
   gateway,
@@ -606,7 +1241,7 @@ function CloneDialog({
   onClose,
   onDone,
 }: {
-  cp: CheckpointSummary;
+  cp: CheckpointSummaryExt;
   gateway: GatewayState;
   gatewayRunning: boolean;
   gatewayUnknown: boolean;
@@ -619,6 +1254,7 @@ function CloneDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const target = (selected[0] ?? '').trim();
+  const immutable = isImmutableSource(cp);
 
   const validateTarget = (value: string): string | null => {
     if (!/^[A-Za-z0-9_-]+$/.test(value)) return 'Use only letters, digits, underscores or hyphens (max 96 characters).';
@@ -654,8 +1290,7 @@ function CloneDialog({
   return (
     <ConfirmDialog
       open
-      eyebrow="Archive · clone"
-      title={`Clone “${cp.name}”?`}
+      title={`Clone “${cp.name}” into a disposable account?`}
       tone="danger"
       confirmWord="CLONE"
       confirmLabel="Clone checkpoint"
@@ -671,39 +1306,49 @@ function CloneDialog({
     >
       <div className="stack-sm">
         <InlineAlert tone="danger" compact icon="alertTriangle" title="Overwrites the target account's save files">
-          Cloning replaces the target account&apos;s live saves with the contents of this checkpoint. The target must be a <strong>disposable account</strong>
-          {' '}whose name starts with <code className="mono">qa_</code>, <code className="mono">cp_</code> or <code className="mono">auto_</code>. Real player accounts are refused by
-          the server.
+          Cloning replaces the target account&apos;s live saves with this checkpoint. The target must be a <strong>disposable account</strong> prefixed{' '}
+          <code className="mono">qa_</code>, <code className="mono">cp_</code> or <code className="mono">auto_</code>; real player accounts are refused by the server.
         </InlineAlert>
 
-        <dl className="kv kv-compact">
-          <div className="kv-row">
-            <dt>Source checkpoint</dt>
-            <dd className="mono break-all">{cp.name}</dd>
+        <div className="ops-dialog-summary">
+          <div className="ops-dialog-summary-head">
+            <span className="ops-dialog-label">Source checkpoint</span>
+            {immutable ? (
+              <span className="ops-ribbon is-gold">
+                <Icon name="lock" size={11} />
+                {cp.protected ? 'Protected · immutable source' : 'Immutable source'}
+              </span>
+            ) : (
+              <span className="ops-ribbon is-muted">Read-only source</span>
+            )}
           </div>
-          <div className="kv-row">
-            <dt>Files / size</dt>
-            <dd>
-              {fmtNumber(cp.files, true)} files · {fmtBytes(cp.size_bytes)}
-            </dd>
+          <div className="cp-dialog-name mono">{cp.name}</div>
+          <div className="ops-dialog-facts">
+            <span>
+              <b className="mono">{fmtNumber(cp.files, true)}</b> files
+            </span>
+            <span>
+              <b className="mono">{fmtBytes(cp.size_bytes)}</b>
+            </span>
+            <span>{cp.created_ms ? fmtDateTime(cp.created_ms) : 'Created —'}</span>
+            {cp.kind ? <span>{titleCase(cp.kind)}</span> : null}
           </div>
-          <div className="kv-row">
-            <dt>Gateways</dt>
-            <dd>
-              {gateway.known ? (
-                <Pill tone={gateway.running ? 'warn' : 'ok'} dot>
-                  {gateway.running
-                    ? `${gateway.label} running${gateway.port ? ` on port ${gateway.port}` : ''}`
-                    : 'Game gateway and recorder gateway stopped'}
-                </Pill>
-              ) : (
-                <Pill tone="warn" dot>
-                  Unknown
-                </Pill>
-              )}
-            </dd>
-          </div>
-        </dl>
+        </div>
+
+        {immutable ? (
+          <p className="cp-source-note">
+            <Icon name="lock" size={13} />
+            <span>
+              Blueprint reads this checkpoint as an immutable source. It is never written, replaced or deleted — only the disposable target account changes.
+            </span>
+          </p>
+        ) : (
+          <p className="ops-fine-note">
+            <Icon name="info" size={13} /> The source checkpoint is only read during a clone; only the disposable target account is written.
+          </p>
+        )}
+
+        <GateRow gateway={gateway} gatewayRunning={gatewayRunning} />
 
         {gatewayUnknown && !gatewayRunning ? (
           <InlineAlert tone="info" compact>
@@ -713,7 +1358,7 @@ function CloneDialog({
 
         <div>
           <div className="field-label">
-            Disposable target account <span className="field-req" aria-hidden="true">*</span>
+            Clone target account <span className="field-req" aria-hidden="true">*</span>
           </div>
           <AccountPicker
             accounts={accounts}
@@ -725,11 +1370,14 @@ function CloneDialog({
             multiple={false}
             allowCustom
             validateCustom={validateTarget}
-            placeholder="Pick an existing disposable account or type a new qa_/cp_/auto_ name…"
-            ariaLabel="Choose or type the disposable target account"
+            placeholder="Pick a disposable account or type a new qa_/cp_/auto_ name…"
+            ariaLabel="Choose or type the disposable clone target account"
           />
           {target && targetIssue ? <div className="field-error">{targetIssue}</div> : null}
-          <p className="field-hint">Only accounts prefixed qa_, cp_ or auto_ are accepted. Existing accounts appear in the list; new disposable names can be typed.</p>
+          <p className="field-hint">
+            Disposable accounts only — prefix <code className="mono">qa_</code>, <code className="mono">cp_</code> or <code className="mono">auto_</code>. Existing accounts
+            appear in the list; new disposable names can be typed.
+          </p>
         </div>
       </div>
     </ConfirmDialog>
@@ -744,7 +1392,7 @@ function RestoreDialog({
   onClose,
   onDone,
 }: {
-  cp: CheckpointSummary;
+  cp: CheckpointSummaryExt;
   gateway: GatewayState;
   gatewayRunning: boolean;
   gatewayUnknown: boolean;
@@ -759,9 +1407,11 @@ function RestoreDialog({
   const account = (selected[0] ?? '').trim();
   const issue = !account ? 'Choose the account to restore.' : null;
   const gatewayNote = gatewayBlockReason(gateway);
+  const blockedReason = gatewayNote ?? issue ?? (cp.protected ? 'Protected checkpoints cannot be restored over.' : null);
+  const disabled = Boolean(gatewayNote) || Boolean(issue) || cp.protected;
 
   const submit = async () => {
-    if (busy || issue || gatewayNote) return;
+    if (busy || issue || gatewayNote || cp.protected) return;
     setBusy(true);
     setError(null);
     try {
@@ -785,15 +1435,14 @@ function RestoreDialog({
   return (
     <ConfirmDialog
       open
-      eyebrow="Archive · restore"
       title={`Restore “${cp.name}” into a live account?`}
       tone="danger"
       confirmWord="RESTORE"
       confirmLabel="Restore checkpoint"
       busy={busy}
       error={error}
-      disabled={Boolean(gatewayNote) || Boolean(issue)}
-      disabledNote={gatewayNote ?? issue ?? undefined}
+      disabled={disabled}
+      disabledNote={disabled ? blockedReason ?? undefined : undefined}
       onCancel={() => {
         if (!busy) onClose();
       }}
@@ -802,42 +1451,41 @@ function RestoreDialog({
     >
       <div className="stack-sm">
         <InlineAlert tone="danger" compact icon="alertTriangle" title="Overwrites the account's current save state">
-          Restoring replaces this account&apos;s live saves with the checkpoint contents. Blueprint creates an automatic <strong>pre-restore checkpoint</strong> first and
-          records an audit entry, but anything written after the checkpoint is lost from the live account.
+          Restoring replaces the account&apos;s live saves with this checkpoint. Blueprint creates an automatic <strong>pre-restore checkpoint</strong> first and records an audit
+          entry, but anything written after the checkpoint is lost from the live account.
         </InlineAlert>
 
-        <dl className="kv kv-compact">
-          <div className="kv-row">
-            <dt>Checkpoint</dt>
-            <dd className="mono break-all">{cp.name}</dd>
+        <div className="ops-dialog-summary">
+          <div className="ops-dialog-summary-head">
+            <span className="ops-dialog-label">Source checkpoint</span>
+            {cp.protected ? (
+              <span className="ops-ribbon is-gold">
+                <Icon name="lock" size={11} />
+                Protected · cannot restore
+              </span>
+            ) : (
+              <span className="ops-ribbon is-muted">Read-only source</span>
+            )}
           </div>
-          <div className="kv-row">
-            <dt>Files / size</dt>
-            <dd>
-              {fmtNumber(cp.files, true)} files · {fmtBytes(cp.size_bytes)}
-            </dd>
+          <div className="cp-dialog-name mono">{cp.name}</div>
+          <div className="ops-dialog-facts">
+            <span>
+              <b className="mono">{fmtNumber(cp.files, true)}</b> files
+            </span>
+            <span>
+              <b className="mono">{fmtBytes(cp.size_bytes)}</b>
+            </span>
+            <span>{cp.created_ms ? `${fmtDateTime(cp.created_ms)} (${fmtRelative(cp.created_ms)})` : 'Created —'}</span>
+            {cp.kind ? <span>{titleCase(cp.kind)}</span> : null}
           </div>
-          <div className="kv-row">
-            <dt>Created</dt>
-            <dd>{cp.created_ms ? `${fmtDateTime(cp.created_ms)} (${fmtRelative(cp.created_ms)})` : '—'}</dd>
-          </div>
-          <div className="kv-row">
-            <dt>Gateways</dt>
-            <dd>
-              {gateway.known ? (
-                <Pill tone={gateway.running ? 'warn' : 'ok'} dot>
-                  {gateway.running
-                    ? `${gateway.label} running${gateway.port ? ` on port ${gateway.port}` : ''}`
-                    : 'Game gateway and recorder gateway stopped'}
-                </Pill>
-              ) : (
-                <Pill tone="warn" dot>
-                  Unknown
-                </Pill>
-              )}
-            </dd>
-          </div>
-        </dl>
+        </div>
+
+        <p className="ops-fine-note">
+          <Icon name="shield" size={13} /> Safeguard: a <span className="mono">pre_restore_&lt;account&gt;_&lt;timestamp&gt;</span> checkpoint is created automatically when
+          the target account has existing saves.
+        </p>
+
+        <GateRow gateway={gateway} gatewayRunning={gatewayRunning} />
 
         {gatewayUnknown && !gatewayRunning ? (
           <InlineAlert tone="info" compact>
@@ -860,6 +1508,7 @@ function RestoreDialog({
             placeholder="Search for the account to overwrite…"
             ariaLabel="Choose the account to restore"
           />
+          <p className="field-hint">Live saves for this account are replaced by the checkpoint contents.</p>
         </div>
       </div>
     </ConfirmDialog>

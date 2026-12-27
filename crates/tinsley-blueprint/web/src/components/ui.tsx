@@ -8,12 +8,25 @@ import { ApiError } from '../api';
 import { errorText, cx } from '../format';
 import type { Tone } from '../format';
 import { copyText } from '../hooks';
-import { featureBlocks, findCapability, roleLabel, roleTone, useSession } from '../session';
-import type { FeatureStatus, Role } from '../types';
+import { environmentKind, environmentShortLabel, featureBlocks, findCapability, roleLabel, roleTone, useEnvironmentOrNull, useSession } from '../session';
+import { FALLBACK_ENVIRONMENT } from '../types';
+import type { EnvironmentInfo, FeatureStatus, Role } from '../types';
 
 /* ------------------------------------------------------------------ */
 /* Layout                                                              */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Eyebrows that only repeat a single domain word ("Operations", "World")
+ * are decorative kickers and are not rendered. Rich nodes (breadcrumbs) and
+ * identifiers containing "·" or "/" are kept as quiet context.
+ */
+function hasContextEyebrow(eyebrow: ReactNode): boolean {
+  if (eyebrow === null || eyebrow === undefined || typeof eyebrow === 'boolean') return false;
+  if (typeof eyebrow === 'string') return /[·/]/.test(eyebrow);
+  if (typeof eyebrow === 'number') return false;
+  return true;
+}
 
 export function PageHeader({
   eyebrow,
@@ -22,7 +35,7 @@ export function PageHeader({
   actions,
   meta,
 }: {
-  eyebrow: ReactNode;
+  eyebrow?: ReactNode;
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
@@ -31,7 +44,7 @@ export function PageHeader({
   return (
     <header className="page-head">
       <div className="page-head-main">
-        <div className="eyebrow">{eyebrow}</div>
+        {hasContextEyebrow(eyebrow) ? <div className="page-crumb">{eyebrow}</div> : null}
         <h1 className="page-title">{title}</h1>
         {description ? <p className="page-desc">{description}</p> : null}
         {meta ? <div className="page-meta">{meta}</div> : null}
@@ -64,14 +77,54 @@ export function Card({
       {hasHead ? (
         <header className="card-head">
           <div className="card-head-text">
-            {eyebrow ? <div className="eyebrow">{eyebrow}</div> : null}
             {title ? <h2 className="card-title">{title}</h2> : null}
+            {eyebrow ? <div className="card-eyebrow">{eyebrow}</div> : null}
           </div>
           {actions ? <div className="card-actions">{actions}</div> : null}
         </header>
       ) : null}
       <div className={cx('card-body', flush && 'card-body-flush')}>{children}</div>
     </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Environment indicator                                               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Persistent deployment-environment chip. Reads the session environment unless
+ * one is passed explicitly; never infers from ports or hostnames.
+ */
+export function EnvironmentBadge({
+  environment,
+  compact,
+  className,
+  showScope,
+}: {
+  environment?: EnvironmentInfo | null;
+  compact?: boolean;
+  className?: string;
+  showScope?: boolean;
+}) {
+  const sessionEnv = useEnvironmentOrNull();
+  const env = environment ?? sessionEnv ?? FALLBACK_ENVIRONMENT;
+  const kind = environmentKind(env);
+  const live = kind === 'live';
+  const label = env.label || FALLBACK_ENVIRONMENT.label;
+  const showLiveTag = live && !/^live\b/i.test(label);
+  const unknown = !live && /unknown/i.test(label);
+  const title = env.description ? `${label} — ${env.description}` : label;
+  return (
+    <span className={cx('env-badge', `env-${kind}`, unknown && 'is-unknown', compact && 'is-compact', className)} data-env={kind} title={title}>
+      <span className="env-badge-glyph" aria-hidden="true">
+        {live ? <span className="env-live-dot" /> : <Icon name={kind === 'staging' ? 'alertTriangle' : 'shield'} size={13} />}
+      </span>
+      {showScope ? <span className="env-badge-scope">Environment</span> : null}
+      {showLiveTag ? <span className="env-badge-live">Live</span> : null}
+      <span className="env-badge-label">{label}</span>
+      <span className="env-badge-short">{environmentShortLabel(env)}</span>
+    </span>
   );
 }
 
@@ -290,7 +343,6 @@ export function AccessNotice({ required, children }: { required: string; childre
         <Icon name="lock" size={22} />
       </div>
       <div>
-        <div className="eyebrow">Restricted area</div>
         <h2 className="access-title">Requires {required}</h2>
         <p className="access-text">
           {children ?? 'Your current role does not grant access to this view. Ask an owner or admin if you need it.'}

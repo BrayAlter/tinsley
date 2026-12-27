@@ -9,12 +9,236 @@ use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Metric history sampling interval (seconds).
+pub const SAMPLE_INTERVAL_SECONDS: u64 = 15;
+/// In-memory and on-disk tail retention: 2880 samples * 15s = 720 minutes.
+pub const RETENTION_MINUTES: u64 = 720;
+pub const MAX_HISTORY_SAMPLES: usize = 2880;
+pub const METRICS_HISTORY_FILE: &str = "metrics_history.jsonl";
+const METRICS_HISTORY_COMPACT_BYTES: u64 = 1_000_000;
+
+/// One real monitoring sample. Any measurement that could not be observed is
+/// `None` (serialized as JSON `null`); values are never fabricated.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MetricSample {
+    pub ts_ms: i64,
+    pub cpu_percent: Option<f64>,
+    pub memory_mb: Option<f64>,
+    pub online_players: Option<u64>,
+    pub gateway_latency_ms: Option<f64>,
+}
+
+pub fn history_path(bp_dir: &Path) -> PathBuf {
+    bp_dir.join(METRICS_HISTORY_FILE)
+}
+
+/// Load the most recent `max` valid samples from a JSONL history file.
+pub fn load_history_tail(path: &Path, max: usize) -> VecDeque<MetricSample> {
+    let mut out = VecDeque::new();
+    if max == 0 || !path.is_file() {
+        return out;
+    }
+    let (lines, truncated, _) = read_log_tail(path, 2 * 1024 * 1024);
+    let mut parsed: Vec<MetricSample> = lines
+        .into_iter()
+        .filter_map(|l| serde_json::from_str::<MetricSample>(l.trim()).ok())
+        .collect();
+    if truncated && parsed.is_empty() {
+        // The tail window began mid-record or lines were unparseable; fall
+        // back to reading the whole file (bounded by the sampler compaction).
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            parsed = raw
+                .lines()
+                .filter_map(|l| serde_json::from_str::<MetricSample>(l.trim()).ok())
+                .collect();
+        }
+    }
+    let start = parsed.len().saturating_sub(max);
+    for sample in parsed.drain(start..) {
+        out.push_back(sample);
+    }
+    out
+}
+
+pub fn append_history_line(path: &Path, sample: &MetricSample) -> std::io::Result<()> {
+    let line = serde_json::to_string(sample)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    crate::util::append_line_sync(path, &line)
+}
+
+/// Keep the JSONL file bounded to the retained tail when it grows large.
+pub fn compact_history_if_needed(path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() < METRICS_HISTORY_COMPACT_BYTES {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let samples: Vec<MetricSample> = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<MetricSample>(l.trim()).ok())
+        .collect();
+    let start = samples.len().saturating_sub(MAX_HISTORY_SAMPLES);
+    let mut body = String::new();
+    for s in &samples[start..] {
+        if let Ok(line) = serde_json::to_string(s) {
+            body.push_str(&line);
+            body.push('\n');
+        }
+    }
+    let _ = crate::util::atomic_write_bytes(path, body.as_bytes(), None);
+}
+
+/// Append a sample to the in-memory ring and the JSONL history file.
+pub fn push_metric_sample(st: &AppState, sample: MetricSample) {
+    {
+        let mut hist = st
+            .metrics_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if hist.len() >= MAX_HISTORY_SAMPLES {
+            hist.pop_front();
+        }
+        hist.push_back(sample.clone());
+    }
+    let path = history_path(&st.cfg.bp_dir);
+    if let Err(e) = append_history_line(&path, &sample) {
+        tracing::warn!(error = %e, "failed to append metrics history sample");
+        return;
+    }
+    compact_history_if_needed(&path);
+}
+
+/// Collect one real sample from cached system metrics, the Blueprint session
+/// registry and a short TCP connect probe to the game gateway.
+pub async fn collect_metric_sample(st: &AppState) -> MetricSample {
+    let now = now_ms();
+    let sys = crate::services::system_metrics(st.cfg.probe_system).await;
+    let (gateway_latency_ms, online_players) = sample_gateway(st, now).await;
+    MetricSample {
+        ts_ms: now,
+        cpu_percent: sys.cpu_percent,
+        memory_mb: sys.memory_mb,
+        online_players,
+        gateway_latency_ms,
+    }
+}
+
+async fn sample_gateway(st: &AppState, now: i64) -> (Option<f64>, Option<u64>) {
+    let port = st.cfg.game_gate_port;
+    if port == 0 {
+        return (None, None);
+    }
+    let addr = format!("127.0.0.1:{port}");
+    let started = Instant::now();
+    let connected = tokio::time::timeout(
+        Duration::from_millis(250),
+        tokio::net::TcpStream::connect(&addr),
+    )
+    .await;
+    match connected {
+        Ok(Ok(_)) => {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let latency = Some((ms * 1000.0).round() / 1000.0);
+            let online = match crate::data::load_sessions(&st.cfg) {
+                Ok(Some(file)) => Some(crate::data::fresh_session_count(&file, now) as u64),
+                _ => None,
+            };
+            (latency, online)
+        }
+        _ => (None, None),
+    }
+}
+
+/// Spawn the background sampler: one sample immediately, then every 15s.
+pub fn spawn_sampler(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(SAMPLE_INTERVAL_SECONDS));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let sample = collect_metric_sample(&state).await;
+            push_metric_sample(&state, sample);
+        }
+    });
+}
+
+pub fn filter_history(
+    samples: &VecDeque<MetricSample>,
+    now: i64,
+    minutes: u64,
+) -> Vec<MetricSample> {
+    let window_ms = (minutes as i64).saturating_mul(60_000);
+    let cutoff = now.saturating_sub(window_ms);
+    samples
+        .iter()
+        .filter(|s| s.ts_ms >= cutoff)
+        .cloned()
+        .collect()
+}
+
+pub fn history_response(st: &AppState, minutes: u64) -> Value {
+    let now = now_ms();
+    let minutes = minutes.clamp(1, RETENTION_MINUTES);
+    let samples = {
+        let hist = st
+            .metrics_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        filter_history(&hist, now, minutes)
+    };
+    let mut notes = vec![
+        format!(
+            "Real samples recorded every {SAMPLE_INTERVAL_SECONDS}s while Blueprint is running."
+        ),
+        format!(
+            "In-memory ring and {} retain the last {MAX_HISTORY_SAMPLES} samples ({RETENTION_MINUTES} minutes); older samples are not returned.",
+            METRICS_HISTORY_FILE
+        ),
+        "Missing or unobservable measurements are null, never fabricated.".to_string(),
+        "online_players and gateway_latency_ms are null while the game gateway is not listening; if the session registry is absent or stale online_players is also null.".to_string(),
+    ];
+    if !st.cfg.probe_system {
+        notes.push(
+            "System probing is disabled (TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE); cpu_percent and memory_mb are null."
+                .to_string(),
+        );
+    }
+    json!({
+        "samples": samples,
+        "interval_seconds": SAMPLE_INTERVAL_SECONDS,
+        "retention_minutes": RETENTION_MINUTES,
+        "generated_at_ms": now,
+        "notes": notes,
+    })
+}
+
+#[derive(Deserialize, Default)]
+pub struct HistoryQuery {
+    pub minutes: Option<u64>,
+}
+
+pub async fn history(
+    State(st): State<Arc<AppState>>,
+    auth: AuthUser,
+    Query(q): Query<HistoryQuery>,
+) -> ApiResult<Json<Value>> {
+    let _ = auth;
+    let minutes = q.minutes.unwrap_or(60).clamp(1, RETENTION_MINUTES);
+    Ok(Json(history_response(&st, minutes)))
+}
 
 const MAX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
 

@@ -111,6 +111,7 @@ export function DevGrantDialog({
         if (!busy) onClose();
       }}
       dismissible={!busy}
+      bodyClassName="grant-dialog-body"
       eyebrow="Developer Mode · offline grant"
       title={items.length === 1 ? `Grant ${items[0].name || `Item #${text(items[0].id)}`}` : `Grant ${items.length} item stacks`}
       size="md"

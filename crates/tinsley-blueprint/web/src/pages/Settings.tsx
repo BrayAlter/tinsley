@@ -5,7 +5,7 @@ import { useAsync } from '../hooks';
 import { normalizeAdmins } from '../normalize';
 import type { AdminSummary, Role } from '../types';
 import { isAdminRole, ROLE_OPTIONS, roleLabel, useSession } from '../session';
-import { fmtDateTime, fmtRelative } from '../format';
+import { cx, fmtDateTime, fmtRelative } from '../format';
 import { Icon } from '../components/Icons';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Modal } from '../components/Modal';
@@ -15,6 +15,7 @@ import {
   Card,
   CopyButton,
   EmptyState,
+  EnvironmentBadge,
   ErrorState,
   FeaturePill,
   Field,
@@ -22,24 +23,86 @@ import {
   PageHeader,
   Pill,
   RolePill,
+  Segmented,
   SkeletonRows,
 } from '../components/ui';
 
 type AdminDialog = { mode: 'create' } | { mode: 'edit'; admin: AdminSummary } | { mode: 'delete'; admin: AdminSummary } | null;
 
+function roleHint(role: string): string {
+  return ROLE_OPTIONS.find((r) => r.value === role)?.hint ?? '';
+}
+
 export function SettingsPage() {
-  const { user } = useSession();
+  const { user, features, capabilitiesLoaded, environment } = useSession();
   const admin = isAdminRole(user.role);
+  const implemented = features.filter((f) => f.status === 'implemented').length;
+  const partial = features.filter((f) => f.status === 'partial').length;
+  const attention = features.filter((f) => f.status === 'unavailable' || f.status === 'evidence_blocked').length;
 
   return (
     <>
       <PageHeader
-        eyebrow="Settings"
         title="Settings & Admins"
-        description="Manage who can operate Blueprint, change your own password, and review the capabilities this build reports to the interface."
+        description="Manage who can operate Blueprint, change your own password, and review the environment and capabilities this build reports."
       />
 
       <div className="stack-lg">
+        <section className="settings-strip" aria-label="Environment and access summary">
+          <div className="settings-strip-cell">
+            <div className="settings-strip-label">Environment</div>
+            <EnvironmentBadge environment={environment} />
+            <p className="settings-strip-text">
+              {environment.description || (environment.is_live ? 'Live player data. Every change is immediate and audited.' : 'No environment description was reported.')}
+            </p>
+            <p className="settings-strip-note">
+              Set on the host via <code className="mono">TINSLEY_BLUEPRINT_ENVIRONMENT</code>; it cannot be changed from the interface.
+            </p>
+          </div>
+          <div className="settings-strip-cell">
+            <div className="settings-strip-label">Your access</div>
+            <div className="settings-strip-identity">
+              <span className="account-name">
+                <span className="mono">{user.username}</span>
+                <RolePill role={user.role} />
+              </span>
+              <Pill tone={user.developer_mode ? 'gold' : 'muted'} icon={user.developer_mode ? 'key' : 'lock'} dot>
+                {user.developer_mode ? 'Developer Mode on' : 'Standard session'}
+              </Pill>
+            </div>
+            <p className="settings-strip-text">{roleHint(user.role) || 'Your role determines the pages and actions available in the shell.'}</p>
+          </div>
+          <div className="settings-strip-cell">
+            <div className="settings-strip-label">Platform capabilities</div>
+            {!capabilitiesLoaded ? (
+              <span className="settings-strip-loading">
+                <span className="spinner spinner-inline" aria-hidden="true" /> Loading capabilities…
+              </span>
+            ) : features.length === 0 ? (
+              <span className="muted-text small">No capability list reported.</span>
+            ) : (
+              <>
+                <div className="pill-row">
+                  <Pill tone="ok" dot>
+                    {implemented} implemented
+                  </Pill>
+                  {partial > 0 ? (
+                    <Pill tone="warn" dot>
+                      {partial} partial
+                    </Pill>
+                  ) : null}
+                  {attention > 0 ? (
+                    <Pill tone="muted" dot>
+                      {attention} unavailable or blocked
+                    </Pill>
+                  ) : null}
+                </div>
+                <p className="settings-strip-text">Controls are gated by these server-reported capabilities, so the interface never offers an action the backend cannot honour.</p>
+              </>
+            )}
+          </div>
+        </section>
+
         {admin ? (
           <AdminsSection />
         ) : (
@@ -91,12 +154,12 @@ function AdminsSection() {
   return (
     <>
       <Card
-        eyebrow="Access control"
         title="Administrators"
+        className="admins-card"
         flush
         actions={
           <>
-            <button type="button" className="btn btn-sm" onClick={() => state.reload(true)} disabled={state.loading}>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => state.reload(true)} disabled={state.loading}>
               <Icon name="refresh" size={14} />
               Refresh
             </button>
@@ -128,12 +191,12 @@ function AdminsSection() {
                 </InlineAlert>
               </div>
             ) : null}
-            <div className="table-wrap">
-              <table className="table table-hover">
+            <div className="table-wrap admins-table-wrap">
+              <table className="table table-hover admins-table">
                 <thead>
                   <tr>
                     <th scope="col">Administrator</th>
-                    <th scope="col">Role</th>
+                    <th scope="col">Role &amp; permissions</th>
                     <th scope="col">Created</th>
                     <th scope="col">Last login</th>
                     <th scope="col" className="col-actions">
@@ -154,21 +217,27 @@ function AdminsSection() {
                               {a.username.slice(0, 2).toUpperCase()}
                             </span>
                             <span>
-                              <span className="mono strong">{a.username}</span>
+                              <span className="mono strong admin-username">{a.username}</span>
                               {isSelf ? (
                                 <Pill tone="info" className="ml-xs">
                                   You
                                 </Pill>
                               ) : null}
-                              <div className="cell-sub">Blueprint administrator account</div>
                             </span>
                           </span>
                         </td>
                         <td>
                           <RolePill role={a.role} />
+                          <div className="cell-sub admin-role-hint">{roleHint(a.role)}</div>
                         </td>
-                        <td title={a.created_at_ms ? fmtDateTime(a.created_at_ms) : undefined}>{a.created_at_ms ? fmtDateTime(a.created_at_ms) : '—'}</td>
-                        <td title={a.last_login_ms ? fmtDateTime(a.last_login_ms) : undefined}>{a.last_login_ms ? fmtRelative(a.last_login_ms) : 'Never signed in'}</td>
+                        <td title={a.created_at_ms ? fmtDateTime(a.created_at_ms) : undefined} className="nowrap">
+                          {a.created_at_ms ? fmtRelative(a.created_at_ms) : '—'}
+                          {a.created_at_ms ? <div className="cell-sub">{fmtDateTime(a.created_at_ms)}</div> : null}
+                        </td>
+                        <td title={a.last_login_ms ? fmtDateTime(a.last_login_ms) : undefined} className="nowrap">
+                          {a.last_login_ms ? fmtRelative(a.last_login_ms) : 'Never'}
+                          {a.last_login_ms ? <div className="cell-sub">{fmtDateTime(a.last_login_ms)}</div> : null}
+                        </td>
                         <td className="col-actions">
                           <div className="row-actions">
                             <button
@@ -366,7 +435,13 @@ function AdminFormDialog({
           <button type="button" className="btn" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => void submit()} disabled={busy || issues.length > 0} title={issues[0] ?? (mode === 'create' ? 'Create administrator' : 'Save changes')}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void submit()}
+            disabled={busy || issues.length > 0}
+            title={issues[0] ?? (mode === 'create' ? 'Create administrator' : 'Save changes')}
+          >
             {busy ? <span className="spinner spinner-inline" aria-hidden="true" /> : <Icon name="check" size={15} />}
             {busy ? 'Saving…' : mode === 'create' ? 'Create administrator' : 'Save changes'}
           </button>
@@ -379,7 +454,11 @@ function AdminFormDialog({
           htmlFor="admin-username"
           required
           hint={mode === 'edit' ? 'Usernames cannot be changed. Create a new account and delete this one instead.' : 'Used to sign in. 1–64 letters, digits, underscores or hyphens — dots are not allowed.'}
-          error={mode === 'create' && username && !/^[A-Za-z0-9_-]{1,64}$/.test(usernameValue) ? 'Use 1–64 letters, digits, underscores or hyphens (no dots).' : undefined}
+          error={
+            mode === 'create' && username && !/^[A-Za-z0-9_-]{1,64}$/.test(usernameValue)
+              ? 'Use 1–64 letters, digits, underscores or hyphens (no dots).'
+              : undefined
+          }
         >
           <input
             id="admin-username"
@@ -406,6 +485,31 @@ function AdminFormDialog({
             ))}
           </select>
         </Field>
+
+        <div className="role-matrix" role="group" aria-label="Role permissions">
+          {ROLE_OPTIONS.map((r) => (
+            <button
+              key={r.value}
+              type="button"
+              className={cx('role-option', role === r.value && 'is-active')}
+              aria-pressed={role === r.value}
+              onClick={() => {
+                if (!busy) setRole(r.value);
+              }}
+              disabled={busy}
+            >
+              <span className="role-option-head">
+                <RolePill role={r.value} />
+                {role === r.value ? (
+                  <span className="role-option-check" aria-hidden="true">
+                    <Icon name="check" size={13} />
+                  </span>
+                ) : null}
+              </span>
+              <span className="role-option-hint">{r.hint}</span>
+            </button>
+          ))}
+        </div>
 
         {mode === 'edit' && admin?.role === 'owner' && (ownerCount ?? 0) <= 1 && role !== 'owner' ? (
           <InlineAlert tone="warn" compact icon="alertTriangle" title="Last owner">
@@ -440,7 +544,13 @@ function AdminFormDialog({
               placeholder={mode === 'edit' ? 'Leave blank to keep current password' : 'At least 8 characters'}
               disabled={busy}
             />
-            <button type="button" className="icon-btn input-affix-btn" onClick={() => setShowPassword((s) => !s)} aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'}>
+            <button
+              type="button"
+              className="icon-btn input-affix-btn"
+              onClick={() => setShowPassword((s) => !s)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              title={showPassword ? 'Hide password' : 'Show password'}
+            >
               <Icon name={showPassword ? 'eyeOff' : 'eye'} size={16} />
             </button>
           </div>
@@ -520,7 +630,7 @@ function PasswordSection() {
   };
 
   return (
-    <Card eyebrow="Your account" title="Profile & password">
+    <Card title="Profile & password">
       <div className="stack-sm">
         <div className="account-summary">
           <span className="avatar" aria-hidden="true">
@@ -620,30 +730,37 @@ function PasswordSection() {
 /* Capabilities                                                        */
 /* ================================================================== */
 
+type CapFilter = 'all' | 'implemented' | 'partial' | 'attention';
+
 function CapabilitiesSection() {
   const { features, capabilitiesLoaded, reloadCapabilities } = useSession();
+  const [filter, setFilter] = useState<CapFilter>('all');
   const summary = {
     implemented: features.filter((f) => f.status === 'implemented').length,
     partial: features.filter((f) => f.status === 'partial').length,
     unavailable: features.filter((f) => f.status === 'unavailable').length,
     evidence_blocked: features.filter((f) => f.status === 'evidence_blocked').length,
   };
+  const shown = features.filter((f) => {
+    if (filter === 'all') return true;
+    if (filter === 'implemented') return f.status === 'implemented';
+    if (filter === 'partial') return f.status === 'partial';
+    return f.status === 'unavailable' || f.status === 'evidence_blocked';
+  });
 
   return (
     <Card
-      eyebrow="Platform"
       title="Capabilities"
       actions={
-        <button type="button" className="btn btn-sm" onClick={reloadCapabilities}>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={reloadCapabilities}>
           <Icon name="refresh" size={14} />
           Reload
         </button>
       }
     >
       <div className="stack-sm">
-        <p className="muted-text">
-          Reported by <code className="mono">GET /api/capabilities</code>. The interface reads this list so it never offers controls the server cannot honour — for
-          example kick, ban, password reset or account creation.
+        <p className="muted-text small cap-intro">
+          Reported by <code className="mono">GET /api/capabilities</code>. The interface reads this list so it never offers controls the server cannot honour.
         </p>
 
         {!capabilitiesLoaded ? (
@@ -656,7 +773,7 @@ function CapabilitiesSection() {
           </InlineAlert>
         ) : (
           <>
-            <div className="pill-row">
+            <div className="cap-summary-row">
               <Pill tone="ok" dot>
                 {summary.implemented} implemented
               </Pill>
@@ -667,21 +784,38 @@ function CapabilitiesSection() {
                 {summary.unavailable} unavailable
               </Pill>
               <Pill tone="violet" dot>
-                {summary.evidence_blocked} evidence blocked
+                {summary.evidence_blocked} blocked
               </Pill>
             </div>
-            <ul className="cap-list">
-              {features.map((f) => (
-                <li className="cap-row" key={f.id}>
-                  <div className="cap-row-head">
-                    <span className="cap-row-label">{f.label || f.id}</span>
-                    <FeaturePill status={f.status} />
-                  </div>
-                  <div className="mono cap-row-id">{f.id}</div>
-                  {f.note ? <div className="cap-row-note">{f.note}</div> : null}
-                </li>
-              ))}
-            </ul>
+
+            <Segmented<CapFilter>
+              ariaLabel="Filter capabilities by status"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'all', label: `All ${features.length}` },
+                { value: 'implemented', label: 'Implemented' },
+                { value: 'partial', label: 'Partial' },
+                { value: 'attention', label: 'Unavailable' },
+              ]}
+            />
+
+            {shown.length === 0 ? (
+              <EmptyState compact icon="check" title="Nothing in this group" hint="Every reported capability has a different status." />
+            ) : (
+              <ul className="cap-list">
+                {shown.map((f) => (
+                  <li className="cap-row" key={f.id}>
+                    <div className="cap-row-head">
+                      <span className="cap-row-label">{f.label || f.id}</span>
+                      <FeaturePill status={f.status} />
+                    </div>
+                    <div className="mono cap-row-id">{f.id}</div>
+                    {f.note ? <div className="cap-row-note">{f.note}</div> : null}
+                  </li>
+                ))}
+              </ul>
+            )}
           </>
         )}
       </div>

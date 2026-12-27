@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { api, toApiError } from '../api';
 import { useAsync, useDebounced } from '../hooks';
 import {
+  normalizeCatalogItem,
   normalizePlayerDetail,
   normalizePlayerList,
   normalizeServices,
@@ -9,8 +11,8 @@ import {
 } from '../normalize';
 import { deriveGateway, DEV_CONFIRM_TOKEN, DEV_ITEM_COUNT_MAX, DEV_WALLET_DELTA_MAX, devItemsPath, devWalletPath, gatewayBlockReason, coerceItemId, walletDelta } from '../dev';
 import type { GatewayState } from '../dev';
-import { fallbackItemLabel, itemKey, rememberItems, useItemNames } from '../names';
-import type { Id, PlayerDetail, PlayerListResponse, PlayerSummary, ServiceStatus } from '../types';
+import { fallbackItemLabel, itemKey, rememberItems } from '../names';
+import type { CatalogItem, Id, PlayerDetail, PlayerListResponse, PlayerSummary, ServiceStatus } from '../types';
 import { routeHref, encodePath } from '../router';
 import type { Route } from '../router';
 import { featureBlocks, findCapability, isAdminRole, isStaffRole, useSession } from '../session';
@@ -20,10 +22,11 @@ import {
   fmtDateTime,
   fmtNumber,
   fmtRelative,
+  initials,
   text,
 } from '../format';
 import { Icon } from '../components/Icons';
-import { ItemIcon, ItemPicker } from '../components/CatalogBits';
+import { ItemIcon, ItemPicker, rarityLabel, rarityTone } from '../components/CatalogBits';
 import { NumberField } from '../components/NumberField';
 import { Modal } from '../components/Modal';
 import { DataValue } from '../components/DataValue';
@@ -34,24 +37,174 @@ import {
   ErrorState,
   Field,
   InlineAlert,
-  PageHeader,
   Pagination,
   Pill,
   Segmented,
   SkeletonRows,
-  SubHead,
 } from '../components/ui';
+
+/* ================================================================== */
+/* Account class + backend extras                                      */
+/* ================================================================== */
+
+type AccountClass = 'player' | 'tester' | 'synthetic';
+
+const ACCOUNT_CLASSES: AccountClass[] = ['player', 'tester', 'synthetic'];
+const CLASS_LABEL: Record<AccountClass, string> = { player: 'Player', tester: 'Tester', synthetic: 'Synthetic' };
+const CLASS_PLURAL: Record<AccountClass, string> = { player: 'Players', tester: 'Testers', synthetic: 'Synthetic' };
+
+interface PlayerExtra {
+  account_class: AccountClass | null;
+  account_class_basis: string | null;
+  map_name: string | null;
+  active_task_name: string | null;
+}
+
+type PlayerRow = PlayerSummary & PlayerExtra;
+
+type PlayerDetailRow = PlayerDetail & {
+  account_class?: AccountClass | string | null;
+  account_class_basis?: string | null;
+  map_name?: string | null;
+  active_task_name?: string | null;
+};
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function strOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function isAccountClass(value: unknown): value is AccountClass {
+  return value === 'player' || value === 'tester' || value === 'synthetic';
+}
+
+/** Only trusts account_class reported by the backend — never inferred from names. */
+function readAccountClass(value: unknown): AccountClass | null {
+  return isAccountClass(value) ? value : null;
+}
+
+function extraFromRaw(raw: unknown): PlayerExtra {
+  const r = asRecord(raw);
+  return {
+    account_class: readAccountClass(r.account_class),
+    account_class_basis: strOrNull(r.account_class_basis),
+    map_name: strOrNull(r.map_name),
+    active_task_name: strOrNull(r.active_task_name),
+  };
+}
+
+/**
+ * normalizePlayerList is the shared base normaliser; this wrapper additionally reads the
+ * optional Phase II fields (account_class, account_class_basis, map_name, active_task_name)
+ * straight from the payload so the UI does not depend on the shared normaliser keeping them.
+ */
+function normalizePlayerRows(raw: unknown): { total: number; players: PlayerRow[] } {
+  const base = normalizePlayerList(raw);
+  const obj = asRecord(raw);
+  const rawList = Array.isArray(obj.players) ? obj.players : Array.isArray(raw) ? raw : [];
+  const byAccount = new Map<string, unknown>();
+  for (const entry of rawList) {
+    const er = asRecord(entry);
+    if (typeof er.account === 'string') byAccount.set(er.account, entry);
+  }
+  return {
+    total: base.total,
+    players: base.players.map((p) => ({ ...p, ...extraFromRaw(byAccount.get(p.account)) })),
+  };
+}
+
+function normalizePlayerDetailExt(raw: unknown): PlayerDetailRow {
+  const base = normalizePlayerDetail(raw);
+  const r = asRecord(raw);
+  return {
+    ...base,
+    account_class: readAccountClass(r.account_class),
+    account_class_basis: strOrNull(r.account_class_basis),
+    map_name: strOrNull(r.map_name),
+    active_task_name: strOrNull(r.active_task_name),
+  };
+}
+
+function classPillFor(accountClass: AccountClass | null, basis: string | null, synthetic: boolean): { label: string; cls: string; title: string } | null {
+  if (accountClass) {
+    return {
+      label: CLASS_LABEL[accountClass],
+      cls: `pl-class-${accountClass}`,
+      title: `Account class reported by the backend${basis ? ` (basis: ${basis})` : ''}`,
+    };
+  }
+  if (synthetic) {
+    return { label: 'Synthetic', cls: 'pl-class-synthetic', title: 'Synthetic or derived test data reported by the backend' };
+  }
+  return null;
+}
+
+/* ================================================================== */
+/* Catalog lookup for inventory, gems and character portraits          */
+/* ================================================================== */
+
+function useCatalogItems(ids: Id[]): Record<string, CatalogItem | null> {
+  const unique = useMemo(() => {
+    const seen = new Map<string, Id>();
+    for (const id of ids) {
+      const k = text(id);
+      if (k && k !== '—' && !seen.has(k)) seen.set(k, id);
+    }
+    return seen;
+  }, [ids]);
+  const signature = useMemo(() => Array.from(unique.keys()).sort().join('|'), [unique]);
+  const [map, setMap] = useState<Record<string, CatalogItem | null>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const keys = signature ? signature.split('|') : [];
+    if (keys.length === 0) {
+      setMap({});
+      return;
+    }
+    Promise.all(
+      keys.map(async (key) => {
+        try {
+          const raw = await api<unknown>(`/api/catalog/${encodeURIComponent(key)}`);
+          return { key, item: normalizeCatalogItem(raw) };
+        } catch {
+          return { key, item: null };
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const out: Record<string, CatalogItem | null> = {};
+      const found: CatalogItem[] = [];
+      for (const r of results) {
+        out[r.key] = r.item;
+        if (r.item && r.item.name) found.push(r.item);
+      }
+      if (found.length > 0) rememberItems(found);
+      setMap(out);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [signature]);
+
+  return map;
+}
 
 /* ================================================================== */
 /* List view                                                           */
 /* ================================================================== */
 
 type StatusFilter = 'all' | 'online' | 'offline';
+type ClassFilter = 'all' | AccountClass;
 
 interface PlayerListResult {
   total: number;
-  players: PlayerSummary[];
+  players: PlayerRow[];
   aggregate: { scanned: number; total: number } | null;
+  classesSeen: boolean;
 }
 
 const AGGREGATE_PAGE = 200;
@@ -67,42 +220,55 @@ function PlayerListView() {
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounced(query.trim(), 300);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [classFilter, setClassFilter] = useState<ClassFilter>('all');
   const [offset, setOffset] = useState(0);
   const [limit, setLimit] = useState(25);
 
   useEffect(() => {
     setOffset(0);
-  }, [debouncedQuery]);
+  }, [debouncedQuery, statusFilter, classFilter]);
 
   const state = useAsync<PlayerListResult>(async (signal) => {
     const q = `q=${encodeURIComponent(debouncedQuery)}`;
-    if (statusFilter === 'all') {
-      const page = normalizePlayerList(
+    if (statusFilter === 'all' && classFilter === 'all') {
+      const rows = normalizePlayerRows(
         await api<PlayerListResponse>(`/api/players?limit=${limit}&offset=${offset}&${q}`, { signal }),
       );
-      return { total: page.total, players: page.players, aggregate: null };
+      return {
+        total: rows.total,
+        players: rows.players,
+        aggregate: null,
+        classesSeen: rows.players.some((p) => p.account_class !== null),
+      };
     }
-    // The list endpoint has no status filter, so filtering honestly means scanning
-    // the matching result set in pages (bounded) and filtering client-side.
+    // The list endpoint has no status or account-class filter, so filtering honestly means
+    // scanning the matching result set in pages (bounded) and filtering client-side using
+    // only the account_class values the backend reported.
     let off = 0;
-    let all: PlayerSummary[] = [];
+    let all: PlayerRow[] = [];
     let total = 0;
     for (;;) {
-      const page = normalizePlayerList(
+      const rows = normalizePlayerRows(
         await api<PlayerListResponse>(`/api/players?limit=${AGGREGATE_PAGE}&offset=${off}&${q}`, { signal }),
       );
-      total = page.total;
-      all = all.concat(page.players);
-      off += page.players.length;
-      if (page.players.length === 0 || all.length >= total || off >= AGGREGATE_CAP) break;
+      total = rows.total;
+      all = all.concat(rows.players);
+      off += rows.players.length;
+      if (rows.players.length === 0 || all.length >= total || off >= AGGREGATE_CAP) break;
     }
-    const filtered = all.filter((p) => (statusFilter === 'online' ? p.online : !p.online));
+    const filtered = all.filter((p) => {
+      if (statusFilter === 'online' && !p.online) return false;
+      if (statusFilter === 'offline' && p.online) return false;
+      if (classFilter !== 'all' && p.account_class !== classFilter) return false;
+      return true;
+    });
     return {
       total: filtered.length,
       players: filtered.slice(offset, offset + limit),
       aggregate: { scanned: all.length, total },
+      classesSeen: all.some((p) => p.account_class !== null),
     };
-  }, [debouncedQuery, statusFilter, offset, limit]);
+  }, [debouncedQuery, statusFilter, classFilter, offset, limit]);
 
   const { data, error, loading, reload, loadedAt } = state;
 
@@ -110,35 +276,47 @@ function PlayerListView() {
     setStatusFilter(next);
     setOffset(0);
   };
+  const onClass = (next: ClassFilter) => {
+    setClassFilter(next);
+    setOffset(0);
+  };
   const onLimit = (next: number) => {
     setLimit(next);
     setOffset(0);
   };
+  const clearAll = () => {
+    setQuery('');
+    setStatusFilter('all');
+    setClassFilter('all');
+  };
+
+  const filtersActive = debouncedQuery !== '' || statusFilter !== 'all' || classFilter !== 'all';
+  const showClassChips = Boolean(data?.classesSeen) || classFilter !== 'all';
+  const aggregated = statusFilter !== 'all' || classFilter !== 'all';
 
   return (
-    <>
-      <PageHeader
-        eyebrow="Command Center"
-        title="Players"
-        description="Real save data from the world directory: progression, roster, current tasks and wallet at a glance. Select an account to open its full dossier."
-        actions={
-          <>
-            {loadedAt ? <span className="meta-stamp">Updated {fmtRelative(loadedAt)}</span> : null}
-            <button type="button" className="btn btn-sm" onClick={() => reload(true)} disabled={loading}>
-              <Icon name="refresh" size={15} />
-              {loading && data ? 'Refreshing…' : 'Refresh'}
-            </button>
-          </>
-        }
-      />
+    <div className="players-page">
+      <header className="players-head">
+        <div className="players-head-main">
+          <h1 className="players-title">Players</h1>
+          <p className="players-sub">Save data from the world directory — progression, roster and wallet at a glance. Open an account for its dossier.</p>
+        </div>
+        <div className="players-head-actions">
+          {loadedAt ? <span className="meta-stamp">Updated {fmtRelative(loadedAt)}</span> : null}
+          <button type="button" className="btn btn-sm" onClick={() => reload(true)} disabled={loading}>
+            <Icon name="refresh" size={15} />
+            {loading && data ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+      </header>
 
-      <Card flush>
-        <div className="toolbar">
-          <div className="toolbar-group grow">
+      <Card flush className="pl-panel">
+        <div className="pl-controls">
+          <div className="pl-search-row">
             <label className="sr-only" htmlFor="players-search">
               Search players by account
             </label>
-            <div className="search-input search-input-lg">
+            <div className="search-input search-input-lg pl-search">
               <Icon name="search" size={16} />
               <input
                 id="players-search"
@@ -156,37 +334,62 @@ function PlayerListView() {
                 </button>
               ) : null}
             </div>
+            <div className="pl-status" role="group" aria-label="Filter players by status">
+              <span className="pl-filter-label">Status</span>
+              <Segmented
+                ariaLabel="Filter players by status"
+                value={statusFilter}
+                onChange={onStatus}
+                options={[
+                  { value: 'all', label: 'All' },
+                  { value: 'online', label: 'Online' },
+                  { value: 'offline', label: 'Offline' },
+                ]}
+              />
+            </div>
+            {data ? (
+              <div className="pl-count">
+                <span className="pl-count-value">{fmtNumber(data.total, true)}</span>
+                <span className="pl-count-label">accounts</span>
+              </div>
+            ) : null}
           </div>
-          <div className="toolbar-group">
-            <span className="toolbar-label" id="players-status-label">
-              Status
-            </span>
-            <Segmented
-              ariaLabel="Filter players by status"
-              value={statusFilter}
-              onChange={onStatus}
-              options={[
-                { value: 'all', label: 'All' },
-                { value: 'online', label: 'Online' },
-                { value: 'offline', label: 'Offline' },
-              ]}
-            />
-          </div>
-          {data ? (
-            <div className="toolbar-meta">
-              <span className="toolbar-count">{fmtNumber(data.total, true)}</span>
-              <span className="toolbar-count-label">accounts</span>
+
+          {showClassChips ? (
+            <div className="pl-chips" role="group" aria-label="Filter players by account class">
+              <span className="pl-filter-label">Account class</span>
+              <button
+                type="button"
+                className={cx('pl-chip', classFilter === 'all' && 'is-active')}
+                aria-pressed={classFilter === 'all'}
+                onClick={() => onClass('all')}
+              >
+                All accounts
+              </button>
+              {ACCOUNT_CLASSES.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={cx('pl-chip', `pl-chip-${c}`, classFilter === c && 'is-active')}
+                  aria-pressed={classFilter === c}
+                  onClick={() => onClass(c)}
+                  title={`Show accounts the backend classifies as ${c}`}
+                >
+                  <span className={cx('pl-chip-dot', `pl-class-${c}`)} aria-hidden="true" />
+                  {CLASS_PLURAL[c]}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {aggregated && data?.aggregate ? (
+            <div className="pl-aggregate-note">
+              <Icon name="info" size={14} />
+              Filtered {fmtNumber(data.aggregate.scanned, true)} of {fmtNumber(data.aggregate.total, true)} matching accounts
+              {data.aggregate.total > data.aggregate.scanned ? ' (bounded scan — narrow the search for complete coverage)' : ''}.
             </div>
           ) : null}
         </div>
-
-        {data?.aggregate ? (
-          <div className="table-note">
-            <Icon name="info" size={14} />
-            Status filter scanned {fmtNumber(data.aggregate.scanned, true)} of {fmtNumber(data.aggregate.total, true)} matching accounts
-            {data.aggregate.total > data.aggregate.scanned ? ' (bounded scan — narrow the search for complete coverage)' : ''}.
-          </div>
-        ) : null}
 
         {error && !data ? (
           <div className="pad">
@@ -200,24 +403,23 @@ function PlayerListView() {
           <div className="pad">
             <EmptyState
               icon="users"
-              title={debouncedQuery ? `No players match “${debouncedQuery}”` : statusFilter !== 'all' ? `No ${statusFilter} accounts in this result set` : 'No player saves found'}
+              title={
+                debouncedQuery
+                  ? `No players match “${debouncedQuery}”`
+                  : filtersActive
+                    ? 'No accounts match these filters'
+                    : 'No player saves found'
+              }
               hint={
                 debouncedQuery
                   ? 'Account names are matched by the server. Try a shorter fragment or clear the search.'
-                  : statusFilter !== 'all'
-                    ? 'Switch the status filter back to All to see every account.'
+                  : filtersActive
+                    ? 'Switch the filters back to All to see every account.'
                     : 'Blueprint reads accounts from the world save directory. Once saves exist they will appear here.'
               }
               action={
-                debouncedQuery || statusFilter !== 'all' ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      setQuery('');
-                      setStatusFilter('all');
-                    }}
-                  >
+                filtersActive ? (
+                  <button type="button" className="btn btn-sm" onClick={clearAll}>
                     Clear filters
                   </button>
                 ) : undefined
@@ -233,7 +435,7 @@ function PlayerListView() {
                 </InlineAlert>
               </div>
             ) : null}
-            <div className="table-wrap">
+            <div className="table-wrap pl-table-wrap">
               <table className="table table-hover players-table">
                 <thead>
                   <tr>
@@ -242,7 +444,7 @@ function PlayerListView() {
                     <th scope="col" className="num">Level</th>
                     <th scope="col" className="num">World level</th>
                     <th scope="col" className="num">Team EXP</th>
-                    <th scope="col" className="num">Map</th>
+                    <th scope="col">Map</th>
                     <th scope="col">Current task</th>
                     <th scope="col" className="num">Roster</th>
                     <th scope="col" className="num">Completed</th>
@@ -250,49 +452,73 @@ function PlayerListView() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.players.map((p) => (
-                    <tr key={p.account}>
-                      <td>
-                        <a className="row-link mono" href={routeHref(`players/${encodePath(p.account)}`)}>
-                          {p.account}
-                        </a>
-                        <div className="cell-sub mono">
-                          UID {p.uid !== null ? text(p.uid) : '—'}
-                          {p.synthetic ? ' · synthetic' : ''}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="pill-row">
+                  {data.players.map((p) => {
+                    const classPill = classPillFor(p.account_class, p.account_class_basis, p.synthetic);
+                    const href = routeHref(`players/${encodePath(p.account)}`);
+                    return (
+                      <tr key={p.account}>
+                        <td>
+                          <span className="pl-id">
+                            <a className="pl-avatar" href={href} tabIndex={-1} aria-hidden="true">
+                              {initials(p.account)}
+                            </a>
+                            <span className="pl-id-text">
+                              <a className="row-link pl-account" href={href}>
+                                {p.account}
+                              </a>
+                              <span className="pl-id-sub">
+                                {classPill ? (
+                                  <span className={cx('pl-class', classPill.cls)} title={classPill.title}>
+                                    {classPill.label}
+                                  </span>
+                                ) : null}
+                                <span className="mono">UID {p.uid !== null ? text(p.uid) : '—'}</span>
+                              </span>
+                            </span>
+                          </span>
+                        </td>
+                        <td>
                           <Pill tone={p.online ? 'ok' : 'muted'} dot>
                             {p.online ? 'Online' : 'Offline'}
                           </Pill>
-                          {p.synthetic ? (
-                            <Pill tone="gold" title="Synthetic or derived test data reported by the backend">
-                              Synthetic
-                            </Pill>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td className="num mono">{fmtNumber(p.level, true)}</td>
-                      <td className="num mono">{fmtNumber(p.world_level, true)}</td>
-                      <td className="num mono">{fmtNumber(p.team_exp, true)}</td>
-                      <td className="num mono">{p.map_id !== null ? text(p.map_id) : '—'}</td>
-                      <td>
-                        {p.current_task ? (
-                          <span className="mono task-chip">
-                            T{text(p.current_task.task_id)} <span className="sep">/</span> S{text(p.current_task.step_id)}
-                          </span>
-                        ) : (
-                          <span className="dv-empty">—</span>
-                        )}
-                      </td>
-                      <td className="num mono">{fmtNumber(p.roster_count, true)}</td>
-                      <td className="num mono">{fmtNumber(p.completed_tasks, true)}</td>
-                      <td className="nowrap" title={p.modified_ms ? fmtDateTime(p.modified_ms) : undefined}>
-                        {p.modified_ms ? fmtRelative(p.modified_ms) : '—'}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="num mono">{fmtNumber(p.level, true)}</td>
+                        <td className="num mono">{fmtNumber(p.world_level, true)}</td>
+                        <td className="num mono pl-quiet">{fmtNumber(p.team_exp, true)}</td>
+                        <td>
+                          {p.map_name ? (
+                            <span className="pl-two-line">
+                              <span className="pl-primary">{p.map_name}</span>
+                              <span className="pl-secondary mono">{p.map_id !== null ? `#${text(p.map_id)}` : 'map'}</span>
+                            </span>
+                          ) : (
+                            <span className="mono pl-raw">{p.map_id !== null ? text(p.map_id) : '—'}</span>
+                          )}
+                        </td>
+                        <td>
+                          {p.current_task ? (
+                            <span className="pl-two-line">
+                              {p.active_task_name ? <span className="pl-primary">{p.active_task_name}</span> : null}
+                              <span className={cx('task-chip', !p.active_task_name && 'mono')}>
+                                {p.active_task_name ? `T${text(p.current_task.task_id)} / S${text(p.current_task.step_id)}` : (
+                                  <>
+                                    T{text(p.current_task.task_id)} <span className="sep">/</span> S{text(p.current_task.step_id)}
+                                  </>
+                                )}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="dv-empty">—</span>
+                          )}
+                        </td>
+                        <td className="num mono">{fmtNumber(p.roster_count, true)}</td>
+                        <td className="num mono">{fmtNumber(p.completed_tasks, true)}</td>
+                        <td className="nowrap pl-modified" title={p.modified_ms ? fmtDateTime(p.modified_ms) : undefined}>
+                          {p.modified_ms ? fmtRelative(p.modified_ms) : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -300,7 +526,7 @@ function PlayerListView() {
           </>
         ) : null}
       </Card>
-    </>
+    </div>
   );
 }
 
@@ -308,11 +534,13 @@ function PlayerListView() {
 /* Detail view                                                         */
 /* ================================================================== */
 
+type DossierTab = 'overview' | 'roster' | 'inventory' | 'mail' | 'technical';
+
 function PlayerDetailView({ account }: { account: string }) {
   const { user } = useSession();
   const staff = isStaffRole(user.role);
-  const { data, error, loading, reload, loadedAt } = useAsync<PlayerDetail>(
-    (signal) => api<PlayerDetail>(`/api/players/${encodeURIComponent(account)}`, { signal }).then(normalizePlayerDetail),
+  const { data, error, loading, reload, loadedAt } = useAsync<PlayerDetailRow>(
+    (signal) => api<PlayerDetail>(`/api/players/${encodeURIComponent(account)}`, { signal }).then(normalizePlayerDetailExt),
     [account],
   );
   const servicesState = useAsync<ServiceStatus[]>(
@@ -333,78 +561,58 @@ function PlayerDetailView({ account }: { account: string }) {
     for (const gem of data.reactor?.gems ?? []) ids.push(gem.item_id);
     return ids;
   }, [data]);
-  const allItemIds = useMemo<Id[]>(() => [...inventory.map((i) => i.item_id), ...gemItemIds], [inventory, gemItemIds]);
-  const names = useItemNames(allItemIds);
+  const characterIds = useMemo<Id[]>(() => {
+    if (!data) return [];
+    const ids: Id[] = [];
+    for (const c of data.characters ?? []) ids.push(c.character_id);
+    for (const r of data.roster ?? []) ids.push(r);
+    for (const slot of normalizeTeam(data.team)) for (const m of slot.members) ids.push(m.character_id);
+    return ids;
+  }, [data]);
+  const allItemIds = useMemo<Id[]>(() => [...inventory.map((i) => i.item_id), ...gemItemIds, ...characterIds], [inventory, gemItemIds, characterIds]);
+  const catalog = useCatalogItems(allItemIds);
+
+  const [tab, setTab] = useState<DossierTab>('overview');
+  useEffect(() => {
+    setTab('overview');
+  }, [account]);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const refresh = () => {
     reload(true);
     servicesState.reload(true);
   };
 
-  const header = (
-    <PageHeader
-      eyebrow={
-        <>
-          <a className="crumb-link" href={routeHref('players')}>
-            <Icon name="arrowLeft" size={13} /> Players
-          </a>
-          <span className="crumb-sep">/</span>
-          Dossier
-        </>
-      }
-      title={<span className="mono title-mono">{account}</span>}
-      description="Everything Blueprint can read from this account's save and mail state. Read-only unless Developer Mode actions are enabled below."
-      meta={
-        data ? (
-          <>
-            <Pill tone={data.online ? 'ok' : 'muted'} dot>
-              {data.online ? 'Online' : 'Offline'}
-            </Pill>
-            {loadedAt ? <span className="meta-stamp">Loaded {fmtRelative(loadedAt)}</span> : null}
-          </>
-        ) : null
-      }
-      actions={
-        <>
-          <a className="btn btn-sm" href={routeHref('players')}>
-            <Icon name="arrowLeft" size={15} />
-            All players
-          </a>
-          <button type="button" className="btn btn-sm" onClick={refresh} disabled={loading}>
-            <Icon name="refresh" size={15} />
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
-          <a className="btn btn-sm" href={routeHref(`quests?account=${encodeURIComponent(account)}`)}>
-            <Icon name="map" size={15} />
-            Inspect quest
-          </a>
-          {staff ? (
-            <a className="btn btn-sm btn-primary" href={routeHref(`sparrow?to=${encodeURIComponent(account)}`)}>
-              <Icon name="send" size={15} />
-              Send via Sparrow Post
-            </a>
-          ) : null}
-        </>
-      }
-    />
-  );
-
   if (loading && !data) {
     return (
-      <>
-        {header}
+      <div className="players-page players-dossier-page">
+        <header className="dossier-head">
+          <div className="dossier-head-main">
+            <a className="dossier-back" href={routeHref('players')}>
+              <Icon name="arrowLeft" size={14} /> Players
+            </a>
+            <h1 className="dossier-title">{account}</h1>
+          </div>
+        </header>
         <div className="card">
           <SkeletonRows rows={10} />
         </div>
-      </>
+      </div>
     );
   }
 
   if (!data) {
     const notFound = error?.status === 404;
     return (
-      <>
-        {header}
+      <div className="players-page players-dossier-page">
+        <header className="dossier-head">
+          <div className="dossier-head-main">
+            <a className="dossier-back" href={routeHref('players')}>
+              <Icon name="arrowLeft" size={14} /> Players
+            </a>
+            <h1 className="dossier-title">{account}</h1>
+          </div>
+        </header>
         {notFound ? (
           <div className="card">
             <EmptyState
@@ -421,7 +629,7 @@ function PlayerDetailView({ account }: { account: string }) {
         ) : (
           <ErrorState error={error} onRetry={() => reload(false)} title={`Could not load ${account}`} />
         )}
-      </>
+      </div>
     );
   }
 
@@ -433,10 +641,79 @@ function PlayerDetailView({ account }: { account: string }) {
   const wallet = data.wallet ?? [];
   const mail = data.mail;
   const files = data.files ?? [];
+  const mapName = strOrNull(data.map_name);
+  const taskName = strOrNull(data.active_task_name);
+  const detailClass = isAccountClass(data.account_class) ? data.account_class : null;
+  const classBasis = strOrNull(data.account_class_basis);
+  const classPill = classPillFor(detailClass, classBasis, false);
+
+  const primaryCharId: Id | null = roster.length > 0 ? roster[0] : characters.length > 0 ? characters[0].character_id : null;
+  const primaryChar = primaryCharId !== null ? catalog[itemKey(primaryCharId)] ?? null : null;
+  const primaryCharName = primaryChar?.name || (primaryCharId !== null ? `Character ${text(primaryCharId)}` : null);
+
+  const inventoryTotal = inventory.reduce((sum, i) => sum + (i.count || 0), 0);
+  const bagRows = inventory.map((inv, i) => {
+    const info = catalog[itemKey(inv.item_id)] ?? null;
+    const label = inv.name || info?.name || fallbackItemLabel(inv.item_id);
+    const category = inv.category || info?.category || null;
+    const rarity = info?.rarity ?? null;
+    return { inv, i, label, category, rarity, icon_url: info?.icon_url ?? null };
+  });
+
+  const tabs: { id: DossierTab; label: string; countLabel?: string }[] = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'roster', label: 'Roster & Team', countLabel: `${fmtNumber(characters.length, true)} owned` },
+    { id: 'inventory', label: 'Inventory', countLabel: `${fmtNumber(inventory.length, true)} stacks` },
+    { id: 'mail', label: 'Mail & Progress' },
+    { id: 'technical', label: 'Technical' },
+  ];
+
+  const mapLabel = mapName || (data.map_id !== null ? `#${text(data.map_id)}` : '—');
 
   return (
-    <>
-      {header}
+    <div className="players-page players-dossier-page">
+      <header className="dossier-head">
+        <div className="dossier-head-main">
+          <a className="dossier-back" href={routeHref('players')}>
+            <Icon name="arrowLeft" size={14} /> All players
+          </a>
+          <div className="dossier-title-row">
+            <h1 className="dossier-title">{data.account}</h1>
+            <div className="pill-row">
+              <Pill tone={data.online ? 'ok' : 'muted'} dot>
+                {data.online ? 'Online' : 'Offline'}
+              </Pill>
+              {classPill ? (
+                <span className={cx('pl-class', 'pl-class-lg', classPill.cls)} title={classPill.title}>
+                  {classPill.label}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <div className="dossier-head-meta">
+            <span className="meta-stamp">
+              UID <span className="mono">{data.uid !== null ? text(data.uid) : '—'}</span>
+            </span>
+            {loadedAt ? <span className="meta-stamp">Loaded {fmtRelative(loadedAt)}</span> : null}
+          </div>
+        </div>
+        <div className="dossier-head-actions">
+          <button type="button" className="btn btn-sm btn-ghost" onClick={refresh} disabled={loading}>
+            <Icon name="refresh" size={15} />
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+          <a className="btn btn-sm" href={routeHref(`quests?account=${encodeURIComponent(account)}`)}>
+            <Icon name="map" size={15} />
+            Inspect quest
+          </a>
+          {staff ? (
+            <a className="btn btn-sm btn-primary" href={routeHref(`sparrow?to=${encodeURIComponent(account)}`)}>
+              <Icon name="send" size={15} />
+              Send via Sparrow Post
+            </a>
+          ) : null}
+        </div>
+      </header>
 
       {error ? (
         <div className="stack-sm">
@@ -446,338 +723,533 @@ function PlayerDetailView({ account }: { account: string }) {
         </div>
       ) : null}
 
-      <div className="mini-stats">
-        <MiniStat label="Level" value={fmtNumber(data.level, true)} />
-        <MiniStat label="World level" value={fmtNumber(data.world_level, true)} />
-        <MiniStat label="Team EXP" value={fmtNumber(data.team_exp, true)} />
-        <MiniStat label="Stamina" value={fmtNumber(data.stamina, true)} />
-        <MiniStat label="Map" value={data.map_id !== null ? text(data.map_id) : '—'} mono />
-        <MiniStat label="UID" value={data.uid !== null ? text(data.uid) : '—'} mono />
-        <MiniStat label="Roster" value={fmtNumber(roster.length, true)} />
-        <MiniStat label="Completed tasks" value={fmtNumber(quests?.completed_count, true)} />
-      </div>
+      <section className="dossier-hero" aria-label="Account summary">
+        <div className={cx('dossier-portrait', `rarity-${rarityTone(primaryChar?.rarity ?? null)}`)}>
+          {primaryCharId !== null ? (
+            <>
+              <ItemIcon
+                item={{
+                  id: primaryCharId,
+                  name: primaryCharName,
+                  category: 'characters',
+                  rarity: primaryChar?.rarity ?? null,
+                  icon_url: primaryChar?.icon_url ?? null,
+                }}
+                size="xl"
+                portrait
+                className="dossier-portrait-icon"
+              />
+              {primaryCharName ? (
+                <span className="dossier-portrait-caption" title={`Lead character portrait: ${primaryCharName}`}>
+                  <span className="dossier-portrait-role">Lead character</span>
+                  <span className="dossier-portrait-name">{primaryCharName}</span>
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span className="dossier-emblem" aria-hidden="true">
+                {initials(data.account)}
+              </span>
+              <span className="dossier-portrait-caption" title="No character portrait available — account emblem shown">
+                <span className="dossier-portrait-role">No character</span>
+                <span className="dossier-portrait-name">{data.account}</span>
+              </span>
+            </>
+          )}
+        </div>
 
-      <div className="grid grid-detail">
-        <div className="col-span-2 stack">
-          <Card eyebrow="Progression" title="Quests & tasks" actions={quests?.main ? <Pill tone="gold" mono>Task {text(quests.main.task_id)}</Pill> : null}>
-            {!quests ? (
-              <EmptyState compact icon="map" title="No quest state recorded" hint="This save has no readable quest progress block." />
+        <div className="dossier-hero-main">
+          <div className="dossier-vitals">
+            <Vital label="Level" value={fmtNumber(data.level, true)} />
+            <Vital label="World level" value={fmtNumber(data.world_level, true)} />
+            <Vital label="Team EXP" value={fmtNumber(data.team_exp, true)} />
+            <Vital label="Stamina" value={fmtNumber(data.stamina, true)} />
+            <Vital label="Map" value={mapLabel} mono={!mapName} sub={mapName && data.map_id !== null ? `#${text(data.map_id)}` : undefined} />
+            <Vital label="Active roster" value={fmtNumber(roster.length, true)} />
+            <Vital label="Completed tasks" value={fmtNumber(quests?.completed_count, true)} />
+            <Vital label="Inventory stacks" value={fmtNumber(inventory.length, true)} />
+          </div>
+          {taskName || quests?.main ? (
+            <div className="dossier-now">
+              <span className="dossier-now-label">Active task</span>
+              <span className="dossier-now-value">{taskName || `Task #${quests?.main ? text(quests.main.task_id) : '—'}`}</span>
+              {quests?.main ? (
+                <span className="dossier-now-meta mono">
+                  T{text(quests.main.task_id)} / S{quests.main.step_id !== null ? text(quests.main.step_id) : '—'}
+                  {quests.main.step_idx !== null ? ` · step ${fmtNumber(quests.main.step_idx, true)}` : ''}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </section>
+
+      <nav className="dossier-tabs" role="tablist" aria-label="Dossier sections">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            ref={(el) => {
+              tabRefs.current[t.id] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`dossier-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`dossier-panel-${t.id}`}
+            tabIndex={tab === t.id ? 0 : -1}
+            className={cx('dossier-tab', tab === t.id && 'is-active')}
+            onClick={() => setTab(t.id)}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+              e.preventDefault();
+              const idx = tabs.findIndex((x) => x.id === tab);
+              let nextIdx = idx;
+              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else nextIdx = tabs.length - 1;
+              const next = tabs[nextIdx];
+              setTab(next.id);
+              tabRefs.current[next.id]?.focus();
+            }}
+          >
+            {t.label}
+            {t.countLabel ? <span className="dossier-tab-count">{t.countLabel}</span> : null}
+          </button>
+        ))}
+      </nav>
+
+      <div
+        className="dossier-panel"
+        role="tabpanel"
+        id={`dossier-panel-${tab}`}
+        aria-labelledby={`dossier-tab-${tab}`}
+        tabIndex={0}
+      >
+        {tab === 'overview' ? (
+          <div className="stack-lg">
+            <div className="dossier-cols">
+              <div className="dossier-col">
+                <Section
+                  title="Current quest"
+                  sub="Main task recorded on this save. Named titles appear when the backend maps them; raw IDs stay available as technical references."
+                  actions={quests?.main ? <Pill tone="gold" mono>Task {text(quests.main.task_id)}</Pill> : null}
+                >
+                  {!quests ? (
+                    <EmptyState compact icon="map" title="No quest state recorded" hint="This save has no readable quest progress block." />
+                  ) : (
+                    <div className="stack">
+                      <div className="quest-main-grid">
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Main task</span>
+                          <span className="quest-main-value">{quests.main ? taskName || `Task #${text(quests.main.task_id)}` : '—'}</span>
+                        </div>
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Step index</span>
+                          <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.step_idx, true) : '—'}</span>
+                        </div>
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Step ID</span>
+                          <span className="quest-main-value mono">{quests.main && quests.main.step_id !== null ? text(quests.main.step_id) : '—'}</span>
+                        </div>
+                        <div className="quest-main-cell">
+                          <span className="mini-label">Progress count</span>
+                          <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.progress_count, true) : '—'}</span>
+                        </div>
+                      </div>
+                      <div className="dossier-inline-links">
+                        <button type="button" className="link-btn" onClick={() => setTab('mail')}>
+                          Open quest &amp; mail details <Icon name="arrowRight" size={13} />
+                        </button>
+                        <a className="link-btn" href={routeHref(`quests?account=${encodeURIComponent(account)}`)}>
+                          <Icon name="map" size={13} /> Inspect quest
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                </Section>
+              </div>
+
+              <div className="dossier-col">
+                <Section
+                  title="Wallet"
+                  sub="Currency balances stored on this save."
+                  actions={<span className="meta-stamp">{wallet.length} {wallet.length === 1 ? 'currency' : 'currencies'}</span>}
+                >
+                  {wallet.length === 0 ? (
+                    <EmptyState compact icon="coins" title="No wallet entries" hint={data.wallet === null ? 'The save did not expose a wallet block.' : 'No currency balances are stored on this save.'} />
+                  ) : (
+                    <ul className="wallet-list">
+                      {wallet.map((w, i) => (
+                        <li key={`${text(w.money_type)}-${i}`} className="wallet-row">
+                          <span className="wallet-type">
+                            <span className="mini-label">Money type</span>
+                            <span className="mono" title="Money type ID">Type {text(w.money_type)}</span>
+                          </span>
+                          <span className="wallet-amount">{fmtNumber(w.amount, true)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Section>
+              </div>
+            </div>
+
+            <DeveloperActionsSection
+              player={data}
+              gateway={gateway}
+              gatewayUnknown={gatewayUnknown}
+              onDone={() => {
+                reload(true);
+                servicesState.reload(true);
+              }}
+            />
+          </div>
+        ) : null}
+
+        {tab === 'roster' ? (
+          <div className="stack-lg">
+            <Section
+              title="Characters"
+              sub="Owned characters on this save. Portraits resolve from the local catalog asset mapping; missing assets keep an explicit emblem."
+              actions={<span className="meta-stamp">{characters.length} owned · {roster.length} in active roster</span>}
+            >
+              {characters.length === 0 ? (
+                <EmptyState compact icon="users" title="No characters recorded" hint="The save contains no character entries." />
+              ) : (
+                <div className="roster-grid">
+                  {characters.map((c, i) => {
+                    const info = catalog[itemKey(c.character_id)] ?? null;
+                    const label = info?.name || `Character ${text(c.character_id)}`;
+                    const rarity = info?.rarity ?? null;
+                    return (
+                      <article className="roster-card" key={`${text(c.inst_id)}-${i}`}>
+                        <div className={cx('roster-art', `rarity-${rarityTone(rarity)}`)}>
+                          <ItemIcon
+                            item={{
+                              id: c.character_id,
+                              name: label,
+                              category: 'characters',
+                              rarity,
+                              icon_url: info?.icon_url ?? null,
+                            }}
+                            size="lg"
+                            portrait
+                            className="roster-art-icon"
+                          />
+                          <span className="roster-level">Lv {fmtNumber(c.level, true)}</span>
+                        </div>
+                        <div className="roster-body">
+                          <span className="roster-name" title={label}>
+                            {label}
+                          </span>
+                          <span className="roster-ids">
+                            <span className="mono" title="Character ID">#{text(c.character_id)}</span>
+                            <span className="mono" title="Instance ID">inst #{text(c.inst_id)}</span>
+                          </span>
+                          <div className="roster-facts">
+                            <span>
+                              <span className="mini-label">Break level</span>
+                              <span className="mono">{fmtNumber(c.break_level, true)}</span>
+                            </span>
+                            <span>
+                              <span className="mini-label">Motive stone</span>
+                              <span className="mono">{c.motive_uniq_id !== null ? text(c.motive_uniq_id) : '—'}</span>
+                            </span>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </Section>
+
+            <Section title="Roster" sub="Character IDs currently assigned to the active roster — a subset of the owned characters above.">
+              {roster.length === 0 ? (
+                <p className="muted-text">Roster is empty.</p>
+              ) : (
+                <div className="chip-row">
+                  {roster.map((r, i) => {
+                    const info = catalog[itemKey(r)] ?? null;
+                    return (
+                      <span className="chip roster-chip" key={`${text(r)}-${i}`} title={`Character #${text(r)}`}>
+                        <ItemIcon
+                          item={{ id: r, name: info?.name || `Character ${text(r)}`, category: 'characters', rarity: info?.rarity ?? null, icon_url: info?.icon_url ?? null }}
+                          size="xs"
+                          className="roster-chip-icon"
+                        />
+                        <span className="roster-chip-name">{info?.name || `#${text(r)}`}</span>
+                        <span className="mono muted-text small">#{text(r)}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </Section>
+
+            <Section
+              title="Team & reactor gems"
+              sub="Squad slots, socketed gems and reactor gems read from the save."
+            >
+              {team.length === 0 && reactorGems.length === 0 ? (
+                <EmptyState compact icon="diamond" title="No team or reactor data" hint="This save does not expose team slots or reactor gems." />
+              ) : (
+                <div className="stack">
+                  {team.length > 0 ? (
+                    <div className="team-grid">
+                      {team.map((slot, i) => (
+                        <div className="team-slot" key={`${text(slot.slot)}-${i}`}>
+                          <div className="team-slot-head">
+                            <span className="mini-label">Team slot</span>
+                            <span className="team-slot-id mono">{text(slot.slot)}</span>
+                          </div>
+                          {slot.members.length === 0 ? (
+                            <p className="muted-text">No members in this slot.</p>
+                          ) : (
+                            slot.members.map((m, mi) => {
+                              const info = catalog[itemKey(m.character_id)] ?? null;
+                              const label = info?.name || `Character ${text(m.character_id)}`;
+                              return (
+                                <div className="team-member" key={`${text(m.inst_id)}-${mi}`}>
+                                  <div className="team-member-head">
+                                    <span className="team-member-id">
+                                      <ItemIcon
+                                        item={{ id: m.character_id, name: label, category: 'characters', rarity: info?.rarity ?? null, icon_url: info?.icon_url ?? null }}
+                                        size="xs"
+                                      />
+                                      <span className="team-member-name">{label}</span>
+                                    </span>
+                                    <span className="mono muted-text" title="Instance ID">inst #{text(m.inst_id)}</span>
+                                  </div>
+                                  {m.gems.length === 0 ? (
+                                    <span className="muted-text small">No gems socketed.</span>
+                                  ) : (
+                                    <div className="chip-row">
+                                      {m.gems.map((g, gi) => (
+                                        <span className="gem-chip" key={gi} title={`Item #${text(g.item_id)} · State: ${text(g.state) || '—'}`}>
+                                          <span className="gem-slot mono">S{text(g.slot)}</span>
+                                          <span className="gem-name">{gemLabel(g.item_id, catalog)}</span>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {reactorGems.length > 0 ? (
+                    <div>
+                      <h3 className="dossier-sub-title">Reactor gems</h3>
+                      <div className="table-wrap">
+                        <table className="table table-compact">
+                          <thead>
+                            <tr>
+                              <th scope="col">Instance</th>
+                              <th scope="col" className="num">Slot</th>
+                              <th scope="col">Gem</th>
+                              <th scope="col">State</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {reactorGems.map((g, i) => (
+                              <tr key={`${text(g.inst_id)}-${i}`}>
+                                <td className="mono">#{text(g.inst_id)}</td>
+                                <td className="num mono">{text(g.slot)}</td>
+                                <td>
+                                  {gemLabel(g.item_id, catalog)} <span className="mono muted-text small">#{text(g.item_id)}</span>
+                                </td>
+                                <td>
+                                  <DataValue value={g.state} />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </Section>
+          </div>
+        ) : null}
+
+        {tab === 'inventory' ? (
+          <Section
+            title="Bag"
+            sub="Item stacks stored on this save. Names, rarity and icons resolve from the catalog when mapped; unmapped stacks keep an explicit fallback."
+            actions={<span className="meta-stamp">{fmtNumber(inventoryTotal, true)} units across {fmtNumber(inventory.length, true)} stacks</span>}
+          >
+            {inventory.length === 0 ? (
+              <EmptyState compact icon="package" title="Inventory is empty" hint={data.inventory === null ? 'The save did not expose an inventory block.' : 'No item stacks are stored on this save.'} />
             ) : (
-              <div className="stack">
-                <div className="quest-main-grid">
-                  <div className="quest-main-cell">
-                    <span className="mini-label">Main task</span>
-                    <span className="quest-main-value mono">{quests.main ? `#${text(quests.main.task_id)}` : '—'}</span>
+              <ul className="bag-grid">
+                {bagRows.map(({ inv, i, label, category, rarity, icon_url }) => (
+                  <li key={`${text(inv.item_id)}-${i}`} className={cx('bag-cell', `rarity-${rarityTone(rarity)}`)}>
+                    <a
+                      className="bag-link"
+                      href={routeHref(`catalog/item/${encodePath(text(inv.item_id))}`)}
+                      title={`Open ${label} in the Game Catalog`}
+                    >
+                      <span className={cx('bag-art', `rarity-${rarityTone(rarity)}`)}>
+                        <ItemIcon
+                          item={{ id: inv.item_id, name: label, category, rarity, icon_url }}
+                          size="md"
+                          className="bag-art-icon"
+                        />
+                        <span className="bag-qty mono">×{fmtNumber(inv.count, true)}</span>
+                      </span>
+                      <span className="bag-name">{label}</span>
+                      <span className="bag-meta">
+                        <span className="bag-cat">{category || 'Uncategorized'}</span>
+                        <span className="mono bag-id">#{text(inv.item_id)}</span>
+                      </span>
+                      {rarity !== null ? (
+                        <span className={cx('bag-rarity', `rarity-${rarityTone(rarity)}`)}>
+                          <span className="rarity-diamond" aria-hidden="true" />
+                          {rarityLabel(rarity)}
+                        </span>
+                      ) : null}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        ) : null}
+
+        {tab === 'mail' ? (
+          <div className="stack-lg">
+            <Section
+              title="Quest state"
+              sub="Main task, active side tasks and accepted/tracked task lists."
+              actions={quests?.main ? <Pill tone="gold" mono>Task {text(quests.main.task_id)}</Pill> : null}
+            >
+              {!quests ? (
+                <EmptyState compact icon="map" title="No quest state recorded" hint="This save has no readable quest progress block." />
+              ) : (
+                <div className="stack">
+                  <div className="quest-main-grid">
+                    <div className="quest-main-cell">
+                      <span className="mini-label">Main task</span>
+                      <span className="quest-main-value">{quests.main ? taskName || `Task #${text(quests.main.task_id)}` : '—'}</span>
+                    </div>
+                    <div className="quest-main-cell">
+                      <span className="mini-label">Step index</span>
+                      <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.step_idx, true) : '—'}</span>
+                    </div>
+                    <div className="quest-main-cell">
+                      <span className="mini-label">Step ID</span>
+                      <span className="quest-main-value mono">{quests.main && quests.main.step_id !== null ? text(quests.main.step_id) : '—'}</span>
+                    </div>
+                    <div className="quest-main-cell">
+                      <span className="mini-label">Progress count</span>
+                      <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.progress_count, true) : '—'}</span>
+                    </div>
                   </div>
-                  <div className="quest-main-cell">
-                    <span className="mini-label">Step index</span>
-                    <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.step_idx, true) : '—'}</span>
+
+                  <div>
+                    <h3 className="dossier-sub-title">Active side tasks</h3>
+                    {quests.side_tasks_active.length === 0 ? (
+                      <p className="muted-text">No active side tasks.</p>
+                    ) : (
+                      <div className="table-wrap">
+                        <table className="table table-compact">
+                          <thead>
+                            <tr>
+                              <th scope="col">Task</th>
+                              <th scope="col">Step</th>
+                              <th scope="col" className="num">Step index</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {quests.side_tasks_active.map((t, i) => (
+                              <tr key={`${text(t.task_id)}-${i}`}>
+                                <td className="mono">#{text(t.task_id)}</td>
+                                <td className="mono">{t.step_id !== null ? text(t.step_id) : '—'}</td>
+                                <td className="num mono">{fmtNumber(t.step_idx, true)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
-                  <div className="quest-main-cell">
-                    <span className="mini-label">Step ID</span>
-                    <span className="quest-main-value mono">{quests.main && quests.main.step_id !== null ? text(quests.main.step_id) : '—'}</span>
-                  </div>
-                  <div className="quest-main-cell">
-                    <span className="mini-label">Progress count</span>
-                    <span className="quest-main-value mono">{quests.main ? fmtNumber(quests.main.progress_count, true) : '—'}</span>
+
+                  <div className="grid grid-2">
+                    <div className="panel-inset">
+                      <span className="mini-label">Accepted tasks</span>
+                      <DataValue value={quests.accepted_tasks} empty="None recorded" />
+                    </div>
+                    <div className="panel-inset">
+                      <span className="mini-label">Tracked tasks</span>
+                      <DataValue value={quests.tracked_tasks} empty="None recorded" />
+                    </div>
                   </div>
                 </div>
+              )}
+            </Section>
 
-                <div>
-                  <SubHead title="Active side tasks" hint="Side tasks currently accepted on this save." />
-                  {quests.side_tasks_active.length === 0 ? (
-                    <p className="muted-text">No active side tasks.</p>
+            <Section
+              title="Mailbox"
+              sub="Admin mail delivered to this account and mailbox claim state."
+              actions={mail ? <Pill tone="muted" mono>{mail.admin_mails.length} admin mails</Pill> : null}
+            >
+              {!mail ? (
+                <EmptyState compact icon="mail" title="No mail state" hint="The save did not expose mailbox claim data." />
+              ) : (
+                <div className="stack-sm">
+                  <div className="mail-counts">
+                    <div className="mail-count">
+                      <span className="mini-label">Claimed IDs</span>
+                      <span className="mail-count-value mono">{fmtNumber(mail.claimed_ids.length, true)}</span>
+                    </div>
+                    <div className="mail-count">
+                      <span className="mini-label">Deleted IDs</span>
+                      <span className="mail-count-value mono">{fmtNumber(mail.deleted_ids.length, true)}</span>
+                    </div>
+                  </div>
+                  {mail.admin_mails.length === 0 ? (
+                    <p className="muted-text">No admin mail has been delivered to this account yet.</p>
                   ) : (
                     <div className="table-wrap">
                       <table className="table table-compact">
                         <thead>
                           <tr>
-                            <th scope="col">Task</th>
-                            <th scope="col">Step</th>
-                            <th scope="col" className="num">Step index</th>
+                            <th scope="col">Mail</th>
+                            <th scope="col">Subject</th>
+                            <th scope="col">Claimed</th>
+                            <th scope="col">Delivered</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {quests.side_tasks_active.map((t, i) => (
-                            <tr key={`${text(t.task_id)}-${i}`}>
-                              <td className="mono">#{text(t.task_id)}</td>
-                              <td className="mono">{t.step_id !== null ? text(t.step_id) : '—'}</td>
-                              <td className="num mono">{fmtNumber(t.step_idx, true)}</td>
+                          {mail.admin_mails.map((m, i) => (
+                            <tr key={`${text(m.mail_id)}-${i}`}>
+                              <td className="mono">#{text(m.mail_id)}</td>
+                              <td>{m.subject || '—'}</td>
+                              <td>
+                                <Pill tone={m.claimed ? 'ok' : 'muted'} dot>
+                                  {m.claimed ? 'Claimed' : 'Unclaimed'}
+                                </Pill>
+                              </td>
+                              <td className="nowrap" title={m.delivered_at_ms ? fmtDateTime(m.delivered_at_ms) : undefined}>
+                                {m.delivered_at_ms ? fmtRelative(m.delivered_at_ms) : '—'}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
                   )}
-                </div>
-
-                <div className="grid grid-2">
-                  <div className="panel-inset">
-                    <span className="mini-label">Accepted tasks</span>
-                    <DataValue value={quests.accepted_tasks} empty="None recorded" />
-                  </div>
-                  <div className="panel-inset">
-                    <span className="mini-label">Tracked tasks</span>
-                    <DataValue value={quests.tracked_tasks} empty="None recorded" />
-                  </div>
-                </div>
-              </div>
-            )}
-          </Card>
-
-          <Card eyebrow="Roster" title="Characters" actions={<span className="meta-stamp">{characters.length} owned · {roster.length} in roster</span>}>
-            {characters.length === 0 ? (
-              <EmptyState compact icon="users" title="No characters recorded" hint="The save contains no character entries." />
-            ) : (
-              <div className="table-wrap">
-                <table className="table table-compact">
-                  <thead>
-                    <tr>
-                      <th scope="col">Instance</th>
-                      <th scope="col">Character</th>
-                      <th scope="col" className="num">Level</th>
-                      <th scope="col" className="num">Break level</th>
-                      <th scope="col">Motive stone</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {characters.map((c, i) => (
-                      <tr key={`${text(c.inst_id)}-${i}`}>
-                        <td className="mono">#{text(c.inst_id)}</td>
-                        <td className="mono">#{text(c.character_id)}</td>
-                        <td className="num mono">{fmtNumber(c.level, true)}</td>
-                        <td className="num mono">{fmtNumber(c.break_level, true)}</td>
-                        <td className="mono">{c.motive_uniq_id !== null ? text(c.motive_uniq_id) : '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            <div className="sub-block">
-              <SubHead title="Roster" hint="Character IDs currently assigned to the roster." />
-              {roster.length === 0 ? (
-                <p className="muted-text">Roster is empty.</p>
-              ) : (
-                <div className="chip-row">
-                  {roster.map((r, i) => (
-                    <span className="chip mono" key={`${text(r)}-${i}`}>
-                      #{text(r)}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          </Card>
-
-          <Card eyebrow="Squad" title="Team & reactor gems">
-            {team.length === 0 && reactorGems.length === 0 ? (
-              <EmptyState compact icon="diamond" title="No team or reactor data" hint="This save does not expose team slots or reactor gems." />
-            ) : (
-              <div className="stack">
-                {team.length > 0 ? (
-                  <div className="team-grid">
-                    {team.map((slot, i) => (
-                      <div className="team-slot" key={`${text(slot.slot)}-${i}`}>
-                        <div className="team-slot-head">
-                          <span className="mini-label">Team slot</span>
-                          <span className="team-slot-id mono">{text(slot.slot)}</span>
-                        </div>
-                        {slot.members.length === 0 ? (
-                          <p className="muted-text">No members in this slot.</p>
-                        ) : (
-                          slot.members.map((m, mi) => (
-                            <div className="team-member" key={`${text(m.inst_id)}-${mi}`}>
-                              <div className="team-member-head">
-                                <span className="mono">char #{text(m.character_id)}</span>
-                                <span className="mono muted-text">inst #{text(m.inst_id)}</span>
-                              </div>
-                              {m.gems.length === 0 ? (
-                                <span className="muted-text small">No gems socketed.</span>
-                              ) : (
-                                <div className="chip-row">
-                                  {m.gems.map((g, gi) => (
-                                    <span className="gem-chip" key={gi} title={`State: ${text(g.state) || '—'}`}>
-                                      <span className="gem-slot mono">S{text(g.slot)}</span>
-                                      <span className="gem-name">{gemLabel(g.item_id, names)}</span>
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-
-                {reactorGems.length > 0 ? (
-                  <div>
-                    <SubHead title="Reactor gems" hint="Gems socketed in the reactor, with their instance and state." />
-                    <div className="table-wrap">
-                      <table className="table table-compact">
-                        <thead>
-                          <tr>
-                            <th scope="col">Instance</th>
-                            <th scope="col" className="num">Slot</th>
-                            <th scope="col">Gem</th>
-                            <th scope="col">State</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {reactorGems.map((g, i) => (
-                            <tr key={`${text(g.inst_id)}-${i}`}>
-                              <td className="mono">#{text(g.inst_id)}</td>
-                              <td className="num mono">{text(g.slot)}</td>
-                              <td>
-                                {gemLabel(g.item_id, names)} <span className="mono muted-text small">#{text(g.item_id)}</span>
-                              </td>
-                              <td>
-                                <DataValue value={g.state} />
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </Card>
-
-          <Card
-            eyebrow="Inventory"
-            title="Items"
-            flush
-            actions={<span className="meta-stamp">{inventory.reduce((sum, i) => sum + (i.count || 0), 0).toLocaleString()} items across {inventory.length} stacks</span>}
-          >
-            {inventory.length === 0 ? (
-              <div className="pad">
-                <EmptyState compact icon="package" title="Inventory is empty" hint={data.inventory === null ? 'The save did not expose an inventory block.' : 'No item stacks are stored on this save.'} />
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table className="table table-compact table-hover">
-                  <thead>
-                    <tr>
-                      <th scope="col">Item</th>
-                      <th scope="col">Category</th>
-                      <th scope="col">Item ID</th>
-                      <th scope="col" className="num">Count</th>
-                      <th scope="col"><span className="sr-only">Catalog</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {inventory.map((inv, i) => {
-                      const label = inv.name || names[itemKey(inv.item_id)]?.name || fallbackItemLabel(inv.item_id);
-                      const category = inv.category || names[itemKey(inv.item_id)]?.category || '—';
-                      const rarity = names[itemKey(inv.item_id)]?.rarity ?? null;
-                      return (
-                        <tr key={`${text(inv.item_id)}-${i}`}>
-                          <td>
-                            <span className="cell-item">
-                              <ItemIcon item={{ id: inv.item_id, name: label, category, rarity }} size="xs" />
-                              <span>{label}</span>
-                            </span>
-                          </td>
-                          <td className="muted-text">{category}</td>
-                          <td className="mono">{text(inv.item_id)}</td>
-                          <td className="num mono">{fmtNumber(inv.count, true)}</td>
-                          <td className="cell-action">
-                            <a className="icon-btn" href={routeHref(`catalog/item/${encodePath(text(inv.item_id))}`)} title="Open in Game Catalog" aria-label={`Open ${label} in Game Catalog`}>
-                              <Icon name="arrowUpRight" size={15} />
-                            </a>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-        </div>
-
-        <div className="stack">
-          <Card eyebrow="Currencies" title="Wallet" flush>
-            {wallet.length === 0 ? (
-              <div className="pad">
-                <EmptyState compact icon="coins" title="No wallet entries" hint={data.wallet === null ? 'The save did not expose a wallet block.' : 'No currency balances are stored on this save.'} />
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table className="table table-compact">
-                  <thead>
-                    <tr>
-                      <th scope="col">Money type</th>
-                      <th scope="col" className="num">Balance</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {wallet.map((w, i) => (
-                      <tr key={`${text(w.money_type)}-${i}`}>
-                        <td className="mono">{text(w.money_type)}</td>
-                        <td className="num mono">{fmtNumber(w.amount, true)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          <Card eyebrow="Mailbox" title="Mail claim status" actions={mail ? <Pill tone="muted" mono>{mail.admin_mails.length} admin mails</Pill> : null}>
-            {!mail ? (
-              <EmptyState compact icon="mail" title="No mail state" hint="The save did not expose mailbox claim data." />
-            ) : (
-              <div className="stack-sm">
-                <div className="mail-counts">
-                  <div className="mail-count">
-                    <span className="mini-label">Claimed IDs</span>
-                    <span className="mail-count-value mono">{fmtNumber(mail.claimed_ids.length, true)}</span>
-                  </div>
-                  <div className="mail-count">
-                    <span className="mini-label">Deleted IDs</span>
-                    <span className="mail-count-value mono">{fmtNumber(mail.deleted_ids.length, true)}</span>
-                  </div>
-                </div>
-                {mail.admin_mails.length === 0 ? (
-                  <p className="muted-text">No admin mail has been delivered to this account yet.</p>
-                ) : (
-                  <div className="table-wrap">
-                    <table className="table table-compact">
-                      <thead>
-                        <tr>
-                          <th scope="col">Mail</th>
-                          <th scope="col">Subject</th>
-                          <th scope="col">Claimed</th>
-                          <th scope="col">Delivered</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {mail.admin_mails.map((m, i) => (
-                          <tr key={`${text(m.mail_id)}-${i}`}>
-                            <td className="mono">#{text(m.mail_id)}</td>
-                            <td>{m.subject || '—'}</td>
-                            <td>
-                              <Pill tone={m.claimed ? 'ok' : 'muted'} dot>
-                                {m.claimed ? 'Claimed' : 'Unclaimed'}
-                              </Pill>
-                            </td>
-                            <td className="nowrap" title={m.delivered_at_ms ? fmtDateTime(m.delivered_at_ms) : undefined}>
-                              {m.delivered_at_ms ? fmtRelative(m.delivered_at_ms) : '—'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                <div className="chip-wrap">
                   {mail.claimed_ids.length > 0 ? (
-                    <>
+                    <div className="chip-wrap">
                       <span className="mini-label">Claimed mailbox IDs</span>
                       <div className="chip-row">
                         {mail.claimed_ids.slice(0, 40).map((id, i) => (
@@ -787,63 +1259,115 @@ function PlayerDetailView({ account }: { account: string }) {
                         ))}
                         {mail.claimed_ids.length > 40 ? <span className="dv-more">+{mail.claimed_ids.length - 40} more</span> : null}
                       </div>
-                    </>
+                    </div>
                   ) : null}
                 </div>
-              </div>
-            )}
-          </Card>
+              )}
+            </Section>
+          </div>
+        ) : null}
 
-          <Card eyebrow="Save files" title="Files">
-            {files.length === 0 ? (
-              <EmptyState compact icon="file" title="No files reported" hint="The backend reported no save files for this account — absent files are listed as absent, never fabricated." />
-            ) : (
-              <ul className="file-list">
-                {files.map((f, i) => (
-                  <li key={`${f.name}-${i}`}>
-                    <span className="file-icon" aria-hidden="true">
-                      <Icon name="file" size={15} />
-                    </span>
-                    <span className="file-main">
-                      <span className="mono break-all">{f.name}</span>
-                      <span className="file-meta">
-                        {fmtBytes(f.size)} · {f.modified_ms ? fmtRelative(f.modified_ms) : 'modified —'}
+        {tab === 'technical' ? (
+          <div className="stack-lg">
+            <Section title="Account & identifiers" sub="Raw identifiers as reported by the API; primary names stay in the other tabs.">
+              <dl className="tech-grid">
+                <dt>Account</dt>
+                <dd className="mono">{data.account}</dd>
+                <dt>UID</dt>
+                <dd className="mono">{data.uid !== null ? text(data.uid) : '—'}</dd>
+                <dt>Account class</dt>
+                <dd>
+                  {detailClass ? (
+                    <>
+                      <span className={cx('pl-class', `pl-class-${detailClass}`)}>{CLASS_LABEL[detailClass]}</span>
+                      {classBasis ? <span className="muted-text small"> · reported by backend (basis: <span className="mono">{classBasis}</span>)</span> : <span className="muted-text small"> · reported by backend</span>}
+                    </>
+                  ) : (
+                    <span className="dv-empty">Not reported by the backend</span>
+                  )}
+                </dd>
+                <dt>Map</dt>
+                <dd>
+                  {mapName ? <span>{mapName} </span> : null}
+                  <span className="mono">{data.map_id !== null ? `#${text(data.map_id)}` : '—'}</span>
+                </dd>
+                <dt>Active task</dt>
+                <dd>
+                  {taskName ? <span>{taskName} </span> : null}
+                  <span className="mono">{quests?.main ? `T${text(quests.main.task_id)} / S${quests.main.step_id !== null ? text(quests.main.step_id) : '—'}` : '—'}</span>
+                </dd>
+              </dl>
+            </Section>
+
+            <Section title="Save files" sub="Files reported in the world save directory for this account.">
+              {files.length === 0 ? (
+                <EmptyState compact icon="file" title="No files reported" hint="The backend reported no save files for this account — absent files are listed as absent, never fabricated." />
+              ) : (
+                <ul className="file-list">
+                  {files.map((f, i) => (
+                    <li key={`${f.name}-${i}`}>
+                      <span className="file-icon" aria-hidden="true">
+                        <Icon name="file" size={15} />
                       </span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
+                      <span className="file-main">
+                        <span className="mono break-all">{f.name}</span>
+                        <span className="file-meta">
+                          {fmtBytes(f.size)} · {f.modified_ms ? fmtRelative(f.modified_ms) : 'modified —'}
+                        </span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
 
-          <DeveloperActionsCard
-            player={data}
-            gateway={gateway}
-            gatewayUnknown={gatewayUnknown}
-            onDone={() => {
-              reload(true);
-              servicesState.reload(true);
-            }}
-          />
-
-          <UnavailableOpsCard />
-        </div>
+            <UnavailableOpsSection />
+          </div>
+        ) : null}
       </div>
-    </>
-  );
-}
-
-function MiniStat({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="mini-stat">
-      <span className="mini-label">{label}</span>
-      <span className={cx('mini-value', mono && 'mono')}>{value}</span>
     </div>
   );
 }
 
-function gemLabel(id: Id, names: Record<string, { name: string } | null>): string {
-  return names[itemKey(id)]?.name || fallbackItemLabel(id);
+function Vital({ label, value, mono, sub }: { label: string; value: string; mono?: boolean; sub?: string }) {
+  return (
+    <div className="vital">
+      <span className="vital-label">{label}</span>
+      <span className={cx('vital-value', mono && 'mono')}>{value}</span>
+      {sub ? <span className="vital-sub mono">{sub}</span> : null}
+    </div>
+  );
+}
+
+function Section({
+  title,
+  sub,
+  actions,
+  children,
+  className,
+}: {
+  title: string;
+  sub?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={cx('dossier-section', className)}>
+      <header className="dossier-section-head">
+        <div className="dossier-section-head-text">
+          <h2 className="dossier-section-title">{title}</h2>
+          {sub ? <p className="dossier-section-sub">{sub}</p> : null}
+        </div>
+        {actions ? <div className="dossier-section-actions">{actions}</div> : null}
+      </header>
+      <div className="dossier-section-body">{children}</div>
+    </section>
+  );
+}
+
+function gemLabel(id: Id, catalog: Record<string, CatalogItem | null>): string {
+  return catalog[itemKey(id)]?.name || fallbackItemLabel(id);
 }
 
 /* ================================================================== */
@@ -852,7 +1376,7 @@ function gemLabel(id: Id, names: Record<string, { name: string } | null>): strin
 
 type DevMode = 'add' | 'remove' | 'wallet';
 
-function DeveloperActionsCard({
+function DeveloperActionsSection({
   player,
   gateway,
   gatewayUnknown,
@@ -875,111 +1399,147 @@ function DeveloperActionsCard({
   const walletBlocked = itemBlocked;
   const walletFeature = itemFeature;
   const inventory = player.inventory ?? [];
+  const ready = admin && devOn && !blockReason && !itemBlocked;
+  const summaryHint = !admin
+    ? 'Owner or admin role required — actions are read-only for this session.'
+    : !devOn
+      ? 'Developer Mode is off — enable it to unlock direct save edits.'
+      : blockReason
+        ? 'Disabled until the player is offline and both gateways are stopped.'
+        : itemBlocked
+          ? `${itemFeature?.label ?? 'Item mutations'} unavailable in this build.`
+          : 'Ready — checkpointed offline edits with typed confirmation.';
+
+  const [open, setOpen] = useState(ready);
+  useEffect(() => {
+    if (ready) setOpen(true);
+  }, [ready]);
 
   return (
-    <Card
-      eyebrow="Elevated"
-      title="Developer Mode actions"
-      actions={
-        <Pill tone={devOn ? 'gold' : 'muted'} icon={devOn ? 'key' : 'lock'} dot>
-          {devOn ? 'Dev Mode ON' : 'Dev Mode OFF'}
-        </Pill>
-      }
-    >
-      <div className="stack-sm">
-        <InlineAlert tone="gold" icon="shield" compact>
-          Direct save edits require an owner/admin session with Developer Mode, a typed confirmation token (<code className="mono">EDIT PLAYER</code>), an offline
-          target and <strong>both</strong> the game gateway and recorder gateway stopped. Blueprint takes an automatic checkpoint before writing and records every
-          change in the audit log.
-        </InlineAlert>
+    <>
+      {/* Collapsed by default unless every gate is open, so disabled controls stay secondary. */}
+      <details className={cx('dev-section', 'dev-collapse')} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary className="dev-summary">
+          <span className="dev-summary-text">
+            <span className="dev-summary-title">Developer Mode actions</span>
+            <span className="dev-summary-sub">{summaryHint}</span>
+          </span>
+          <span className="dev-summary-pills">
+            <Pill tone={devOn ? 'gold' : 'muted'} icon={devOn ? 'key' : 'lock'} dot>
+              {devOn ? 'Dev Mode ON' : 'Dev Mode OFF'}
+            </Pill>
+            {!admin ? (
+              <Pill tone="muted" icon="lock">
+                Restricted
+              </Pill>
+            ) : null}
+            {ready ? (
+              <Pill tone="ok" dot>
+                Ready
+              </Pill>
+            ) : null}
+          </span>
+        </summary>
+        <div className="dev-body stack-sm">
+          <details className="dossier-disclosure">
+            <summary>
+              <Icon name="shield" size={14} />
+              Safety requirements before writing
+            </summary>
+            <div className="dossier-disclosure-body">
+              Direct save edits require an owner/admin session with Developer Mode, a typed confirmation token (<code className="mono">EDIT PLAYER</code>), an offline target and{' '}
+              <strong>both</strong> the game gateway and recorder gateway stopped. Blueprint takes an automatic checkpoint before writing and records every change in the audit log.
+            </div>
+          </details>
 
-        {!admin ? (
-          <InlineAlert tone="info" icon="lock" compact title="Owner or admin required">
-            Your role can inspect this save but cannot perform Developer Mode actions.
-          </InlineAlert>
-        ) : null}
+          {!admin ? (
+            <InlineAlert tone="info" icon="lock" compact title="Owner or admin required">
+              Your role can inspect this save but cannot perform Developer Mode actions.
+            </InlineAlert>
+          ) : null}
 
-        {admin && !devOn ? (
-          <InlineAlert
-            tone="info"
-            icon="key"
-            compact
-            title="Developer Mode is off"
-            actions={
-              <button type="button" className="btn btn-sm" onClick={() => openDevMode(true)}>
-                Enable Developer Mode
-              </button>
-            }
-          >
-            Re-enter your password to unlock direct save edits for this session.
-          </InlineAlert>
-        ) : null}
+          {admin && !devOn ? (
+            <InlineAlert
+              tone="info"
+              icon="key"
+              compact
+              title="Developer Mode is off"
+              actions={
+                <button type="button" className="btn btn-sm" onClick={() => openDevMode(true)}>
+                  Enable Developer Mode
+                </button>
+              }
+            >
+              Re-enter your password to unlock direct save edits for this session.
+            </InlineAlert>
+          ) : null}
 
-        {blockReason ? (
-          <InlineAlert tone="warn" icon="alertTriangle" compact title="Offline-only actions are disabled">
-            {blockReason}
-          </InlineAlert>
-        ) : null}
+          {blockReason ? (
+            <InlineAlert tone="warn" icon="alertTriangle" compact title="Offline-only actions are disabled">
+              {blockReason}
+            </InlineAlert>
+          ) : null}
 
-        {admin && devOn && !blockReason && gatewayUnknown ? (
-          <InlineAlert tone="info" compact>
-            Gateway status could not be confirmed from the service list. The server still refuses mutations while either gateway is running.
-          </InlineAlert>
-        ) : null}
+          {admin && devOn && !blockReason && gatewayUnknown ? (
+            <InlineAlert tone="info" compact>
+              Gateway status could not be confirmed from the service list. The server still refuses mutations while either gateway is running.
+            </InlineAlert>
+          ) : null}
 
-        {itemFeature && itemFeature.status !== 'implemented' ? (
-          <InlineAlert tone={itemBlocked ? 'warn' : 'gold'} compact icon={itemBlocked ? 'ban' : 'info'} title={`${itemFeature.label || 'Developer Mode'} — ${itemFeature.status.replace('_', ' ')}`}>
-            {itemFeature.note || 'Developer Mode offline edits are partially implemented in this build.'}
-          </InlineAlert>
-        ) : null}
+          {itemFeature && itemFeature.status !== 'implemented' ? (
+            <InlineAlert tone={itemBlocked ? 'warn' : 'gold'} compact icon={itemBlocked ? 'ban' : 'info'} title={`${itemFeature.label || 'Developer Mode'} — ${itemFeature.status.replace('_', ' ')}`}>
+              {itemFeature.note || 'Developer Mode offline edits are partially implemented in this build.'}
+            </InlineAlert>
+          ) : null}
 
-        <div className="dev-actions">
-          <DevActionRow
-            icon="plus"
-            title="Add item"
-            desc="Grant a catalog item stack to this save."
-            disabled={locked || itemBlocked}
-            disabledNote={
-              itemBlocked
-                ? `${itemFeature?.label ?? 'Item mutations'}: ${itemFeature?.note || 'unavailable in this build'}.`
-                : undefined
-            }
-            onClick={() => setDialog('add')}
-          />
-          <DevActionRow
-            icon="minus"
-            title="Remove item"
-            desc="Remove a quantity from an inventory stack."
-            disabled={locked || itemBlocked || inventory.length === 0}
-            disabledNote={
-              itemBlocked
-                ? `${itemFeature?.label ?? 'Item mutations'}: ${itemFeature?.note || 'unavailable in this build'}.`
-                : inventory.length === 0
-                  ? 'Inventory is empty — nothing to remove.'
+          <div className="dev-actions">
+            <DevActionRow
+              icon="plus"
+              title="Add item"
+              desc="Grant a catalog item stack to this save."
+              disabled={locked || itemBlocked}
+              disabledNote={
+                itemBlocked
+                  ? `${itemFeature?.label ?? 'Item mutations'}: ${itemFeature?.note || 'unavailable in this build'}.`
                   : undefined
-            }
-            onClick={() => setDialog('remove')}
-          />
-          <DevActionRow
-            icon="coins"
-            title="Adjust wallet"
-            desc="Add, subtract or set a currency balance."
-            disabled={locked || walletBlocked}
-            disabledNote={
-              walletBlocked
-                ? `${walletFeature?.label ?? 'Wallet mutations'}: ${walletFeature?.note || 'unavailable in this build'}.`
-                : undefined
-            }
-            onClick={() => setDialog('wallet')}
-          />
-        </div>
+              }
+              onClick={() => setDialog('add')}
+            />
+            <DevActionRow
+              icon="minus"
+              title="Remove item"
+              desc="Remove a quantity from an inventory stack."
+              disabled={locked || itemBlocked || inventory.length === 0}
+              disabledNote={
+                itemBlocked
+                  ? `${itemFeature?.label ?? 'Item mutations'}: ${itemFeature?.note || 'unavailable in this build'}.`
+                  : inventory.length === 0
+                    ? 'Inventory is empty — nothing to remove.'
+                    : undefined
+              }
+              onClick={() => setDialog('remove')}
+            />
+            <DevActionRow
+              icon="coins"
+              title="Adjust wallet"
+              desc="Add, subtract or set a currency balance."
+              disabled={locked || walletBlocked}
+              disabledNote={
+                walletBlocked
+                  ? `${walletFeature?.label ?? 'Wallet mutations'}: ${walletFeature?.note || 'unavailable in this build'}.`
+                  : undefined
+              }
+              onClick={() => setDialog('wallet')}
+            />
+          </div>
 
-        {itemFeature && !itemBlocked && itemFeature.status === 'partial' ? (
-          <p className="fine-print">
-            Capability note — {itemFeature.label}: {itemFeature.note || 'partially implemented.'}
-          </p>
-        ) : null}
-      </div>
+          {itemFeature && !itemBlocked && itemFeature.status === 'partial' ? (
+            <p className="fine-print">
+              Capability note — {itemFeature.label}: {itemFeature.note || 'partially implemented.'}
+            </p>
+          ) : null}
+        </div>
+      </details>
 
       {dialog ? (
         <DevActionDialog
@@ -989,7 +1549,7 @@ function DeveloperActionsCard({
           onDone={onDone}
         />
       ) : null}
-    </Card>
+    </>
   );
 }
 
@@ -1126,6 +1686,7 @@ function DevActionDialog({
         if (!busy) onClose();
       }}
       dismissible={!busy}
+      bodyClassName="dev-action-body"
       eyebrow="Developer Mode · offline mutation"
       title={mode === 'add' ? `Add item · ${player.account}` : mode === 'remove' ? `Remove item · ${player.account}` : `Adjust wallet · ${player.account}`}
       size="md"
@@ -1314,7 +1875,7 @@ function DevActionDialog({
 /* Unavailable operations (capability-driven)                          */
 /* ================================================================== */
 
-function UnavailableOpsCard() {
+function UnavailableOpsSection() {
   const { features } = useSession();
   const ops: { label: string; id: string; fallback: string }[] = [
     { label: 'Kick player', id: 'kick_player', fallback: 'Not exposed by the game gateway in v1.' },
@@ -1324,7 +1885,7 @@ function UnavailableOpsCard() {
     { label: 'Account creation', id: 'account_creation', fallback: 'Not exposed by the game gateway in v1.' },
   ];
   return (
-    <Card eyebrow="Capabilities" title="Not available in this version">
+    <Section title="Not available in this version" sub="Capability-driven operations the server cannot honour in v1. Controls are never rendered for them.">
       <div className="stack-sm">
         <ul className="cap-ops">
           {ops.map((op) => {
@@ -1353,6 +1914,6 @@ function UnavailableOpsCard() {
           <Icon name="send" size={14} /> Open Sparrow Post
         </a>
       </div>
-    </Card>
+    </Section>
   );
 }

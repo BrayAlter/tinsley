@@ -13,6 +13,26 @@ Security headers on all responses: `X-Content-Type-Options: nosniff`,
 (no inline scripts; `default-src 'self'`; `style-src 'self' 'unsafe-inline'` allowed
 only if needed by the bundle; `img-src 'self' data:`).
 
+## Runtime environment
+
+`TINSLEY_BLUEPRINT_ENVIRONMENT` sets the explicit environment (case-insensitive):
+`isolated` (default), `staging`, `live`. Missing/empty values default to isolated;
+an invalid value falls back to isolated and logs a warning. Environment is never
+inferred from ports. Both `GET /api/auth/status` and `GET /api/overview` expose it
+at the top level:
+
+```json
+"environment": {
+  "id": "isolated",
+  "label": "Isolated development",
+  "description": "Staged data and isolated services; no live player impact.",
+  "is_live": false
+}
+```
+
+Labels: `isolated` -> `"Isolated development"`, `staging` -> `"Staging"`,
+`live` -> `"Live Tinsley"`; only `live` has `is_live: true`.
+
 ## Roles and capabilities
 
 Roles: `owner`, `admin`, `gm`, `readonly`. Developer Mode is a per-session flag
@@ -26,7 +46,9 @@ enabled by `owner`/`admin` with password re-entry. Capabilities:
 
 ## Auth and admins
 
-- `GET /api/auth/status` (public) -> `{initialized:boolean, product:"BLUEPRINT", tagline:"Engineer your own world."}`
+- `GET /api/auth/status` (public) ->
+  `{initialized:boolean, product:"BLUEPRINT", tagline:"Engineer your own world.",
+    environment:{id,label,description,is_live}}`
 - `POST /api/auth/login` `{username,password}` -> `{user:{username,role,developer_mode},csrf_token}`;
   sets cookie. Rate limited per IP (5 failures -> 60s cooldown).
 - `GET /api/auth/me` -> `{user,csrf_token}` (401 when signed out).
@@ -48,7 +70,8 @@ writes it to `<blueprint_data>/bootstrap-owner-password.txt` (gitignored under `
 - `GET /api/capabilities` -> `{features:[{id,label,status:"implemented"|"partial"|"unavailable"|"evidence_blocked",note}]}`
   (UI uses this to avoid fake buttons).
 - `GET /api/overview` ->
-  `{server_time_ms, build:{commit,branch,client_version,dataset_version,binary_sha256,verified_tag},
+  `{environment:{id,label,description,is_live}, server_time_ms,
+    build:{commit,branch,client_version,dataset_version,binary_sha256,verified_tag},
     services:[{id,label,port,healthy,pid,detail}],
     online_players:number|null, online_source:string,
     registered_accounts:number, uptime:{blueprint_seconds,gateway_seconds|null},
@@ -62,11 +85,24 @@ writes it to `<blueprint_data>/bootstrap-owner-password.txt` (gitignored under `
 
 ## Players
 
-- `GET /api/players?q=&limit=&offset=` ->
-  `{total,players:[{account,uid,online,level,world_level,team_exp,map_id,
-    current_task:{task_id,step_id}|null,completed_tasks,roster_count,modified_ms,synthetic}]}`
+- `GET /api/players?q=&limit=&offset=&class=player|tester|synthetic` ->
+  `{total,players:[{account,account_class:"player"|"tester"|"synthetic",
+    account_class_basis:"prefix"|"default",uid,online,level,world_level,team_exp,map_id,
+    map_name:string|null,current_task:{task_id,step_id}|null,
+    active_task_name:string|null,completed_tasks,roster_count,modified_ms,synthetic}]}`
+  Classification is conservative and prefix-based: `tester\d*` -> `tester`
+  (`account_class_basis:"prefix"`); harness prefixes `itest*`, `itestwait*`,
+  `qareadinessprobe*`, `probe*`, `conformance*`, `regress*`, `verify-replay*`,
+  `official-replay*`, `sysreplay*`, `sys-*`, `dbg*`, `bpe2e*`, `bp-*` -> `synthetic`
+  (`"prefix"`); everything else -> `player` (`"default"`). The legacy `synthetic`
+  boolean remains for compatibility but is not used for `account_class`.
+  `class` filters on `account_class`; an unknown value returns HTTP 400.
+  `map_name` / `active_task_name` are populated only from explicit authored `name`
+  fields in local tables (`tasks.json`, `map_teams.json`) and are `null` otherwise;
+  IDs remain the source of truth.
 - `GET /api/players/{account}` ->
-  `{account,uid,online,level,world_level,team_exp,map_id,stamina,
+  `{account,account_class,account_class_basis,uid,online,level,world_level,team_exp,map_id,
+    map_name:string|null,active_task_name:string|null,stamina,
     characters:[{inst_id,character_id,level,break_level,motive_uniq_id,break_level?}],
     roster:[character_id], wallet:[{money_type,amount}], inventory:[{item_id,count,name,category}],
     quests:{main:{task_id,step_idx,step_id,progress_count},accepted_tasks,
@@ -128,11 +164,20 @@ start at 1000). Delivery history is persisted by Blueprint in
     protected_item_ids:[...],limits:{max_multiplier:10000}}`
 - `PUT /api/rewards/policy` `{policy,reason,confirm:"APPLY POLICY"}` -> new state+version.
 - `POST /api/rewards/reset` `{confirm:"RESET POLICY"}` -> default identity policy.
-- `POST /api/rewards/preview` `{source,category,base_rewards:[{item_id,count}]}` ->
+- `POST /api/rewards/preview` `{source,category,base_rewards:[{item_id,count}],policy?}` ->
   `{original,effective_multiplier,per_item:[{item_id,original_count,final_count,
     protected,action}],additions,removals,replacements,final:[{item_id,count}],
-    policy_version,warnings:[string]}`
-Deterministic precedence: authored base -> global multiplier -> category multiplier
+    policy_version,warnings:[string],evaluated_policy:"saved"|"draft",
+    saved_policy_version:number}`
+  When optional `policy` (full `RewardPolicy`: `global,categories,sources,
+  protected_item_ids,limits`) is present it is normalized and validated with the
+  same rules as `PUT /api/rewards/policy`; invalid drafts return HTTP 400 and
+  never mutate state. Draft previews evaluate with the shared `tinsley-policy`
+  engine without saving, bumping the version or writing audit; `evaluated_policy`
+  is `"draft"`, `policy_version` is `0` (unsaved) and `saved_policy_version` is the
+  active saved version. When `policy` is omitted, the saved policy is evaluated
+  (`evaluated_policy:"saved"`, `policy_version == saved_policy_version`).
+  Protected items remain protected in drafts. Deterministic precedence: authored base -> global multiplier -> category multiplier
 (override, not multiplied with global unless `stack:false` default) -> source override
 multiplier -> additions/removals/replacements; protected progression-critical items are
 never multiplied or removed. Reward quantity multiplication never changes drop
@@ -168,22 +213,40 @@ file at startup (Vitality cap/regen if integrated); everything else is reported 
     logs:{server,recorder,gateway} sizes, updated_at_ms}`
 - `GET /api/monitor/logs?service=gateway|recorder|server|blueprint&severity=&q=&limit=`
   -> `{entries:[{ts,service,severity,line}],total,truncated}` (bounded tail, secrets redacted)
+- `GET /api/monitor/history?minutes=60` (any authenticated role; default 60, clamped
+  to 1..=720) -> `{samples:[{ts_ms,cpu_percent,memory_mb,online_players,
+  gateway_latency_ms}],interval_seconds:15,retention_minutes:720,
+  generated_at_ms,notes:[string]}`. The backend sampler records real samples
+  immediately at startup and every 15 seconds into an in-memory ring (2880 samples)
+  and `<bp_dir>/metrics_history.jsonl` (tail reloaded at startup). Measurements are
+  `null` when unavailable (probe disabled, gateway not listening, session registry
+  absent/stale); nothing is fabricated. Works with zero samples.
 - `GET /api/monitor/export?limit=` -> diagnostic JSON bundle download.
 
 ## Archive (checkpoints)
 
-- `GET /api/archive/checkpoints` -> `{checkpoints:[{name,kind,protected,files,size_bytes,
-    created_ms,task_id,step_idx}]}`
-- `GET /api/archive/checkpoints/{name}` -> `{name,protected,manifest,files:[{name,size_bytes,sha256}]}`
+- `GET /api/archive/checkpoints` -> `{checkpoints:[{name,kind,protected,
+    source_immutable:true,files,size_bytes,created_ms,task_id,step_idx}]}`
+- `GET /api/archive/checkpoints/{name}` -> `{name,protected,source_immutable:true,
+    manifest,files:[{name,size_bytes,sha256}]}`
+  `protected` uses an explicit manifest boolean when present, otherwise the existing
+  name convention (`pre_blueprint`, `tester5`, `protected`).
 - `POST /api/archive/checkpoints/{name}/verify` -> `{ok:boolean,mismatches:[...]}`
 - `POST /api/archive/checkpoints` `{name,account,kind?}` -> creates snapshot under
   `data/checkpoints/<name>/` with manifest + SHA256SUMS.
 - `POST /api/archive/clone` `{checkpoint,target_account,confirm:"CLONE"}` -> only
-  disposable target prefix `qa_`/`cp_`/`auto_`, gateway must be stopped.
+  disposable target prefix `qa_`/`cp_`/`auto_`, gateway must be stopped. Protected
+  checkpoints are valid read-only clone sources. The source manifest, SHA256SUMS and
+  files are verified before clone and must be unchanged after; only renamed target
+  account saves are written, never the source directory. Response adds
+  `protected`, `source_immutable:true`, `source_verified:true` alongside existing
+  fields (`ok,checkpoint,source_account,target_account,files_cloned,files,
+  pre_checkpoint`). Unsafe paths are refused.
 - `POST /api/archive/restore` `{checkpoint,account,confirm:"RESTORE"}` -> gateway must be
   stopped, creates automatic pre-restore checkpoint first, audit entry.
 Protected checkpoints (names containing `pre_blueprint`, `tester5`, `protected`) cannot
-be restored/cloned destructively and never deleted by Blueprint.
+be restored (and protected accounts cannot be overwritten) and are never deleted or
+modified by Blueprint; they remain readable clone sources.
 
 ## Foundry
 

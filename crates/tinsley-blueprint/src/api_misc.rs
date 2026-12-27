@@ -161,6 +161,7 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
     let blueprint_seconds = ((now - st.started_ms) as f64 / 1000.0).max(0.0);
     let cpu_available = sys.cpu_percent.is_some() || sys.memory_mb.is_some();
     Ok(json!({
+        "environment": st.cfg.environment.to_json(),
         "server_time_ms": now,
         "build": {
             "commit": st.build.commit,

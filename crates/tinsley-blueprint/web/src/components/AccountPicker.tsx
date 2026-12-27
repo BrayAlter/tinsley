@@ -170,8 +170,24 @@ export function AccountPicker({
         ) : null}
       </div>
 
+      <div className="ap-summary" aria-live="polite">
+        {loading ? (
+          <span>Loading accounts…</span>
+        ) : error ? (
+          <span className="picker-error">Account list unavailable</span>
+        ) : (
+          <>
+            <span>
+              <strong>{matches.length}</strong> of {accounts.length} account{accounts.length === 1 ? '' : 's'}
+              {lower ? ` match “${trimmed}”` : ''}
+            </span>
+            {selected.length > 0 ? <span>{selected.length} selected</span> : null}
+          </>
+        )}
+      </div>
+
       <div className="picker-pop picker-pop-static" id={listId} role="listbox" aria-label="Accounts" aria-multiselectable={multiple || undefined} ref={listRef}>
-        {loading ? <div className="picker-note">Loading accounts…</div> : null}
+        {loading && accounts.length === 0 ? <div className="picker-note">Loading accounts…</div> : null}
         {error ? (
           <div className="picker-note picker-error">
             Could not load accounts: {error.message}

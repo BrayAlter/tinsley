@@ -27,15 +27,15 @@ ports against isolated data stages. See `VERIFICATION.md` for evidence.
 
 | Area | Capabilities |
 |---|---|
-| Overview | Real service health (netstat + TCP/HTTP probes), process resource sample (cached 5 s), account count, build/dataset posture, recorder stats, recent audit activity. Unavailable metrics are reported as null, never estimated. |
+| Overview | Real service health (netstat + TCP/HTTP probes), 15 s persisted metrics history with real SVG charts (nulls shown as gaps), account count, build/dataset posture, recorder stats, recent audit activity. Unavailable metrics are reported as null, never estimated. |
 | Players | Real saves discovered from `prog_<account>.json` / `progress_<account>.json`: progression summary, roster, team, bag, mail state, quest summary, account dossier. |
 | Developer Mode | Elevated owner/admin only; requires both game and recorder gateways stopped; typed confirmation; automatic checkpoint; audit entry. Operations: edit bag items and wallet via `/api/players/{account}/dev/items` and `/dev/wallet`. |
-| Game Catalog | All 3,486 authored items plus 25 character entries (3,511 total) with names/descriptions/rarity/category from local enrichment; grid/list views; server-side search, filters, sort and numbered pagination; explicit fallback tile when no extracted icon exists. |
+| Game Catalog | All 3,486 authored items plus 25 character entries (3,511 total) with names/descriptions/rarity/category from local enrichment and real extracted icons/portraits on 2,278 entries (824 validated PNGs from UE5 Zen textures; 64.9% coverage); wrapping category rail, rarity tiers, optional variant grouping, grid/list views, server-side search/filters/sort/numbered pagination; explicit fallback tile when no extracted icon exists. |
 | Sparrow Post | Admin mail composer with recipient selector, catalog attachments, preview, typed confirmation, audit, delivery history and per-recipient claim status. Sends land in `blueprint/mail.json` and are delivered by the real in-game mailbox protocol. |
 | Quest Inspector | Read-only inspection of an account's current main task, steps, actions, conditions and compatibility evidence; JSON copy/export. |
-| Rewards & Economy | Versioned reward policy editor with preview, plus economy profiles for supported Vitality overrides; see `REWARD-POLICY-AND-ECONOMY.md`. |
-| Clockwork | Service status, bounded secret-redacted log tails per service (`blueprint`, `gateway`, `recorder`, `server`), CPU/memory, diagnostic export. |
-| Archive | Checkpoint list/inspect/verify/create/clone/restore under `data/checkpoints`; mutations require both gateways stopped and typed confirmation. Restore always creates a pre-restore checkpoint. |
+| Rewards & Economy | Versioned reward policy editor with explicit active-vs-draft state, non-mutating draft preview, danger-zone reset, plus economy profiles for supported Vitality overrides; see `REWARD-POLICY-AND-ECONOMY.md`. |
+| Clockwork | Service status, real historical CPU/memory/online/latency charts, bounded secret-redacted log tails per service (`blueprint`, `gateway`, `recorder`, `server`), diagnostic export. |
+| Archive | Checkpoint list/inspect/verify/create/clone/restore under `data/checkpoints`; mutations require both gateways stopped and typed confirmation. Protected checkpoints are read-only immutable clone sources; restore always creates a pre-restore checkpoint. |
 | Foundry | Build posture, dataset integrity, compatibility report summary, blocker registry, recordings inventory, diagnostic bundle export. |
 | Services & Builds | Start/stop/restart owned game services (confirmed, audited, PID/port scoped), recorded build posture. |
 | Audit Log | Append-only `blueprint/audit.jsonl`, filterable, secret fields excluded server-side. |
@@ -88,6 +88,7 @@ economy files fall back safely to authored behavior).
 | `TINSLEY_BLUEPRINT_RECORDER_GATE_PORT` / `RECORDER_HTTP_PORT` | `40000` / `18080` | Recorder ports. |
 | `TINSLEY_BLUEPRINT_GATEWAY_BIN` / `RECORDER_BIN` | `target/release/tinsley-server.exe` | Binaries used by service control. |
 | `TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE` | unset | Set to skip the PowerShell CPU/memory sample. |
+| `TINSLEY_BLUEPRINT_ENVIRONMENT` | `isolated` | Environment indicator: `isolated`, `staging` or `live` (case-insensitive; invalid values warn and fall back to `isolated`). |
 
 The server reads Blueprint files from `<TINSLEY_DATA_DIR>/blueprint/`. In production the
 Blueprint backend and game server should point at the same data directory.
@@ -102,7 +103,8 @@ Blueprint backend and game server should point at the same data directory.
 | `sessions.json` | tinsley-server | Live session registry (`schema:1`, gateway pid, entries with account/role/map/timestamps), throttled updates, removed on disconnect. |
 | `reward_policy.json` | Blueprint | Policy store (`schema:1`, `current`, `history`) read by server reward hooks. |
 | `economy_profiles.json`, `economy_active.json` | Blueprint | Versioned profiles and active supported overrides read by server `stamina_config()`. |
-| `catalog_enrichment.json`, `assets/` | tools/operator | Enrichment data (`tools/blueprint/extract_catalog.py`); assets directory currently empty. |
+| `catalog_enrichment.json`, `assets/` | tools/operator | Enrichment data (`tools/blueprint/extract_catalog.py`) and extracted icons/portraits (`tools/blueprint/extract_icons.py`, 824 PNGs / 119.2 MiB, local gitignored runtime assets). |
+| `metrics_history.jsonl` | Blueprint | Bounded 15-second telemetry samples (CPU, memory, online players, gateway latency); 12 h retention. |
 
 `catalog_enrichment.json` is committed explicitly (`git add -f data/blueprint/catalog_enrichment.json`)
 because the rest of `data/` is gitignored runtime state.

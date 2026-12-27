@@ -1,0 +1,2326 @@
+/* ==================================================================
+   BLUEPRINT — Workflows refinement styles
+   Sparrow Post, Quest Inspector, Reward policy preview & Economy.
+   Imported after styles.css. Every rule is scoped to one of:
+   .sparrow-page, .quests-page, .rewards-page, .economy-panel
+   Uses only Core tokens (palette, surfaces, lines, radii, fonts).
+   ================================================================== */
+
+/* ------------------------------------------------------------------
+   Shared page frame
+   ------------------------------------------------------------------ */
+
+.sparrow-page,
+.quests-page,
+.rewards-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.economy-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* PageHeader drops an empty eyebrow wrapper when no kicker copy is passed. */
+.sparrow-page .page-head .eyebrow:empty,
+.quests-page .page-head .eyebrow:empty,
+.rewards-page .page-head .eyebrow:empty {
+  display: none;
+}
+
+.sparrow-page .card-actions .meta-stamp,
+.rewards-page .card-actions .meta-stamp,
+.sparrow-page .meta-stamp,
+.quests-page .meta-stamp {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--faint);
+  letter-spacing: 0;
+}
+
+/* ==================================================================
+   1. SPARROW POST
+   ================================================================== */
+
+.sparrow-page .sparrow-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(380px, 0.96fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.sparrow-page .sparrow-compose,
+.sparrow-page .sparrow-history {
+  min-width: 0;
+}
+
+.sparrow-page .sparrow-compose .composer {
+  gap: 16px;
+}
+
+/* Recipient mode summary ------------------------------------------- */
+
+.sparrow-page .wfm-recipient-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.sparrow-page .wfm-recipient-state .icon {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.sparrow-page .wfm-recipient-state.is-ready {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.sparrow-page .wfm-recipient-state.is-ready .icon {
+  color: var(--ok);
+}
+
+.sparrow-page .wfm-recipient-state.is-broadcast {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+  color: var(--ivory);
+}
+
+.sparrow-page .wfm-recipient-state.is-broadcast .icon {
+  color: var(--gold-bright);
+}
+
+.sparrow-page .wfm-recipient-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sparrow-page .wfm-recipient-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.sparrow-page .wfm-clear-btn {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.sparrow-page .wfm-clear-btn:hover {
+  border-color: var(--line-strong);
+  background: rgba(228, 234, 242, 0.06);
+  color: var(--ivory);
+}
+
+.sparrow-page .wfm-clear-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+/* Composer attachments + expiry ------------------------------------ */
+
+.sparrow-page .wfm-compose-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(190px, 0.8fr);
+  gap: 16px 20px;
+  align-items: start;
+}
+
+.sparrow-page .wfm-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sparrow-page .wfm-block > .field-label {
+  margin-bottom: 0;
+}
+
+.sparrow-page .wfm-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sparrow-page .wfm-label-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sparrow-page .wfm-label-text .field-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-inset);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-2);
+}
+
+.sparrow-page .wfm-optional {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  color: var(--faint);
+}
+
+.sparrow-page .attach-list {
+  margin: 0;
+  gap: 6px;
+}
+
+.sparrow-page .attach-row {
+  padding: 7px 8px;
+  border-color: var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-inset);
+  transition: border-color 0.16s ease;
+}
+
+.sparrow-page .attach-row:hover {
+  border-color: var(--line-strong);
+}
+
+.sparrow-page .attach-name {
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.sparrow-page .expiry-block .check-line {
+  margin-bottom: 0;
+  font-size: 12.5px;
+}
+
+.sparrow-page .composer-actions {
+  padding-top: 14px;
+}
+
+.sparrow-page .composer-actions .btn-primary:disabled {
+  background: rgba(228, 234, 242, 0.035);
+  border-color: var(--line);
+  color: var(--faint);
+  font-weight: 600;
+  opacity: 0.72;
+}
+
+.sparrow-page .composer-actions .btn:not(.btn-primary):disabled {
+  opacity: 0.42;
+}
+
+.sparrow-page .composer-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* Preview column ---------------------------------------------------- */
+
+.sparrow-page .sparrow-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  position: static;
+}
+
+.sparrow-page .wfm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 15px 16px 17px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.sparrow-page .wfm-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.sparrow-page .wfm-panel-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+  color: var(--ivory);
+}
+
+/* In-game style mail card ------------------------------------------ */
+
+.sparrow-page .wfm-mail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 15px 15px 13px;
+  border: 1px solid var(--gold-line);
+  border-radius: 12px;
+  background: var(--surface-inset);
+  overflow: hidden;
+  transition: border-color 0.2s ease;
+}
+
+.sparrow-page .wfm-mail.has-errors {
+  border-color: var(--danger-line);
+}
+
+.sparrow-page .wfm-mail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.sparrow-page .wfm-mail-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sparrow-page .wfm-mail-crest {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--gold-line);
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+}
+
+.sparrow-page .wfm-mail-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sparrow-page .wfm-mail-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 19px;
+  line-height: 1.12;
+  letter-spacing: 0.005em;
+  color: var(--ivory);
+}
+
+.sparrow-page .wfm-mail-from {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--slate);
+}
+
+.sparrow-page .wfm-mail-corner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 0;
+  max-width: 58%;
+  text-align: right;
+}
+
+.sparrow-page .wfm-mail-to {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.sparrow-page .wfm-mail-time {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--faint);
+}
+
+.sparrow-page .wfm-mail-subject {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.sparrow-page .wfm-mail-subject.is-empty {
+  color: var(--faint);
+  font-weight: 600;
+  font-style: italic;
+}
+
+.sparrow-page .wfm-mail-body {
+  min-height: 96px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.sparrow-page .wfm-mail-body.is-empty {
+  color: var(--faint);
+  font-style: italic;
+}
+
+.sparrow-page .wfm-mail-items {
+  list-style: none;
+  margin: 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line-soft);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 7px;
+}
+
+.sparrow-page .wfm-mail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px 6px 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: rgba(228, 234, 242, 0.03);
+}
+
+.sparrow-page .wfm-mail-item > .item-icon {
+  flex: 0 0 auto;
+}
+
+.sparrow-page .wfm-mail-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sparrow-page .wfm-mail-item-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.sparrow-page .wfm-mail-item-cat {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--faint);
+  text-transform: capitalize;
+}
+
+.sparrow-page .wfm-mail-item-qty {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sparrow-page .wfm-mail-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.sparrow-page .wfm-mail-expiry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.sparrow-page .wfm-mail-expiry .icon {
+  flex: 0 0 auto;
+  color: var(--slate);
+}
+
+.sparrow-page .wfm-mail-seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--gold-line);
+  color: var(--gold-dim);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* Validation + server result --------------------------------------- */
+
+.sparrow-page .wfm-checklist {
+  padding-top: 2px;
+  gap: 6px;
+}
+
+.sparrow-page .wfm-checklist .checklist-row {
+  font-size: 12px;
+}
+
+.sparrow-page .wfm-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.sparrow-page .wfm-hint .icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.sparrow-page .wfm-preview-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.sparrow-page .wfm-stale {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.sparrow-page .wfm-stale .icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.sparrow-page .wfm-preview-recipients {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sparrow-page .wfm-preview-count {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sparrow-page .wfm-preview-count strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* History ----------------------------------------------------------- */
+
+.sparrow-page .history-card {
+  margin-top: 0;
+}
+
+.sparrow-page .sparrow-history .delivery-list {
+  max-height: 380px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  overscroll-behavior: contain;
+}
+
+.sparrow-page .sparrow-history .delivery-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.sparrow-page .sparrow-history .delivery-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+
+.sparrow-page .sparrow-history .delivery-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sparrow-page .delivery-list {
+  gap: 8px;
+}
+
+.sparrow-page .delivery {
+  border-color: var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+
+.sparrow-page .delivery.is-open {
+  border-color: var(--gold-line);
+}
+
+.sparrow-page .delivery-head {
+  padding: 11px 12px;
+}
+
+.sparrow-page .delivery-subject {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ivory);
+}
+
+.sparrow-page .delivery-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sparrow-page .delivery .pill-row {
+  gap: 4px;
+}
+
+.sparrow-page .delivery-detail {
+  padding: 12px 12px 13px;
+  border-top-color: var(--line-soft);
+  background: rgba(9, 15, 23, 0.3);
+}
+
+.sparrow-page .delivery-detail .wfm-mail-items {
+  margin-top: 6px;
+}
+
+.sparrow-page .mail-body-preview {
+  border-color: var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.sparrow-page .delivery-detail .table-wrap {
+  margin-top: 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+}
+
+/* Account picker: distinct hover vs selected + visible scrollbar ------- */
+
+.sparrow-page .account-picker .selected-chips,
+.quests-page .account-picker .selected-chips {
+  gap: 5px;
+}
+
+.sparrow-page .account-picker .picker-pop-static,
+.quests-page .account-picker .picker-pop-static {
+  max-height: 208px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--gold-dim) rgba(228, 234, 242, 0.05);
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.sparrow-page .account-picker .picker-pop-static::-webkit-scrollbar,
+.quests-page .account-picker .picker-pop-static::-webkit-scrollbar {
+  width: 9px;
+}
+
+.sparrow-page .account-picker .picker-pop-static::-webkit-scrollbar-track,
+.quests-page .account-picker .picker-pop-static::-webkit-scrollbar-track {
+  border-radius: 999px;
+  background: rgba(228, 234, 242, 0.05);
+}
+
+.sparrow-page .account-picker .picker-pop-static::-webkit-scrollbar-thumb,
+.quests-page .account-picker .picker-pop-static::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: var(--gold-dim);
+  background-clip: padding-box;
+}
+
+.sparrow-page .account-picker .picker-option-account.is-active:not(.is-picked),
+.sparrow-page .account-picker .picker-option-account:hover:not(.is-picked):not(:disabled),
+.quests-page .account-picker .picker-option-account.is-active:not(.is-picked),
+.quests-page .account-picker .picker-option-account:hover:not(.is-picked):not(:disabled) {
+  background: rgba(228, 234, 242, 0.06);
+  border-color: var(--line);
+}
+
+.sparrow-page .account-picker .picker-option-account.is-picked,
+.quests-page .account-picker .picker-option-account.is-picked {
+  background: var(--gold-soft);
+  border-color: var(--gold-line);
+}
+
+.sparrow-page .account-picker .picker-option-account.is-picked.is-active,
+.sparrow-page .account-picker .picker-option-account.is-picked:hover,
+.quests-page .account-picker .picker-option-account.is-picked.is-active,
+.quests-page .account-picker .picker-option-account.is-picked:hover {
+  background: rgba(198, 174, 125, 0.19);
+  border-color: var(--gold);
+}
+
+/* ==================================================================
+   2. QUEST INSPECTOR
+   ================================================================== */
+
+.quests-page .quest-target {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.quests-page .quest-target-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.quests-page .quest-target-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ivory);
+}
+
+.quests-page .quest-target-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.quests-page .quest-target-sub::before {
+  content: '·';
+  margin-right: 8px;
+  color: var(--faint);
+}
+
+.quests-page .quest-picker-wrap {
+  flex: 1 1 320px;
+  max-width: 520px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.quests-page .quest-clear {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.quests-page .quest-empty-card {
+  padding: 6px;
+}
+
+.quests-page .quest-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Progression hero -------------------------------------------------- */
+
+.quests-page .quest-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.quests-page .quest-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+}
+
+.quests-page .quest-hero-main {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.quests-page .quest-hero-label {
+  display: block;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--slate);
+}
+
+.quests-page .quest-hero-title {
+  margin: 4px 0 9px;
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -0.012em;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.quests-page .quest-hero-title.is-empty {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.quests-page .quest-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quests-page .quest-fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: var(--surface-inset);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.quests-page .quest-fact-k {
+  font-size: 11px;
+  color: var(--slate);
+}
+
+.quests-page .quest-fact .mono {
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.quests-page .quest-hero-note {
+  margin: 10px 0 0;
+  max-width: 70ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.quests-page .quest-hero-stats {
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--line-soft);
+}
+
+.quests-page .quest-stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-width: 86px;
+  padding: 9px 14px;
+  background: var(--surface-inset);
+}
+
+.quests-page .quest-stat .mini-label {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.quests-page .quest-stat-num {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 21px;
+  line-height: 1.05;
+  color: var(--ivory);
+}
+
+.quests-page .quest-stat-num.is-alert {
+  color: var(--gold-bright);
+}
+
+/* Progression stepper ---------------------------------------------- */
+
+.quests-page .quest-hero-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.quests-page .quest-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.quests-page .quest-steps {
+  list-style: none;
+  margin: 0;
+  padding: 2px 2px 4px;
+  display: flex;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.quests-page .quest-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 0 112px;
+  min-width: 112px;
+  margin-right: 16px;
+  padding: 8px 11px 8px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--surface-inset);
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.quests-page .quest-step:last-child {
+  margin-right: 0;
+}
+
+.quests-page .quest-step + .quest-step::before {
+  content: '';
+  position: absolute;
+  left: -17px;
+  top: 50%;
+  width: 16px;
+  height: 1px;
+  background: var(--gold-line);
+}
+
+.quests-page .quest-step-node {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.quests-page .quest-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.quests-page .quest-step-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.quests-page .quest-step-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--gold-bright);
+}
+
+.quests-page .quest-step-tag.is-done {
+  color: var(--faint);
+  font-weight: 500;
+}
+
+.quests-page .quest-step.is-done .quest-step-node {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+}
+
+.quests-page .quest-step.is-done .quest-step-label {
+  color: var(--text);
+}
+
+.quests-page .quest-step.is-current {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+}
+
+.quests-page .quest-step.is-current .quest-step-node {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: #101824;
+  font-weight: 700;
+}
+
+.quests-page .quest-step.is-current .quest-step-label {
+  color: var(--ivory);
+}
+
+.quests-page .quest-step.is-upcoming,
+.quests-page .quest-step.is-unknown {
+  opacity: 0.72;
+}
+
+.quests-page .quest-track {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.quests-page .quest-track-bar {
+  position: relative;
+  flex: 1 1 200px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+.quests-page .quest-track-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--gold-dim);
+}
+
+.quests-page .quest-track-dot {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--gold);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 3px var(--gold-soft);
+}
+
+.quests-page .quest-track-text {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.quests-page .quest-step-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+/* Two-column body --------------------------------------------------- */
+
+.quests-page .quest-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.quests-page .quest-col-main,
+.quests-page .quest-col-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Conditions -------------------------------------------------------- */
+
+.quests-page .quest-legend {
+  display: flex;
+  align-items: center;
+  gap: 7px 14px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.quests-page .quest-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quests-page .quest-legend-item.is-zero {
+  opacity: 0.42;
+}
+
+.quests-page .quest-legend-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.quests-page .quest-cond-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quests-page .quest-cond {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+
+.quests-page .quest-cond.is-danger {
+  border-color: var(--danger-line);
+  background: rgba(242, 147, 138, 0.05);
+}
+
+.quests-page .quest-cond.is-violet {
+  border-color: var(--violet-line);
+  background: rgba(195, 166, 239, 0.05);
+}
+
+.quests-page .quest-cond-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--slate);
+}
+
+.quests-page .quest-cond.is-ok .quest-cond-mark {
+  border-color: var(--ok-line);
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.quests-page .quest-cond.is-danger .quest-cond-mark {
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.quests-page .quest-cond.is-warn .quest-cond-mark {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.quests-page .quest-cond.is-violet .quest-cond-mark {
+  border-color: var(--violet-line);
+  background: var(--violet-bg);
+  color: var(--violet);
+}
+
+.quests-page .quest-cond.is-info .quest-cond-mark {
+  border-color: var(--info-line);
+  background: var(--info-bg);
+  color: var(--info);
+}
+
+.quests-page .quest-cond-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.quests-page .quest-cond-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.quests-page .quest-cond-kind {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.quests-page .quest-cond-detail {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.quests-page .quest-cond-raw {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+/* Side cards -------------------------------------------------------- */
+
+.quests-page .quest-none {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.quests-page .quest-none .icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--ok);
+}
+
+.quests-page .quest-blocker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quests-page .quest-blocker-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--danger-line);
+  border-radius: 8px;
+  background: var(--danger-bg);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.quests-page .quest-blocker-list .icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--danger);
+}
+
+.quests-page .quest-inset {
+  max-height: 210px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  border-radius: 8px;
+}
+
+.quests-page .quest-inset-sm {
+  max-height: 150px;
+}
+
+.quests-page .quest-foot-note {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.quests-page .quest-tech {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.quests-page .quest-tech > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.quests-page .quest-tech > summary::-webkit-details-marker {
+  display: none;
+}
+
+.quests-page .quest-tech > summary:hover {
+  color: var(--ivory);
+}
+
+.quests-page .quest-tech > summary:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+
+.quests-page .quest-tech[open] > summary {
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.quests-page .quest-tech-body {
+  margin: 0;
+  padding: 10px 14px 13px;
+}
+
+.quests-page .quest-tech-body > .kv-row:last-child {
+  border-bottom: 0;
+}
+
+.quests-page .quest-status-key {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.quests-page .quest-status-key > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.quests-page .quest-status-key > summary::-webkit-details-marker {
+  display: none;
+}
+
+.quests-page .quest-status-key > summary:hover {
+  color: var(--ivory);
+}
+
+.quests-page .quest-status-key > summary:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+
+.quests-page .quest-status-key[open] > summary {
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.quests-page .quest-status-key-list {
+  list-style: none;
+  margin: 0;
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quests-page .quest-status-key-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* ==================================================================
+   3. REWARD POLICY
+   ================================================================== */
+
+.rewards-page .policy-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px 26px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.rewards-page .policy-bar-item {
+  gap: 3px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.rewards-page .policy-version {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 20px;
+  line-height: 1.1;
+  color: var(--gold-bright);
+}
+
+.rewards-page .policy-bar-state {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.rewards-page .policy-action-sep {
+  display: inline-block;
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--line);
+  flex: 0 0 auto;
+}
+
+.rewards-page .policy-actions-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.rewards-page .policy-actions-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.rewards-page .policy-actions-hint .icon {
+  flex: 0 0 auto;
+  color: var(--slate);
+}
+
+.rewards-page .policy-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.rewards-page .policy-draft-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: -4px 0 0;
+  padding: 9px 13px;
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-sm);
+  background: var(--gold-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.rewards-page .policy-draft-note .icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--gold-bright);
+}
+
+.rewards-page .grid-rewards {
+  grid-template-columns: minmax(0, 1.35fr) minmax(380px, 1fr);
+}
+
+.rewards-page .policy-section-head {
+  margin-bottom: 10px;
+}
+
+.rewards-page .policy-section-title {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: 14.5px;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  color: var(--ivory);
+}
+
+.rewards-page .policy-section-hint {
+  margin-top: 3px;
+  max-width: 72ch;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.rewards-page .policy-row {
+  padding: 7px 0;
+}
+
+.rewards-page .policy-row-name {
+  font-size: 13px;
+}
+
+.rewards-page .source-card {
+  padding: 14px 0 2px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.rewards-page .source-card:first-child {
+  border-top-color: var(--line-soft);
+}
+
+.rewards-page .source-title {
+  color: var(--ivory);
+  font-size: 15px;
+}
+
+.rewards-page .source-item {
+  border-color: var(--line-soft);
+  background: var(--surface-inset);
+}
+
+.rewards-page .add-disclosure {
+  border-color: var(--line);
+  background: transparent;
+}
+
+.rewards-page .policy-version-row {
+  margin: 4px 0 2px;
+}
+
+.rewards-page .policy-version-row .policy-version {
+  font-size: 17px;
+}
+
+/* Preview panel ----------------------------------------------------- */
+
+.rewards-page .sticky-wrap {
+  position: sticky;
+  top: calc(var(--topbar-h) + 18px);
+  max-height: calc(100vh - var(--topbar-h) - 36px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  overscroll-behavior: contain;
+}
+
+.rewards-page .wfm-preview-lead {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.rewards-page .preview-result {
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.rewards-page .wfm-eval-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+
+.rewards-page .wfm-eval-bar.is-draft {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+}
+
+.rewards-page .wfm-eval-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.rewards-page .wfm-eval-tag .icon {
+  flex: 0 0 auto;
+  color: var(--slate);
+}
+
+.rewards-page .wfm-eval-bar.is-draft .wfm-eval-tag {
+  color: var(--ivory);
+}
+
+.rewards-page .wfm-eval-bar.is-draft .wfm-eval-tag .icon {
+  color: var(--gold-bright);
+}
+
+.rewards-page .wfm-eval-meta {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.rewards-page .wfm-eval-meta .mono {
+  color: var(--text-2);
+}
+
+.rewards-page .wfm-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.rewards-page .wfm-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+
+.rewards-page .wfm-stat.is-accent {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+}
+
+.rewards-page .wfm-stat .mini-label {
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+}
+
+.rewards-page .wfm-stat-num {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 20px;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  color: var(--ivory);
+}
+
+.rewards-page .wfm-stat.is-accent .wfm-stat-num {
+  color: var(--gold-bright);
+}
+
+.rewards-page .wfm-stat-num small {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+.rewards-page .wfm-stat-sub {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--faint);
+}
+
+.rewards-page .wfm-calc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rewards-page .wfm-calc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.rewards-page .wfm-calc-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.rewards-page .wfm-calc-legend .icon {
+  color: var(--gold-dim);
+}
+
+.rewards-page .wfm-calc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rewards-page .wfm-calc-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+
+.rewards-page .wfm-calc-row.is-protected {
+  border-color: var(--gold-line);
+}
+
+.rewards-page .wfm-calc-row > .item-icon {
+  flex: 0 0 auto;
+}
+
+.rewards-page .wfm-calc-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rewards-page .wfm-calc-name-row {
+  display: flex;
+  align-items: center;
+  gap: 4px 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rewards-page .wfm-calc-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.rewards-page .wfm-calc-name-row .pill,
+.rewards-page .wfm-calc-name-row .rarity-pill {
+  font-size: 10.5px;
+}
+
+.rewards-page .wfm-calc-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px 5px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--faint);
+}
+
+.rewards-page .wfm-calc-meta .mono {
+  font-size: 10.5px;
+}
+
+.rewards-page .wfm-calc-strip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.rewards-page .wfm-calc-from {
+  color: var(--muted);
+}
+
+.rewards-page .wfm-calc-strip .icon {
+  color: var(--gold-dim);
+}
+
+.rewards-page .wfm-calc-to {
+  color: var(--ivory);
+  font-weight: 600;
+}
+
+.rewards-page .wfm-calc-to.is-changed {
+  color: var(--gold-bright);
+}
+
+.rewards-page .preview-lists {
+  gap: 12px 16px;
+}
+
+.rewards-page .preview-lists .mini-label {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.rewards-page .wfm-final {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border: 1px solid var(--gold-line);
+  border-radius: 9px;
+  background: var(--gold-soft);
+}
+
+.rewards-page .wfm-final-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rewards-page .wfm-final-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.rewards-page .wfm-final-name {
+  color: var(--ivory);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.rewards-page .wfm-final-qty {
+  flex: 0 0 auto;
+  color: var(--gold-bright);
+  font-weight: 600;
+}
+
+/* ==================================================================
+   4. ECONOMY PROFILES
+   ================================================================== */
+
+.economy-panel .grid-economy {
+  grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.5fr);
+}
+
+.economy-panel .profile-list {
+  gap: 8px;
+}
+
+.economy-panel .profile-card {
+  gap: 5px;
+  padding: 12px 13px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-inset);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.economy-panel .profile-card:hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.economy-panel .profile-card.is-selected {
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+  box-shadow: none;
+}
+
+.economy-panel .profile-card:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.economy-panel .profile-card-name {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+  color: var(--ivory);
+}
+
+.economy-panel .profile-card-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.economy-panel .profile-card-meta {
+  gap: 3px 5px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.economy-panel .profile-card-id {
+  display: inline-block;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.economy-panel .profile-card-status {
+  color: var(--muted);
+}
+
+.economy-panel .eco-detail-status {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.economy-panel .eco-detail-status-text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.economy-panel .profile-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.economy-panel .eco-facts {
+  margin: 0;
+}
+
+.economy-panel .eco-field-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.economy-panel .eco-field-count {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+
+.economy-panel .eco-field-count .mini-label {
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+}
+
+.economy-panel .eco-count-num {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 18px;
+  line-height: 1.1;
+  color: var(--ivory);
+}
+
+.economy-panel .eco-count-num.is-inert {
+  color: var(--muted);
+}
+
+.economy-panel .eco-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.economy-panel .eco-fields-table td {
+  vertical-align: top;
+}
+
+.economy-panel .eco-field-key {
+  font-size: 12px;
+  color: var(--ivory);
+  overflow-wrap: anywhere;
+}
+
+.economy-panel .eco-field-value {
+  max-width: 280px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.economy-panel .eco-field-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.economy-panel .eco-field-reason {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.economy-panel .eco-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.economy-panel .eco-note .icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+/* ------------------------------------------------------------------
+   Responsive
+   ------------------------------------------------------------------ */
+
+@media (max-width: 1120px) {
+  .sparrow-page .sparrow-grid,
+  .quests-page .quest-grid,
+  .rewards-page .grid-rewards,
+  .economy-panel .grid-economy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sparrow-page .sparrow-preview,
+  .rewards-page .sticky-wrap {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 860px) {
+  .sparrow-page .wfm-compose-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .quests-page .quest-hero {
+    padding: 15px 16px;
+  }
+
+  .quests-page .quest-hero-stats {
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .quests-page .quest-stat {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .sparrow-page .sparrow-compose .card-body,
+  .sparrow-page .sparrow-history .card-body {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .sparrow-page .wfm-mail-corner {
+    align-items: flex-start;
+    max-width: 100%;
+    text-align: left;
+  }
+
+  .sparrow-page .wfm-mail-items {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+
+  .rewards-page .wfm-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rewards-page .policy-bar-state {
+    margin-left: 0;
+  }
+
+  .rewards-page .preview-lists {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rewards-page .wfm-calc-row {
+    flex-wrap: wrap;
+  }
+
+  .rewards-page .wfm-calc-strip {
+    margin-left: 46px;
+  }
+
+  .quests-page .quest-target {
+    padding: 9px 12px;
+  }
+
+  .quests-page .quest-clear {
+    margin-left: 0;
+  }
+
+  .economy-panel .eco-field-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .sparrow-page .wfm-mail {
+    padding: 13px 12px 12px;
+  }
+
+  .sparrow-page .wfm-mail-items {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .quests-page .quest-hero-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .quests-page .quest-hero-title {
+    font-size: 20px;
+  }
+
+  .quests-page .quest-cond {
+    padding: 10px;
+  }
+
+  .rewards-page .wfm-calc-strip {
+    margin-left: 0;
+  }
+
+  .rewards-page .wfm-calc-legend {
+    display: none;
+  }
+
+  .economy-panel .eco-field-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sparrow-page *,
+  .quests-page *,
+  .rewards-page *,
+  .economy-panel * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* ------------------------------------------------------------------
+   Round-3 review fixes: reward danger zone, disabled save, quest details
+   ------------------------------------------------------------------ */
+
+.rewards-page .btn-primary:disabled {
+  background: transparent !important;
+  border-color: var(--line) !important;
+  color: var(--slate) !important;
+  box-shadow: none !important;
+  opacity: 0.55;
+}
+
+.rewards-page .policy-danger-zone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(242, 147, 138, 0.28);
+  border-radius: 10px;
+  background: rgba(242, 147, 138, 0.045);
+}
+
+.rewards-page .policy-danger-zone .mini-label {
+  color: var(--danger);
+}
+
+.rewards-page .policy-danger-zone .fine-print {
+  margin: 3px 0 0;
+  max-width: 68ch;
+}
+
+.quests-page .quest-action-tech {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px;
+}
+
+.quests-page .quest-action-tech > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--slate);
+  list-style: none;
+}
+
+.quests-page .quest-action-tech > summary::-webkit-details-marker {
+  display: none;
+}
+
+.quests-page .quest-action-tech > summary::before {
+  content: '▸ ';
+  color: var(--faint);
+}
+
+.quests-page .quest-action-tech[open] > summary::before {
+  content: '▾ ';
+}
+
+.quests-page .quest-action-tech-body {
+  margin-top: 8px;
+}
+
+/* Mobile overflow containment: quest inspector */
+@media (max-width: 900px) {
+  .quests-page .quest-hero,
+  .quests-page .quest-hero-top,
+  .quests-page .quest-hero-main,
+  .quests-page .quest-hero-progress,
+  .quests-page .quest-hero-stats,
+  .quests-page .quest-grid,
+  .quests-page .quest-col-main,
+  .quests-page .quest-col-side,
+  .quests-page .card {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .quests-page .quest-hero-stats,
+  .quests-page .quest-steps {
+    width: 100%;
+  }
+
+  .quests-page .table-wrap {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}

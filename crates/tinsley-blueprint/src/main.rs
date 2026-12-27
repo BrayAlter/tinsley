@@ -52,11 +52,14 @@ async fn main() {
     };
     tracing::info!(
         listen = %addr,
+        environment = %state.cfg.environment.id(),
+        environment_label = %state.cfg.environment.label(),
         data_dir = %state.cfg.data_dir.display(),
         bp_dir = %state.cfg.bp_dir.display(),
         web_dist = %state.cfg.web_dist.display(),
         "Tinsley Blueprint backend listening (independent of game server lifecycle)"
     );
+    tinsley_blueprint::api_monitor::spawn_sampler(state.clone());
     let app = build_router(state);
     if let Err(e) = axum::serve(
         listener,

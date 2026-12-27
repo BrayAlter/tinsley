@@ -218,6 +218,10 @@ pub struct PreviewReq {
     pub category: String,
     #[serde(default)]
     pub base_rewards: Vec<RewardAmount>,
+    /// Optional full draft RewardPolicy. Evaluated without saving, version
+    /// bumping or auditing; omitted means the active saved policy.
+    #[serde(default)]
+    pub policy: Option<RewardPolicy>,
 }
 
 pub async fn preview(
@@ -240,14 +244,25 @@ pub async fn preview(
     let catalog = load_catalog(&st.cfg);
     let file = load_policy_store(&st.store);
     let cur = file.current.unwrap();
+    let saved_policy_version = cur.version;
+    let (eval_policy, eval_version, evaluated_policy) = match req.policy {
+        Some(mut draft) => {
+            // Same normalize + validate path as PUT /api/rewards/policy.
+            draft.normalize();
+            validate_policy(&draft, &catalog)?;
+            let _ = evaluate_policy(&draft, 0, &catalog, "", "", &[]);
+            (draft, 0u64, "draft")
+        }
+        None => (cur.policy.clone(), saved_policy_version, "saved"),
+    };
     let base: Vec<(String, u64)> = req
         .base_rewards
         .iter()
         .map(|r| (r.item_id.clone(), r.count))
         .collect();
     let out = evaluate_policy(
-        &cur.policy,
-        cur.version,
+        &eval_policy,
+        eval_version,
         &catalog,
         &req.source,
         &req.category,
@@ -257,6 +272,8 @@ pub async fn preview(
     if let Some(obj) = v.as_object_mut() {
         let final_rewards = obj.remove("final_rewards").unwrap_or(json!([]));
         obj.insert("final".into(), final_rewards);
+        obj.insert("evaluated_policy".into(), json!(evaluated_policy));
+        obj.insert("saved_policy_version".into(), json!(saved_policy_version));
     }
     Ok(Json(v))
 }

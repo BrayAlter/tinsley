@@ -1,6 +1,7 @@
 // Defensive normalisers for API payloads. They keep the UI stable when optional
 // fields are missing and never invent values — absent data stays null / empty.
 
+import { FALLBACK_ENVIRONMENT } from './types';
 import { asArray, text, toNum } from './format';
 import type {
   AdminSummary,
@@ -17,6 +18,7 @@ import type {
   CloneResult,
   EconomyProfile,
   EconomyProfilesResponse,
+  EnvironmentInfo,
   Feature,
   FoundryBlocker,
   FoundryDataset,
@@ -28,6 +30,8 @@ import type {
   MailDelivery,
   MailPreview,
   MailSendResponse,
+  MonitorHistory,
+  MonitorHistorySample,
   MonitorStatus,
   PlayerDetail,
   PlayerListResponse,
@@ -111,6 +115,40 @@ export function normalizeServices(raw: unknown): ServiceStatus[] {
     .filter((s) => s.id !== '');
 }
 
+/* Environment & auth status */
+
+const ENVIRONMENT_IDS = ['isolated', 'staging', 'live'] as const;
+
+/**
+ * Reads the backend-reported environment defensively. Absent or malformed data
+ * falls back to the explicit "Environment unknown" state; never inferred.
+ */
+export function normalizeEnvironment(raw: unknown): EnvironmentInfo {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...FALLBACK_ENVIRONMENT };
+  const r = rec(raw);
+  const id = str(r.id).trim().toLowerCase();
+  if (!id) return { ...FALLBACK_ENVIRONMENT };
+  const known = (ENVIRONMENT_IDS as readonly string[]).includes(id);
+  const label = str(r.label).trim();
+  const isLive = typeof r.is_live === 'boolean' ? r.is_live : id === 'live';
+  return {
+    id: known ? id : str(r.id).trim(),
+    label: label || (known ? (id === 'live' ? 'Live Tinsley' : id === 'staging' ? 'Staging' : 'Isolated development') : id),
+    description: str(r.description).trim(),
+    is_live: isLive,
+  };
+}
+
+export function normalizeAuthStatus(raw: unknown): import('./types').AuthStatus {
+  const o = rec(raw);
+  return {
+    initialized: Boolean(o.initialized),
+    product: str(o.product),
+    tagline: str(o.tagline),
+    environment: normalizeEnvironment(o.environment),
+  };
+}
+
 /* Overview */
 
 export function normalizeOverview(raw: unknown): import('./types').Overview {
@@ -124,6 +162,7 @@ export function normalizeOverview(raw: unknown): import('./types').Overview {
   const backup = o.last_backup && typeof o.last_backup === 'object' ? rec(o.last_backup) : null;
   return {
     server_time_ms: toNum(o.server_time_ms) ?? Date.now(),
+    environment: normalizeEnvironment(o.environment),
     build: {
       commit: str(build.commit),
       branch: str(build.branch),
@@ -658,6 +697,37 @@ export function normalizeMonitorStatus(raw: unknown): MonitorStatus {
     },
     logs,
     updated_at_ms: toNum(r.updated_at_ms) ?? Date.now(),
+  };
+}
+
+/**
+ * GET /api/monitor/history — only real samples are kept. Any missing measurement
+ * stays null (rendered as a gap in charts), never zero or interpolated.
+ */
+export function normalizeMonitorHistory(raw: unknown): MonitorHistory {
+  const r = rec(raw);
+  const samples: MonitorHistorySample[] = asArray<unknown>(r.samples)
+    .map((s) => {
+      const sr = rec(s);
+      const ts = toNum(sr.ts_ms);
+      if (ts === null) return null;
+      return {
+        ts_ms: ts,
+        cpu_percent: toNum(sr.cpu_percent),
+        memory_mb: toNum(sr.memory_mb),
+        online_players: toNum(sr.online_players),
+        gateway_latency_ms: toNum(sr.gateway_latency_ms),
+      } satisfies MonitorHistorySample;
+    })
+    .filter((s): s is MonitorHistorySample => s !== null)
+    .sort((a, b) => a.ts_ms - b.ts_ms);
+  const generated = toNum(r.generated_at_ms) ?? Date.now();
+  return {
+    samples,
+    interval_seconds: toNum(r.interval_seconds) ?? 15,
+    retention_minutes: toNum(r.retention_minutes) ?? 60,
+    generated_at_ms: generated,
+    notes: asArray<unknown>(r.notes).map((n) => str(n)).filter(Boolean),
   };
 }
 

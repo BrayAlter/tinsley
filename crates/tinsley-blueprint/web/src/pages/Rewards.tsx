@@ -8,9 +8,9 @@ import type { CatalogItem, CatalogMeta, Id, RewardPolicy, RewardPreview, RewardS
 import { navigate, routeHref } from '../router';
 import type { Route } from '../router';
 import { isAdminRole, useCapability, useSession } from '../session';
-import { cx, fmtDateTime, fmtMultiplier, fmtNumber, fmtRelative, heuristicTone, text } from '../format';
+import { cx, fmtDateTime, fmtMultiplier, fmtNumber, fmtRelative, text } from '../format';
 import { Icon } from '../components/Icons';
-import { ItemIcon, ItemPicker } from '../components/CatalogBits';
+import { ItemIcon, ItemPicker, RarityPill } from '../components/CatalogBits';
 import { NumberField } from '../components/NumberField';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataValue } from '../components/DataValue';
@@ -23,11 +23,11 @@ export function RewardsPage({ route }: { route: Route }) {
   const setTab = (next: string) => navigate(next === 'economy' ? 'rewards?tab=economy' : 'rewards', { replace: true });
 
   return (
-    <>
+    <div className="rewards-page">
       <PageHeader
-        eyebrow="World"
+        eyebrow={null}
         title="Rewards & Economy"
-        description="Tune reward quantities deterministically and manage economy profiles. Policies are versioned; changes never retroactively pay already-claimed rewards and never alter drop probabilities or gacha rates."
+        description="Tune reward quantities deterministically and manage economy profiles. Changes are versioned and never affect already-claimed rewards."
       />
       <div className="page-tabs">
         <Tabs
@@ -41,7 +41,7 @@ export function RewardsPage({ route }: { route: Route }) {
         />
       </div>
       {tab === 'economy' ? <EconomyPanel /> : <PolicyPanel />}
-    </>
+    </div>
   );
 }
 
@@ -338,46 +338,24 @@ function PolicyPanel() {
     setNewSourceError(null);
   };
 
-  const header = (
-    <PageHeader
-      eyebrow={
-        <>
-          World <span className="crumb-sep">/</span> Rewards &amp; Economy
-        </>
-      }
-      title="Reward policy"
-      description="Authored base rewards pass through the global multiplier, a category override, an optional source override, then additions, removals and replacements. Protected progression-critical items are never multiplied or removed. Preview runs the server's deterministic engine against the saved policy."
-    />
-  );
-
   if (loading && !draft) {
     return (
-      <>
-        {header}
-        <div className="card">
-          <SkeletonRows rows={8} />
-        </div>
-      </>
+      <div className="card">
+        <SkeletonRows rows={8} />
+      </div>
     );
   }
 
   if (loadError && !draft) {
-    return (
-      <>
-        {header}
-        <ErrorState error={loadError} onRetry={() => void load(false)} title="Could not load the reward policy" />
-      </>
-    );
+    return <ErrorState error={loadError} onRetry={() => void load(false)} title="Could not load the reward policy" />;
   }
 
-  if (!draft || !saved) return header;
+  if (!draft || !saved) return null;
 
   const protectedSet = new Set(draft.protected_item_ids.map(text));
 
   return (
     <>
-      {header}
-
       <CapabilityNotice id="reward_policy" />
 
       {policyBlocked ? (
@@ -394,13 +372,13 @@ function PolicyPanel() {
 
       <div className="policy-bar">
         <div className="policy-bar-item">
-          <span className="mini-label">Policy version</span>
-          <span className="policy-version">v{draft.version}</span>
+          <span className="mini-label">Active policy version</span>
+          <span className="policy-version">v{saved.version}</span>
         </div>
         <div className="policy-bar-item">
           <span className="mini-label">Updated</span>
           <span>
-            {fmtDateTime(draft.updated_at_ms)} <span className="muted-text">({fmtRelative(draft.updated_at_ms)})</span>
+            {fmtDateTime(saved.updated_at_ms)} <span className="muted-text">({fmtRelative(saved.updated_at_ms)})</span>
           </span>
         </div>
         <div className="policy-bar-item">
@@ -414,30 +392,35 @@ function PolicyPanel() {
             </span>
           ) : null}
           {dirty ? (
-            <Pill tone="warn" dot>
-              Unsaved changes
+            <Pill tone="warn" icon="edit">
+              Unsaved draft · not saved · previewing draft
             </Pill>
           ) : (
-            <Pill tone="ok" dot>
-              Saved
+            <Pill tone="ok" icon="check">
+              No unsaved changes · preview uses active v{saved.version}
             </Pill>
           )}
         </div>
       </div>
 
+      {dirty ? (
+        <p className="policy-draft-note">
+          <Icon name="edit" size={14} />
+          <span>
+            Previewing the draft is read-only. Saving applies it as <span className="mono">v{saved.version + 1}</span>; the active policy stays{' '}
+            <span className="mono">v{saved.version}</span> until then.
+          </span>
+        </p>
+      ) : null}
+
       <div className="grid grid-rewards">
         <div className="col-span-2 stack">
           <Card
-            eyebrow="Editor"
             title="Policy definition"
             actions={
               <>
                 <button type="button" className="btn btn-sm" onClick={discard} disabled={!dirty || !canEdit}>
-                  Discard
-                </button>
-                <button type="button" className="btn btn-sm" onClick={() => { setResetError(null); setResetOpen(true); }} disabled={!canEdit}>
-                  <Icon name="restart" size={14} />
-                  Reset to identity
+                  Discard changes
                 </button>
                 <button type="button" className="btn btn-sm btn-primary" onClick={openSave} disabled={!dirty || !canEdit || issues.length > 0} title={issues[0] ?? (dirty ? 'Apply this policy' : 'No unsaved changes')}>
                   <Icon name="check" size={15} />
@@ -491,7 +474,6 @@ function PolicyPanel() {
                     onChange={(v) => update((d) => { d.global.exp_multiplier = v ?? 0; })}
                   />
                 </div>
-                <p className="fine-print">Quick presets: 1, 2, 3, 5, 10 — or type any custom value up to the configured limit.</p>
               </section>
 
               {/* Category overrides */}
@@ -501,8 +483,7 @@ function PolicyPanel() {
                     Category overrides
                   </h3>
                   <p className="policy-section-hint">
-                    A category multiplier <strong>replaces</strong> the global multiplier for items in that category (override, not compounded). Leave a value
-                    empty to inherit the global multiplier.
+                    A category multiplier <strong>replaces</strong> the global multiplier for items in that category. Empty inherits the global multiplier.
                   </p>
                 </div>
                 {categoryKeys.length === 0 ? (
@@ -573,7 +554,7 @@ function PolicyPanel() {
                     Source rules
                   </h3>
                   <p className="policy-section-hint">
-                    Per-source overrides: an optional multiplier, additions, removals and replacements. They run last, after global and category multipliers.
+                    Optional multiplier plus additions, removals and replacements, applied after global and category rules.
                   </p>
                 </div>
                 {Object.keys(draft.sources).length === 0 ? (
@@ -624,7 +605,7 @@ function PolicyPanel() {
                   <h3 id="pol-prot-title" className="policy-section-title">
                     Protected items
                   </h3>
-                  <p className="policy-section-hint">Progression-critical items that are never multiplied or removed by the engine, regardless of other rules.</p>
+                  <p className="policy-section-hint">Never multiplied or removed by the engine, regardless of other rules.</p>
                 </div>
                 {draft.protected_item_ids.length === 0 ? (
                   <p className="muted-text">No protected items are configured.</p>
@@ -662,7 +643,7 @@ function PolicyPanel() {
                   <h3 id="pol-limits-title" className="policy-section-title">
                     Limits &amp; versioning
                   </h3>
-                  <p className="policy-section-hint">Policy versions are immutable history. Applying a change creates a new version; claimed rewards are never recomputed.</p>
+                  <p className="policy-section-hint">Applying creates a new immutable version. Claimed rewards are never recomputed.</p>
                 </div>
                 <div className="mult-grid">
                   <Field label="Maximum multiplier" htmlFor="pol-max-mult" hint="Upper bound for any multiplier in this policy. Must be greater than 0 and at most 10000.">
@@ -677,14 +658,61 @@ function PolicyPanel() {
                     <p className="fine-print">Next save creates v{saved.version + 1}.</p>
                   </div>
                 </div>
+                <div className="policy-danger-zone">
+                  <div>
+                    <span className="mini-label">Danger zone</span>
+                    <p className="fine-print">
+                      Reset every global, category, source and protected-item rule to the default identity policy. This creates a new saved version and asks for confirmation; claimed rewards are never recomputed.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger-ghost"
+                    onClick={() => { setResetError(null); setResetOpen(true); }}
+                    disabled={!canEdit}
+                    title="Destructive: reset every rule to the default identity policy"
+                  >
+                    <Icon name="restart" size={14} />
+                    Reset to identity…
+                  </button>
+                </div>
               </section>
             </fieldset>
+
+            <div className="policy-actions-bottom">
+              <span className="policy-actions-hint">
+                {dirty ? (
+                  <>
+                    <Icon name="edit" size={13} /> Unsaved draft — not applied
+                  </>
+                ) : (
+                  <>
+                    <Icon name="check" size={13} /> Active policy v{saved.version}
+                  </>
+                )}
+              </span>
+              <div className="policy-actions-group">
+                <button type="button" className="btn btn-sm" onClick={discard} disabled={!dirty || !canEdit}>
+                  Discard changes
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={openSave}
+                  disabled={!dirty || !canEdit || issues.length > 0}
+                  title={issues[0] ?? (dirty ? 'Apply this policy' : 'No unsaved changes')}
+                >
+                  <Icon name="check" size={15} />
+                  Save policy…
+                </button>
+              </div>
+            </div>
           </Card>
         </div>
 
         <div className="stack">
           <div className="sticky-wrap">
-            <PreviewPanel policy={saved} policyVersion={saved.version} disabled={policyBlocked} />
+            <PreviewPanel saved={saved} draft={draft} dirty={dirty} draftIssues={issues.length} disabled={policyBlocked} />
           </div>
         </div>
       </div>
@@ -705,8 +733,8 @@ function PolicyPanel() {
       >
         <div className="stack-sm">
           <InlineAlert tone="gold" compact icon="shield" title="Versioned change">
-            Saving creates policy version <strong>v{draft.version + 1}</strong>. Earlier versions stay in immutable history, and rewards that were already
-            claimed are not retroactively changed. Drop probabilities and gacha rates are never affected by reward quantities.
+            Saving creates policy version <strong>v{draft.version + 1}</strong>. Earlier versions stay in immutable history; already-claimed rewards are not
+            recalculated.
           </InlineAlert>
           <dl className="kv kv-compact">
             <div className="kv-row">
@@ -756,8 +784,8 @@ function PolicyPanel() {
         onConfirm={() => void resetPolicy()}
       >
         <p className="confirm-text">
-          Every multiplier returns to the backend&apos;s default identity policy: global, category and source rules are cleared, including additions, removals and
-          replacements, and the built-in protected items are restored. The reset is versioned and audited, and cannot be undone from the interface.
+          Every multiplier returns to the default identity policy: global, category and source rules are cleared, and the built-in protected items are restored.
+          The reset is versioned, audited and cannot be undone from the interface.
         </p>
       </ConfirmDialog>
     </>
@@ -1023,68 +1051,120 @@ interface BaseRow {
   count: number | null;
 }
 
-function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolicy; policyVersion: number; disabled?: boolean }) {
+type EvaluatedPolicy = 'draft' | 'saved' | null;
+
+interface PreviewOutcome {
+  data: RewardPreview;
+  evaluated: EvaluatedPolicy;
+  savedPolicyVersion: number;
+}
+
+function PreviewPanel({
+  saved,
+  draft,
+  dirty,
+  draftIssues,
+  disabled,
+}: {
+  saved: RewardPolicy;
+  draft: RewardPolicy;
+  dirty: boolean;
+  draftIssues: number;
+  disabled?: boolean;
+}) {
   const [source, setSource] = useState('');
   const [category, setCategory] = useState('');
   const [rows, setRows] = useState<BaseRow[]>([{ key: 1, item: null, count: 1 }]);
   const rowSeq = useRef(1);
 
-  const [result, setResult] = useState<RewardPreview | null>(null);
+  const [outcome, setOutcome] = useState<PreviewOutcome | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
   const seq = useRef(0);
 
-  const sourceOptions = Object.keys(policy.sources).sort();
-  const categoryOptions = Object.keys(policy.categories).sort();
+  const sourceOptions = useMemo(
+    () => Array.from(new Set([...Object.keys(saved.sources), ...Object.keys(draft.sources)])).sort(),
+    [saved.sources, draft.sources],
+  );
+  const categoryOptions = useMemo(
+    () => Array.from(new Set([...Object.keys(saved.categories), ...Object.keys(draft.categories)])).sort(),
+    [saved.categories, draft.categories],
+  );
 
   const validRows = rows.filter((r): r is BaseRow & { item: CatalogItem; count: number } => Boolean(r.item && Number.isInteger(r.count ?? 0) && (r.count ?? 0) >= 1));
-  const rowsIssue = rows.some((r) => !r.item)
-    ? 'Choose an item for every base reward row, or remove empty rows.'
-    : rows.some((r) => !Number.isInteger(r.count ?? 0) || (r.count ?? 0) < 1)
+  const rowsIssue = rows.length === 0
+    ? 'Add at least one base reward to run the preview.'
+    : rows.some((r) => !r.item)
+      ? 'Choose an item for every base reward row, or remove empty rows.'
+      : rows.some((r) => !Number.isInteger(r.count ?? 0) || (r.count ?? 0) < 1)
       ? 'Every base reward count must be a whole number of at least 1.'
       : null;
 
+  // Any change to the draft, the saved policy, the inputs or the dirty flag re-runs the
+  // deterministic server preview. When the draft differs from the saved policy the full
+  // draft is sent as `policy` and evaluated non-mutating; otherwise the active policy is used.
   const requestKey = JSON.stringify({
-    // preview evaluates the SAVED policy → re-run whenever the saved version changes
-    policy_version: policyVersion,
+    savedVersion: saved.version,
     source: source.trim(),
     category,
     base: validRows.map((r) => ({ item_id: text(r.item.id), count: r.count })),
+    draft: dirty ? draft : null,
   });
   const debouncedKey = useDebounced(requestKey, 520);
 
   useEffect(() => {
-    let parsed: { policy_version: number; source: string; category: string; base: { item_id: string; count: number }[] };
+    let parsed: {
+      savedVersion: number;
+      source: string;
+      category: string;
+      base: { item_id: string; count: number }[];
+      draft: RewardPolicy | null;
+    };
     try {
-      parsed = JSON.parse(debouncedKey);
+      parsed = JSON.parse(debouncedKey) as typeof parsed;
     } catch {
       return;
     }
     if (disabled) return;
+    if (draftIssues > 0) {
+      setLoading(false);
+      return;
+    }
     if (!parsed.source || parsed.base.length === 0) return;
     const mySeq = ++seq.current;
     setLoading(true);
     setError(null);
-    api<unknown>('/api/rewards/preview', {
-      method: 'POST',
-      body: {
-        source: parsed.source,
-        category: parsed.category,
-        base_rewards: parsed.base.map((b) => ({ item_id: coerceItemId(b.item_id), count: b.count })),
-      },
-    })
+    const body: Record<string, unknown> = {
+      source: parsed.source,
+      category: parsed.category,
+      base_rewards: parsed.base.map((b) => ({ item_id: coerceItemId(b.item_id), count: b.count })),
+    };
+    if (parsed.draft) body.policy = parsed.draft;
+    api<unknown>('/api/rewards/preview', { method: 'POST', body })
       .then((raw) => {
         if (mySeq !== seq.current) return;
-        setResult(normalizeRewardPreview(raw));
+        const data = normalizeRewardPreview(raw);
+        const rawObj = raw && typeof raw === 'object' ? (raw as { evaluated_policy?: unknown; saved_policy_version?: unknown }) : null;
+        const reported = rawObj?.evaluated_policy;
+        const evaluated: EvaluatedPolicy = reported === 'draft' ? 'draft' : reported === 'saved' ? 'saved' : parsed.draft ? null : 'saved';
+        const savedPolicyVersion =
+          typeof rawObj?.saved_policy_version === 'number' && Number.isFinite(rawObj.saved_policy_version)
+            ? rawObj.saved_policy_version
+            : parsed.savedVersion;
+        setOutcome({ data, evaluated, savedPolicyVersion });
         setLoading(false);
       })
       .catch((err: unknown) => {
         if (mySeq !== seq.current) return;
         setError(toApiError(err));
-        setResult(null);
+        setOutcome(null);
         setLoading(false);
       });
-  }, [debouncedKey, disabled]);
+  }, [debouncedKey, disabled, draftIssues]);
+
+  const result = outcome?.data ?? null;
+  const evaluated = outcome?.evaluated ?? null;
+  const savedAtEval = outcome?.savedPolicyVersion ?? saved.version;
 
   const previewIds = useMemo<Id[]>(() => {
     if (!result) return [];
@@ -1120,17 +1200,18 @@ function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolic
     setCategory('');
     rowSeq.current = 1;
     setRows([{ key: 1, item: null, count: 1 }]);
-    setResult(null);
+    setOutcome(null);
     setError(null);
     seq.current += 1;
     setLoading(false);
   };
 
-  const staleVersion = result !== null && result.policy_version !== policyVersion;
+  const staleSaved = outcome !== null && saved.version !== savedAtEval;
+  const hasPreviewInput = source.trim() !== '' || category !== '' || rows.some((r) => r.item !== null) || outcome !== null || error !== null;
 
   if (disabled) {
     return (
-      <Card eyebrow="Deterministic check" title="Policy preview">
+      <Card title="Policy preview">
         <InlineAlert tone="warn" icon="ban" compact title="Preview unavailable">
           The backend reports the reward policy capability as unavailable, so preview is disabled.
         </InlineAlert>
@@ -1140,30 +1221,26 @@ function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolic
 
   return (
     <Card
-      eyebrow="Deterministic check"
       title="Policy preview"
+      className="wfm-preview-card"
       actions={
         loading ? (
           <span className="meta-stamp">
             <span className="spinner spinner-inline" aria-hidden="true" /> running…
           </span>
         ) : result ? (
-          <Pill tone={staleVersion ? 'warn' : 'muted'} mono>
-            evaluated policy v{result.policy_version}
+          <Pill tone={evaluated === 'draft' ? 'warn' : 'muted'} mono icon={evaluated === 'draft' ? 'edit' : 'check'}>
+            {evaluated === 'draft' ? 'draft' : `v${result.policy_version}`}
           </Pill>
         ) : null
       }
     >
       <div className="stack-sm">
-        <p className="fine-print">
-          Preview runs the server&apos;s deterministic engine against the <strong>saved</strong> policy (v{policyVersion}) — not your unsaved draft. Save the
-          policy to preview changes. Evaluation order: base → global → category override → source override → additions, removals, replacements. Source and
-          category options below list the saved policy&apos;s rules; you can also type any source id.
+        <p className="wfm-preview-lead">
+          {dirty
+            ? `Read-only check of the unsaved draft. Active policy remains v${saved.version}; nothing is saved or activated here.`
+            : `Read-only check against the active policy v${saved.version}; nothing is saved or granted.`}
         </p>
-
-        <InlineAlert tone="info" compact icon="info">
-          Unsaved edits in the policy editor are not active yet. Previews re-run automatically after you save a new policy version.
-        </InlineAlert>
 
         <div className="grid grid-2">
           <Field label="Reward source" htmlFor="preview-source">
@@ -1186,7 +1263,7 @@ function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolic
           </Field>
           <Field label="Category (optional)" htmlFor="preview-category">
             <select id="preview-category" className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
-              <option value="">No category override</option>
+              <option value="">No category</option>
               {categoryOptions.map((c) => (
                 <option key={c} value={c}>
                   {c}
@@ -1236,7 +1313,7 @@ function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolic
                   max={MAX_BASE_REWARD_COUNT}
                   ariaLabel="Base reward count"
                 />
-                <button type="button" className="icon-btn" onClick={() => removeRow(row.key)} aria-label="Remove base reward row" disabled={rows.length === 1 && !row.item}>
+                <button type="button" className="icon-btn" onClick={() => removeRow(row.key)} aria-label="Remove base reward row">
                   <Icon name="trash" size={14} />
                 </button>
               </li>
@@ -1247,42 +1324,83 @@ function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolic
               <Icon name="plus" size={14} />
               Add base reward
             </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={clearPreview}>
-              Clear preview
-            </button>
+            {hasPreviewInput ? (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={clearPreview}>
+                Clear preview
+              </button>
+            ) : null}
           </div>
         </div>
 
-        {rowsIssue ? <p className="fine-print fine-warn">{rowsIssue}</p> : null}
-        {!source.trim() ? <p className="fine-print">Enter or pick a reward source to run the preview.</p> : null}
+        {(source.trim() !== '' || rows.some((r) => r.item !== null)) && rowsIssue ? (
+          <p className="fine-print fine-warn">{rowsIssue}</p>
+        ) : null}
+        {!source.trim() ? <p className="fine-print">Enter a reward source to run the preview.</p> : null}
+
+        {draftIssues > 0 ? (
+          <InlineAlert tone="warn" compact icon="alertTriangle" title={`${draftIssues} draft validation issue${draftIssues === 1 ? '' : 's'}`}>
+            Resolve the issues listed in the policy editor to preview the draft.
+            {outcome ? ' Showing the last successful evaluation.' : ''}
+          </InlineAlert>
+        ) : null}
 
         {error ? <ErrorState compact error={error} title="Preview failed" /> : null}
 
-        {!error && !result && !loading ? (
-          <EmptyState compact icon="sliders" title="No preview yet" hint="Name a source and add at least one base reward. The server preview updates automatically as you edit." />
+        {!error && !result && !loading && draftIssues === 0 && !rowsIssue && source.trim() !== '' ? (
+          <EmptyState compact icon="sliders" title="No preview yet" hint="Add at least one base reward to see the calculation." />
         ) : null}
 
-        {result ? (
+        {result && outcome ? (
           <div className="stack-sm preview-result">
-            {staleVersion ? (
+            {staleSaved ? (
               <InlineAlert tone="warn" compact icon="alertTriangle">
-                This result was evaluated against policy v{result.policy_version}, but the saved policy is now v{policyVersion}. It refreshes automatically when
-                the preview inputs are valid — or click Preview again.
+                The active saved policy is now v{saved.version}, while this result was checked against saved v{savedAtEval}. The preview refreshes
+                automatically.
               </InlineAlert>
             ) : null}
-            <div className="preview-summary">
-              <div>
-                <span className="mini-label">Effective multiplier</span>
-                <div className="preview-mult">×{fmtMultiplier(result.effective_multiplier)}</div>
+
+            <div className={cx('wfm-eval-bar', evaluated === 'draft' && 'is-draft')}>
+              <span className={cx('wfm-eval-tag', evaluated === 'draft' && 'is-draft')}>
+                <Icon name={evaluated === 'draft' ? 'edit' : evaluated === 'saved' ? 'check' : 'info'} size={13} />
+                {evaluated === 'draft'
+                  ? 'Evaluated with unsaved draft'
+                  : evaluated === 'saved'
+                    ? `Evaluated with active policy v${result.policy_version}`
+                    : `Evaluated policy v${result.policy_version}`}
+              </span>
+              <span className="wfm-eval-meta">
+                Active saved <span className="mono">v{savedAtEval}</span>
+                {evaluated !== 'draft' ? <> · Policy version <span className="mono">v{result.policy_version}</span></> : null}
+                {evaluated === null ? ' · Draft evaluation not confirmed by the server' : null}
+              </span>
+            </div>
+
+            <div className="wfm-stats">
+              <div className="wfm-stat">
+                <span className="mini-label">Original reward</span>
+                <span className="wfm-stat-num">
+                  {fmtNumber(result.original.length, true)}
+                  <small> item{result.original.length === 1 ? '' : 's'}</small>
+                </span>
+                <span className="wfm-stat-sub">As authored</span>
               </div>
-              <div className="preview-summary-side">
-                <span className="mini-label">Final reward stacks</span>
-                <div className="preview-final-count">{result.final.length}</div>
+              <div className="wfm-stat">
+                <span className="mini-label">Effective multiplier</span>
+                <span className="wfm-stat-num">×{fmtMultiplier(result.effective_multiplier)}</span>
+                <span className="wfm-stat-sub">Applied by the engine</span>
+              </div>
+              <div className="wfm-stat is-accent">
+                <span className="mini-label">Calculated reward</span>
+                <span className="wfm-stat-num">
+                  {fmtNumber(result.final.length, true)}
+                  <small> item{result.final.length === 1 ? '' : 's'}</small>
+                </span>
+                <span className="wfm-stat-sub">Final result</span>
               </div>
             </div>
 
             {result.warnings.length > 0 ? (
-              <InlineAlert tone="warn" compact title={`${result.warnings.length} warning${result.warnings.length === 1 ? '' : 's'}`}>
+              <InlineAlert tone="warn" compact icon="alertTriangle" title={`${result.warnings.length} validation warning${result.warnings.length === 1 ? '' : 's'}`}>
                 <ul className="plain-list">
                   {result.warnings.map((w, i) => (
                     <li key={i}>{w}</li>
@@ -1291,45 +1409,69 @@ function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolic
               </InlineAlert>
             ) : null}
 
-            <div>
-              <span className="mini-label">Per-item calculation</span>
+            <div className="wfm-calc">
+              <div className="wfm-calc-head">
+                <span className="mini-label">Per-item calculation</span>
+                <span className="wfm-calc-legend">
+                  <span>Original</span>
+                  <Icon name="arrowRight" size={12} />
+                  <span>Calculated</span>
+                </span>
+              </div>
               {result.per_item.length === 0 ? (
                 <p className="muted-text small">No per-item breakdown was returned.</p>
               ) : (
-                <div className="table-wrap">
-                  <table className="table table-compact preview-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Item</th>
-                        <th scope="col" className="num">Original</th>
-                        <th scope="col" className="num">Final</th>
-                        <th scope="col">Protected</th>
-                        <th scope="col">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.per_item.map((p, i) => (
-                        <tr key={`${text(p.item_id)}-${i}`}>
-                          <td>
-                            {nameOf(p.item_id)} <span className="mono muted-text small">#{text(p.item_id)}</span>
-                          </td>
-                          <td className="num mono">{fmtNumber(p.original_count, true)}</td>
-                          <td className="num mono strong">{fmtNumber(p.final_count, true)}</td>
-                          <td>{p.protected ? <Pill tone="gold" icon="shield">Protected</Pill> : <span className="dv-empty">No</span>}</td>
-                          <td>
+                <ul className="wfm-calc-list">
+                  {result.per_item.map((p, i) => {
+                    const info = names[text(p.item_id)];
+                    const isProtected = p.protected || draft.protected_item_ids.some((x) => text(x) === text(p.item_id));
+                    const changed = p.original_count !== p.final_count;
+                    return (
+                      <li className={cx('wfm-calc-row', isProtected && 'is-protected')} key={`${text(p.item_id)}-${i}`}>
+                        <ItemIcon
+                          item={{ id: p.item_id, name: nameOf(p.item_id), category: info?.category ?? null, rarity: info?.rarity ?? null }}
+                          size="sm"
+                        />
+                        <div className="wfm-calc-main">
+                          <div className="wfm-calc-name-row">
+                            <span className="wfm-calc-name">{nameOf(p.item_id)}</span>
+                            {isProtected ? (
+                              <Pill tone="gold" icon="shield">
+                                Protected
+                              </Pill>
+                            ) : null}
+                            {info?.rarity !== null && info?.rarity !== undefined ? <RarityPill rarity={info.rarity} /> : null}
+                          </div>
+                          <div className="wfm-calc-meta">
+                            <span className="mono">#{text(p.item_id)}</span>
+                            {info?.category ? (
+                              <>
+                                <span className="sep">·</span>
+                                <span>{info.category.replace(/_/g, ' ')}</span>
+                              </>
+                            ) : null}
                             {typeof p.action === 'string' && p.action ? (
-                              <Pill tone={heuristicTone(p.action)}>{p.action}</Pill>
-                            ) : p.action === null || p.action === undefined || p.action === '' ? (
-                              <span className="dv-empty">—</span>
-                            ) : (
-                              <DataValue value={p.action} />
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                              <>
+                                <span className="sep">·</span>
+                                <span>{p.action}</span>
+                              </>
+                            ) : p.action !== null && p.action !== undefined && p.action !== '' ? (
+                              <>
+                                <span className="sep">·</span>
+                                <DataValue value={p.action} />
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="wfm-calc-strip" aria-label={`Original ${p.original_count}, calculated ${p.final_count}`}>
+                          <span className="wfm-calc-from mono">{fmtNumber(p.original_count, true)}</span>
+                          <Icon name="arrowRight" size={13} />
+                          <span className={cx('wfm-calc-to mono', changed && 'is-changed')}>×{fmtNumber(p.final_count, true)}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </div>
 
@@ -1376,28 +1518,30 @@ function PreviewPanel({ policy, policyVersion, disabled }: { policy: RewardPolic
                   </ul>
                 )}
               </div>
-              <div>
-                <span className="mini-label">Final rewards</span>
-                {result.final.length === 0 ? (
-                  <p className="muted-text small">Nothing would be granted.</p>
-                ) : (
-                  <ul className="mini-list">
-                    {result.final.map((f, i) => (
-                      <li key={i}>
-                        <span className="strong">{nameOf(f.item_id)}</span> <span className="mono">×{fmtNumber(f.count, true)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+            </div>
+
+            <div className="wfm-final">
+              <span className="mini-label">Calculated reward (final)</span>
+              {result.final.length === 0 ? (
+                <p className="muted-text small">Nothing would be granted.</p>
+              ) : (
+                <ul className="wfm-final-list">
+                  {result.final.map((f, i) => (
+                    <li key={i}>
+                      <span className="wfm-final-name">{nameOf(f.item_id)}</span>
+                      <span className="wfm-final-qty mono">×{fmtNumber(f.count, true)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <p className="fine-print">
-              Preview is read-only — nothing is granted by running it. See the{' '}
+              Preview is read-only — nothing is granted or saved. Item records live in the{' '}
               <a className="text-link" href={routeHref('catalog')}>
                 Game Catalog
-              </a>{' '}
-              for item records.
+              </a>
+              .
             </p>
           </div>
         ) : null}

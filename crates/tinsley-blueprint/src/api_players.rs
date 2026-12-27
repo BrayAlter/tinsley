@@ -10,8 +10,83 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path as FsPath;
 use std::sync::Arc;
+
+/// Explicit account classification used by UI filter chips. Conservative:
+/// only well-known tester/harness prefixes are classified; everything else is
+/// a player. This is separate from the legacy `synthetic` heuristic.
+pub fn classify_account(account: &str) -> (&'static str, &'static str) {
+    let a = account.to_ascii_lowercase();
+    if let Some(rest) = a.strip_prefix("tester") {
+        if rest.is_empty() || rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return ("tester", "prefix");
+        }
+    }
+    const SYNTHETIC_PREFIXES: [&str; 13] = [
+        "itest",
+        "itestwait",
+        "qareadinessprobe",
+        "probe",
+        "conformance",
+        "regress",
+        "verify-replay",
+        "official-replay",
+        "sysreplay",
+        "sys-",
+        "dbg",
+        "bpe2e",
+        "bp-",
+    ];
+    if SYNTHETIC_PREFIXES.iter().any(|p| a.starts_with(p)) {
+        return ("synthetic", "prefix");
+    }
+    ("player", "default")
+}
+
+/// Authored human-readable name mappings, only when present as explicit
+/// `name` fields in local game tables. Missing mappings resolve to `None`
+/// so IDs remain the source of truth.
+#[derive(Default)]
+struct AuthoredNames {
+    task_names: HashMap<String, String>,
+    map_names: HashMap<String, String>,
+}
+
+fn load_authored_names(data_dir: &FsPath) -> AuthoredNames {
+    let mut out = AuthoredNames::default();
+    if let Some(v) = read_json::<Value>(&data_dir.join("tasks.json")) {
+        if let Some(tasks) = v.get("tasks").and_then(|t| t.as_object()) {
+            for (id, t) in tasks {
+                if let Some(name) = t
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.task_names.insert(id.clone(), name.to_string());
+                }
+            }
+        }
+    }
+    if let Some(v) = read_json::<Value>(&data_dir.join("map_teams.json")) {
+        if let Some(maps) = v.get("maps").and_then(|m| m.as_object()) {
+            for (id, m) in maps {
+                if let Some(name) = m
+                    .get("name")
+                    .or_else(|| m.get("map_name"))
+                    .and_then(|n| n.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.map_names.insert(id.clone(), name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
 
 async fn online_accounts(st: &AppState) -> HashSet<String> {
     let mut set = HashSet::new();
@@ -44,6 +119,7 @@ pub struct ListQuery {
     pub q: Option<String>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    pub class: Option<String>,
 }
 
 pub async fn list_players(
@@ -55,10 +131,34 @@ pub async fn list_players(
     let accounts = data::discover_accounts(&st.cfg.data_dir);
     let online = online_accounts(&st).await;
     let tasks = data::load_tasks(&st.cfg.data_dir);
+    let authored = load_authored_names(&st.cfg.data_dir);
+    let class_filter = match q
+        .class
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "player" => Some("player"),
+            "tester" => Some("tester"),
+            "synthetic" => Some("synthetic"),
+            _ => {
+                return Err(ApiError::bad_request(
+                    "class must be one of player, tester, synthetic",
+                ))
+            }
+        },
+    };
     let needle = q.q.as_deref().unwrap_or("").trim().to_ascii_lowercase();
     let filtered: Vec<&data::AccountInfo> = accounts
         .iter()
         .filter(|a| needle.is_empty() || a.account.to_ascii_lowercase().contains(&needle))
+        .filter(|a| {
+            class_filter
+                .map(|c| classify_account(&a.account).0 == c)
+                .unwrap_or(true)
+        })
         .collect();
     let total = filtered.len();
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
@@ -66,6 +166,7 @@ pub async fn list_players(
     let mut players = Vec::new();
     for info in filtered.into_iter().skip(offset).take(limit) {
         let account = &info.account;
+        let (account_class, account_class_basis) = classify_account(account);
         let progress = data::load_progress(&st.cfg.data_dir, account);
         let prog = data::load_prog(&st.cfg.data_dir, account);
         let roster_count = data::load_roster(&st.cfg.data_dir, account)
@@ -87,29 +188,38 @@ pub async fn list_players(
             .and_then(|p| p.get("map_id"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
+        let map_name = authored.map_names.get(&map_id.to_string()).cloned();
+        let mut active_task_id: Option<u64> = None;
         let current_task = progress
             .as_ref()
             .and_then(|p| p.get("task"))
             .and_then(|t| {
                 let tid = t.get("task_id").and_then(|v| v.as_u64())?;
+                active_task_id = Some(tid);
                 let step_idx = t.get("step_idx").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                 let step_id = resolve_step_id(tasks.as_ref(), tid, step_idx)
                     .or_else(|| t.get("step_id").and_then(|v| v.as_str()).map(|s| s.to_string()));
                 Some(json!({"task_id": tid, "step_id": step_id}))
             });
+        let active_task_name = active_task_id
+            .and_then(|tid| authored.task_names.get(&tid.to_string()).cloned());
         let completed_tasks = prog
             .as_ref()
             .map(|p| arr_len(p.get("completed_tasks")))
             .unwrap_or(0);
         players.push(json!({
             "account": account,
+            "account_class": account_class,
+            "account_class_basis": account_class_basis,
             "uid": uid,
             "online": online.contains(account),
             "level": prog.as_ref().and_then(|p| p.get("team_level")).and_then(|v| v.as_u64()).unwrap_or(0),
             "world_level": prog.as_ref().and_then(|p| p.get("world_level")).and_then(|v| v.as_u64()).unwrap_or(0),
             "team_exp": prog.as_ref().and_then(|p| p.get("team_exp")).and_then(|v| v.as_i64()).unwrap_or(0),
             "map_id": map_id,
+            "map_name": map_name,
             "current_task": current_task,
+            "active_task_name": active_task_name,
             "completed_tasks": completed_tasks,
             "roster_count": roster_count,
             "modified_ms": if info.modified_ms > 0 { info.modified_ms } else { data::account_modified_ms(&st.cfg.data_dir, account) },
@@ -136,6 +246,7 @@ pub async fn get_player(
     let online = online_accounts(&st).await.contains(&account);
     let catalog = load_catalog(&st.cfg);
     let tasks = data::load_tasks(&st.cfg.data_dir);
+    let authored = load_authored_names(&st.cfg.data_dir);
 
     let uid = progress
         .as_ref()
@@ -147,6 +258,7 @@ pub async fn get_player(
         .and_then(|p| p.get("map_id"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    let map_name = authored.map_names.get(&map_id.to_string()).cloned();
     let stamina = prog
         .as_ref()
         .and_then(|p| p.get("stamina"))
@@ -232,11 +344,13 @@ pub async fn get_player(
         }
     }
 
+    let mut active_task_id: Option<u64> = None;
     let main_task = progress
         .as_ref()
         .and_then(|p| p.get("task"))
         .and_then(|t| {
             let task_id = t.get("task_id").and_then(|v| v.as_u64())?;
+            active_task_id = Some(task_id);
             let step_idx = t.get("step_idx").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let step_id = resolve_step_id(tasks.as_ref(), task_id, step_idx);
             let progress_count: u64 = t
@@ -255,6 +369,8 @@ pub async fn get_player(
                 "progress_count": progress_count,
             }))
         });
+    let active_task_name =
+        active_task_id.and_then(|tid| authored.task_names.get(&tid.to_string()).cloned());
 
     let completed_set: HashSet<u64> = prog
         .as_ref()
@@ -354,14 +470,19 @@ pub async fn get_player(
         })
         .collect();
 
+    let (account_class, account_class_basis) = classify_account(&account);
     Ok(Json(json!({
         "account": account,
+        "account_class": account_class,
+        "account_class_basis": account_class_basis,
         "uid": uid,
         "online": online,
         "level": prog.as_ref().and_then(|p| p.get("team_level")).and_then(|v| v.as_u64()).unwrap_or(0),
         "world_level": prog.as_ref().and_then(|p| p.get("world_level")).and_then(|v| v.as_u64()).unwrap_or(0),
         "team_exp": prog.as_ref().and_then(|p| p.get("team_exp")).and_then(|v| v.as_i64()).unwrap_or(0),
         "map_id": map_id,
+        "map_name": map_name,
+        "active_task_name": active_task_name,
         "stamina": stamina,
         "characters": characters,
         "roster": roster,

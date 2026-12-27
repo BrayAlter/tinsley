@@ -5,10 +5,11 @@ import { Shell } from './components/Shell';
 import { BrandMark } from './components/Sidebar';
 import { Spinner } from './components/ui';
 import { ToastProvider, useToast } from './components/Toast';
-import { normalizeCapabilities } from './normalize';
+import { normalizeAuthStatus, normalizeCapabilities } from './normalize';
 import { LoginPage } from './pages/Login';
 import { SessionContext } from './session';
 import type { SessionValue } from './session';
+import { FALLBACK_ENVIRONMENT } from './types';
 import type { AuthStatus, CapabilitiesResponse, Feature, LoginResponse, MeResponse, User } from './types';
 
 export default function App() {
@@ -65,7 +66,7 @@ function AppRoot() {
     (async () => {
       try {
         const status = await api<AuthStatus>('/api/auth/status');
-        if (!cancelled) setAuthStatus(status);
+        if (!cancelled) setAuthStatus(normalizeAuthStatus(status));
       } catch {
         /* status is advisory; /api/auth/me decides whether a session exists */
       }
@@ -141,6 +142,7 @@ function AppRoot() {
     if (!user) return null;
     return {
       user,
+      environment: authStatus?.environment ?? FALLBACK_ENVIRONMENT,
       features,
       capabilitiesLoaded,
       reloadCapabilities: () => {
@@ -152,7 +154,7 @@ function AppRoot() {
       },
       logoutPending,
     };
-  }, [user, features, capabilitiesLoaded, loadCapabilities, handleLogout, logoutPending]);
+  }, [user, authStatus, features, capabilitiesLoaded, loadCapabilities, handleLogout, logoutPending]);
 
   if (booting) return <BootScreen />;
 

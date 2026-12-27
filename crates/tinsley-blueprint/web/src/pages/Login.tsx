@@ -3,14 +3,15 @@ import type { FormEvent } from 'react';
 import { ApiError, toApiError } from '../api';
 import { BrandMark } from '../components/Sidebar';
 import { Icon } from '../components/Icons';
-import { Field, InlineAlert } from '../components/ui';
+import { EnvironmentBadge, Field, InlineAlert } from '../components/ui';
+import { normalizeEnvironment } from '../normalize';
 import type { AuthStatus } from '../types';
 
 const PRODUCT = 'BLUEPRINT';
 const TAGLINE = 'Engineer your own world.';
 
 const MODULES = [
-  ['Players & saves', 'Progression, roster, wallet, inventory and mail claims from real saves'],
+  ['Players & Saves', 'Progression, roster, wallet, inventory and mail claims from real saves'],
   ['Game Catalog', 'Authored item data with local asset enrichment and provenance'],
   ['Sparrow Post', 'In-game mail delivery with live preview and claim tracking'],
   ['Quest Inspector', 'Condition status, blockers and dependencies per account'],
@@ -38,6 +39,7 @@ export function LoginPage({
   const product = authStatus?.product || PRODUCT;
   const tagline = authStatus?.tagline || TAGLINE;
   const initialized = authStatus ? authStatus.initialized : null;
+  const environment = normalizeEnvironment(authStatus?.environment);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -73,16 +75,19 @@ export function LoginPage({
               <div className="login-brand-sub">Tinsley Administration Suite</div>
             </div>
           </div>
+          <div className="login-hero-env">
+            <EnvironmentBadge environment={environment} />
+            {environment.description ? <p className="login-env-desc">{environment.description}</p> : null}
+          </div>
         </div>
 
         <div className="login-hero-mid">
-          <div className="eyebrow">Administration · Phase II</div>
           <h1 className="login-headline">
             Engineer your <em>own world.</em>
           </h1>
           <p className="login-lede">
-            A single control plane for the Tinsley private server — players and saves, the item catalog, Sparrow Post deliveries, reward policy,
-            quest diagnostics and the services that keep it all running.
+            One control plane for the Tinsley private server — players and saves, the item catalog, Sparrow Post deliveries, reward policy, quest diagnostics
+            and the services that keep it running.
           </p>
           <ul className="login-modules">
             {MODULES.map(([title, text]) => (
@@ -98,25 +103,24 @@ export function LoginPage({
         </div>
 
         <div className="login-hero-foot">
-          <span>LOCAL CONTROL PLANE</span>
+          <span>Local control plane</span>
           <span className="dot-sep" aria-hidden="true">
             ·
           </span>
-          <span>NO EXTERNAL ASSETS</span>
+          <span>No external assets</span>
           <span className="dot-sep" aria-hidden="true">
             ·
           </span>
-          <span>EVERY ACTION AUDITED</span>
+          <span>Every action audited</span>
         </div>
       </section>
 
       <section className="login-side" aria-label="Sign in">
         <div className="login-panel">
-          <div className="eyebrow">Secure access</div>
-          <h2 className="login-title">Sign in to {product}</h2>
-          <p className="login-sub">
-            Use your Blueprint administrator credentials. Sessions are held in an HttpOnly cookie and every mutation is CSRF-protected.
-          </p>
+          <div className="login-panel-head">
+            <h2 className="login-title">Sign in</h2>
+            <p className="login-sub">Use your Blueprint administrator credentials.</p>
+          </div>
 
           {notice ? (
             <InlineAlert tone="warn" title="Session ended">
@@ -136,7 +140,7 @@ export function LoginPage({
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
-                placeholder="owner"
+                placeholder="Your username"
                 autoFocus
                 disabled={busy}
                 aria-invalid={error && !username.trim() ? true : undefined}
@@ -153,7 +157,7 @@ export function LoginPage({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete="current-password"
-                  placeholder="••••••••••••"
+                  placeholder="Your password"
                   disabled={busy}
                 />
                 <button
@@ -189,25 +193,38 @@ export function LoginPage({
             </button>
           </form>
 
-          <div className="login-note">
-            <span className="login-note-icon" aria-hidden="true">
-              <Icon name={initialized === false ? 'alertTriangle' : 'info'} size={16} />
+          <div className="login-secure">
+            <Icon name="shield" size={15} />
+            <span>
+              Sessions live in an HttpOnly cookie and every change is CSRF-protected. Using a bootstrap or temporary password? Change it in Settings &amp;
+              Admins as soon as you sign in.
             </span>
-            {initialized === false ? (
+          </div>
+
+          {initialized === false ? (
+            <div className="login-note login-note-first">
+              <span className="login-note-icon" aria-hidden="true">
+                <Icon name="alertTriangle" size={16} />
+              </span>
               <div>
-                <strong>First run detected — no administrators exist yet.</strong> The backend created the <code className="mono">owner</code> account and
-                wrote its generated password to <code className="mono">bootstrap-owner-password.txt</code> in the Blueprint data directory (
-                <code className="mono">&lt;blueprint_data&gt;/bootstrap-owner-password.txt</code>). Sign in with it, then change the password in Settings &amp;
-                Admins.
+                <strong>First run — no administrators exist yet.</strong> The backend created the <code className="mono">owner</code> account and wrote its
+                generated password to <code className="mono">bootstrap-owner-password.txt</code> in the Blueprint data directory. Sign in with it, then change
+                the password in Settings &amp; Admins.
               </div>
-            ) : (
-              <div>
-                <strong>First run?</strong> Sign in as <code className="mono">owner</code> with the password written by the backend to{' '}
+            </div>
+          ) : (
+            <details className="disclosure login-help">
+              <summary>
+                <Icon name="help" size={14} />
+                First run or locked out?
+              </summary>
+              <div className="login-help-body">
+                Sign in as <code className="mono">owner</code> with the password the backend wrote to{' '}
                 <code className="mono">&lt;blueprint_data&gt;/bootstrap-owner-password.txt</code>, then change it in Settings &amp; Admins. Lost access is
                 recovered on the host by resetting that file or the <code className="mono">TINSLEY_BLUEPRINT_OWNER_PASSWORD</code> override.
               </div>
-            )}
-          </div>
+            </details>
+          )}
 
           {authStatus === null ? (
             <p className="login-service-note">

@@ -68,9 +68,18 @@ Preview-only / not yet hooked (must not be assumed active):
   `systems_*` / `progression_net`.
 - Gacha and drop selection/probability tables are never touched by the policy engine.
 
-Blueprint `/api/rewards/preview` always evaluates the saved policy version shown in the
-response (`policy_version`), not an unsaved draft. The UI warns when drafts differ from the
-saved version.
+Blueprint `POST /api/rewards/preview` accepts an optional full draft `policy` object.
+When supplied, Blueprint normalizes and validates it with the same
+`tinsley_policy::validate_policy` path used by `PUT /api/rewards/policy` (invalid
+drafts return HTTP 400) and evaluates it with the shared engine without saving,
+bumping the policy version or writing audit. The response sets
+`evaluated_policy: "draft"`, `policy_version: 0` (unsaved) and
+`saved_policy_version: <active version>`; protected defaults are still enforced by
+`normalize()`/evaluation. When `policy` is omitted, the saved active policy is
+evaluated as before (`evaluated_policy: "saved"`,
+`policy_version == saved_policy_version`). Draft previews never mutate the policy
+store or its immutable history. The UI warns when drafts differ from the saved
+version.
 
 Server currency classification uses progression tables (`use_type == 9`, money item ids);
 Blueprint classifies currency by catalog category `currencies`. Both use the same
@@ -106,7 +115,8 @@ regen max 240, max stamina 9999, interval 3600 s).
   replacements, additions, rounding/min-1, validation bounds, store versioning, source
   map, economy override validation).
 - `crates/tinsley-blueprint`: reward and economy API integration tests, including
-  supported/invalid field reporting and active-file writes.
+  supported/invalid field reporting, active-file writes, and draft preview
+  validation/no-mutation/protected-item coverage.
 - `crates/tinsley-server`: 11 new tests covering identity default, multiplication,
   protected items, category vs global precedence, corrupt-file fallback, ledger
   exactly-once behavior and Vitality override/fallback.

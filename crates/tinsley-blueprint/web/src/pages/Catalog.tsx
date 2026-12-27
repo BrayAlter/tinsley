@@ -8,9 +8,10 @@ import type { CatalogItem, CatalogItemDetail, CatalogMeta, CatalogPage, Id, Serv
 import { navigate, routeHref } from '../router';
 import type { Route } from '../router';
 import { isAdminRole, isStaffRole, useCapability, useSession } from '../session';
-import { cx, fmtDateTime, fmtNumber, text } from '../format';
+import { cx, fmtDateTime, fmtNumber, text, titleCase } from '../format';
 import { Icon } from '../components/Icons';
-import { ItemIcon, RarityPill, safeIconUrl } from '../components/CatalogBits';
+import type { IconName } from '../components/Icons';
+import { ItemIcon, RarityPill, rarityLabel, rarityTone, safeIconUrl } from '../components/CatalogBits';
 import { Modal } from '../components/Modal';
 import { NumberField } from '../components/NumberField';
 import { DataValue } from '../components/DataValue';
@@ -23,12 +24,10 @@ import {
   EmptyState,
   ErrorState,
   InlineAlert,
-  PageHeader,
   Pagination,
   Pill,
   Segmented,
   Skeleton,
-  SubHead,
 } from '../components/ui';
 
 const PAGE_SIZE = 48;
@@ -36,6 +35,63 @@ const PAGE_SIZE = 48;
 interface SelectionEntry {
   item: CatalogItem;
   count: number;
+}
+
+interface CatalogGroup {
+  key: string;
+  name: string;
+  items: CatalogItem[];
+}
+
+const CATEGORY_ICONS: Record<string, IconName> = {
+  characters: 'user',
+  motives: 'diamond',
+  implements: 'package',
+  epiphanies: 'eye',
+  catalysts: 'activity',
+  equipment: 'shield',
+  materials: 'layers',
+  consumables: 'plus',
+  currencies: 'coins',
+  quest_items: 'scroll',
+  other: 'grid',
+};
+
+function categoryIcon(id: string): IconName {
+  return CATEGORY_ICONS[id] ?? 'package';
+}
+
+/** Placeholder names ("Item #123", "Character 101") are never treated as variant groups. */
+function isGroupableName(name: string): boolean {
+  const n = name.trim();
+  if (!n) return false;
+  if (/^item\s+#?\s*\d+$/i.test(n)) return false;
+  if (/^character\s+\d+$/i.test(n)) return false;
+  return true;
+}
+
+function compareIds(a: Id, b: Id): number {
+  const sa = text(a);
+  const sb = text(b);
+  if (/^\d+$/.test(sa) && /^\d+$/.test(sb)) return Number(sa) - Number(sb);
+  return sa.localeCompare(sb);
+}
+
+function groupItems(items: CatalogItem[], group: boolean): CatalogGroup[] {
+  if (!group) return items.map((it) => ({ key: text(it.id), name: it.name || `Item #${text(it.id)}`, items: [it] }));
+  const map = new Map<string, CatalogItem[]>();
+  for (const it of items) {
+    const name = (it.name ?? '').trim();
+    const key = isGroupableName(name) ? `n:${name}` : `id:${text(it.id)}`;
+    const list = map.get(key);
+    if (list) list.push(it);
+    else map.set(key, [it]);
+  }
+  return Array.from(map.values()).map((list) => ({
+    key: text(list[0].id),
+    name: list[0].name || `Item #${text(list[0].id)}`,
+    items: [...list].sort((a, b) => compareIds(a.id, b.id)),
+  }));
 }
 
 export function CatalogPage({ route }: { route: Route }) {
@@ -54,6 +110,8 @@ export function CatalogPage({ route }: { route: Route }) {
   const [rarity, setRarity] = useState('');
   const [sort, setSort] = useState<'name' | 'id' | 'rarity'>('name');
   const [view, setView] = useState<'grid' | 'list'>('grid');
+  // Grouping is opt-in: by default every loaded item gets its own card so the grid is full.
+  const [groupVariants, setGroupVariants] = useState(false);
 
   /* ----------------------------- listing ----------------------------- */
   const [items, setItems] = useState<CatalogItem[]>([]);
@@ -125,10 +183,20 @@ export function CatalogPage({ route }: { route: Route }) {
   const categoryOptions = useMemo(() => {
     const fromMeta = metaState.data?.categories ?? [];
     if (fromMeta.length > 0) return fromMeta;
-    const seen = new Map<string, string>();
-    for (const it of items) if (!seen.has(it.category)) seen.set(it.category, it.category);
-    return Array.from(seen.entries()).map(([id, label]) => ({ id, label, count: 0 }));
+    const seen = new Map<string, number>();
+    for (const it of items) seen.set(it.category, (seen.get(it.category) ?? 0) + 1);
+    return Array.from(seen.entries()).map(([id, count]) => ({ id, label: titleCase(id), count }));
   }, [metaState.data, items]);
+
+  const categoryNav = useMemo(() => {
+    const fromMeta = metaState.data?.categories ?? [];
+    if (fromMeta.length > 0) {
+      // Every category reported by the backend stays reachable, including zero-count ones,
+      // so the rail reconciles with the catalog total.
+      return fromMeta.map((c) => ({ id: c.id, label: c.label || titleCase(c.id), count: c.count }));
+    }
+    return categoryOptions;
+  }, [metaState.data, categoryOptions, category]);
 
   const rarityOptions = useMemo(() => {
     const fromMeta = metaState.data?.rarities ?? [];
@@ -176,8 +244,25 @@ export function CatalogPage({ route }: { route: Route }) {
       return next;
     });
   };
+  const toggleGroupSelect = (group: CatalogGroup) => {
+    setSelected((prev) => {
+      const next = new Map(prev);
+      const allSelected = group.items.every((it) => next.has(text(it.id)));
+      if (allSelected) {
+        for (const it of group.items) next.delete(text(it.id));
+      } else {
+        for (const it of group.items) {
+          const key = text(it.id);
+          if (!next.has(key)) next.set(key, { item: it, count: 1 });
+        }
+      }
+      return next;
+    });
+  };
+
   const selectionList = useMemo(() => Array.from(selected.entries()), [selected]);
   const selectionUnits = selectionList.reduce((sum, [, s]) => sum + (s.count || 0), 0);
+  const selectedKeys = useMemo(() => new Set(selected.keys()), [selected]);
 
   const sendSelection = () => {
     const encoded = selectionList.map(([key, s]) => `${key}:${s.count}`).join(',');
@@ -198,6 +283,10 @@ export function CatalogPage({ route }: { route: Route }) {
   const grantSelection = () => {
     setGrantItems(selectionList.map(([, s]) => ({ id: s.item.id, name: s.item.name, count: s.count, category: s.item.category, rarity: s.item.rarity, icon_url: s.item.icon_url })));
   };
+
+  /* ----------------------------- groups ------------------------------- */
+  const groups = useMemo(() => groupItems(items, groupVariants && view === 'grid'), [items, groupVariants, view]);
+  const groupedVariants = useMemo(() => groups.reduce((sum, g) => sum + (g.items.length > 1 ? g.items.length - 1 : 0), 0), [groups]);
 
   /* ----------------------------- drawer ------------------------------- */
   const detailState = useAsync<CatalogItemDetail | null>(
@@ -232,26 +321,58 @@ export function CatalogPage({ route }: { route: Route }) {
   };
 
   const totalFromMeta = metaState.data?.total ?? null;
+  const allCount = totalFromMeta ?? (filtersActive ? null : total);
+  const refetch = () => {
+    setRefreshTick((t) => t + 1);
+    metaState.reload(false);
+  };
 
   return (
-    <>
-      <PageHeader
-        eyebrow="World"
-        title="Game Catalog"
-        description="Authored item data merged with local enrichment. Icons come from locally extracted assets only — items without an asset render an explicit fallback tile, never an invented image."
-        meta={
-          <>
-            {totalFromMeta !== null ? <span className="meta-stamp">Catalog total {fmtNumber(totalFromMeta, true)} items</span> : null}
-            {metaState.data?.provenance ? (
-              <span className="meta-stamp">
-                Source <span className="mono">{metaState.data.provenance.source}</span> · Generated {fmtDateTime(metaState.data.provenance.generated_at_ms)} · Assets{' '}
-                {metaState.data.provenance.assets_extracted ? 'extracted' : 'not extracted'}
-              </span>
-            ) : null}
-            {metaState.error ? <span className="meta-stamp meta-warn">Catalog metadata unavailable: {metaState.error.message}</span> : null}
-          </>
-        }
-      />
+    <div className="catalog-page">
+      <header className="catalog-head">
+        <div className="catalog-head-main">
+          <h1 className="catalog-title">Game Catalog</h1>
+          <p className="catalog-sub">Browse authored items and characters, inspect every variant, then send or grant them.</p>
+        </div>
+        <div className="catalog-head-side">
+          {totalFromMeta !== null ? (
+            <span className="catalog-total">
+              <strong>{fmtNumber(totalFromMeta, true)}</strong> items indexed
+            </span>
+          ) : null}
+          <details className="cat-disclosure catalog-prov">
+            <summary>
+              <Icon name="database" size={14} />
+              Catalog source &amp; assets
+            </summary>
+            <div className="cat-disclosure-body">
+              {metaState.data?.provenance ? (
+                <dl className="cat-prov-grid">
+                  <dt>Source</dt>
+                  <dd className="mono">{metaState.data.provenance.source}</dd>
+                  <dt>Generated</dt>
+                  <dd>{fmtDateTime(metaState.data.provenance.generated_at_ms)}</dd>
+                  <dt>Extracted assets</dt>
+                  <dd>{metaState.data.provenance.assets_extracted ? 'available — icons served from /api/catalog/assets' : 'not extracted yet — every item shows its fallback tile'}</dd>
+                </dl>
+              ) : (
+                <p className="fine-print">No provenance metadata was reported by this build.</p>
+              )}
+              {metaState.error ? <p className="fine-print fine-warn">Catalog metadata unavailable: {metaState.error.message}</p> : null}
+              {metaState.data?.provenance && metaState.data.provenance.notes.length > 0 ? (
+                <ul className="note-list">
+                  {metaState.data.provenance.notes.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+              ) : null}
+              <button type="button" className="link-btn" onClick={refetch}>
+                <Icon name="refresh" size={13} /> Reload catalog metadata
+              </button>
+            </div>
+          </details>
+        </div>
+      </header>
 
       <CapabilityNotice id="catalog" />
       {catalogBlocked ? (
@@ -260,27 +381,40 @@ export function CatalogPage({ route }: { route: Route }) {
         </InlineAlert>
       ) : null}
 
-      {metaState.data?.provenance && metaState.data.provenance.notes.length > 0 ? (
-        <details className="disclosure prov-disclosure">
-          <summary>
-            <Icon name="info" size={14} />
-            Provenance &amp; asset notes ({metaState.data.provenance.notes.length})
-          </summary>
-          <ul className="note-list">
-            {metaState.data.provenance.notes.map((n, i) => (
-              <li key={i}>{n}</li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
+      <nav className="cat-rail" aria-label="Catalog categories">
+        <button
+          type="button"
+          className={cx('cat-pill', category === '' && 'is-active')}
+          aria-pressed={category === ''}
+          onClick={() => setCategory('')}
+        >
+          <Icon name="grid" size={14} />
+          <span className="cat-pill-label">All items</span>
+          <span className="cat-pill-count">{allCount !== null ? fmtNumber(allCount, true) : '—'}</span>
+        </button>
+        {categoryNav.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={cx('cat-pill', c.count === 0 && 'is-zero', category === c.id && 'is-active')}
+            aria-pressed={category === c.id}
+            onClick={() => setCategory(category === c.id ? '' : c.id)}
+            title={`${c.label} — ${fmtNumber(c.count, true)} item${c.count === 1 ? '' : 's'}${c.count === 0 ? ' (no items in this build)' : ''}`}
+          >
+            <Icon name={categoryIcon(c.id)} size={14} />
+            <span className="cat-pill-label">{c.label}</span>
+            <span className="cat-pill-count">{fmtNumber(c.count, true)}</span>
+          </button>
+        ))}
+      </nav>
 
-      <div className="catalog-toolbar">
+      <div className="cat-toolbar">
         <div className="search-input search-input-lg catalog-search">
           <Icon name="search" size={16} />
           <input
             className="input"
             type="search"
-            placeholder="Search catalog by name or item ID…"
+            placeholder="Search by name, description or item ID…"
             aria-label="Search catalog by name or item ID"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -294,55 +428,55 @@ export function CatalogPage({ route }: { route: Route }) {
           ) : null}
         </div>
 
-        <label className="filter-select">
-          <span className="sr-only">Category</span>
-          <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
-            <option value="">All categories</option>
-            {categoryOptions.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.label}
-                {c.count ? ` (${fmtNumber(c.count, true)})` : ''}
-              </option>
-            ))}
-            {category && !categoryOptions.some((c) => c.id === category) ? <option value={category}>{category}</option> : null}
-          </select>
-          <Icon name="chevronDown" size={14} className="select-caret" />
-        </label>
+        <div className="cat-toolbar-filters">
+          <label className="filter-select">
+            <span className="sr-only">Rarity</span>
+            <select className="select" value={rarity} onChange={(e) => setRarity(e.target.value)}>
+              <option value="">All rarities</option>
+              {rarityOptions.map((r) => (
+                <option key={r} value={String(r)}>
+                  {rarityLabel(r)}
+                </option>
+              ))}
+              {rarity !== '' && !rarityOptions.some((r) => String(r) === rarity) ? <option value={rarity}>{rarityLabel(Number(rarity))}</option> : null}
+            </select>
+            <Icon name="chevronDown" size={14} className="select-caret" />
+          </label>
 
-        <label className="filter-select">
-          <span className="sr-only">Rarity</span>
-          <select className="select" value={rarity} onChange={(e) => setRarity(e.target.value)}>
-            <option value="">All rarities</option>
-            {rarityOptions.map((r) => (
-              <option key={r} value={String(r)}>
-                Rarity {r}
-              </option>
-            ))}
-            {rarity !== '' && !rarityOptions.some((r) => String(r) === rarity) ? <option value={rarity}>Rarity {rarity}</option> : null}
-          </select>
-          <Icon name="chevronDown" size={14} className="select-caret" />
-        </label>
+          <label className="filter-select">
+            <span className="sr-only">Sort order</span>
+            <select className="select" value={sort} onChange={(e) => setSort(e.target.value as 'name' | 'id' | 'rarity')}>
+              <option value="name">Sort: Name (A–Z)</option>
+              <option value="id">Sort: Item ID</option>
+              <option value="rarity">Sort: Rarity</option>
+            </select>
+            <Icon name="chevronDown" size={14} className="select-caret" />
+          </label>
 
-        <label className="filter-select">
-          <span className="sr-only">Sort order</span>
-          <select className="select" value={sort} onChange={(e) => setSort(e.target.value as 'name' | 'id' | 'rarity')}>
-            <option value="name">Sort: Name (A–Z)</option>
-            <option value="id">Sort: Item ID</option>
-            <option value="rarity">Sort: Rarity</option>
-          </select>
-          <Icon name="chevronDown" size={14} className="select-caret" />
-        </label>
+          {view === 'grid' ? (
+            <button
+              type="button"
+              className={cx('cat-toggle', groupVariants && 'is-on')}
+              aria-pressed={groupVariants}
+              onClick={() => setGroupVariants((v) => !v)}
+              title="Group same-name items on this page into one card (1 base item + additional variants). Every item ID stays selectable in the card and the drawer. Pagination remains item-based."
+            >
+              <Icon name="layers" size={14} />
+              <span>Group variants</span>
+            </button>
+          ) : null}
 
-        <div className="catalog-toolbar-end">
-          <Segmented
-            ariaLabel="Catalog layout"
-            value={view}
-            onChange={setView}
-            options={[
-              { value: 'grid', label: 'Grid', icon: 'grid' },
-              { value: 'list', label: 'List', icon: 'list' },
-            ]}
-          />
+          <div className="catalog-toolbar-end">
+            <Segmented
+              ariaLabel="Catalog layout"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: 'grid', label: 'Cards', icon: 'grid' },
+                { value: 'list', label: 'List', icon: 'list' },
+              ]}
+            />
+          </div>
         </div>
       </div>
 
@@ -351,6 +485,17 @@ export function CatalogPage({ route }: { route: Route }) {
           {loading ? 'Loading catalog…' : (
             <>
               Showing <strong>{fmtNumber(items.length, true)}</strong> of <strong>{fmtNumber(total, true)}</strong> items
+              {view === 'grid' && groupVariants ? (
+                <>
+                  {' '}· <strong>{fmtNumber(groups.length, true)}</strong> group{groups.length === 1 ? '' : 's'} covering{' '}
+                  <strong>{fmtNumber(items.length, true)}</strong> items
+                  {groupedVariants > 0 ? (
+                    <>
+                      {' '}· <strong>{fmtNumber(groupedVariants, true)}</strong> additional variant{groupedVariants === 1 ? '' : 's'} folded in
+                    </>
+                  ) : null}
+                </>
+              ) : null}
             </>
           )}
         </span>
@@ -361,78 +506,25 @@ export function CatalogPage({ route }: { route: Route }) {
         ) : null}
       </div>
 
-      {selected.size > 0 ? (
-        <section className="tray" aria-label="Selected catalog items">
-          <div className="tray-head">
-            <div className="tray-head-text">
-              <span className="eyebrow">Selection</span>
-              <span className="tray-title">
-                {selected.size} item{selected.size === 1 ? '' : 's'} · {fmtNumber(selectionUnits, true)} unit{selectionUnits === 1 ? '' : 's'}
-              </span>
-            </div>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelected(new Map())}>
-              <Icon name="trash" size={14} />
-              Clear selection
-            </button>
-          </div>
-          <ul className="tray-list">
-            {selectionList.map(([key, sel]) => (
-              <li key={key} className="tray-row">
-                <ItemIcon item={sel.item} size="xs" />
-                <span className="tray-name">
-                  {sel.item.name || `Item #${key}`}
-                  <span className="mono muted-text small"> #{key}</span>
-                </span>
-                <NumberField
-                  size="sm"
-                  value={sel.count}
-                  onChange={(v) => setSelectedCount(key, v ?? 1)}
-                  integer
-                  min={1}
-                  max={9999}
-                  ariaLabel={`Quantity for ${sel.item.name || `Item #${key}`}`}
-                />
-                <button type="button" className="icon-btn" onClick={() => removeSelected(key)} aria-label={`Remove ${sel.item.name || `Item #${key}`} from selection`}>
-                  <Icon name="close" size={14} />
-                </button>
-              </li>
-            ))}
-          </ul>
-          <div className="tray-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={sendSelection}
-              disabled={!staff}
-              title={!staff ? 'Sending mail requires an owner, admin or game master role.' : 'Prefill Sparrow Post with these items'}
-            >
-              <Icon name="send" size={14} />
-              Send via Sparrow Post
-            </button>
-            <button type="button" className="btn btn-sm" onClick={grantSelection} disabled={!canGrant} title={grantBlockedReason || 'Grant these items directly to an offline player'}>
-              <Icon name="gift" size={14} />
-              Grant selected (Dev Mode)
-            </button>
-            {!staff ? <span className="tray-hint">Mail requires owner, admin or game master.</span> : null}
-            {staff && !canGrant ? <span className="tray-hint">{grantBlockedReason}</span> : null}
-          </div>
-        </section>
+      {!loading && !error && view === 'grid' && groupVariants ? (
+        <p className="cat-group-note">
+          <Icon name="info" size={13} />
+          Grouping only combines same-name items on the current page. Pagination stays item-based ({PAGE_SIZE} individual items per page), so a group can continue on the next page.
+        </p>
       ) : null}
 
       {loading ? (
         view === 'grid' ? (
           <div className="cat-grid" aria-hidden="true">
-            {Array.from({ length: 8 }, (_, i) => (
-              <div className="cat-card cat-card-skeleton" key={i}>
-                <div className="cat-card-top">
-                  <Skeleton className="sk-square" />
-                  <div className="grow">
-                    <Skeleton className="sk-w-70 sk-h-14" />
-                    <Skeleton className="sk-w-40 sk-mt" />
-                  </div>
+            {Array.from({ length: 10 }, (_, i) => (
+              <div className={cx('cat-card', 'cat-card-skeleton', i % 5 === 2 && 'is-portrait')} key={i}>
+                <div className="cat-card-art">
+                  <Skeleton className="sk-fill" />
                 </div>
-                <Skeleton className="sk-h-10 sk-mt" />
-                <Skeleton className="sk-w-60 sk-h-10 sk-mt-sm" />
+                <div className="cat-card-body">
+                  <Skeleton className="sk-w-70 sk-h-12" />
+                  <Skeleton className="sk-w-40 sk-h-10 sk-mt-sm" />
+                </div>
               </div>
             ))}
           </div>
@@ -469,35 +561,104 @@ export function CatalogPage({ route }: { route: Route }) {
         </div>
       ) : view === 'grid' ? (
         <div className="cat-grid">
-          {items.map((item) => {
-            const key = text(item.id);
-            const isSelected = selected.has(key);
+          {groups.map((group) => {
+            const base = group.items[0];
+            const variantCount = group.items.length;
+            const cover = group.items.find((it) => safeIconUrl(it.icon_url) !== null) ?? base;
+            const key = text(base.id);
+            const selectedInGroup = group.items.filter((it) => selected.has(text(it.id))).length;
+            const allSelected = selectedInGroup === variantCount;
+            const someSelected = selectedInGroup > 0 && !allSelected;
+            const isPortrait = base.category === 'characters';
+            const name = group.name;
             return (
-              <article className={cx('cat-card', isSelected && 'is-selected')} key={key}>
-                <div className="cat-card-top">
-                  <button type="button" className="cat-card-icon-btn" onClick={() => openItem(item.id)} aria-label={`Open details for ${item.name || `Item #${key}`}`}>
-                    <ItemIcon item={item} size="md" />
+              <article
+                className={cx('cat-card', `rarity-${rarityTone(base.rarity)}`, isPortrait && 'is-portrait', allSelected && 'is-selected', someSelected && 'is-partial')}
+                key={group.key}
+              >
+                <div className={cx('cat-card-art', `rarity-${rarityTone(base.rarity)}`)}>
+                  <button
+                    type="button"
+                    className="cat-card-art-btn"
+                    onClick={() => openItem(base.id)}
+                    aria-label={`Open details for ${name}`}
+                  >
+                    <ItemIcon item={cover} size="lg" portrait={isPortrait} className="cat-art-fill" />
                   </button>
-                  <div className="cat-card-head">
-                    <button type="button" className="cat-card-title" onClick={() => openItem(item.id)} title={item.name || `Item #${key}`}>
-                      {item.name || `Item #${key}`}
+                  <span className="cat-card-scrim" aria-hidden="true" />
+                  <div className="cat-card-overlay cat-card-overlay-top">
+                    <button type="button" className="cat-card-name" onClick={() => openItem(base.id)} title={name}>
+                      {name}
                     </button>
-                    <div className="cat-card-meta">
-                      <span className="mono">#{key}</span>
-                      <span className="sep">·</span>
-                      <span>{categoryLabel(item.category, categoryOptions)}</span>
-                    </div>
+                    {allSelected ? (
+                      <span className="cat-selected-tag">
+                        <Icon name="check" size={11} /> Selected
+                      </span>
+                    ) : someSelected ? (
+                      <span className="cat-selected-tag is-partial">
+                        {selectedInGroup} of {variantCount} selected
+                      </span>
+                    ) : null}
+                    <span className={cx('cat-rarity', `rarity-${rarityTone(base.rarity)}`)} title={`${rarityLabel(base.rarity)}${base.name ? ` · ${name}` : ''}`}>
+                      <span className="rarity-diamond" aria-hidden="true" />
+                      {rarityLabel(base.rarity)}
+                    </span>
                   </div>
-                  <label className="check" title={isSelected ? 'Remove from selection' : 'Add to selection'}>
-                    <input type="checkbox" checked={isSelected} onChange={() => toggleSelect(item)} aria-label={`Select ${item.name || `Item #${key}`}`} />
-                  </label>
+                  <div className="cat-card-overlay cat-card-overlay-bottom">
+                    <span className="cat-chip">{categoryLabel(base.category, categoryOptions)}</span>
+                    <span className="cat-chip mono" title={`Item ID #${key}`}>#{key}</span>
+                    {variantCount > 1 ? (
+                      <span
+                        className="cat-chip cat-chip-variants"
+                        title={`${variantCount} items in this group — 1 base item + ${variantCount - 1} additional variant${variantCount - 1 === 1 ? '' : 's'} with these IDs: ${group.items.map((it) => `#${text(it.id)}`).join(', ')}`}
+                      >
+                        <Icon name="layers" size={11} />
+                        {variantCount} items in group
+                      </span>
+                    ) : null}
+                    <TriCheckbox
+                      checked={allSelected}
+                      indeterminate={someSelected}
+                      onChange={() => toggleGroupSelect(group)}
+                      label={variantCount > 1 ? `Select all ${variantCount} items named ${name}` : `Select ${name}`}
+                      title={
+                        variantCount > 1
+                          ? allSelected
+                            ? `Remove all ${variantCount} items in this group from selection`
+                            : `Add all ${variantCount} items in this group to selection`
+                          : allSelected
+                            ? 'Remove from selection'
+                            : 'Add to selection'
+                      }
+                    />
+                  </div>
                 </div>
-                <p className="cat-card-desc">{item.description || 'No description recorded for this item.'}</p>
-                <div className="cat-card-foot">
-                  <RarityPill rarity={item.rarity} />
-                  <button type="button" className="link-btn" onClick={() => openItem(item.id)}>
-                    Details <Icon name="arrowRight" size={13} />
-                  </button>
+                <div className="cat-card-body">
+                  <p className="cat-card-desc">{base.description || 'No description recorded for this item.'}</p>
+                  <div className="cat-card-footline">
+                    {variantCount > 1 ? (
+                      <span
+                        className="cat-card-varids mono"
+                        title={`Item IDs in this group: ${group.items.map((it) => `#${text(it.id)}`).join(', ')}`}
+                      >
+                        {group.items
+                          .slice(0, 4)
+                          .map((it) => `#${text(it.id)}`)
+                          .join(' · ')}
+                        {variantCount > 4 ? ` +${variantCount - 4}` : ''}
+                      </span>
+                    ) : (
+                      <span className="cat-card-kind">{base.category === 'characters' ? 'Character' : 'Item'}</span>
+                    )}
+                    <button
+                      type="button"
+                      className="cat-card-open"
+                      onClick={() => openItem(base.id)}
+                      title={variantCount > 1 ? `Open item #${key} and its variant selector` : `Open details for item #${key}`}
+                    >
+                      {variantCount > 1 ? 'Inspect all items' : 'Details'} <Icon name="arrowRight" size={13} />
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -562,6 +723,70 @@ export function CatalogPage({ route }: { route: Route }) {
         </Card>
       )}
 
+      {selected.size > 0 ? (
+        <section className="tray catalog-tray" aria-label="Selected catalog items" aria-live="polite">
+          <div className="tray-head">
+            <div className="tray-head-text">
+              <span className="tray-title">
+                Selection <span className="tray-count">{selected.size}</span>
+              </span>
+              <span className="tray-sub">
+                {selected.size} distinct item{selected.size === 1 ? '' : 's'} selected · {fmtNumber(selectionUnits, true)} unit{selectionUnits === 1 ? '' : 's'} for the next action
+              </span>
+            </div>
+            <div className="tray-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={sendSelection}
+                disabled={!staff}
+                title={!staff ? 'Sending mail requires an owner, admin or game master role.' : 'Prefill Sparrow Post with these items'}
+              >
+                <Icon name="send" size={14} />
+                Send via Sparrow Post
+              </button>
+              <button type="button" className="btn btn-sm" onClick={grantSelection} disabled={!canGrant} title={grantBlockedReason || 'Grant these items directly to an offline player'}>
+                <Icon name="gift" size={14} />
+                Grant selected (Dev Mode)
+              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelected(new Map())}>
+                <Icon name="trash" size={14} />
+                Clear
+              </button>
+            </div>
+          </div>
+          <ul className="tray-list">
+            {selectionList.map(([key, sel]) => (
+              <li key={key} className="tray-row">
+                <ItemIcon item={sel.item} size="xs" />
+                <span className="tray-name">
+                  {sel.item.name || `Item #${key}`}
+                  <span className="mono tray-id" title={`Item ID #${key}`}> #{key}</span>
+                </span>
+                <NumberField
+                  size="sm"
+                  value={sel.count}
+                  onChange={(v) => setSelectedCount(key, v ?? 1)}
+                  integer
+                  min={1}
+                  max={9999}
+                  ariaLabel={`Quantity for ${sel.item.name || `Item #${key}`}`}
+                />
+                <button type="button" className="icon-btn" onClick={() => removeSelected(key)} aria-label={`Remove ${sel.item.name || `Item #${key}`} from selection`}>
+                  <Icon name="close" size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {!staff || !canGrant ? (
+            <div className="tray-hints">
+              {!staff ? <span className="tray-hint">Mail requires owner, admin or game master.</span> : null}
+              {staff && !canGrant ? <span className="tray-hint">{grantBlockedReason}</span> : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       {!loading && !error && total > 0 ? (
         <div className="catalog-pagination">
           {pageError ? (
@@ -599,6 +824,9 @@ export function CatalogPage({ route }: { route: Route }) {
         onGrant={drawerGrant}
         grantBlockedReason={grantBlockedReason}
         onRelated={(id) => openItem(id)}
+        selectedKeys={selectedKeys}
+        onToggleItem={toggleSelect}
+        onOpenItem={openItem}
         selectedCount={selected.get(itemId)?.count ?? null}
         onToggleSelect={() => {
           if (detail) toggleSelect(detail);
@@ -617,18 +845,78 @@ export function CatalogPage({ route }: { route: Route }) {
           }}
         />
       ) : null}
-    </>
+    </div>
   );
 }
 
 function categoryLabel(id: string, options: { id: string; label: string }[]): string {
   const found = options.find((o) => o.id === id);
-  return found ? found.label : id || 'uncategorized';
+  return found ? found.label : titleCase(id || 'uncategorized');
+}
+
+function TriCheckbox({
+  checked,
+  indeterminate,
+  onChange,
+  label,
+  title,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  onChange: () => void;
+  label: string;
+  title: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return (
+    <label className="cat-check" title={title} onClick={(e) => e.stopPropagation()}>
+      <input ref={ref} type="checkbox" checked={checked} onChange={onChange} aria-label={label} />
+      <span className="cat-check-box" aria-hidden="true">
+        {indeterminate ? <span className="cat-check-dash" /> : <Icon name="check" size={12} />}
+      </span>
+    </label>
+  );
 }
 
 /* ================================================================== */
 /* Detail drawer                                                       */
 /* ================================================================== */
+
+/** Same-name variants discovered from the live catalog (exact display-name match only). */
+function useNameVariants(detail: CatalogItemDetail | null): CatalogItem[] {
+  const [variants, setVariants] = useState<CatalogItem[]>([]);
+  const name = detail?.name ?? '';
+  const detailId = detail ? text(detail.id) : '';
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!detail || !isGroupableName(name)) {
+      setVariants([]);
+      return;
+    }
+    api<CatalogPage>(`/api/catalog?q=${encodeURIComponent(name.trim())}&limit=200&sort=id`)
+      .then((raw) => {
+        if (cancelled) return;
+        const page = normalizeCatalogPage(raw);
+        const same = page.items.filter((it) => (it.name ?? '').trim() === name.trim());
+        if (!same.some((it) => text(it.id) === detailId)) same.unshift(detail);
+        same.sort((a, b) => compareIds(a.id, b.id));
+        rememberItems(same);
+        setVariants(same);
+      })
+      .catch(() => {
+        if (!cancelled) setVariants([detail]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detail, name, detailId]);
+
+  return variants;
+}
 
 function ItemDrawer({
   open,
@@ -647,6 +935,9 @@ function ItemDrawer({
   onGrant,
   grantBlockedReason,
   onRelated,
+  selectedKeys,
+  onToggleItem,
+  onOpenItem,
   selectedCount,
   onToggleSelect,
   isSelected,
@@ -667,6 +958,9 @@ function ItemDrawer({
   onGrant: () => void;
   grantBlockedReason: string;
   onRelated: (id: Id) => void;
+  selectedKeys: Set<string>;
+  onToggleItem: (item: CatalogItem) => void;
+  onOpenItem: (id: Id) => void;
   selectedCount: number | null;
   onToggleSelect: () => void;
   isSelected: boolean;
@@ -674,6 +968,10 @@ function ItemDrawer({
   const qtyValue = qty ?? 0;
   const qtyValid = Number.isInteger(qtyValue) && qtyValue >= 1;
   const iconMissing = detail ? safeIconUrl(detail.icon_url) === null : false;
+  const variants = useNameVariants(detail);
+  const variantGroup = variants.length > 1 ? variants : [];
+  const isPortrait = detail?.category === 'characters';
+  const allVariantsSelected = variantGroup.length > 0 && variantGroup.every((v) => selectedKeys.has(text(v.id)));
 
   return (
     <Modal
@@ -681,6 +979,7 @@ function ItemDrawer({
       onClose={onClose}
       variant="drawer"
       size="lg"
+      bodyClassName="catalog-drawer-body"
       eyebrow={detail ? `${categoryLabel(detail.category, categoryOptions)} · Item #${text(detail.id)}` : 'Catalog item'}
       title={detail ? detail.name || `Item #${text(detail.id)}` : loading ? 'Loading item…' : `Item #${itemId}`}
       footer={
@@ -718,21 +1017,18 @@ function ItemDrawer({
       ) : error && !detail ? (
         <ErrorState error={error} onRetry={onRetry} title="Could not load this item" />
       ) : detail ? (
-        <div className="stack drawer-stack">
+        <div className="stack drawer-stack cat-drawer">
           {error ? (
             <InlineAlert tone="warn" compact>
               Refresh failed: {error.message}
             </InlineAlert>
           ) : null}
 
-          <div className="drawer-hero">
-            <ItemIcon item={detail} size="xl" />
+          <div className={cx('drawer-hero', 'cat-drawer-hero', isPortrait && 'is-portrait')}>
+            <div className={cx('cat-drawer-art', `rarity-${rarityTone(detail.rarity)}`)}>
+              <ItemIcon item={detail} size="xl" portrait={isPortrait} className="cat-drawer-art-icon" />
+            </div>
             <div className="drawer-hero-text">
-              <h3 className="drawer-name">{detail.name || `Item #${text(detail.id)}`}</h3>
-              <div className="drawer-id">
-                <span className="mono">#{text(detail.id)}</span>
-                <CopyButton value={text(detail.id)} label="item ID" />
-              </div>
               <div className="pill-row">
                 <Pill tone="muted">{categoryLabel(detail.category, categoryOptions)}</Pill>
                 <RarityPill rarity={detail.rarity} />
@@ -740,19 +1036,84 @@ function ItemDrawer({
                 {detail.use_type !== null ? <Pill tone="muted">Use type · <span className="mono">{detail.use_type}</span></Pill> : null}
                 {detail.hold_limit !== null ? <Pill tone="muted">Hold limit · <span className="mono">{fmtNumber(detail.hold_limit, true)}</span></Pill> : null}
               </div>
+              <div className="drawer-id">
+                <span className="mono">Item ID #{text(detail.id)}</span>
+                <CopyButton value={text(detail.id)} label="item ID" />
+              </div>
+              <p className="drawer-desc">{detail.description || 'No description is recorded for this item in the authored or enriched data.'}</p>
+              {iconMissing ? (
+                <p className="fine-print cat-icon-note">
+                  <Icon name="info" size={13} /> No extracted icon asset is mapped to this item — the fallback tile is shown deliberately.
+                </p>
+              ) : null}
             </div>
           </div>
 
-          {iconMissing ? (
-            <p className="fine-print">
-              <Icon name="info" size={13} /> No extracted icon asset is mapped to this item. The fallback tile is shown deliberately: Tinsley ships local asset
-              extraction only, and missing mappings stay visible rather than being substituted with internet imagery.
-            </p>
+          {variantGroup.length > 1 ? (
+            <section className="cat-variants" aria-label="Items sharing this name">
+              <div className="cat-variants-head">
+                <div>
+                  <h3 className="cat-section-title">Items sharing this name</h3>
+                  <p className="cat-section-sub">
+                    {variantGroup.length} distinct item IDs share the exact display name “{detail.name}” — 1 base item and {variantGroup.length - 1} additional
+                    variant{variantGroup.length - 1 === 1 ? '' : 's'}. Opening one inspects that exact item; each ID can be selected separately.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className={cx('cat-toggle', 'cat-toggle-sm', allVariantsSelected && 'is-on')}
+                  aria-pressed={allVariantsSelected}
+                  onClick={() => {
+                    const anyMissing = variantGroup.some((v) => !selectedKeys.has(text(v.id)));
+                    if (anyMissing) {
+                      for (const v of variantGroup) if (!selectedKeys.has(text(v.id))) onToggleItem(v);
+                    } else {
+                      for (const v of variantGroup) if (selectedKeys.has(text(v.id))) onToggleItem(v);
+                    }
+                  }}
+                >
+                  <Icon name={allVariantsSelected ? 'check' : 'plus'} size={13} />
+                  {allVariantsSelected ? 'All selected' : `Select all ${variantGroup.length} items`}
+                </button>
+              </div>
+              <ul className="cat-variant-list">
+                {variantGroup.map((v) => {
+                  const vKey = text(v.id);
+                  const current = vKey === text(detail.id);
+                  const vSelected = selectedKeys.has(vKey);
+                  return (
+                    <li key={vKey} className={cx('cat-variant', current && 'is-current')}>
+                      <button
+                        type="button"
+                        className="cat-variant-main"
+                        onClick={() => onOpenItem(v.id)}
+                        aria-current={current ? 'true' : undefined}
+                        title={`Inspect item #${vKey}`}
+                      >
+                        <ItemIcon item={v} size="xs" />
+                        <span className="cat-variant-id mono">#{vKey}</span>
+                        <span className="cat-variant-desc">{v.description || 'No description recorded for this variant.'}</span>
+                        <RarityPill rarity={v.rarity} />
+                        {current ? <span className="cat-variant-here">Viewing</span> : <Icon name="chevronRight" size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        className={cx('cat-variant-sel', vSelected && 'is-on')}
+                        aria-pressed={vSelected}
+                        aria-label={vSelected ? `Remove variant #${vKey} from selection` : `Add variant #${vKey} to selection`}
+                        title={vSelected ? 'Remove this variant from selection' : 'Add this variant to selection'}
+                        onClick={() => onToggleItem(v)}
+                      >
+                        <Icon name={vSelected ? 'check' : 'plus'} size={14} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
           ) : null}
 
-          <p className="drawer-desc">{detail.description || 'No description is recorded for this item in the authored or enriched data.'}</p>
-
-          <div className="drawer-actions">
+          <div className="cat-qty-row">
             <div>
               <label className="field-label" htmlFor="drawer-qty">
                 Quantity
@@ -765,40 +1126,46 @@ function ItemDrawer({
             </button>
           </div>
 
-          <div>
-            <SubHead title="Recorded fields" hint="Extended fields exactly as reported by the catalog entry." />
-            <div className="panel-inset">
-              <DataValue value={detail.fields} empty="No extended fields are recorded for this item." />
-            </div>
-          </div>
-
           {detail.related.length > 0 ? (
-            <div>
-              <SubHead title={`Related items (${detail.related.length})`} />
-              <div className="chip-row">
+            <section>
+              <h3 className="cat-section-title">Related items</h3>
+              <div className="chip-row cat-related">
                 {detail.related.map((rel, i) => (
                   <button type="button" className="chip chip-btn" key={`${text(rel.id)}-${i}`} onClick={() => onRelated(rel.id)}>
                     {rel.name || `Item #${text(rel.id)}`}
-                    <span className="mono muted-text small">{text(rel.id)}</span>
+                    <span className="mono muted-text small">#{text(rel.id)}</span>
                   </button>
                 ))}
               </div>
-            </div>
+            </section>
           ) : null}
 
-          <div>
-            <SubHead title="Provenance" hint="Where this record came from and how its assets were resolved." />
-            <div className="panel-inset">
+          <details className="cat-disclosure">
+            <summary>
+              <Icon name="layers" size={14} />
+              Recorded fields
+            </summary>
+            <div className="cat-disclosure-body">
+              <DataValue value={detail.fields} empty="No extended fields are recorded for this item." />
+            </div>
+          </details>
+
+          <details className="cat-disclosure">
+            <summary>
+              <Icon name="database" size={14} />
+              Provenance &amp; asset resolution
+            </summary>
+            <div className="cat-disclosure-body">
               {detail.provenance === null || detail.provenance === undefined || detail.provenance === '' ? (
                 <span className="dv-empty">No provenance metadata is recorded for this item.</span>
               ) : (
                 <DataValue value={detail.provenance} />
               )}
             </div>
-          </div>
+          </details>
 
           <div className="drawer-foot-links">
-            <a className="link-btn" href={routeHref(`players`)} onClick={onClose}>
+            <a className="link-btn" href={routeHref('players')} onClick={onClose}>
               <Icon name="users" size={13} /> Players
             </a>
             <a className="link-btn" href={routeHref('sparrow')} onClick={onClose}>

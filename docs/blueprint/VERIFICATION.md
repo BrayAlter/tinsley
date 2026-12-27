@@ -15,14 +15,15 @@ both exit 0).
 | Package / test binary | Passed | Failed |
 |---|---|---|
 | `tinsley-policy` unit tests | 12 | 0 |
-| `tinsley-blueprint` unit tests | 4 | 0 |
+| `tinsley-blueprint` unit tests | 6 | 0 |
 | `tinsley-blueprint` auth integration | 9 | 0 |
 | `tinsley-blueprint` data API integration | 9 | 0 |
 | `tinsley-blueprint` ops integration | 6 | 0 |
+| `tinsley-blueprint` refinements integration | 6 | 0 |
 | `tinsley-server` unit/integration tests | 257 | 0 |
 | `tinsley-tools` | 0 | 0 |
 
-Total: 297 passed, 0 failed in both debug and release profiles.
+Total after the UI refinement backend pass: 305 passed, 0 failed in both debug and release profiles. Earlier baseline before that pass was 297 passed, 0 failed.
 
 Notable new server tests: admin mail targeting/expiry/deletion, claim-once persistence and
 `SC_MAIL_RECV_ALL` listing, corrupt-file static fallback, Blueprint JSON string item id
@@ -40,11 +41,13 @@ not deployed to the live private server.
 ## 3. Frontend build and browser verification
 
 - `npx tsc --noEmit`: exit 0 in `crates/tinsley-blueprint/web`.
-- `npm run build`: exit 0. Built assets committed:
+- `npm run build`: exit 0. Built assets committed after the UI refinement pass:
   - `web/dist/index.html` (717 B)
   - `web/dist/favicon.svg` (483 B)
-  - `web/dist/assets/index-DGkyjLKi.css` (92,927 B)
-  - `web/dist/assets/index-n2EUqP10.js` (555,638 B)
+  - `web/dist/assets/index-DVV0ntZb.css` (~258 KB)
+  - `web/dist/assets/index-BzOdSNSX.js` (~672 KB)
+  - Self-hosted woff2 fonts under `web/dist/fonts/` (Manrope, Cormorant Garamond,
+    IBM Plex Mono; SIL OFL).
   - Vite reports only the informational >500 kB chunk-size warning.
 - Built output has no runtime external URLs (only SVG namespace strings and React internal
   error URL text).
@@ -68,8 +71,8 @@ catalog/overview/players screens.
   of one repeated category code; catalog card title tooltips added; Sparrow permission
   badge and preview copy clarified; mobile table horizontal scrolling and larger icon
   hit targets added; verified-tag pill allowed to wrap fully.
-- Impeccable skill is not installed in this environment; equivalent design review practice
-  and direct screenshot inspection were used instead.
+- The Impeccable skill (v4.13.21) was installed and used for the dedicated refinement
+  pass; see section 9.
 - Performance finding: initial overview/status calls took about 5.5 s because each port
   probe spawned PowerShell. Fixed by parsing `netstat -ano` once and caching the PowerShell
   CPU/memory sample for 5 s. Measured after fix: first overview 1.00 s (host probe), cached
@@ -115,10 +118,11 @@ test (`admin_mail_accepts_blueprint_string_item_ids`).
 - Sample API checks: `21501037` = Asphaltnium (catalysts, rarity 4), `1509` = Tinsley
   (characters), `1` = Ounce (currencies, rarity 3).
 - Backend catalog meta reported 3,511 total with the category counts above.
-- Icon extraction was investigated with a bounded attempt and not completed: client UE5
-  Zen/IoStore texture assets unpack to `.uasset` with `retoc`, but legacy conversion fails
-  on every sampled asset. All icons remain explicit fallback tiles; see
-  `ASSET-PROVENANCE.md`.
+- Extracted icons and portraits (`tools/blueprint/extract_icons.py`): **824 PNGs**
+  (804 item icons covering 2,272 ItemUI rows, 20 character portraits) at 119.2 MiB in
+  `data/blueprint/assets/`. `catalog_enrichment.json` now maps **2,278 of 3,511
+  entries** to real icons; 783 ItemUI rows reference textures absent from the unpacked
+  dump and keep their explicit fallback tiles. See `ASSET-PROVENANCE.md`.
 
 ## 6. Verified baseline preservation
 
@@ -135,8 +139,104 @@ test (`admin_mail_accepts_blueprint_string_item_ids`).
 - Reward policy sources not listed as applied in `REWARD-POLICY-AND-ECONOMY.md` remain
   preview-only.
 - Economy scheduling and build deployment/rollback are unavailable capabilities.
-- Item icons are not extracted; catalog uses explicit fallback tiles.
+- Icon coverage is 64.9% (2,278 of 3,511 entries). The remaining 783 ItemUI rows
+  reference textures that are not present in the recorded unpacked asset dump; they
+  fall back explicitly and are never substituted or downloaded. Asset PNGs are local
+  gitignored runtime data, reproducible with `tools/blueprint/extract_icons.py`.
 - Blueprint has not been run as a live service on the private gameplay server from this
   branch; operators start it manually as described in `README.md`.
-- Impeccable skill was unavailable; visual quality was verified by direct browser
-  screenshots and critique rather than that skill.
+
+## 8. UI refinement backend pass
+
+Backend-only refinements on top of tag `blueprint-pre-ui-refinement` were implemented
+in `crates/tinsley-blueprint` using an isolated cargo target directory; no frontend,
+server, policy-crate, live data or running service was touched.
+
+- Explicit `TINSLEY_BLUEPRINT_ENVIRONMENT` config (`isolated|staging|live`, case-
+  insensitive, default isolated with warning on invalid input) exposed as
+  `environment:{id,label,description,is_live}` on `/api/auth/status` and `/api/overview`,
+  and logged in the startup line.
+- `POST /api/rewards/preview` accepts optional draft `policy`, validates it with the
+  same path as PUT, evaluates via `tinsley-policy` without saving/versioning/auditing,
+  and returns `evaluated_policy` (`saved|draft`) plus `saved_policy_version`.
+- Background metrics sampler in `main.rs` records every 15s (immediately first) into
+  `AppState.metrics_history` (2880 ring) and `<bp_dir>/metrics_history.jsonl`; new
+  `GET /api/monitor/history?minutes=` returns real samples with null for
+  unavailable measurements.
+- Archive checkpoint summaries/detail expose `protected` (manifest boolean or existing
+  naming convention) and `source_immutable`; clone verifies source manifest/SHA256SUMS/
+  files before and after, writes only renamed target saves, and returns
+  `source_immutable:true`; protected checkpoints are supported read-only clone sources.
+- `/api/players` list/detail expose conservative `account_class`/`account_class_basis`,
+  optional `class` filter, and `map_name`/`active_task_name` only from authored table
+  names (null otherwise, IDs preserved).
+
+Test counts after this pass (`cargo test --workspace`, debug, isolated target):
+
+| Test binary | Passed | Failed |
+|---|---|---|
+| `tinsley-blueprint` unit tests | 6 | 0 |
+| `tinsley-blueprint` auth integration | 9 | 0 |
+| `tinsley-blueprint` data API integration | 9 | 0 |
+| `tinsley-blueprint` ops integration | 6 | 0 |
+| `tinsley-blueprint` refinements integration | 6 | 0 |
+| `tinsley-policy` unit tests | 12 | 0 |
+| `tinsley-server` tests | 257 | 0 |
+| `tinsley-tools` | 0 | 0 |
+
+Total: 305 passed, 0 failed. `cargo test -p tinsley-blueprint` passed 36 tests.
+
+## 9. UI/UX refinement pass (Impeccable, 2026-12-27)
+
+Baseline checkpoint: tag `blueprint-pre-ui-refinement` (`331250e`). The Impeccable skill
+(v4.13.21) was loaded and used; the reference site was inspected only for transferable
+structural traits (grouped dark rail, banded canvas, corner-pinned card metadata,
+restrained accents, tracked micro-labels). Approved Navy/Antique Gold palette, identity
+and all backend/auth/safeguards were preserved.
+
+Implemented:
+
+- **Design system**: self-hosted Manrope (operational type), Cormorant Garamond (brand /
+  editorial only) and IBM Plex Mono (IDs, code, timestamps); surface/spacing/state tokens;
+  removed decorative eyebrows, nested cards and side-stripe active nav; restrained motion.
+- **Shell & auth**: grouped rail, persistent topbar environment chip, explicit Developer
+  Mode state (`On`/`Off`/`Locked`), editorial split login with secure bootstrap guidance,
+  environment context in destructive confirm dialogs.
+- **Overview**: command-center hero with real posture, deduplicated audit activity,
+  compact telemetry strip when fewer than two samples, real `/api/monitor/history` charts
+  with honest gaps, flat-line treatment when displayed range is one value, locale-stable
+  formatting, friendly backup label, technical provenance disclosure.
+- **Catalog & Players**: real extracted icons and character portraits; all 11 categories
+  in a wrapping rail; variant grouping optional (default off) with item-based pagination
+  note; rarity tier accents; clearer selected/partial states; sticky selection tray;
+  dossier tabs with unit counts, active-roster vs owned-character clarity, collapsed
+  Developer Mode disclosure, portrait framing and fallback emblems.
+- **Workflows**: Sparrow preview/history right column with checklist values and role
+  wording; Quest Inspector collapsed technical sections; Reward policy explicit active vs
+  draft state, sticky preview, consistent action labels, destructive Reset moved to a
+  danger zone, non-mutating draft preview; Economy field status table.
+- **Operations**: Clockwork service status above charts, local-time log parsing,
+  collapsible long payloads, real samples/window labels and chart scale labels; Archive
+  bounded workbench with dual-gateway banner, protected badges and immutable clone source
+  UX; Services ownership/dependency grouping and read-only Archive navigation note;
+  Foundry full-width compatibility/datasets/recordings with P0 emphasis and consistent
+  KPI counts; Audit expandable rows, paging and mobile detail containment.
+
+Verification evidence:
+
+- `npx tsc --noEmit` exit 0; `npm run build` exit 0; all 14 desktop routes and three
+  mobile routes rendered in headless Edge with zero console/page errors.
+- Functional browser test: changing item multiplier to 2 showed the unsaved-draft state;
+  previewing a quest reward for Golden Topaz evaluated with the unsaved draft, applied
+  x2 to the non-protected item, kept protected items at x1, and left the saved policy
+  version at 1; discarding returned to the clean state. Direct API checks also confirmed
+  invalid draft policies return HTTP 400 and draft preview never persists.
+- Mobile 390x844 audit: `document.documentElement.scrollWidth` is 390 on all 12 routes
+  after containing the admins table and quest inspector grids.
+- Real metrics history endpoint returned 15-second samples; overview charts render only
+  returned samples, with nulls shown as gaps/no-data.
+- Icon extraction produced 824 validated PNGs and 2,278 catalog icon mappings (64.9%);
+  sample gem icon and character portrait were visually inspected as coherent assets.
+- `cargo test --workspace` debug and release: 305 passed, 0 failed. Cross-process integration
+  (`tools/blueprint/test_blueprint_integration.py`, release binaries, isolated ports)
+  exit 0 with mail delivery/claim, policy sharing and session registry checks passing.
