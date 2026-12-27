@@ -908,6 +908,11 @@ pub struct ActivityState {
 pub struct StoreState {
     #[serde(default)]
     pub bought_counts: BTreeMap<String, u32>,
+    /// Period label of the period `bought_counts[id]` refers to for period-limited
+    /// store rows (Limit_Type Daily/Weekly/Monthly), so a new period resets the
+    /// effective count. Absent for legacy saves and lifetime rows.
+    #[serde(default)]
+    pub bought_periods: BTreeMap<String, String>,
     #[serde(default)]
     pub period_key: String,
     #[serde(default)]

@@ -36,6 +36,86 @@ fn ascii_num_bytes(n: u32) -> Vec<u8> {
 thread_local! {
     static STORE_ROWS_TEST_OVERRIDE: std::cell::RefCell<Option<Vec<(u32, Value)>>> =
         std::cell::RefCell::new(None);
+    static STORE_NOW_TEST_OVERRIDE: std::cell::RefCell<Option<u64>> =
+        std::cell::RefCell::new(None);
+}
+
+fn store_now_secs() -> u64 {
+    #[cfg(test)]
+    if let Some(t) = STORE_NOW_TEST_OVERRIDE.with(|o| *o.borrow()) {
+        return t;
+    }
+    pg::now_secs()
+}
+
+/// `DataEnumTypeConfig.StoreLimitType` values whose reset periods are defined
+/// by client `g_GameTimeClockSystem.lua` (`GetDay/Week/MonthRefreshTimestamp`).
+const STORE_LIMIT_DAILY: u32 = 2;
+const STORE_LIMIT_WEEKLY: u32 = 3;
+const STORE_LIMIT_MONTHLY: u32 = 4;
+/// SC_Role_Login sends `time_zone_offset_seconds = 28800` (UTC+8) and the
+/// client computes daily/weekly/monthly store-limit refreshes at 04:00 in that
+/// service timezone (Monday for weeks, calendar day 1 for months).
+const STORE_SERVICE_TZ_OFFSET_SECS: u64 = 8 * 3600;
+const STORE_RESET_HOUR_SECS: u64 = 4 * 3600;
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn store_period_key(limit_type: u32, now: u64) -> Option<String> {
+    let shifted = now + STORE_SERVICE_TZ_OFFSET_SECS - STORE_RESET_HOUR_SECS;
+    let day = shifted / 86_400;
+    match limit_type {
+        STORE_LIMIT_DAILY => Some(format!("d{day}")),
+        // Shifted day 0 (1970-01-01) is Thursday, so Monday starts day 4.
+        STORE_LIMIT_WEEKLY => Some(format!("w{}", (day + 3) / 7)),
+        STORE_LIMIT_MONTHLY => {
+            let (year, month, _) = civil_from_days(day as i64);
+            Some(format!("m{year:04}-{month:02}"))
+        }
+        _ => None,
+    }
+}
+
+fn store_period_key_for_row(limit_type: u32, limit_count: u32, now: u64) -> Option<String> {
+    if limit_count == 0 {
+        return None;
+    }
+    store_period_key(limit_type, now)
+}
+
+/// Purchased count that counts against the row's current limit. Daily/Weekly/
+/// Monthly use the per-id period label so a rollover starts from zero; legacy
+/// saves without a label keep their stored count in the current period (never
+/// grants a fresh quota) until the next purchase records the period. Absent,
+/// Unlimited, Forever and Activity rows keep the lifetime count.
+fn store_bought_in_period(
+    st: &State,
+    id: &str,
+    limit_type: u32,
+    limit_count: u32,
+    now: u64,
+) -> u32 {
+    let bought = st.store.bought_counts.get(id).copied().unwrap_or(0);
+    let Some(period) = store_period_key_for_row(limit_type, limit_count, now) else {
+        return bought;
+    };
+    match st.store.bought_periods.get(id) {
+        Some(stored) if stored == &period => bought,
+        Some(_) => 0,
+        None => bought,
+    }
 }
 
 fn store_rows(charge_type: u32) -> Vec<(u32, Value)> {
@@ -111,7 +191,7 @@ fn requirement_param_bytes(row: &Value) -> Vec<Vec<u8>> {
         .unwrap_or_default()
 }
 
-fn encode_store_goods(g: &gp::Gameplay, row: &Value, st: &State, roster: &[u32]) -> Vec<u8> {
+fn encode_store_goods(g: &gp::Gameplay, row: &Value, st: &State, roster: &[u32], now: u64) -> Vec<u8> {
     let id = u32v(row, "ID");
     let item_id = u32v(row, "Item_Id");
     let item_num = u32v(row, "Item_num");
@@ -119,7 +199,7 @@ fn encode_store_goods(g: &gp::Gameplay, row: &Value, st: &State, roster: &[u32])
     let currency_param = u32v(row, "Currency_Param");
     let limit_type = u32v(row, "Limit_Type");
     let limit_count = u32v(row, "Limit_Count");
-    let bought = st.store.bought_counts.get(&id.to_string()).copied().unwrap_or(0);
+    let bought = store_bought_in_period(st, &id.to_string(), limit_type, limit_count, now);
     let remaining = if limit_count > 0 { limit_count.saturating_sub(bought) } else { 0 };
     let max_once = u32v(row, "max_count_once");
     let limit_once = if max_once > 0 { max_once.min(remaining.max(1)) } else if limit_count > 0 { remaining } else { 1 };
@@ -182,11 +262,12 @@ fn store_goods_list(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let charge_type = field_varint(&f, 1).unwrap_or(0) as u32;
     let Some(g) = gp::tables() else { return Vec::new() };
+    let now = store_now_secs();
     let mut out = Vec::new();
     put_varint_field(&mut out, 1, 0);
     put_varint_field(&mut out, 2, charge_type as u64);
     for (_, row) in store_rows(charge_type) {
-        put_bytes_field_always(&mut out, 3, &encode_store_goods(g, &row, &ctx.state, &ctx.roster));
+        put_bytes_field_always(&mut out, 3, &encode_store_goods(g, &row, &ctx.state, &ctx.roster, now));
     }
     out
 }
@@ -311,8 +392,10 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let limit_type = u32v(&row, "Limit_Type");
     let limit_count = u32v(&row, "Limit_Count");
     let max_count_once = u32v(&row, "max_count_once");
+    let now = store_now_secs();
     let mut st = ctx.state.clone();
-    let bought = st.store.bought_counts.get(&id.to_string()).copied().unwrap_or(0);
+    let id_key = id.to_string();
+    let bought = store_bought_in_period(&st, &id_key, limit_type, limit_count, now);
     if limit_count > 0 && bought.saturating_add(num) > limit_count {
         put_varint_field(&mut reply, 1, 3);
         return reply;
@@ -352,9 +435,13 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     }
     let rewards = vec![(item_id, item_num)];
     pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 138, 1, &mut frames);
-    *st.store.bought_counts.entry(id.to_string()).or_insert(0) += num;
-    if limit_type == 0 {
-        // Nothing special; older rows may leave LimitType unset.
+    if let Some(period) = store_period_key_for_row(limit_type, limit_count, now) {
+        st.store
+            .bought_counts
+            .insert(id_key, bought.saturating_add(num));
+        st.store.bought_periods.insert(id.to_string(), period);
+    } else {
+        *st.store.bought_counts.entry(id.to_string()).or_insert(0) += num;
     }
     event_add(&mut st, 39, num);
     // Refresh the goods list notification matching the live order: push NTF
@@ -362,7 +449,7 @@ fn store_goods_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let mut ntf = Vec::new();
     put_varint_field(&mut ntf, 1, charge_type as u64);
     for (_, r) in store_rows(charge_type) {
-        put_bytes_field_always(&mut ntf, 2, &encode_store_goods(g, &r, &st, &roster));
+        put_bytes_field_always(&mut ntf, 2, &encode_store_goods(g, &r, &st, &roster, now));
     }
     frames.push((24052, ntf));
     if !pn::commit(ctx, st, items, roster, frames, true) {
@@ -1586,7 +1673,7 @@ mod tests {
             "absent Requirement_Param fails closed"
         );
         let g = gp::tables().expect("gameplay tables");
-        let encoded = encode_store_goods(g, &no_params, &State::default(), &[1505]);
+        let encoded = encode_store_goods(g, &no_params, &State::default(), &[1505], store_now_secs());
         assert_eq!(entry_varint(&encoded, 20), Some(0));
         assert_eq!(entry_varint(&encoded, 13), Some(2));
         assert!(entry_bytes(&encoded, 14).is_empty());
@@ -2071,5 +2158,330 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct NowOverride;
+
+    impl Drop for NowOverride {
+        fn drop(&mut self) {
+            STORE_NOW_TEST_OVERRIDE.with(|o| *o.borrow_mut() = None);
+        }
+    }
+
+    fn use_now(secs: u64) -> NowOverride {
+        STORE_NOW_TEST_OVERRIDE.with(|o| *o.borrow_mut() = Some(secs));
+        NowOverride
+    }
+
+    fn monthly_row(row_id: u32, limit_count: u32) -> Vec<(u32, Value)> {
+        synthetic_row(4, 30033, row_id, |r| {
+            r.insert("Limit_Type".to_string(), serde_json::json!(4));
+            r.insert("Limit_Count".to_string(), serde_json::json!(limit_count));
+            r.remove("max_count_once");
+            r.remove("Requirement_Type");
+            r.remove("Requirement_Param");
+        })
+    }
+
+    #[test]
+    fn store_period_keys_follow_client_service_timezone_resets() {
+        // Client GameTimeClockSystem: daily/weekly/monthly refresh at 04:00
+        // UTC+8; weekly on Monday, monthly on calendar day 1.
+        assert_eq!(
+            store_period_key_for_row(4, 1, 1_798_747_199).as_deref(),
+            Some("m2026-12"),
+            "2027-01-01 03:59:59 UTC+8 is still December"
+        );
+        assert_eq!(
+            store_period_key_for_row(4, 1, 1_798_747_200).as_deref(),
+            Some("m2027-01"),
+            "2027-01-01 04:00:00 UTC+8 starts January"
+        );
+        assert_eq!(store_period_key_for_row(4, 0, 1_798_747_200), None);
+        assert_eq!(store_period_key_for_row(5, 1, 1_798_747_200), None);
+        assert_eq!(store_period_key_for_row(0, 1, 1_798_747_200), None);
+
+        // 2026-12-28 03:59:59 -> 04:00:00 UTC+8 (Monday): daily and weekly roll.
+        let d_before = store_period_key_for_row(2, 1, 1_798_401_599).unwrap();
+        let d_after = store_period_key_for_row(2, 1, 1_798_401_600).unwrap();
+        assert_ne!(d_before, d_after, "daily rolls at 04:00 service time");
+        let w_before = store_period_key_for_row(3, 1, 1_798_401_599).unwrap();
+        let w_after = store_period_key_for_row(3, 1, 1_798_401_600).unwrap();
+        assert_ne!(w_before, w_after, "weekly rolls Monday 04:00 service time");
+        assert_eq!(
+            w_after,
+            store_period_key_for_row(3, 1, 1_798_401_600 + 6 * 86_400).unwrap(),
+            "same week Monday through Sunday"
+        );
+        assert_ne!(
+            w_after,
+            store_period_key_for_row(3, 1, 1_798_401_600 + 7 * 86_400).unwrap(),
+            "next Monday starts a new week"
+        );
+    }
+
+    #[test]
+    fn monthly_limit_accumulates_in_period_and_never_over_grants() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let row_id = 90_100;
+        let _rows = use_store_rows(monthly_row(row_id, 5));
+        let _now = use_now(1_796_904_000); // 2026-12-10 12:00 UTC
+        let mut env = StoreEnv::new(
+            "monthly_same_period",
+            State::default(),
+            vec![(21100003, 100_000)],
+            Vec::new(),
+        );
+        let key = row_id.to_string();
+
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 3));
+        assert_eq!(reply_code(&resp), 0);
+        assert_eq!(env.state.store.bought_counts.get(&key).copied(), Some(3));
+        assert_eq!(
+            env.state.store.bought_periods.get(&key).map(String::as_str),
+            Some("m2026-12")
+        );
+        let entries = goods_list_entries(&mut env, 4);
+        assert_eq!(entry_varint(&goods_entry(&entries, row_id), 19), Some(2));
+
+        // Same period cannot buy past the authored Limit_Count.
+        let items_before = env.items.clone();
+        let state_before = std::fs::read(env.state_path()).unwrap();
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 3));
+        assert_eq!(reply_code(&resp), 3, "same-period over-limit rejected");
+        assert_eq!(env.items, items_before, "rejected buy does not debit");
+        assert!(env.extra.is_empty(), "rejected buy emits no frames");
+        assert_eq!(
+            env.state.store.bought_counts.get(&key).copied(),
+            Some(3),
+            "rejected buy does not advance count"
+        );
+        assert_eq!(
+            std::fs::read(env.state_path()).unwrap(),
+            state_before,
+            "rejected buy leaves state file unchanged"
+        );
+
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 2));
+        assert_eq!(reply_code(&resp), 0, "same period fills remaining 2");
+        assert_eq!(env.state.store.bought_counts.get(&key).copied(), Some(5));
+        let entries = goods_list_entries(&mut env, 4);
+        assert_eq!(
+            entry_varint(&goods_entry(&entries, row_id), 19),
+            None,
+            "remaining 0 is encoded as absent field 19"
+        );
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 1));
+        assert_eq!(reply_code(&resp), 3, "exhausted period rejects");
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(loaded.store.bought_counts.get(&key).copied(), Some(5));
+        assert_eq!(
+            loaded.store.bought_periods.get(&key).map(String::as_str),
+            Some("m2026-12")
+        );
+    }
+
+    #[test]
+    fn monthly_limit_resets_only_at_calendar_month_0400_service_time() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let row_id = 90_101;
+        let _rows = use_store_rows(monthly_row(row_id, 5));
+        let mut env = StoreEnv::new(
+            "monthly_rollover",
+            State::default(),
+            vec![(21100003, 100_000)],
+            Vec::new(),
+        );
+        let key = row_id.to_string();
+        {
+            let _now = use_now(1_798_747_199); // 2027-01-01 03:59:59 UTC+8
+            let (_, resp) = env.send(24053, &buy_body(4, row_id, 5));
+            assert_eq!(reply_code(&resp), 0);
+            let entries = goods_list_entries(&mut env, 4);
+            assert_eq!(entry_varint(&goods_entry(&entries, row_id), 19), None);
+            let (_, resp) = env.send(24053, &buy_body(4, row_id, 1));
+            assert_eq!(reply_code(&resp), 3, "still December period");
+        }
+        let _now = use_now(1_798_747_200); // 2027-01-01 04:00:00 UTC+8
+        let entries = goods_list_entries(&mut env, 4);
+        assert_eq!(
+            entry_varint(&goods_entry(&entries, row_id), 19),
+            Some(5),
+            "new calendar month restores full remaining count"
+        );
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 2));
+        assert_eq!(reply_code(&resp), 0);
+        assert_eq!(
+            env.state.store.bought_counts.get(&key).copied(),
+            Some(2),
+            "new period count starts from zero, not lifetime"
+        );
+        assert_eq!(
+            env.state.store.bought_periods.get(&key).map(String::as_str),
+            Some("m2027-01")
+        );
+        let entries = goods_list_entries(&mut env, 4);
+        assert_eq!(entry_varint(&goods_entry(&entries, row_id), 19), Some(3));
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 4));
+        assert_eq!(reply_code(&resp), 3, "new period cap still enforced");
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 3));
+        assert_eq!(reply_code(&resp), 0);
+        assert_eq!(env.state.store.bought_counts.get(&key).copied(), Some(5));
+        let loaded = State::load(&env.dir, &env.account).expect("state persisted");
+        assert_eq!(
+            loaded.store.bought_periods.get(&key).map(String::as_str),
+            Some("m2027-01")
+        );
+    }
+
+    #[test]
+    fn weekly_limit_resets_at_monday_0400_service_time() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        let row_id = 90_110;
+        let rows = synthetic_row(3, 11003, row_id, |r| {
+            r.insert("Limit_Type".to_string(), serde_json::json!(3));
+            r.insert("Limit_Count".to_string(), serde_json::json!(2));
+            r.insert("max_count_once".to_string(), serde_json::json!(1));
+            r.remove("Requirement_Type");
+            r.remove("Requirement_Param");
+        });
+        let _rows = use_store_rows(rows);
+        let mut env =
+            StoreEnv::new("weekly_rollover", State::default(), vec![(770001, 1000)], Vec::new());
+        let key = row_id.to_string();
+        {
+            let _now = use_now(1_798_401_599); // Monday 03:59:59 UTC+8
+            let (_, resp) = env.send(24053, &buy_body(3, row_id, 1));
+            assert_eq!(reply_code(&resp), 0);
+            let (_, resp) = env.send(24053, &buy_body(3, row_id, 1));
+            assert_eq!(reply_code(&resp), 0);
+            let (_, resp) = env.send(24053, &buy_body(3, row_id, 1));
+            assert_eq!(reply_code(&resp), 3, "weekly cap enforced before boundary");
+        }
+        let _now = use_now(1_798_401_600); // Monday 04:00:00 UTC+8
+        let entries = goods_list_entries(&mut env, 3);
+        assert_eq!(entry_varint(&goods_entry(&entries, row_id), 19), Some(2));
+        let (_, resp) = env.send(24053, &buy_body(3, row_id, 1));
+        assert_eq!(reply_code(&resp), 0, "new week restores quota");
+        assert_eq!(env.state.store.bought_counts.get(&key).copied(), Some(1));
+    }
+
+    #[test]
+    fn legacy_and_lifetime_store_rows_never_grant_a_fresh_period_quota() {
+        if !ensure_tables() {
+            eprintln!("skip: data tables missing");
+            return;
+        }
+        // Legacy save: count recorded before per-id period tracking, on the
+        // authored monthly row 30033 (Limit_Type 4, Limit_Count 1).
+        let mut legacy_state = State::default();
+        legacy_state
+            .store
+            .bought_counts
+            .insert("30033".to_string(), 1);
+        let mut json = serde_json::to_value(&legacy_state).unwrap();
+        json["store"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bought_periods");
+        let legacy: State = serde_json::from_value(json).expect("legacy save deserializes");
+        assert!(legacy.store.bought_periods.is_empty());
+        let _now = use_now(1_798_747_200); // 2027-01-01 04:00 UTC+8, new month
+        let mut env = StoreEnv::new("legacy_exhausted", legacy, vec![(21100003, 1000)], Vec::new());
+        let entries = goods_list_entries(&mut env, 4);
+        assert_eq!(
+            entry_varint(&goods_entry(&entries, 30033), 19),
+            None,
+            "legacy exhausted count is not reset on load"
+        );
+        let (_, resp) = env.send(24053, &buy_body(4, 30033, 1));
+        assert_eq!(reply_code(&resp), 3, "legacy exhausted monthly row stays capped");
+        assert!(!env.state.store.bought_periods.contains_key("30033"));
+
+        // Legacy partial count keeps counting against the current period until
+        // the next purchase stamps the period label.
+        let row_id = 90_120;
+        let _rows = use_store_rows(monthly_row(row_id, 5));
+        let mut partial = State::default();
+        partial
+            .store
+            .bought_counts
+            .insert(row_id.to_string(), 3);
+        let mut env = StoreEnv::new(
+            "legacy_partial",
+            partial,
+            vec![(21100003, 100_000)],
+            Vec::new(),
+        );
+        let entries = goods_list_entries(&mut env, 4);
+        assert_eq!(
+            entry_varint(&goods_entry(&entries, row_id), 19),
+            Some(2),
+            "legacy count still consumes quota"
+        );
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 3));
+        assert_eq!(reply_code(&resp), 3, "legacy partial over-limit rejected");
+        let (_, resp) = env.send(24053, &buy_body(4, row_id, 2));
+        assert_eq!(reply_code(&resp), 0);
+        assert_eq!(
+            env.state.store.bought_counts.get(&row_id.to_string()).copied(),
+            Some(5)
+        );
+        assert_eq!(
+            env.state
+                .store
+                .bought_periods
+                .get(&row_id.to_string())
+                .map(String::as_str),
+            Some("m2027-01")
+        );
+        drop(_rows);
+
+        // Forever (5) and absent Limit_Type stay lifetime-capped across periods.
+        for (idx, forever) in [false, true].into_iter().enumerate() {
+            let row_id = 90_130 + idx as u32;
+            let rows = synthetic_row(4, 30033, row_id, |r| {
+                if forever {
+                    r.insert("Limit_Type".to_string(), serde_json::json!(5));
+                } else {
+                    r.remove("Limit_Type");
+                }
+                r.insert("Limit_Count".to_string(), serde_json::json!(5));
+                r.remove("max_count_once");
+                r.remove("Requirement_Type");
+                r.remove("Requirement_Param");
+            });
+            let rows_guard = use_store_rows(rows);
+            let mut env = StoreEnv::new(
+                if forever { "forever_cap" } else { "absent_type_cap" },
+                State::default(),
+                vec![(21100003, 100_000)],
+                Vec::new(),
+            );
+            let now_guard = use_now(1_798_747_199);
+            let (_, resp) = env.send(24053, &buy_body(4, row_id, 5));
+            assert_eq!(reply_code(&resp), 0);
+            drop(now_guard);
+            let _later = use_now(1_798_747_200);
+            let entries = goods_list_entries(&mut env, 4);
+            assert_eq!(
+                entry_varint(&goods_entry(&entries, row_id), 19),
+                None,
+                "lifetime cap unchanged across period boundary"
+            );
+            let (_, resp) = env.send(24053, &buy_body(4, row_id, 1));
+            assert_eq!(reply_code(&resp), 3, "lifetime cap still enforced");
+            assert!(env.state.store.bought_periods.is_empty());
+            drop(rows_guard);
+        }
     }
 }
