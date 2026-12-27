@@ -99,6 +99,8 @@ pub fn event_value(st: &State, ctx: &Ctx, subtype: u32, args: &[String]) -> u32 
         3 => st.team_level.max(1),
         21 => 1,
         9 => st.house.owned.len() as u32,
+        // 29 GES_AddHouseAny: Phase Plan rows 103/706 count owned properties.
+        29 => st.house.owned.len() as u32,
         44 => ctx
             .task_state
             .as_ref()
@@ -1053,12 +1055,63 @@ fn read_guide(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     out
 }
 
+/// Test-only deterministic table initialization shared by every test module in
+/// this file. `systems::init` populates process-wide `OnceLock`s (`DATA_DIR`
+/// and `GAMEPLAY`), and `activity_cfgs` caches its config from `DATA_DIR` on
+/// first access. Initializing once through `Once` prevents a test that touches
+/// activities indirectly (e.g. `active_redpoints`) from racing ahead of
+/// `systems::init` and permanently caching an empty activity list.
+#[cfg(test)]
+fn init_test_gameplay_tables() {
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        assert!(crate::systems::init(&root), "gameplay tables failed to load");
+    });
+}
+
+#[cfg(test)]
+mod phase_plan_event_tests {
+    use super::*;
+
+    #[test]
+    fn house_any_event_derives_owned_house_count() {
+        let mut st = State::default();
+        st.house.owned = vec![100100201, 100100202];
+        let mut items = Vec::new();
+        let mut roster = Vec::new();
+        let task_state = None;
+        let dir = std::env::temp_dir();
+        let mut extra = Vec::new();
+        let mut ctx = Ctx {
+            data_dir: &dir,
+            account: "phase_plan_event",
+            state: &mut st,
+            items: &mut items,
+            roster: &mut roster,
+            role_gender: 1,
+            role_id: 1,
+            role_name: Vec::new(),
+            role_named: true,
+            task_state: &task_state,
+            engine: None,
+            extra: &mut extra,
+        };
+
+        assert_eq!(event_value(ctx.state, &ctx, 29, &[]), 2);
+        ctx.state.house.owned.clear();
+        assert_eq!(event_value(ctx.state, &ctx, 29, &[]), 0);
+    }
+}
+
 #[cfg(test)]
 mod redpoint_tests {
     use super::*;
 
     #[test]
     fn redpoints_are_state_driven_and_read_filters_dynamic_ids() {
+        init_test_gameplay_tables();
         let dir = std::env::temp_dir().join(format!(
             "tinsley_rp_{}_{}",
             std::process::id(),
@@ -1117,8 +1170,7 @@ mod redpoint_tests {
 
     #[test]
     fn up_character_trial_1008_activity_exposes_feature_lock_and_dungeon_count() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-        crate::systems::init(&root);
+        init_test_gameplay_tables();
         let cfg = activity_cfgs()
             .iter()
             .find(|a| a.activity_id == 1008)
@@ -1233,8 +1285,7 @@ mod daily_rollover_tests {
     }
 
     fn test_tables() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-        crate::systems::init(&root);
+        super::init_test_gameplay_tables();
     }
 
     fn mission_entries(daily: &[u8]) -> Vec<(u32, u32, bool)> {
