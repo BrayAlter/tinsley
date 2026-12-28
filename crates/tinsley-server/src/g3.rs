@@ -81,6 +81,11 @@ struct SessionData {
     admin_rows: Vec<Value>,
     reward_policy: Option<Value>,
     economy_profile: Option<Value>,
+    /// Admin mail ids actually delivered to the inbox in this session and not
+    /// yet committed to `admin.mail_recipients.delivered_at`. Cleared when the
+    /// boundary commit runs; a failed commit closes the connection and the
+    /// transaction rolls back both account state and delivery projection.
+    pending_admin_mail_deliveries: Vec<u64>,
     dirty: bool,
     /// UTC day number observed in this session for login-day event counting.
     login_day: Option<u64>,
@@ -264,6 +269,7 @@ pub async fn init_session(db: &GatewayDb, lease: SessionLease) -> Result<(), Sto
         admin_rows,
         reward_policy,
         economy_profile,
+        pending_admin_mail_deliveries: Vec::new(),
         dirty: false,
         login_day: None,
     });
@@ -535,14 +541,93 @@ pub fn admin_rows() -> Option<Vec<Value>> {
 }
 
 /// Active Blueprint reward policy document (with version) for this DB session.
-/// `None` means no persisted active version (identity policy) or file mode.
+/// In database session mode a missing active row resolves to an explicit
+/// identity document (version 0) so policy evaluation never falls back to
+/// local `blueprint/reward_policy.json` files. `None` is returned only outside
+/// a DB session (file mode).
 pub fn reward_policy_doc() -> Option<Value> {
-    with_data(|d| d.reward_policy.clone()).flatten()
+    with_data(|d| match &d.reward_policy {
+        Some(v) => Some(v.clone()),
+        None => Some(json!({"version": 0, "policy": {}})),
+    })
+    .flatten()
 }
 
-/// Active Blueprint economy profile document for this DB session.
+/// Active Blueprint economy profile document for this DB session. In database
+/// session mode a missing active profile resolves to an empty object (authored
+/// Vitality defaults) so gameplay never reads local `economy_active.json`.
+/// `None` is returned only outside a DB session (file mode).
 pub fn economy_profile_doc() -> Option<Value> {
-    with_data(|d| d.economy_profile.clone()).flatten()
+    with_data(|d| match &d.economy_profile {
+        Some(v) => Some(v.clone()),
+        None => Some(json!({})),
+    })
+    .flatten()
+}
+
+/// Record admin mail ids that were actually delivered to the inbox in this
+/// session (login/live push or mailbox list). They are projected to
+/// `admin.mail_recipients.delivered_at` in the next boundary commit transaction;
+/// read/claim/delete side effects must not call this.
+pub fn note_admin_mail_deliveries(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    let _ = with_data_mut(|d| {
+        for id in ids {
+            if *id > 0 && !d.pending_admin_mail_deliveries.contains(id) {
+                d.pending_admin_mail_deliveries.push(*id);
+            }
+        }
+    });
+}
+
+/// Reload active reward-policy and economy configuration from the store into
+/// the task-local session cache. The two admin documents are read in one
+/// repeatable-read snapshot. Cache-only test sessions and non-DB sessions are
+/// a no-op. Used at the authenticated command boundary so live Blueprint
+/// config changes take effect on the next operation without relog.
+pub async fn refresh_config_from_store() -> Result<bool, StoreError> {
+    let Some(handle) = active_handle() else {
+        return Ok(false);
+    };
+    let Some(store) = ({
+        let guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|d| d.store.clone())
+    }) else {
+        return Ok(false);
+    };
+    let (reward_policy, economy_profile) = store.load_active_policy_and_economy_docs().await?;
+    let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(d) = guard.as_mut() {
+        d.reward_policy = reward_policy;
+        d.economy_profile = economy_profile;
+    }
+    Ok(true)
+}
+
+/// Reload the account's admin mail rows from the store into the task-local
+/// session cache (used before live push and mail mailbox commands so newly
+/// planted admin mail is visible without relog). Reads only; no revision or
+/// lease mutation.
+pub async fn refresh_admin_mail_rows() -> Result<bool, StoreError> {
+    let Some(handle) = active_handle() else {
+        return Ok(false);
+    };
+    let Some((store, account_id)) = ({
+        let guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .and_then(|d| d.store.clone().map(|s| (s, d.account_id)))
+    }) else {
+        return Ok(false);
+    };
+    let rows = store.load_admin_mail_for_account(account_id).await?;
+    let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(d) = guard.as_mut() {
+        d.admin_rows = rows;
+    }
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -724,7 +809,7 @@ pub async fn commit_boundary(
     let Some(handle) = active_handle() else {
         return Ok(None);
     };
-    let (store, lease, unchanged) = {
+    let (store, lease, unchanged, pending_deliveries) = {
         let guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(d) = guard.as_ref() else {
             return Ok(None);
@@ -734,15 +819,34 @@ pub async fn commit_boundary(
                 "g3 session has no store handle".into(),
             ));
         };
-        (store, d.lease.clone(), d.committed_envelope == envelope)
+        (
+            store,
+            d.lease.clone(),
+            d.committed_envelope == envelope,
+            d.pending_admin_mail_deliveries.clone(),
+        )
     };
-    if unchanged {
+    if unchanged && pending_deliveries.is_empty() {
         // Read-only or net no-op commands must not rewrite the full state or
         // advance the account revision. The in-memory envelope already equals
         // the last loaded/committed authoritative state.
         return Ok(None);
     }
-    let result = store.commit_account_state(&lease, &envelope, &options).await?;
+    let delivered_ids: Vec<i64> = pending_deliveries
+        .iter()
+        .filter_map(|id| i64::try_from(*id).ok())
+        .collect();
+    {
+        // Clear the queued delivery ids before the store call: either they are
+        // committed in this transaction or the connection fails closed.
+        let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = guard.as_mut() {
+            d.pending_admin_mail_deliveries.clear();
+        }
+    }
+    let result = store
+        .commit_account_state_with_mail_deliveries(&lease, &envelope, &options, &delivered_ids)
+        .await?;
     {
         let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(d) = guard.as_mut() {
@@ -800,6 +904,17 @@ pub fn is_account_save_path(path: &std::path::Path) -> bool {
 
 /// Test-only: activate a cache-only session (no Store handle; commit is not
 /// exercised) with the provided envelope.
+/// Test-only: read and clear queued admin mail delivery ids.
+#[cfg(test)]
+pub fn take_pending_admin_mail_deliveries_for_test() -> Vec<u64> {
+    let handle = active_handle().expect("test must run inside a g3 session scope");
+    let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_mut()
+        .map(|d| std::mem::take(&mut d.pending_admin_mail_deliveries))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 pub fn begin_cache_only_for_test(envelope: Value) {
     let handle = active_handle().expect("test must run inside a g3 session scope");
@@ -818,6 +933,7 @@ pub fn begin_cache_only_for_test(envelope: Value) {
         admin_rows: Vec::new(),
         reward_policy: None,
         economy_profile: None,
+        pending_admin_mail_deliveries: Vec::new(),
         dirty: false,
         login_day: None,
     });
@@ -876,6 +992,7 @@ pub fn begin_cache_only_for_test_with_mail(
         admin_rows,
         reward_policy: None,
         economy_profile: None,
+        pending_admin_mail_deliveries: Vec::new(),
         dirty: false,
         login_day: None,
     });

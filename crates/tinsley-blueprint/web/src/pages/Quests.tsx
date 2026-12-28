@@ -122,10 +122,10 @@ export function QuestsPage({ route }: { route: Route }) {
 
   const state = useAsync<QuestInspect | null>(
     (signal) => {
-      if (!account || questBlocked || dbMode) return Promise.resolve(null);
+      if (!account || questBlocked) return Promise.resolve(null);
       return api<unknown>(`/api/quests/inspect?account=${encodeURIComponent(account)}`, { signal }).then(normalizeQuestInspect);
     },
-    [account, questBlocked, dbMode],
+    [account, questBlocked],
   );
   const data = account ? state.data : null;
 
@@ -194,10 +194,10 @@ export function QuestsPage({ route }: { route: Route }) {
       <CapabilityNotice id="quest_inspector" />
 
       {dbMode ? (
-        <InlineAlert tone="warn" icon="ban" compact title="Quest inspector fails closed in database mode">
-          Quest state inspection reads local save files and gameplay tables. Blueprint has no SELECT grant on{' '}
-          <span className="mono">game.quest_states</span>/<span className="mono">game.quest_completions</span>, so account inspection and export return{' '}
-          <span className="mono">503 DB_MODE_UNAVAILABLE</span> instead of reading local saves.
+        <InlineAlert tone="info" icon="info" compact title="Database-mode quest inspection is read-only">
+          Player quest state is read from <span className="mono">game.v_player_quest_states</span>,{' '}
+          <span className="mono">game.v_player_quest_completions</span> and <span className="mono">game.v_player_quest_accepted</span> (migration 0006).
+          Authored task metadata remains local; local save files are never read or written.
         </InlineAlert>
       ) : null}
 
@@ -236,7 +236,7 @@ export function QuestsPage({ route }: { route: Route }) {
         </div>
       </section>
 
-      {dbMode ? null : questBlocked ? null : !account ? (
+      {questBlocked ? null : !account ? (
         <div className="card fq-empty-card">
           <EmptyState
             icon="map"

@@ -191,17 +191,28 @@ fn step_actions(tables: Option<&TasksTables>, step_id: Option<&str>) -> Vec<(u64
 }
 
 fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
+    let progress_opt = data::load_progress(&st.cfg.data_dir, account);
+    let prog = data::load_prog(&st.cfg.data_dir, account);
+    let account_exists = data::account_exists(&st.cfg.data_dir, account);
+    build_inspect_state(st, account, progress_opt, prog, account_exists)
+}
+
+fn build_inspect_state(
+    st: &Arc<AppState>,
+    account: &str,
+    progress_opt: Option<Value>,
+    prog: Option<Value>,
+    account_exists: bool,
+) -> ApiResult<Value> {
     if !crate::util::is_safe_account(account) {
         return Err(ApiError::bad_request("invalid account name"));
     }
-    let progress_opt = data::load_progress(&st.cfg.data_dir, account);
-    let prog = data::load_prog(&st.cfg.data_dir, account);
     if progress_opt.is_none() && prog.is_none() {
         return Err(ApiError::not_found(format!(
             "account '{account}' not found"
         )));
     }
-    if !data::account_exists(&st.cfg.data_dir, account) {
+    if !account_exists {
         return Err(ApiError::not_found(format!(
             "account '{account}' not found"
         )));
@@ -552,21 +563,53 @@ fn build_inspect(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
     }))
 }
 
+async fn build_inspect_db(st: &Arc<AppState>, account: &str) -> ApiResult<Value> {
+    let rt = st
+        .db
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("database mode required"))?;
+    let Some((account_id, base)) = crate::db::find_account(rt.pool(), account).await? else {
+        return Err(ApiError::not_found(format!(
+            "account '{account}' not found"
+        )));
+    };
+    let display = base
+        .get("account")
+        .and_then(|v| v.as_str())
+        .unwrap_or(account)
+        .to_string();
+    let gameplay = crate::db::load_account_gameplay(rt.pool(), account_id).await?;
+    // In database mode the account exists in game.v_account_summary even when
+    // no gameplay rows are present yet; pass an explicit null progress state so
+    // the inspector builds a deterministic empty response instead of reading
+    // local save files.
+    let progress_opt = Some(gameplay.get("progress").cloned().unwrap_or(Value::Null));
+    let prog = gameplay.get("prog").cloned().unwrap_or(Value::Null);
+    let mut v = build_inspect_state(st, &display, progress_opt, Some(prog), true)?;
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("database_mode".into(), json!(true));
+        obj.insert(
+            "source".into(),
+            json!("game.v_player_quest_states+game.v_player_quest_completions+game.v_player_progress"),
+        );
+    }
+    Ok(v)
+}
+
 pub async fn inspect(
     State(st): State<Arc<AppState>>,
     auth: AuthUser,
     Query(q): Query<InspectQuery>,
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
-    if st.db.is_some() {
-        return Err(ApiError::unavailable(
-            "quest inspector reads local save files and gameplay tables are not readable by Blueprint in database mode; account inspection fails closed",
-        ));
-    }
     let account = q
         .account
         .filter(|a| !a.is_empty())
         .ok_or_else(|| ApiError::bad_request("account query parameter is required"))?;
+    if st.db.is_some() {
+        let v = build_inspect_db(&st, &account).await?;
+        return Ok(Json(v));
+    }
     let v = build_inspect(&st, &account)?;
     Ok(Json(v))
 }
@@ -577,16 +620,15 @@ pub async fn export(
     Query(q): Query<InspectQuery>,
 ) -> ApiResult<Response> {
     let _ = auth;
-    if st.db.is_some() {
-        return Err(ApiError::unavailable(
-            "quest inspector export reads local save files and gameplay tables are not readable by Blueprint in database mode; account inspection fails closed",
-        ));
-    }
     let account = q
         .account
         .filter(|a| !a.is_empty())
         .ok_or_else(|| ApiError::bad_request("account query parameter is required"))?;
-    let v = build_inspect(&st, &account)?;
+    let v = if st.db.is_some() {
+        build_inspect_db(&st, &account).await?
+    } else {
+        build_inspect(&st, &account)?
+    };
     let body = serde_json::to_string_pretty(&v).map_err(ApiError::from)?;
     let resp = Response::builder()
         .status(StatusCode::OK)

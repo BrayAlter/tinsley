@@ -1264,6 +1264,12 @@ pub struct State {
     /// persist until an authored refresh rule is recovered.
     #[serde(default)]
     pub patrol_kills: Vec<PatrolKill>,
+    /// Unknown top-level progression keys preserved verbatim across load/save.
+    /// Legacy imports retain unrecognized keys in `progression.overflow`; the
+    /// runtime must carry them through boundary commits instead of dropping
+    /// them when the envelope is rebuilt from typed state.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -1339,6 +1345,7 @@ impl Default for State {
             task_rewards_claimed: Vec::new(),
             task_finish_claimed: Vec::new(),
             patrol_kills: Vec::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -4071,6 +4078,92 @@ mod tests {
             .filter(|name| name.contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_progression_fields_roundtrip_through_state_serde() {
+        let mut raw = serde_json::to_value(State::default()).unwrap();
+        {
+            let obj = raw.as_object_mut().expect("state object");
+            obj.insert("side_extension".into(), serde_json::json!({"x": 1}));
+            obj.insert(
+                "legacy_nested".into(),
+                serde_json::json!({"a": {"b": [1, 2, 3]}, "flag": true}),
+            );
+        }
+        let st: State = serde_json::from_value(raw).expect("unknown fields deserialize");
+        assert_eq!(st.extra.len(), 2);
+        assert_eq!(st.extra.get("side_extension"), Some(&serde_json::json!({"x": 1})));
+        assert_eq!(
+            st.extra.get("legacy_nested"),
+            Some(&serde_json::json!({"a": {"b": [1, 2, 3]}, "flag": true}))
+        );
+        // Known fields stay typed and are never swept into the unknown map.
+        assert!(!st.extra.contains_key("wallet"));
+        assert!(!st.extra.contains_key("team_level"));
+
+        let out = serde_json::to_value(&st).expect("state serializes");
+        assert_eq!(out["side_extension"], serde_json::json!({"x": 1}));
+        assert_eq!(
+            out["legacy_nested"],
+            serde_json::json!({"a": {"b": [1, 2, 3]}, "flag": true})
+        );
+        assert!(out["wallet"].is_object());
+        assert_eq!(out["team_level"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn unknown_progression_fields_survive_file_save_load_and_known_mutation() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_prog_unknown_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = "unknown_roundtrip";
+        let mut raw = serde_json::to_value(State::default()).unwrap();
+        raw["wallet"]["1"] = serde_json::json!(500);
+        raw["profile"]["head_icon_id"] = serde_json::json!(7);
+        raw["side_extension"] = serde_json::json!({"x": 1, "nested": {"keep": true}});
+        raw["legacy_blob"] = serde_json::json!({"rows": [{"id": 9}]});
+        let path = state_file(&dir, account);
+        std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+        let mut st = State::load(&dir, account).expect("state loads with unknown fields");
+        assert_eq!(st.wallet(1), 500);
+        assert_eq!(
+            st.extra.get("side_extension"),
+            Some(&serde_json::json!({"x": 1, "nested": {"keep": true}}))
+        );
+        assert_eq!(
+            st.extra.get("legacy_blob"),
+            Some(&serde_json::json!({"rows": [{"id": 9}]}))
+        );
+
+        // Mutate a known gameplay field, then save and reload.
+        st.set_wallet(1, 777);
+        st.save(&dir, account).expect("state saves");
+
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["wallet"]["1"], serde_json::json!(777));
+        assert_eq!(saved["side_extension"], serde_json::json!({"x": 1, "nested": {"keep": true}}));
+        assert_eq!(saved["legacy_blob"], serde_json::json!({"rows": [{"id": 9}]}));
+
+        let reloaded = State::load(&dir, account).expect("state reloads");
+        assert_eq!(reloaded.wallet(1), 777);
+        assert_eq!(
+            reloaded.extra.get("side_extension"),
+            Some(&serde_json::json!({"x": 1, "nested": {"keep": true}}))
+        );
+        assert_eq!(
+            reloaded.extra.get("legacy_blob"),
+            Some(&serde_json::json!({"rows": [{"id": 9}]}))
+        );
+        assert_eq!(reloaded.extra.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

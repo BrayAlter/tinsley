@@ -720,7 +720,7 @@ fn build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
     let protected = crate::api_rewards::protected_item_ids(&st.store).map_err(|e| {
         ApiError::internal(format!("reward_policy.json could not be read: {e}"))
     })?;
-    build_preview_with(st, req, resolved, protected, false)
+    build_preview_with(st, req, resolved, protected, false, None)
 }
 
 /// Resolve recipients from `game.v_account_summary` for database mode. The
@@ -837,7 +837,12 @@ async fn db_resolve_recipients(
 async fn db_build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
     let resolved = db_resolve_recipients(st, &req.recipients).await?;
     let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
-    build_preview_with(st, req, resolved, protected, true)
+    let owned = if let Some(rt) = &st.db {
+        Some(crate::db::roster_characters(rt.pool(), &resolved.accounts).await?)
+    } else {
+        None
+    };
+    build_preview_with(st, req, resolved, protected, true, owned.as_ref())
 }
 
 fn build_preview_with(
@@ -846,6 +851,7 @@ fn build_preview_with(
     resolved: ResolvedRecipients,
     protected: std::collections::HashSet<String>,
     db_mode: bool,
+    db_owned_chars: Option<&std::collections::HashMap<String, std::collections::HashSet<u64>>>,
 ) -> ApiResult<PreviewOutcome> {
     let mut resolved = resolved;
     let mut errors = std::mem::take(&mut resolved.errors);
@@ -904,14 +910,43 @@ fn build_preview_with(
         warnings.extend(check.warnings.iter().cloned());
         // Duplicate-owned-character handling across the selected recipients.
         if db_mode {
-            // Blueprint has no SELECT grant on game.account_roster; refuse to
-            // claim an ownership check we cannot perform.
-            if (check.character_id.is_some()
-                || check.reward_class == "character_acquisition")
-                && !resolved.accounts.is_empty()
-            {
+            // Ownership comes from the read-only game.v_player_roster view
+            // granted by migration 0006. Fail closed if an acquisition has no
+            // canonical character id or the roster map is unavailable.
+            if let Some(cid) = check.character_id.as_deref() {
+                let cid_num = cid.parse::<u64>().unwrap_or(0);
+                let mut owners = Vec::new();
+                if cid_num != 0 && !resolved.accounts.is_empty() {
+                    for acct in &resolved.accounts {
+                        let key_l = acct.to_ascii_lowercase();
+                        let owns = db_owned_chars
+                            .and_then(|m| m.get(&key_l).or_else(|| m.get(acct)))
+                            .map(|s| s.contains(&cid_num))
+                            .unwrap_or(false);
+                        if owns {
+                            owners.push(acct.clone());
+                        }
+                    }
+                }
+                if !owners.is_empty() && !resolved.accounts.is_empty() {
+                    if owners.len() == resolved.accounts.len() {
+                        errors.push(format!(
+                            "recipient(s) already own character {cid} ({}); duplicate character dispatch is refused",
+                            check.display_name
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "{} of {} recipient(s) already own character {} ({}); claim is idempotent and will not add duplicate roster entries",
+                            owners.len(),
+                            resolved.accounts.len(),
+                            cid,
+                            check.display_name
+                        ));
+                    }
+                }
+            } else if check.reward_class == "character_acquisition" && !resolved.accounts.is_empty() {
                 errors.push(format!(
-                    "attachment item {} is a character acquisition; character ownership cannot be verified in database mode and is refused",
+                    "attachment item {} is a character acquisition without a canonical character id; character ownership cannot be verified and is refused",
                     a.item_id
                 ));
             }
@@ -1390,6 +1425,17 @@ async fn db_send(
         "ok",
         &detail,
     );
+    // Best-effort live notify after durable admin.mail_* persistence. The game
+    // server wakes each live session and commits delivered_at before sending
+    // the 20612 add push; when no listener/token is available the server's 2s
+    // admin-mail poll fallback still delivers without relog.
+    let notify_st = st.clone();
+    let notify_accounts: Vec<String> = recipients.iter().map(|(_, label)| label.clone()).collect();
+    let live_notify = tokio::task::spawn_blocking(move || {
+        notify_game_server_mail(&notify_st, &notify_accounts)
+    })
+    .await
+    .unwrap_or(false);
     Ok(Json(json!({
         "batch_id": batch_id,
         "sent_to": recipients.len(),
@@ -1397,6 +1443,7 @@ async fn db_send(
         "sent_at_ms": sent_at_ms,
         "database_mode": true,
         "via": "admin_mail_tables",
+        "live_notify": live_notify,
         "note": "Mail rows were written transactionally to admin.mail_batches/mail_messages/mail_recipients; the server reads them on login/session and owns mailbox claim state.",
     })))
 }

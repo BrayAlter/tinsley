@@ -471,16 +471,21 @@ pub async fn list(
         cb.cmp(&ca)
             .then_with(|| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")))
     });
-    if st.db.is_some() {
+    if let Some(rt) = &st.db {
+        let snapshots = crate::db::list_account_snapshots(rt.pool(), None, 200).await?;
         return Ok(Json(json!({
             "checkpoints": items,
             "database_mode": true,
             "legacy_mode": "local_checkpoint_directory",
             "database_snapshots": {
-                "available": false,
-                "status": "unavailable",
-                "reason": "Blueprint has no SELECT grant on game.account_snapshots and snapshot restore is server-owned; local checkpoint create/clone/restore fail closed in database mode.",
-                "required_work": "Add a read-only game.v_account_snapshots view granted to tinsley_blueprint (migration) and a server/store snapshot create/restore API; Blueprint must not write game.account_snapshots directly.",
+                "available": true,
+                "status": "metadata_only",
+                "read_only": true,
+                "metadata_only": true,
+                "source": "game.v_account_snapshots",
+                "items": snapshots,
+                "reason": "Snapshot metadata is readable through game.v_account_snapshots (payload excluded); create/clone/restore remain server-owned and fail closed in Blueprint.",
+                "mutations": "unavailable: server-owned",
             },
         })));
     }

@@ -254,20 +254,20 @@ async fn state_rev(env: &TestEnv, account_id: AccountId) -> i64 {
 }
 
 #[tokio::test]
-async fn migration_0004_0005_applied_repeat_noop_schema_version_5() {
+async fn migration_0004_0005_applied_repeat_noop_schema_current() {
     with_env(|env| async move {
         let expected = expected_schema_version();
-        assert_eq!(expected, 5);
+        assert!(expected >= 5);
         let first = run_migrations(&env.migrator_url).await.expect("migrate 1");
-        assert_eq!(first.from_version, 5);
-        assert_eq!(first.to_version, 5);
+        assert_eq!(first.from_version, expected);
+        assert_eq!(first.to_version, expected);
         assert!(first.already_current);
         assert!(first.applied_versions.is_empty());
         let second = run_migrations(&env.migrator_url).await.expect("migrate 2");
         assert!(second.already_current);
         assert!(second.applied_versions.is_empty());
-        assert_eq!(second.from_version, 5);
-        assert_eq!(second.to_version, 5);
+        assert_eq!(second.from_version, expected);
+        assert_eq!(second.to_version, expected);
 
         let versions: Vec<i64> = sqlx::query_scalar(
             "SELECT version FROM public._sqlx_migrations WHERE success ORDER BY version",
@@ -275,15 +275,16 @@ async fn migration_0004_0005_applied_repeat_noop_schema_version_5() {
         .fetch_all(env.migrator.pool())
         .await
         .unwrap();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5]);
+        let expected_versions: Vec<i64> = (1..=expected).collect();
+        assert_eq!(versions, expected_versions);
 
         for store in [&env.server, &env.blueprint] {
-            assert_eq!(store.schema_version().await.unwrap(), 5);
+            assert_eq!(store.schema_version().await.unwrap(), expected);
             let h = store.health().await.expect("health");
             assert!(h.ok);
             assert!(h.schema_ok);
-            assert_eq!(h.schema_version, 5);
-            assert_eq!(h.expected_schema_version, 5);
+            assert_eq!(h.schema_version, expected);
+            assert_eq!(h.expected_schema_version, expected);
         }
 
         for table in [
@@ -1591,6 +1592,366 @@ async fn mail_timestamps_and_unchanged_doc_rev_survive_unrelated_commits() {
         assert_eq!(read3, read1);
         assert_eq!(delivered3, delivered1);
         assert_eq!(env.server.load_account_state(account_id).await.unwrap(), envelope3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn admin_mail_recipient_delivered_at_projection_and_rollback() {
+    with_env(|env| async move {
+        baseline(&env).await;
+        let (account_id, uname, mut lease) =
+            register_and_login(&env, SecondLoginPolicy::Takeover, 60).await;
+        let batch = format!("g3-test-maildeliv-{}", Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO admin.mail_batches (batch_id, created_by, mode) VALUES ($1, 'g3-test', 'test')",
+        )
+        .bind(&batch)
+        .execute(env.blueprint.pool())
+        .await
+        .expect("insert batch");
+        let now_ms = Utc::now().timestamp_millis();
+        let mut ids: Vec<i64> = Vec::new();
+        for (subject, label) in [("By Id", None), ("By Label", Some(uname.clone()))] {
+            let mid: i64 = sqlx::query_scalar(
+                "INSERT INTO admin.mail_messages \
+                 (batch_id, sender, subject, body, attachments, created_at_ms, expires_at, created_by) \
+                 VALUES ($1, 'Admin', $2, 'Body', '[]'::jsonb, $3, $4, 'g3-test') RETURNING mail_id",
+            )
+            .bind(&batch)
+            .bind(subject)
+            .bind(now_ms)
+            .bind(now_ms + 86_400_000)
+            .fetch_one(env.blueprint.pool())
+            .await
+            .expect("insert mail");
+            if label.is_some() {
+                sqlx::query("INSERT INTO admin.mail_recipients (mail_id, account_label) VALUES ($1, $2)")
+                    .bind(mid)
+                    .bind(&uname)
+                    .execute(env.blueprint.pool())
+                    .await
+                    .expect("recipient label");
+            } else {
+                sqlx::query("INSERT INTO admin.mail_recipients (mail_id, account_id) VALUES ($1, $2)")
+                    .bind(mid)
+                    .bind(account_id)
+                    .execute(env.blueprint.pool())
+                    .await
+                    .expect("recipient id");
+            }
+            ids.push(mid);
+        }
+        let (m1, m2) = (ids[0], ids[1]);
+        let m3: i64 = sqlx::query_scalar(
+            "INSERT INTO admin.mail_messages \
+             (batch_id, sender, subject, body, attachments, created_at_ms, expires_at, created_by) \
+             VALUES ($1, 'Admin', 'Rollback', 'Body', '[]'::jsonb, $2, $3, 'g3-test') RETURNING mail_id",
+        )
+        .bind(&batch)
+        .bind(now_ms)
+        .bind(now_ms + 86_400_000)
+        .fetch_one(env.blueprint.pool())
+        .await
+        .expect("insert m3");
+        sqlx::query("INSERT INTO admin.mail_recipients (mail_id, account_id) VALUES ($1, $2)")
+            .bind(m3)
+            .bind(account_id)
+            .execute(env.blueprint.pool())
+            .await
+            .expect("recipient m3");
+
+        let had_grant: bool = sqlx::query_scalar(
+            "SELECT has_column_privilege('tinsley_server', 'admin.mail_recipients', \
+             'delivered_at', 'UPDATE') \
+             OR has_table_privilege('tinsley_server', 'admin.mail_recipients', 'UPDATE')",
+        )
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        if !had_grant {
+            // Forward migration grants this column update to the runtime role.
+            // Test the projection path end-to-end and restore least privilege.
+            sqlx::query(
+                "GRANT UPDATE (delivered_at) ON admin.mail_recipients TO tinsley_server",
+            )
+            .execute(env.migrator.pool())
+            .await
+            .expect("temporary delivered_at grant");
+        }
+        let delivered_at = |pool: sqlx::PgPool, mid: i64| async move {
+            let v: Option<DateTime<Utc>> = sqlx::query_scalar(
+                "SELECT delivered_at FROM admin.mail_recipients WHERE mail_id = $1",
+            )
+            .bind(mid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            v
+        };
+
+        // Claim/read side effects in mail_state without an explicit delivery id
+        // must not stamp admin.mail_recipients.delivered_at.
+        let mut state = sample_envelope("MailDeliv");
+        state["mail_state"] = json!({
+            "claimed": [m1], "deleted": [], "delivered": [m1, m2], "read": [m1]
+        });
+        let r1 = env
+            .server
+            .commit_account_state(&lease, &state, &G3WriteOptions::default())
+            .await
+            .expect("claim-only commit");
+        assert_eq!(r1.revision, Revision(1));
+        assert!(delivered_at(env.migrator.pool().clone(), m1).await.is_none());
+        assert!(delivered_at(env.migrator.pool().clone(), m2).await.is_none());
+
+        // Delivery projection stamps both account_id and legacy-label recipient
+        // rows in the same transaction as the account state.
+        lease.revision_seen = r1.revision;
+        let mut state2 = state.clone();
+        state2["progress"]["map_id"] = json!(1002);
+        let r2 = env
+            .server
+            .commit_account_state_with_mail_deliveries(
+                &lease,
+                &state2,
+                &G3WriteOptions::default(),
+                &[m1, m2],
+            )
+            .await
+            .expect("delivery commit");
+        assert_eq!(r2.revision, Revision(2));
+        let ts1 = delivered_at(env.migrator.pool().clone(), m1)
+            .await
+            .expect("m1 delivered_at stamped");
+        let ts2 = delivered_at(env.migrator.pool().clone(), m2)
+            .await
+            .expect("m2 delivered_at stamped");
+
+        // Repeated delivery projection never re-stamps an existing timestamp.
+        lease.revision_seen = r2.revision;
+        let mut state3 = state2.clone();
+        state3["progress"]["map_id"] = json!(1003);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let r3 = env
+            .server
+            .commit_account_state_with_mail_deliveries(
+                &lease,
+                &state3,
+                &G3WriteOptions::default(),
+                &[m1, m2],
+            )
+            .await
+            .expect("repeat delivery commit");
+        assert_eq!(r3.revision, Revision(3));
+        assert_eq!(delivered_at(env.migrator.pool().clone(), m1).await, Some(ts1));
+        assert_eq!(delivered_at(env.migrator.pool().clone(), m2).await, Some(ts2));
+
+        // A failed transaction rolls back the delivered_at projection too.
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION game.g3_test_inject_failure() RETURNS trigger \
+             LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected g3 failure'; END $$",
+        )
+        .execute(env.migrator.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER g3_test_inject_failure BEFORE INSERT ON game.achievement_state \
+             FOR EACH ROW EXECUTE FUNCTION game.g3_test_inject_failure()",
+        )
+        .execute(env.migrator.pool())
+        .await
+        .unwrap();
+        lease.revision_seen = r3.revision;
+        let mut state4 = state3.clone();
+        state4["progress"]["map_id"] = json!(1004);
+        let failed = env
+            .server
+            .commit_account_state_with_mail_deliveries(
+                &lease,
+                &state4,
+                &G3WriteOptions::default(),
+                &[m1, m2, m3],
+            )
+            .await;
+        sqlx::query("DROP TRIGGER IF EXISTS g3_test_inject_failure ON game.achievement_state")
+            .execute(env.migrator.pool())
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION IF EXISTS game.g3_test_inject_failure()")
+            .execute(env.migrator.pool())
+            .await
+            .unwrap();
+        assert!(failed.is_err(), "injected failure must reject the commit");
+        assert!(
+            delivered_at(env.migrator.pool().clone(), m3).await.is_none(),
+            "failed commit must roll back admin mail delivered_at"
+        );
+        let rev: i64 = sqlx::query_scalar(
+            "SELECT state_rev FROM game.accounts WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        assert_eq!(rev, 3, "failed commit leaves state_rev unchanged");
+
+        if !had_grant {
+            sqlx::query("REVOKE UPDATE (delivered_at) ON admin.mail_recipients FROM tinsley_server")
+                .execute(env.migrator.pool())
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM admin.mail_recipients WHERE mail_id = ANY($1)")
+            .bind(vec![m1, m2, m3])
+            .execute(env.blueprint.pool())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM admin.mail_messages WHERE mail_id = ANY($1)")
+            .bind(vec![m1, m2, m3])
+            .execute(env.blueprint.pool())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM admin.mail_batches WHERE batch_id = $1")
+            .bind(&batch)
+            .execute(env.blueprint.pool())
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn active_policy_and_economy_snapshot_reads_current_admin_rows() {
+    with_env(|env| async move {
+        baseline(&env).await;
+        let prev_version: Option<i64> = sqlx::query_scalar(
+            "SELECT active_version FROM admin.reward_policy_active WHERE singleton",
+        )
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        let prev_profile: Option<String> =
+            sqlx::query_scalar("SELECT profile_id FROM admin.economy_active WHERE singleton")
+                .fetch_one(env.migrator.pool())
+                .await
+                .unwrap();
+        let v1: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM admin.reward_policy_versions",
+        )
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        let v2 = v1 + 1;
+        let p1 = format!("g3_policy_{}", Uuid::now_v7());
+        let p2 = format!("g3_policy_{}", Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO admin.reward_policy_versions (version, policy, created_by) \
+             VALUES ($1, $2, 'g3-test'), ($3, $4, 'g3-test')",
+        )
+        .bind(v1)
+        .bind(json!({"global": {"item_multiplier": 2.0}}))
+        .bind(v2)
+        .bind(json!({"global": {"item_multiplier": 3.0}}))
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO admin.economy_profiles (profile_id, profile, created_by) \
+             VALUES ($1, $2, 'g3-test')",
+        )
+        .bind(&p1)
+        .bind(json!({"schema": 1, "fields": {"max_stamina": 500, "stamina_regen_max": 240}}))
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO admin.economy_profiles (profile_id, profile, created_by) \
+             VALUES ($1, $2, 'g3-test')",
+        )
+        .bind(&p2)
+        .bind(json!({"schema": 1, "fields": {"max_stamina": 640, "stamina_regen_max": 240}}))
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE admin.reward_policy_active SET active_version = $1, updated_by = 'g3-test' \
+             WHERE singleton",
+        )
+        .bind(v1)
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE admin.economy_active SET profile_id = $1, updated_by = 'g3-test' \
+             WHERE singleton",
+        )
+        .bind(&p1)
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        let (rp1, eco1) = env
+            .server
+            .load_active_policy_and_economy_docs()
+            .await
+            .expect("first snapshot");
+        assert_eq!(rp1.as_ref().unwrap()["version"], json!(v1));
+        assert_eq!(rp1.as_ref().unwrap()["policy"]["global"]["item_multiplier"], json!(2.0));
+        assert_eq!(eco1.as_ref().unwrap()["fields"]["max_stamina"], json!(500));
+
+        // Activate a new version/profile and verify the next read sees it (no
+        // store-side caching; server session refresh uses this each command).
+        sqlx::query(
+            "UPDATE admin.reward_policy_active SET active_version = $1, updated_by = 'g3-test' \
+             WHERE singleton",
+        )
+        .bind(v2)
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE admin.economy_active SET profile_id = $1, updated_by = 'g3-test' \
+             WHERE singleton",
+        )
+        .bind(&p2)
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        let (rp2, eco2) = env
+            .server
+            .load_active_policy_and_economy_docs()
+            .await
+            .expect("second snapshot");
+        assert_eq!(rp2.as_ref().unwrap()["version"], json!(v2));
+        assert_eq!(rp2.as_ref().unwrap()["policy"]["global"]["item_multiplier"], json!(3.0));
+        assert_eq!(eco2.as_ref().unwrap()["fields"]["max_stamina"], json!(640));
+
+        sqlx::query(
+            "UPDATE admin.reward_policy_active SET active_version = $1, updated_by = 'g3-test' \
+             WHERE singleton",
+        )
+        .bind(prev_version)
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE admin.economy_active SET profile_id = $1, updated_by = 'g3-test' \
+             WHERE singleton",
+        )
+        .bind(prev_profile)
+        .execute(env.blueprint.pool())
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM admin.reward_policy_versions WHERE version = ANY($1)")
+            .bind(vec![v1, v2])
+            .execute(env.blueprint.pool())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM admin.economy_profiles WHERE profile_id = ANY($1)")
+            .bind(vec![p1, p2])
+            .execute(env.blueprint.pool())
+            .await
+            .unwrap();
     })
     .await;
 }

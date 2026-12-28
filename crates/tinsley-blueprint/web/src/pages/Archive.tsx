@@ -318,14 +318,14 @@ function ArchiveView() {
   const cloneBlockMessage = archiveBlocked
     ? `${archiveFeature?.label || 'Archive checkpoints'}: ${archiveFeature?.note || 'unavailable in this build'}.`
     : dbMode
-      ? 'Cloning local checkpoints fails closed in database mode (503 DB_MODE_UNAVAILABLE); database account snapshots are unavailable.'
+      ? 'Cloning local checkpoints fails closed in database mode (503 DB_MODE_UNAVAILABLE); DB snapshot metadata is read-only and restore is server-owned.'
     : !canMutate
       ? 'Cloning requires an owner or admin role.'
       : undefined;
   const restoreRoleMessage = archiveBlocked
     ? `${archiveFeature?.label || 'Archive checkpoints'}: ${archiveFeature?.note || 'unavailable in this build'}.`
     : dbMode
-      ? 'Restoring local checkpoints fails closed in database mode (503 DB_MODE_UNAVAILABLE); database account snapshots are unavailable.'
+      ? 'Restoring local checkpoints fails closed in database mode (503 DB_MODE_UNAVAILABLE); DB snapshot metadata is read-only and restore is server-owned.'
     : !canMutate
       ? 'Restoring requires an owner or admin role.'
       : undefined;
@@ -389,7 +389,7 @@ function ArchiveView() {
                 archiveBlocked
                   ? 'Archive checkpoints capability is unavailable.'
                   : dbMode
-                    ? 'Creating local checkpoints fails closed in database mode; database account snapshots are unavailable.'
+                    ? 'Creating local checkpoints fails closed in database mode; DB snapshot metadata is read-only.'
                   : canMutate
                     ? 'Create a new snapshot of an account'
                     : 'Creating snapshots requires an owner or admin role.'
@@ -405,10 +405,10 @@ function ArchiveView() {
       <CapabilityNotice id="archive_checkpoints" />
 
       {dbMode ? (
-        <InlineAlert tone="warn" icon="ban" compact title="Archive checkpoint mutations fail closed in database mode">
-          Local file checkpoint create, clone and restore return <span className="mono">503 DB_MODE_UNAVAILABLE</span> and write nothing locally. Legacy local
-          checkpoints remain readable; database account snapshots and recovery are unavailable because Blueprint has no grant on{' '}
-          <span className="mono">game.account_snapshots</span> (server-owned).
+        <InlineAlert tone="info" icon="info" compact title="Database snapshots are metadata-only in Blueprint">
+          Local file checkpoint create, clone and restore return <span className="mono">503 DB_MODE_UNAVAILABLE</span> and write nothing locally. Read-only
+          snapshot metadata is available from <span className="mono">game.v_account_snapshots</span> (payload excluded); snapshot create/restore remain
+          server-owned.
         </InlineAlert>
       ) : null}
 

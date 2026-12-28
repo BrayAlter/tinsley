@@ -336,6 +336,14 @@ class Prep:
         missing = [n for n in analyzer_files if not (cap / n).is_file()]
         self.check("g1_redacted_analysis_tools", not missing, "missing: " + ", ".join(missing) if missing else "analyze_capture/session_report/gameplay_report present")
 
+        session_module = HERE / "g4_session.py"
+        self.check(
+            "realclient_recording_tooling",
+            session_module.is_file(),
+            "g4_session.py present (segmentation/reconstruction helpers)" if session_module.is_file()
+            else f"missing {session_module}",
+        )
+
         probe_tool = cap / "check_resource_service.py"
         if probe_tool.is_file():
             self.warn(

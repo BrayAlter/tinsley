@@ -19,6 +19,21 @@ const READABLE: &[(&str, &str, &str)] = &[
     ("player_list_view", "game.v_player_list", "Non-deleted player list view"),
     ("mail_claims_view", "game.v_mail_claims", "Mailbox claim read model"),
     ("online_sessions_view", "ops.v_online_sessions", "Online session read model"),
+    ("player_progress_view", "game.v_player_progress", "Gameplay progress read model"),
+    ("player_characters_view", "game.v_player_characters", "Character level/break read model"),
+    ("player_roster_view", "game.v_player_roster", "Owned character roster read model"),
+    ("player_inventory_view", "game.v_player_inventory", "Inventory stack read model"),
+    ("player_wallets_view", "game.v_player_wallets", "Wallet balance read model"),
+    ("player_wallet_legacy_view", "game.v_player_wallet_legacy", "Legacy scalar wallet read model"),
+    ("player_unique_items_view", "game.v_player_unique_items", "Equipment/motive unique item read model"),
+    ("player_quest_states_view", "game.v_player_quest_states", "Quest state read model"),
+    ("player_quest_completions_view", "game.v_player_quest_completions", "Quest completion read model"),
+    ("player_quest_accepted_view", "game.v_player_quest_accepted", "Accepted quest read model"),
+    ("player_team_state_view", "game.v_player_team_state", "Team progression read model"),
+    ("player_team_members_view", "game.v_player_team_members", "Team member/gem read model"),
+    ("account_snapshots_view", "game.v_account_snapshots", "Account snapshot metadata read model (payload excluded)"),
+    ("invite_codes_view", "access.v_invite_codes", "Invite history read model (code hash excluded)"),
+    ("registration_settings_view", "access.v_registration_settings", "Registration policy read model"),
     ("audit_log", "admin.audit_log", "Admin audit trail"),
     ("mail_batches", "admin.mail_batches", "Sparrow mail batch log"),
     ("mail_messages", "admin.mail_messages", "Sparrow mail messages"),
@@ -32,17 +47,21 @@ const READABLE: &[(&str, &str, &str)] = &[
 ];
 
 const RECOMMENDED_GRANTS: &[(&str, &str, &str)] = &[
-    ("game.account_progress", "player_dossier", "Level, map, role name and main-task pointer for the read-only player dossier"),
-    ("game.bag_items", "player_dossier", "Inventory stack read model"),
-    ("game.wallets", "player_dossier", "Wallet balance read model"),
-    ("game.characters", "player_dossier", "Owned character level/break read model"),
-    ("game.account_roster", "character_admin", "Roster view and duplicate-character ownership validation"),
-    ("game.unique_items", "character_admin", "Equipment/motive unique item read model"),
-    ("game.quest_states", "quest_inspector", "Quest state read model for the quest inspector"),
-    ("game.quest_completions", "quest_inspector", "Quest completion/finish-claim read model"),
-    ("game.account_snapshots", "account_snapshots", "Account snapshot inventory/recovery read model (server-owned mutations)"),
-    ("access.invite_codes", "account_management", "Invite status/history read model (never the code hash)"),
-    ("access.registration_settings", "account_management", "Registration policy read model"),
+    ("game.v_player_progress", "player_dossier", "Level, map, role name and main-task read model"),
+    ("game.v_player_characters", "player_dossier", "Owned character level/break read model"),
+    ("game.v_player_roster", "character_admin", "Roster view and duplicate-character ownership validation"),
+    ("game.v_player_inventory", "player_dossier", "Inventory stack read model"),
+    ("game.v_player_wallets", "player_dossier", "Wallet balance read model"),
+    ("game.v_player_wallet_legacy", "player_dossier", "Legacy scalar wallet read model"),
+    ("game.v_player_unique_items", "character_admin", "Equipment/motive unique item read model"),
+    ("game.v_player_quest_states", "quest_inspector", "Quest state read model for the quest inspector"),
+    ("game.v_player_quest_completions", "quest_inspector", "Quest completion/finish-claim read model"),
+    ("game.v_player_quest_accepted", "quest_inspector", "Accepted quest read model"),
+    ("game.v_player_team_state", "player_dossier", "Team level/exp read model"),
+    ("game.v_player_team_members", "player_dossier", "Team member/gem read model"),
+    ("game.v_account_snapshots", "account_snapshots", "Account snapshot metadata inventory (payload excluded; server-owned mutations)"),
+    ("access.v_invite_codes", "account_management", "Invite status/history read model (never the code hash)"),
+    ("access.v_registration_settings", "account_management", "Registration policy read model"),
 ];
 
 async fn has_privilege(
@@ -105,12 +124,18 @@ pub async fn health(
         }));
     }
     let mut recommended = Vec::with_capacity(RECOMMENDED_GRANTS.len());
+    let mut all_recommended = true;
+    let mut missing_grants: Vec<String> = Vec::new();
     for (relation, feature, purpose) in RECOMMENDED_GRANTS {
         let can_select = if connected {
             has_privilege(pool, relation, "SELECT").await
         } else {
             false
         };
+        if !can_select {
+            all_recommended = false;
+            missing_grants.push((*relation).to_string());
+        }
         recommended.push(json!({
             "relation": relation,
             "feature": feature,
@@ -125,11 +150,18 @@ pub async fn health(
             "game.account_progress",
             "game.bag_items",
             "game.wallets",
+            "game.wallet_legacy",
             "game.characters",
             "game.account_roster",
             "game.unique_items",
             "game.quest_states",
+            "game.quest_completions",
+            "game.quest_accepted",
+            "game.team_state",
+            "game.team_members",
             "game.account_snapshots",
+            "access.invite_codes",
+            "access.registration_settings",
         ] {
             for privilege in ["INSERT", "UPDATE", "DELETE"] {
                 if has_privilege(pool, relation, privilege).await {
@@ -157,7 +189,7 @@ pub async fn health(
         (String::new(), String::new(), None)
     };
     let role_ok = role == "tinsley_blueprint";
-    let ok = connected && schema_ok && role_ok && all_readable && !write_privilege;
+    let ok = connected && schema_ok && role_ok && all_readable && all_recommended && !write_privilege;
     let status = if ok {
         "ok"
     } else if connected {
@@ -170,7 +202,8 @@ pub async fn health(
         json!({"id":"schema_version","ok":schema_ok,"label":"Schema version","note": if schema_ok { format!("database schema {schema_version} matches binary expectation") } else { format!("database schema {schema_version} differs from expected {expected}") }}),
         json!({"id":"role","ok":role_ok,"label":"Least-privilege role","note": if role_ok { "connected as tinsley_blueprint".to_string() } else if role.is_empty() { "role unavailable".to_string() } else { format!("expected tinsley_blueprint role, got {role}") }}),
         json!({"id":"read_models","ok":all_readable,"label":"Read views and admin tables","note": if all_readable { "all required Blueprint read relations are selectable" } else { "one or more Blueprint read relations are not selectable" }}),
-        json!({"id":"game_write_privileges","ok":!write_privilege,"label":"No game-table write privilege","note": if write_privilege { "Blueprint role unexpectedly holds INSERT/UPDATE/DELETE on a game table" } else { "Blueprint holds no write privilege on game tables" }}),
+        json!({"id":"read_grants","ok":all_recommended,"label":"Required read view grants","note": if all_recommended { "all required gameplay/snapshot/access read views are granted".to_string() } else { format!("missing required read view grant(s): {}", missing_grants.join(", ")) }}),
+        json!({"id":"game_write_privileges","ok":!write_privilege,"label":"No game-table write privilege","note": if write_privilege { "Blueprint role unexpectedly holds INSERT/UPDATE/DELETE on a game/access table" } else { "Blueprint holds no write privilege on game or access tables" }}),
     ];
     Ok(Json(json!({
         "mode": "database",
@@ -195,8 +228,9 @@ pub async fn health(
         "game_write_privilege": write_privilege,
         "readable": readable,
         "recommended_grants": recommended,
+        "missing_grants": missing_grants,
         "checks": checks,
         "generated_at_ms": now_ms(),
-        "note": "Database mode is isolated development only. Missing recommended grants are documented gaps; Blueprint never requests elevated privileges at runtime.",
+        "note": "Database mode is isolated development only. All required read views are granted by forward-only migration 0006; Blueprint never requests elevated privileges at runtime and holds no write grant on game/access tables.",
     })))
 }

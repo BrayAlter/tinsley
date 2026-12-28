@@ -1,118 +1,118 @@
 # G4 Real-Client Testing (Isolated Database-Mode Acceptance)
 
-Status: **environment READY; owner real-client checklist NOT YET RUN**.
-Prepared 2026-12-28 against repo HEAD `ba1a4064cd6f` (branch
-`feature/phase-iii-persistence`, schema version 5). Preparation is verified by
-tool output only; gameplay acceptance requires the owner/player to drive the
-patched private client and return the evidence bundle described below.
+Status: **environment prepared and recording tooling READY; owner real-client
+session NOT YET RUN** (no gameplay evidence yet). Tooling last updated
+2026-12-28 against HEAD `4e97ad0` (`feature/phase-iii-persistence`). The stage
+currently contains the previously prepared debug binaries; see
+[Readiness blockers](#6-readiness-blockers).
 
-Related documents: `docs/operations/SERVER-DATABASE-AUTH-MODE.md`,
+Related: `docs/operations/G4-SESSION-RECORDING.md` (artifact/reconstruction
+details), `docs/operations/BLUEPRINT-DATABASE-MODE.md`,
+`docs/operations/SERVER-DATABASE-AUTH-MODE.md`,
 `docs/operations/SERVER-G3-DATABASE-MODE.md`,
-`docs/operations/BLUEPRINT-DATABASE-MODE.md`,
-`docs/architecture/PHASE-III-G4-AUDIT.md`,
-`docs/architecture/PHASE-III-G4-BLUEPRINT-COMPATIBILITY.md`.
+`docs/architecture/PHASE-III-G4-ENGINEERING-REPORT.md`.
 
 Tooling lives in `tools/realclient/`:
 
 | File | Purpose |
 |---|---|
 | `g4_common.py` | Shared safety/secrets/port/binary/runtime helpers |
-| `prepare_g4_realclient.py` | Dry-run or prepare the isolated stage/DB/accounts and run the DB-mode gate probe |
-| `g4_realclient.py` | Operate the prepared environment: `start`, `stop`, `status`, `snapshot`, `diff`, `preflight`, `blueprint`, `analyze` |
-| `test_g4_realclient.py` | Unit tests (35 tests) |
+| `prepare_g4_realclient.py` | Dry-run or one-time prepare of stage/DB/accounts + DB-mode gate probe |
+| `g4_realclient.py` | `record`, `start`, `stop`, `status`, `snapshot`, `diff`, `preflight`, `blueprint`, `analyze`, `credentials` |
+| `g4_session.py` | Restart/reconnect segmentation, request/response, state/quest/reward extraction, reconstruction report |
+| `test_g4_realclient.py` | Unit tests (52 tests, synthetic fixtures only) |
 
-## 1. Isolation and safety boundary
+## 1. Safety boundary (short)
 
-- Runtime root (outside the repo): `$HOME\tinsley-dev\g4-realclient`
-  - `stage/bin` — copies of the selected build (`target/debug` today)
-  - `stage/data` — independent read-only copy of repo `data/` + patched client compatibility check
-  - `stage/data/blueprint` — Blueprint shared dir (owner bootstrap file lives here on first Blueprint start)
-  - `logs/run-<id>/ps.log`, `recorder.log`, `logs/blueprint/*.log`
-  - `snapshots/*.json` — read-only PostgreSQL snapshots
-  - `runtime.json` — non-secret runtime description (paths, ports, commits, hashes)
-  - `secrets/g4-accounts.json` — **RESTRICTED** disposable account credentials, owner-only ACL, outside the repository
-- Dedicated disposable database: `tinsley_g4_client` (never `tinsley_dev`; never dropped by prepare).
-  Schema version 5, PostgreSQL 17.12 on loopback `127.0.0.1:55432`.
-- Evidence directory (outside the repo): `$HOME\tinsley-dev\g4-evidence\realclient`
-  (`readiness-latest.json`, `history/`, `probe-server-*.log`, `sessions/<bundle>/`).
-- Secrets: read at call time from `$HOME\tinsley-dev\secrets\dev-secrets.json`;
-  values are never printed, logged or written into evidence. Do not paste the
-  credential file, server URL passwords or the Blueprint bootstrap password into
-  chat, docs, commits or evidence.
-- Never launch the official launcher and never point `--saved-dir` /
-  `TINSLEY_SAVED_DIR` at the official Saved directory
-  (`<official-client-saved-dir>`). Use only the patched private client
-  Saved dir (`<patched-client-saved-dir>`). The official Saved dir
-  is never read for account data or written.
-- `prepare_g4_realclient.py` never launches the game; it only starts the staged
-  DB-mode server for the short gate probe and stops it again.
-- `g4_realclient.py start` launches the staged `tinsley-server.exe` twice:
-  1. DB-mode PS on the internal gate + HTTP bootstrap + account API,
-  2. MITM recorder on the client-facing gate + recorder HTTP mirror.
-  The game client is launched separately by the owner.
+- Runtime root: `$HOME\tinsley-dev\g4-realclient` (outside repo).
+  - `stage/bin` (staged binaries), `stage/data` (isolated read-only copy +
+    Blueprint shared dir), `logs/run-<id>/ps.log|recorder.log|collector.log`,
+    `logs/blueprint/*.log`, `snapshots/*.json`, `run/current.json`,
+    `run/session.json`, `run/collector.json`, `secrets/g4-accounts.json`
+    (**restricted disposable credentials**, owner-only ACL, never commit/share).
+- Dedicated disposable DB: `tinsley_g4_client` (never `tinsley_dev`; never
+  dropped by prepare). Schema v5 on loopback `127.0.0.1:55432`.
+- Evidence dir: `$HOME\tinsley-dev\g4-evidence\realclient` (`readiness-latest.json`,
+  `sessions/<bundle>/`, sample at `sessions/sample-recording-tools/`).
+- Never launch the official launcher and never use the official Saved dir
+  (`<official-client-saved-dir>`).
+  Only the patched private client tree is used:
+  `<patched-client-project-dir>/...`.
+- Secrets are read at call time; values are never printed/logged/committed.
+  Never `cat`/paste `secrets/g4-accounts.json`, `dev-secrets.json`, database
+  URLs, or `stage/data/blueprint/bootstrap-owner-password.txt` into chat,
+  docs, commits or evidence.
+- `prepare_g4_realclient.py` never launches the game. `record start` / `start`
+  only launch the staged `tinsley-server.exe` twice (DB-mode PS + MITM
+  recorder). The owner launches the game client separately.
 
-### Prepared environment (current)
+## 2. Exact owner commands (Windows git-bash, repo root `~/silver-palace-ps`)
 
-| Item | Value |
-|---|---|
-| Readiness | `ok=true`, 29 checks PASS, `ready_for_client_launch=true` |
-| Registration policy | `operator_only` |
-| Welcome template | active revision 1, sender `Tinsley Team`, subject `Welcome to Tinsley (G4 acceptance)` |
-| Primary account | `<TEST_ACCOUNT_1>` / `<TEST_ACCOUNT_UUID_1>` (role_id 2126779009) |
-| Secondary account | `<TEST_ACCOUNT_2>` / `<TEST_ACCOUNT_UUID_2>` (role_id 3591894376) |
-| Ports | `ps_http=8080` (patched client bootstrap, fixed), `recorder=40000` (client-facing gate, advertised), `ps_gate=41000` (internal), `recorder_http=18080`, `account_api=18101` |
-| Credentials | `$HOME\tinsley-dev\g4-realclient\secrets\g4-accounts.json` (passwords only there) |
-| Evidence | `$HOME\tinsley-dev\g4-evidence\realclient` |
-| Gate probe | PASS: server listen, `/server_info` advertises recorder 40000, primary login `accepted=true result=0 role_id_match`, secondary wrong-password refusal `result=1805`, log secret scan clean, DB-mode log line present, `state_rev`, `ops.account_sessions=released`, `welcome_deliveries=1 delivered`, `admin.welcome_active` active |
+### 2.1 One-time prepare
 
-## 2. Exact commands (Windows git-bash, from the repo root)
-
-All commands run from `$HOME/silver-palace-ps`.
-
-### 2.1 Prepare (idempotent; reuses active accounts, never drops the DB)
+Run once now (already done for this stage; re-run only after rebuilding
+binaries or changing the stage):
 
 ```bash
-# plan only (no side effects)
+# optional plan only, no side effects
 python tools/realclient/prepare_g4_realclient.py --dry-run
 
-# create/refresh stage, migrate DB, set policy, publish/activate Welcome template,
-# register disposable accounts (reused if still active), run gate probe
+# create/refresh stage, migrate tinsley_g4_client, operator_only policy,
+# publish/activate Welcome template, register 2 disposable accounts, gate probe
 python tools/realclient/prepare_g4_realclient.py --prepare
-
-# unit tests
-python tools/realclient/test_g4_realclient.py
 ```
 
-Re-running `--prepare` archives the old stage to
-`g4-realclient/archive/stage-<stamp>/` and recreates it fresh; it refuses to run
-while a recorded run is still alive — `stop` first. It never creates a new
-account if the recorded primary/secondary are still active in the DB.
+Expect `READINESS: READY (environment prepared)` and
+`ready_for_client_launch=true`. Re-running `--prepare` archives/recreates the
+stage and refuses while a recorded run is alive (`stop` first). Do not run it
+while a recording is active.
 
-### 2.2 Start the server + recorder (recording begins here)
+### 2.2 Start recording (one command)
 
 ```bash
-python tools/realclient/g4_realclient.py status
-python tools/realclient/g4_realclient.py snapshot --label 01-before-login
-python tools/realclient/g4_realclient.py start \
-  --saved-dir "<patched-client-saved-dir>"
+python tools/realclient/g4_realclient.py record start \
+  --saved-dir "<patched-client-saved-dir>" \
+  --bundle g4-acceptance-01
 ```
 
-`start` refuses foreign port owners, runs `recording_preflight --mode prestart`
-(PRESTART PASS expected), and records PIDs in
-`$HOME\tinsley-dev\g4-realclient\run\current.json`. There is no
-separate `record` command: capture files are written by the recorder to
-`$HOME\tinsley-dev\g4-realclient\stage\data\logs\mitm-*.log` for the
-whole run (start → stop).
+This performs the baseline DB snapshot, starts the DB-mode PS + MITM recorder
+(runs `PRESTART PASS` preflight), takes a post-start snapshot, and launches a
+detached collector that monitors captures/logs and writes periodic DB
+checkpoints (`chk-<session>-01..`, default every 60 s), plus Blueprint audit
+state, into `run/collector.json`. Expect `RECORDING STARTED ...`. Check with:
+
+```bash
+python tools/realclient/g4_realclient.py record status
+```
+
+`record start` refuses foreign port owners and an already active session; it
+never kills foreign processes.
 
 ### 2.3 Launch the patched private client (owner action)
 
-1. Start the staged stack with `start` above.
-2. Launch the **patched private client** (never the official launcher), which
-   reads `http://127.0.0.1:8080/query_client_url` and receives
-   `127.0.0.1:40000` as the gate.
-3. Log in as primary with the password from the restricted credential file.
-   Do not paste credentials into terminals that record logs/evidence.
-4. During login, confirm the recorder path (optional live check):
+1. Launch the **patched private client** from the private tree, never the
+   official launcher:
+   `<patched-client-project-dir>/Binaries/Win64/<client-shipping-exe>`
+   (use the same patched launch flow you used for earlier sessions).
+2. It reads `http://127.0.0.1:8080/query_client_url` and receives
+   `127.0.0.1:40000` as the recorder gate.
+3. Retrieve the primary disposable password **without printing it**, then paste
+   it into the client login prompt (never paste it into chat/terminal/docs):
+
+```bash
+python tools/realclient/g4_realclient.py credentials --label primary --copy-password
+# prints only: password copied to clipboard for primary (username=<TEST_ACCOUNT_1>)
+```
+
+Paste into the client login as username `<TEST_ACCOUNT_1>`, then clear the
+clipboard. `credentials --label secondary --copy-password` works the same for
+`<TEST_ACCOUNT_2>` (e.g. second-instance / refusal checks). Without
+`--copy-password` it prints only the username/account id. If the clipboard
+helper is unavailable, open
+`$HOME\tinsley-dev\g4-realclient\secrets\g4-accounts.json`
+in a local editor and read it privately; never share the file.
+
+Optional live path check while the client is connected (in another terminal):
 
 ```bash
 python tools/realclient/g4_realclient.py preflight --mode live \
@@ -120,167 +120,208 @@ python tools/realclient/g4_realclient.py preflight --mode live \
 ```
 
 Expect `LIVE PASS` with `client -> recorder established` > 0 and
-`direct client -> PS: 0`. Preflight fails before a client connects, which is
-expected when no game is running.
+`direct client -> PS: 0`. It is expected to fail before the client connects.
 
-### 2.4 Blueprint DB-mode admin UI (Welcome Mail / Sparrow Post mail checks)
+### 2.4 Blueprint admin UI (required for admin-action evidence)
 
 ```bash
 python tools/realclient/g4_realclient.py blueprint start
 python tools/realclient/g4_realclient.py blueprint status
-# open http://127.0.0.1:8787/ in a browser, log in as owner
-python tools/realclient/g4_realclient.py blueprint stop
+# URL: http://127.0.0.1:8787/  (falls back 8787..8796 if busy)
+# login: owner ; retrieve the first-run password without printing it:
+python tools/realclient/g4_realclient.py credentials --blueprint-owner --copy-password
 ```
 
-- Blueprint runs with `TINSLEY_BLUEPRINT_DB_MODE=1` against `tinsley_g4_client`
-  via the least-privilege `tinsley_blueprint` role, port 8787 (falls back to
-  8787..8796 if busy). It uses the staged shared dir
-  `stage/data/blueprint`, never the repo's file-mode wiki state.
-- On first start Blueprint self-bootstraps the `owner` account and writes the
-  initial password to
-  `stage/data/blueprint/bootstrap-owner-password.txt` (outside the repo, never
-  printed by the tool; keep it out of evidence).
-- Blueprint mail views (`GET /api/mail/welcome`, Sparrow Post admin mail,
-  account mail dossier) are documented in `docs/operations/BLUEPRINT-DATABASE-MODE.md`.
+- The owner bootstrap password is written on first Blueprint start to
+  `stage/data/blueprint/bootstrap-owner-password.txt` (outside repo, never
+  print/share it). If the owner password was already changed, use that
+  password; the file may be stale/removed.
+- While recording, perform **at least one Blueprint admin action** against
+  `tinsley_g4_client`, e.g. send a Sparrow Post test mail to primary
+  (`POST /api/mail/send` in the UI) and/or open Welcome Mail/Sparrow Post
+  views. This writes `admin.audit_log` (`mail.send` etc.) and, where enabled,
+  local `stage/data/blueprint/audit.jsonl`. The baseline already contains 5
+  prepare-time audit rows (`account.policy_set`, welcome publish/activate,
+  `account.register`); the stop diff reports only new rows.
+- Stop Blueprint when done (optional; `record stop` does not stop Blueprint
+  processes it did not start):
+  `python tools/realclient/g4_realclient.py blueprint stop`
 
-### 2.5 Snapshots, stop, diff, analyze
+### 2.5 Gameplay checklist (concise)
+
+Do these in one recorded session; stop/start the stack between sessions to
+prove restart persistence. Do not edit saves or the DB by hand. Full
+reconstruction detail is automatic; a short note mapping items to snapshot
+labels / segment ids is enough.
+
+| # | Do this in the client | Proves |
+|---|---|---|
+| 1 | Log in as primary; open Mail and claim/read the Welcome Mail from `Tinsley Team`. | DB-mode login, welcome delivery/claim, mail tables |
+| 2 | Accept the opening/main task, advance a step, complete/claim a task reward. | Quest progression (`quest_states/accepted/completions`), `task.*` operations, reward grant |
+| 3 | Acquire an item and use/consume one. | `bag_items` delta, item grant/consume in capture |
+| 4 | Trigger any wallet/currency change (task/shop/claim available at this point). | `wallets`/`wallet_legacy` delta, money notification |
+| 5 | Equip/unequip an item or level a character/motive; observe an achievement change if available. | `characters`/`unique_items`/`achievement_state` changes |
+| 6 | Log out and log back in as primary (same running stack). | Relogin segment, session release/reacquire, no duplicate mail, state persisted |
+| 7 | Optionally attempt a wrong password for primary/secondary. | Generic refusal only, no partial login |
+| 8 | In Blueprint (while stack runs), send one Sparrow Post mail to primary; relog to see it. | `admin.audit_log` + `admin.mail_*` + client delivery after relog |
+| 9 | `record stop`, then repeat `record start` and log in again as primary (second bundle). | Restart persistence; combine bundles with `analyze --runs` (see §3) |
+
+Avoid GM commands; natural gameplay is what we reconstruct. Captures may
+contain usernames/account ids but no passwords after redaction.
+
+### 2.6 Stop recording (one command) and what to return
 
 ```bash
-# while the client session is produced (repeat with meaningful labels)
-python tools/realclient/g4_realclient.py snapshot --label 02-after-login
-python tools/realclient/g4_realclient.py snapshot --label 03-after-gameplay
-
-# stop servers (only recorded PIDs, executable verified)
-python tools/realclient/g4_realclient.py stop
-
-# offline DB diff and evidence bundle
-python tools/realclient/g4_realclient.py diff --before 01-before-login --after 03-after-gameplay
-python tools/realclient/g4_realclient.py analyze \
-  --bundle g4-acceptance-01 \
-  --before 01-before-login --after 03-after-gameplay
+python tools/realclient/g4_realclient.py record stop --bundle g4-acceptance-01
 ```
 
-`analyze` writes `$HOME\tinsley-dev\g4-evidence\realclient\sessions\<bundle>\`
-with redacted capture copies, timeline/session/gameplay reports, server logs,
-safe `context/` files, optional `snapshot-diff.json`, and `bundle.json`
-(sha256 manifest, redaction counts, `secrets_remaining_in_bundle`). Exit code is
-non-zero if any secret encoding remains or the capture analyzer fails.
+`record stop` stops the collector, writes the final DB snapshot, stops the
+recorded PS/recorder PIDs, runs the DB diff and builds the evidence bundle at
+`$HOME/tinsley-dev/g4-evidence/realclient/sessions/g4-acceptance-01/`. Expect
+`secrets remaining in bundle: none` and `return this bundle: ...`.
 
-## 3. Owner acceptance checklist
+Return (do **not** return credential/bootstrap/secrets files):
 
-For every item record: what you did, what you expected, what you saw, the
-snapshot labels before/after, and attach the evidence named in §4. Do not edit
-save files or the DB by hand; all state must come through the client.
-
-| # | Check | Steps (patched private client against the staged stack) | Expected evidence |
-|---|---|---|---|
-| 1 | Registration / enrollment policy | Confirm `account policy-get` shows `operator_only`; in the client try a new account registration (if the login screen offers it). Operator-created disposable accounts are already registered; registration through the client must not create an uninvited account under `operator_only`. | Client refusal shown without leaking account existence; DB `game.accounts` unchanged for unexpected names; only `g4c_*` test accounts present |
-| 2 | Login and refusal | (a) Log in as primary with the correct password. (b) Log out, attempt login with a wrong password for primary and for secondary. (c) Optional: attempt login as secondary with primary's password. | (a) enters game, character/roster loads; (b) generic refusal, no crash, no partial login; (c) refused; server log has no secret values; `ops.account_sessions` state transitions recorded |
-| 3 | Welcome Mail | Open Mail on primary. Confirm the Welcome Mail from `Tinsley Team` with the G4 acceptance subject/body is present and claimable; claim it if attachments are present. | Mail visible in client; `game.welcome_deliveries.delivered_at` non-null, `claimed_at` set after claim, `game.account_mail`/mail state updated; repeat login does not duplicate the welcome mail |
-| 4 | Quest progression | Advance the opening/main quest chain at least to the first map/task transition; accept and complete at least one task with a reward. | Quest tracker advances; rewards granted once; snapshot diff shows `quest_states`/`quest_accepted`/`quest_completions` or named document changes and `state_rev` delta > 0 |
-| 5 | Inventory | Acquire an item (quest reward or pickup), use another, split/move a stack if available; confirm counts after relog. | `bag_items` count/value changes in snapshot diff; no duplicate or vanished items after relog |
-| 6 | Gacha | Perform one permitted single pull/banner action available to the test account; observe result and currency deduction. | Currency/client state consistent; gacha-related tables/documents change once; no error/crash; result visible after relog |
-| 7 | Equipment | Equip/unequip the first Motive or equipment item; verify stats/visual state update. | Equipment/motive state persisted; `characters`/`unique_items` or `progression` doc changes; equip state matches after relog |
-| 8 | Achievements | Trigger/observe at least one achievement or progress change in the achievements panel. | `achievement_state` row(s) change or remain consistent with task claims; no reset after relog |
-| 9 | Vitality | Spend/regenerate Vitality (as available at this progression point); confirm value and timestamp behavior. | Vitality/wallet document changes persist across relog; no negative or stuck value |
-| 10 | Blueprint mail | With Blueprint DB mode running, open Welcome Mail view and Sparrow Post mail. Confirm the active Welcome revision/deliveries are listed for the primary; send a test admin mail to primary (Sparrow Post), then relog the client. | Blueprint lists Welcome template revision 1 and delivered row for primary; admin mail row appears in `admin.mail_*` and is delivered/visible in client after relog (live push is disabled in DB mode) |
-| 11 | Relog persistence | Without stopping the servers, close the client, log in again as primary. | All item/quest/mail/equipment/achievement/Vitality state matches pre-logout; `state_rev` does not regress; no duplicate Welcome Mail; session row released then reacquired |
-| 12 | Restart persistence | `stop`, then `start` again (same DB and stage), then log in as primary. | State matches pre-restart; snapshots before/after show no loss; `ops.account_sessions` clean; Welcome/admin mail still present |
-| 13 | Session ownership | With primary logged in, log in as secondary in a second client instance (policy `takeover` by default; optionally re-run with `start --second-login-policy reject`). Also test closing the client unexpectedly. | `takeover`: only one active owner, first session disconnected/lease updated; `reject`: second login refused with the documented refusal; closing releases/expires the lease; `ops.account_sessions` shows one owner at a time |
-
-## 4. Evidence to return
-
-Return the evidence directory contents produced by the commands above (all
-under `$HOME\tinsley-dev\g4-evidence\realclient` unless noted):
-
-1. `readiness-latest.json` from the final `prepare --prepare` (must show
-   `ok=true`, no blockers, `ready_for_client_launch=true`).
-2. For each client session, the analyze bundle
-   `sessions/<bundle>/bundle.json` plus its `captures/`,
-   `logs/`, `context/`, `snapshot-diff.json`, `*.timeline.*`,
-   `*.session-reference.md`, `*.gameplay-report.md/.json`.
-   `bundle.json` must report `secrets_remaining_in_bundle: []`.
-3. `$HOME\tinsley-dev\g4-realclient\snapshots\*.json` for every label
-   used (01-before-login … final).
-4. The `preflight --mode live` terminal output (LIVE PASS) and
-   `recording_preflight --mode prestart` output (PRESTART PASS), plus the
-   output of `status` before start and after stop.
-5. A short checklist note mapping §3 items 1–13 to the snapshot labels and
-   bundle files that prove them, including any refusal codes/messages seen and
-   the exact time window (run id) of each session.
-6. Do **not** return `secrets/g4-accounts.json`, `dev-secrets.json`,
+1. `$HOME/tinsley-dev/g4-evidence/realclient/readiness-latest.json`
+   from the last `prepare --prepare` (`ok=true`, `ready_for_client_launch=true`).
+2. The full session bundle folder(s) `sessions/<bundle>/`:
+   `bundle.json`, `reconstruction-report.md`, `reconstruction-summary.json`,
+   `snapshot-diff.json`, `blueprint-audit-before/after/diff.json`,
+   `captures/` (redacted raw + timeline), `logs/` (PS/recorder/Blueprint),
+   `context/`, `*.gameplay-report.*`, `*.session-reference.md`.
+   `bundle.json` must have `secrets_remaining_in_bundle: []`.
+3. A short note mapping checklist rows to snapshot labels/segment ids (e.g.
+   `seg-001 initial = login+welcome claim; seg-002 relogin = item use`).
+4. Never return `secrets/g4-accounts.json`, `dev-secrets.json`,
    `stage/data/blueprint/bootstrap-owner-password.txt`, or any file containing
-   passwords or database URLs. The analyze bundle scrubs secrets; verify before
-   sharing.
+   passwords/DB URLs. The bundle is scrubbed; if you add your own note, keep
+   secrets out of it.
 
-## 5. Independent reconstruction
-
-The returned bundle is self-contained enough to be re-derived by a second
-party without access to the runtime root:
-
-- `bundle.json` lists every file with sha256 and byte size; verify with
-  `sha256sum`/`certutil -hashfile` against the manifest.
-- Captures in `captures/` are copies of the raw recorder logs with raw, URL,
-  hex and base64 secret encodings replaced (`***`); `redactions_applied` and
-  `secret_source_files_redacted` record what was scrubbed. Re-scan with
-  `tools/realclient/g4_common.py` `scan_file_for_secrets` using the local
-  secrets file.
-- Re-run the existing G1+ analyzers against the bundle captures (set env only;
-  no network needed):
+Restart/reconnect across runs: after a second `record start`/`stop` session,
+combine the runs offline without re-recording:
 
 ```bash
-TINSLEY_CAPTURES_DIR="$HOME/tinsley-dev/g4-evidence/realclient/sessions/<bundle>/captures" \
-python tools/capture/analyze_capture.py "$HOME/tinsley-dev/g4-evidence/realclient/sessions/<bundle>/captures/"mitm-*.log
-
-python tools/capture/session_report.py <capture> --out <report.md>
-python tools/capture/gameplay_report.py <capture> --out <report.md> --json <report.json>
+python tools/realclient/g4_realclient.py analyze \
+  --bundle g4-acceptance-combined --runs <run1>,<run2> \
+  --before <label> --after <label> --force
+# or: --all-runs (all recorded run directories, chronological)
 ```
 
-  If local protos/msgid exist the tools decode command names; otherwise they
-  fall back to numeric commands/hex bodies (still reproducible).
-- DB truth: snapshots were taken read-only from `tinsley_g4_client` as the
-  superuser role; `snapshot-diff.json` holds state revisions, document hashes
-  (`md5`), table count deltas, mail/session rows before and after. An
-  independent reviewer can re-run the same queries against a restored copy of
-  that database (never against shared `tinsley_dev`).
-- Host context (`context/runtime.json`, `context/run-state.json`, `bundle.json`
-  `host_context`) records repo commit, binary hashes/embedded commits, stage
-  provenance, ports, saved-dir, second-login policy and lease seconds.
+See `G4-SESSION-RECORDING.md` §4.
 
-## 6. Blockers and readiness status
+## 3. Manual fallback commands (if `record` is not used)
 
-Current status: **READY for owner client launch** (`ok=true`,
-`ready_for_client_launch=true`, gate probe PASS, 35 unit tests PASS).
-No open preparation blockers remain; fixes applied during this run:
+```bash
+python tools/realclient/g4_realclient.py snapshot --label 00-before
+python tools/realclient/g4_realclient.py start --saved-dir "<patched-client-saved-dir>"
+# ... launch client / play / snapshot --label 01-after-login / ... / 99-after ...
+python tools/realclient/g4_realclient.py stop
+python tools/realclient/g4_realclient.py diff --before 00-before --after 99-after
+python tools/realclient/g4_realclient.py analyze --bundle g4-acceptance-01 --before 00-before --after 99-after
+```
 
-- `restrict_file` now grants the owner by SID (`*S-…:F`) after resetting ACLs,
-  instead of a bare git-bash `USERNAME`, which had produced an unusable ACE and
-  locked the owner out of `secrets/g4-accounts.json`.
-- Prepare probe DB verification uses the real column
-  `ops.server_instances.process_kind` (was non-existent `role`).
-- `--prepare` now writes `runtime.json` on a first run (previously only rewrote
-  it when it already existed, leaving `ready_for_client_launch=false` and
-  `g4_realclient.py` unusable).
-- `g4_realclient.py blueprint start|status|stop` added to run the DB-mode
-  Blueprint admin UI for Welcome/Sparrow Post mail checks.
+`analyze` also accepts `--runs a,b` / `--all-runs`, `--segment-gap-seconds`,
+`--allow-no-captures`, `--evidence-dir`, `--force`.
 
-Remaining before *final* acceptance (not blockers to launching the client):
+## 4. Independent reconstruction (what is in the bundle)
 
-1. **Owner/player real-client checklist** (§3) through the recorder, returning
-   the §4 evidence bundle. The preparation probe only verifies DB-mode gate
-   login/refusal and Welcome delivery, not gameplay.
-2. **Release binaries are stale** (`target/release` predates the G3 database
-   mode gate and lacks `TINSLEY_BLUEPRINT_DB_MODE`). The stage currently uses
-   `target/debug`, which is G3/G4-capable. Rebuild release from the accepted
-   commit (`cargo build --release`) and re-run `prepare --prepare` before final
-   acceptance/sign-off.
-3. **Binary provenance**: staged debug binaries embed commit
-   `20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`, not the current HEAD
-   `ba1a4064cd6f` (working tree is dirty). Rebuild from the accepted commit and
-   re-run `--prepare` so evidence records matching provenance.
-4. **Live resource-service check** (`tools/capture/check_resource_service.py`)
-   is deliberately not run by prepare because it writes a `Saved` sentinel; run
-   it with owner consent only against the isolated patched-client Saved dir if
-   the acceptance requires that probe.
-5. Working tree has uncommitted changes; evidence records the running HEAD
-   `ba1a4064cd6f` plus binary hashes. No commit was made by this preparation.
+- `bundle.json`: sha256/size manifest of every bundle file, host context
+  (commit, binary hashes, stage provenance, ports, policy, lease), counts,
+  redaction count, `secrets_remaining_in_bundle`, tool return codes, server
+  log summary, collector checkpoints, segment summary.
+- `captures/`: scrubbed raw `mitm-*.log` copies plus `.timeline.json/.txt`
+  (decoded when local protos/msgid extraction exists; numeric/hex otherwise).
+- `reconstruction-report.md` + `reconstruction-summary.json`: segments
+  (`initial`, `reconnect`, `relogin`, `idle_gap`, `restart`), requests with
+  paired responses/result, state transitions, quest progression, rewards and
+  resource consumption, anomalies, DB deltas, Blueprint audit diff, log and
+  checkpoint summaries.
+- `snapshot-diff.json`: per account `state_rev`, document `doc_rev`/md5/content
+  changes, new `account_operations`, quest state/accepted/completion changes,
+  achievement changes, bag/wallet deltas, mail/welcome/admin-mail changes,
+  revision summary; plus `blueprint_audit` new admin/local audit entries.
+- `blueprint-audit-{before,after,diff}.json`: durable `admin.audit_log`
+  entries plus Blueprint local audit tail and admin state.
+- `logs/`: redacted `ps.log`, `recorder.log`, `logs/blueprint/*.log`.
+- `context/`: non-secret runtime/run state, plus `record-session.json` /
+  `collector.json` when produced by `record`.
+
+Independently re-check with `tools/capture/analyze_capture.py`,
+`session_report.py`, `gameplay_report.py` against `captures/` (env
+`TINSLEY_CAPTURES_DIR`, optional `TINSLEY_PROTOS_DIR`/`TINSLEY_MSGID_FILE`), and
+re-scan every file with `g4_common.scan_file_for_secrets`. Full layout,
+heuristics and limitations: `docs/operations/G4-SESSION-RECORDING.md`.
+
+## 5. Evidence samples and verification run so far
+
+- Sample bundles (safe, no secrets; prepared stack, no game client launched):
+  - `$HOME/tinsley-dev/g4-evidence/realclient/sessions/sample-recording-tools/`
+    — existing capture + `02/03` snapshots; `reconstruction-report.md`,
+    `snapshot-diff.json`, `blueprint-audit-*.json`, server + Blueprint logs;
+    independent secret scan clean.
+  - `$HOME/tinsley-dev/g4-evidence/realclient/sessions/sample-record-start-stop/`
+    — real `record start` → `record status` → `record stop` smoke (collector
+    checkpoint `chk-20261228T155138Z-01`, before/start/final snapshots,
+    DB diff, report); independent secret scan clean. No game client launched,
+    ports/processes stopped afterwards.
+- Snapshot/diff smoke (read-only against `tinsley_g4_client`):
+  `02-session-tools-sample`, `03-session-tools-sample-after` in
+  `g4-realclient/snapshots/`; both include operations/quests/achievements/
+  bag/wallet/mail + `blueprint_audit` (5 durable admin audit rows).
+- Safe non-launch commands verified: `record start/stop/status`, `credentials`
+  (username only), `snapshot`, `diff`, `analyze`, `blueprint status`, `status`.
+  Game client was not launched and no protected Saved dir was written.
+- Tests: `python tools/realclient/test_g4_realclient.py` → **52 tests OK**
+  (synthetic fixtures: reconstruction, segmentation, snapshot/diff, Blueprint
+  audit, redaction, collector tick, record start/stop, credentials clipboard).
+
+## 6. Readiness blockers
+
+**Launch blocker(s):** none for launching the prepared stack/client — the
+stage is prepared (`ready_for_client_launch=true` in the existing readiness
+report) and recording tooling is ready. The missing deliverable is the
+**owner-recorded real-client session** (checklist §2.5, returned per §2.6).
+
+**Final-acceptance blockers / explicit limits:**
+
+1. **Owner gameplay session not yet recorded.** No real-client gameplay,
+   quest/reward/bag/wallet/mail/achievement, logout/reconnect/restart or
+   Blueprint admin-action evidence exists yet; the prepare probe only proved
+   DB-mode gate login/refusal and Welcome delivery.
+2. **Binary provenance / stale release.** The prepared stage uses
+   `target/debug` binaries embedding commit
+   `20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`, while HEAD is `4e97ad0`
+   (working tree also has other uncommitted server changes). `target/release`
+   predates DB mode (`TINSLEY_BLUEPRINT_DB_MODE` missing). Rebuild release from
+   the accepted commit and re-run `prepare --prepare` before final sign-off so
+   evidence records matching provenance.
+3. **Blueprint admin action during the recorded session.** The prerequisite
+   already has 5 prepare-time `admin.audit_log` rows, but a session must add at
+   least one owner admin action (e.g. Sparrow Post `mail.send`) for a non-empty
+   admin-audit diff. Blueprint local `audit.jsonl` is currently absent; only
+   the DB `admin.audit_log` is available until Blueprint writes local audit.
+4. **`game.account_revisions` table does not exist in schema v5.** Revision
+   evidence is captured via `game.accounts.state_rev`, `game.account_documents`
+   `doc_rev`/md5/content, and committed `game.account_operations` rows; the
+   snapshot explicitly records `account_revisions_table.present=false`.
+5. **Live resource-service check** (`tools/capture/check_resource_service.py`)
+   is not run by prepare (it writes a Saved sentinel); run only with owner
+   consent against the isolated patched Saved dir if required.
+6. **Working tree is dirty** (other agents editing server/blueprint plus these
+   tooling/docs changes). Evidence records the running HEAD and binary hashes;
+   no commit was made by this work.
+
+## 7. Known limitations (tooling)
+
+- Snapshots are read-only queries across many tables, not one serializable
+  transaction; diffs show committed state between snapshot times, not a SQL
+  transaction log. Periodic checkpoints (default 60 s) narrow the window.
+- `admin.audit_log` snapshot keeps up to 1000 recent rows, `account_operations`
+  up to 1000 recent rows/account, Blueprint local audit tail 500 lines.
+- Capture decoding depends on local proto/msgid extraction; without it bodies
+  stay hex/numeric. Request/response pairing uses a known map plus a `cmd+1`
+  FIFO heuristic. Reward/resource extraction is heuristic (signed `10212` bag
+  changes are deltas; money values are reported as observed, which may be
+  absolute depending on the message).
+- `record start` collector is a detached local Python process; it stops on
+  `record stop` and is verified by executable image before any termination.

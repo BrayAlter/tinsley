@@ -545,8 +545,9 @@ export function SparrowPage({ route }: { route: Route }) {
         <InlineAlert tone="gold" compact icon="database" title="Database mode — admin.mail_* persistence">
           Recipients come from <span className="mono">game.v_account_summary</span>; preview, dispatch and history use{' '}
           <span className="mono">admin.mail_batches/mail_messages/mail_recipients</span> transactionally and local{' '}
-          <span className="mono">mail.json</span> is never read or written. Character-acquisition attachments fail closed because character ownership
-          cannot be verified; the server reads mail rows at login/session and owns mailbox claim state.
+          <span className="mono">mail.json</span> is never read or written. Character-acquisition attachments validate ownership against{' '}
+          <span className="mono">game.v_player_roster</span> (migration 0006); duplicate-character dispatch is refused and the server reads mail rows at
+          login/session and owns mailbox claim state.
         </InlineAlert>
       ) : null}
 

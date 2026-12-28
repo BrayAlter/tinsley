@@ -12,7 +12,8 @@ disposable PostgreSQL database:
    read-only isolated corpus copy (``declared_manifest``) while asserting the
    5 protected-hold accounts and 4 unowned records remain excluded;
 4. creates a NEW disposable database (refuses to touch an existing one),
-   applies schema migrations with ``tinsley-db migrate`` and verifies schema 5;
+   applies schema migrations with ``tinsley-db migrate`` and verifies the
+   binary's expected schema version;
 5. operator-provisions invited legacy accounts (no credentials, no default
    password), issues an enrollment ticket through the real `tinsley-store`
    CLI path and redeems it with an ephemeral in-memory passphrase;
@@ -28,10 +29,9 @@ disposable PostgreSQL database:
 9. starts the real server process in gated PostgreSQL mode, verifies login
    refusal before enrollment, login accepted after enrollment, and reload of
    the committed state after a full server stop/restart; captures the
-   pre-login vs post-login state diff and documents the known defect where the
-   runtime ``progression::State`` lacks unknown-field capture and a login
-   boundary commit drops ``progression.overflow`` keys and rewrites named
-   documents;
+   pre-login vs post-login state diff and verifies that unknown progression
+   fields (``progression.overflow`` / ``side_extension``) are preserved across
+   the login boundary commit and server restart;
 10. backs up the disposable DB, restores it into uniquely named scratch
    databases and verifies both full inventory equality and exact
    imported-state equality before login.
@@ -1348,8 +1348,9 @@ def summarize_state_changes(
 ) -> dict[str, Any]:
     """Summarize table/document changes between two fetched account states.
 
-    Used to capture the post-login boundary commit diff (including the known
-    ``progression.overflow`` loss) without emitting full unrelated state.
+    Used to capture the post-login boundary commit diff and verify that
+    unknown progression fields in ``progression.overflow`` are preserved
+    (retained document, no lost fields) without emitting full unrelated state.
     """
     tables_changed: dict[str, list[str]] = {}
     for table in STATE_QUERY_TABLES:
@@ -1399,11 +1400,13 @@ def summarize_state_changes(
     if isinstance(post_overflow_doc, dict) and isinstance(post_overflow_doc.get("fields"), dict):
         post_fields = post_overflow_doc["fields"]
     lost_fields = sorted(set(pre_fields) - set(post_fields))
+    preserved_fields = sorted(set(pre_fields) & set(post_fields))
     overflow_loss = bool(
         lost_fields
         or (pre_overflow is not None and post_overflow is None)
         or (pre_fields and pre_fields != post_fields)
     )
+    overflow_retained = not overflow_loss
     return {
         "state_equal": before == after,
         "tables_changed": tables_changed,
@@ -1418,8 +1421,21 @@ def summarize_state_changes(
         "progression_overflow_before": pre_overflow_doc,
         "progression_overflow_after": post_overflow_doc,
         "progression_overflow_fields_lost": lost_fields,
+        "progression_overflow_preserved_fields": preserved_fields,
+        "progression_overflow_retained": overflow_retained,
+        "progression_overflow_side_extension_present": "side_extension" in post_fields,
         "progression_overflow_loss_observed": overflow_loss,
     }
+
+
+def progression_meta_present_keys(state: dict[str, Any]) -> list[str] | None:
+    """Return the recorded ``progression.meta.present_keys`` list, if present."""
+    for row in state.get("account_documents") or []:
+        if str(row.get("domain")) == "progression.meta":
+            doc = row.get("doc")
+            if isinstance(doc, dict) and isinstance(doc.get("present_keys"), list):
+                return [str(k) for k in doc["present_keys"]]
+    return None
 
 
 def state_content_snapshot(state: dict[str, Any], *, ignore_doc_rev: bool = False) -> dict[str, Any]:
@@ -1813,7 +1829,12 @@ def perform_rehearsal(args: argparse.Namespace) -> int:
             record_label="migrate",
         )
         migrate_report = parse_json_output(out, "migrate")
-        if migrate_report.get("to_version") != 5 or migrate_report.get("expected_version") != 5:
+        expected_schema_version = migrate_report.get("expected_version")
+        if (
+            not isinstance(expected_schema_version, int)
+            or expected_schema_version < 5
+            or migrate_report.get("to_version") != expected_schema_version
+        ):
             raise RehearsalError(f"unexpected migration report: {migrate_report}")
         rc, out, err = runner.run(
             [str(db_exe), "migrate"],
@@ -1829,7 +1850,11 @@ def perform_rehearsal(args: argparse.Namespace) -> int:
             record_label="health",
         )
         health = parse_json_output(out, "health")
-        if not health.get("ok") or health.get("schema_version") != 5:
+        if (
+            not health.get("ok")
+            or health.get("schema_version") != expected_schema_version
+            or health.get("expected_schema_version") != expected_schema_version
+        ):
             raise RehearsalError(f"health check failed: {health}")
         evidence.report["database_setup"] = {
             "database": database,
@@ -2671,9 +2696,9 @@ def perform_rehearsal(args: argparse.Namespace) -> int:
 
         # 11. Server login/restart persistence and post-login boundary commit.
         # The imported state was backed up/restored above, before any accepted
-        # login. Logging in now intentionally exercises the boundary commit; the
-        # resulting state diff is captured (not treated as a reload failure) and
-        # the progression.overflow loss defect is documented.
+        # login. Logging in now exercises the boundary commit; unknown
+        # progression fields stored in progression.overflow must be preserved
+        # across the login commit, server restart and relogin.
         state_before_login = fetch_account_state(runner, database, alpha["account_uuid"])
         if state_before_login["accounts"]["state_rev"] != source_state_revs[alpha["label"]]:
             raise RehearsalError(
@@ -2721,12 +2746,56 @@ def perform_rehearsal(args: argparse.Namespace) -> int:
         state_after_login = state_after_login_b
         imported_to_login_a = summarize_state_changes(state_before_login, state_after_login_a)
         login_a_to_restart_b = summarize_state_changes(state_after_login_a, state_after_login_b)
-        lost_fields = imported_to_login_a["progression_overflow_fields_lost"]
-        overflow_loss_observed = imported_to_login_a["progression_overflow_loss_observed"]
-        if not overflow_loss_observed or "side_extension" not in lost_fields:
+        overflow_doc_before = imported_to_login_a["progression_overflow_before"]
+        overflow_doc_after_a = imported_to_login_a["progression_overflow_after"]
+        overflow_doc_after_b = login_a_to_restart_b["progression_overflow_after"]
+        before_fields = (
+            overflow_doc_before.get("fields")
+            if isinstance(overflow_doc_before, dict)
+            else None
+        )
+        if not isinstance(before_fields, dict) or "side_extension" not in before_fields:
             raise RehearsalError(
-                "expected post-login boundary commit to drop progression.overflow key "
-                f"side_extension (observed={overflow_loss_observed}, lost={lost_fields})"
+                "pre-login progression.overflow fixture is missing side_extension: "
+                f"{overflow_doc_before!r}"
+            )
+        overflow_preserved_after_login_a = bool(
+            imported_to_login_a["progression_overflow_retained"]
+            and imported_to_login_a["progression_overflow_side_extension_present"]
+            and overflow_doc_after_a == overflow_doc_before
+        )
+        overflow_preserved_after_restart_b = bool(
+            login_a_to_restart_b["progression_overflow_retained"]
+            and login_a_to_restart_b["progression_overflow_side_extension_present"]
+            and overflow_doc_after_b == overflow_doc_before
+        )
+        meta_keys_before = progression_meta_present_keys(state_before_login)
+        meta_keys_after_a = progression_meta_present_keys(state_after_login_a)
+        meta_keys_after_b = progression_meta_present_keys(state_after_login_b)
+        meta_side_extension_preserved = bool(
+            meta_keys_before
+            and "side_extension" in meta_keys_before
+            and meta_keys_after_a
+            and "side_extension" in meta_keys_after_a
+            and meta_keys_after_b
+            and "side_extension" in meta_keys_after_b
+            and set(meta_keys_before) <= set(meta_keys_after_a)
+            and set(meta_keys_after_a) <= set(meta_keys_after_b)
+        )
+        overflow_preserved = bool(
+            overflow_preserved_after_login_a
+            and overflow_preserved_after_restart_b
+            and meta_side_extension_preserved
+        )
+        if not overflow_preserved:
+            raise RehearsalError(
+                "expected progression.overflow document and side_extension to be "
+                "preserved across login/restart boundary commits "
+                f"(after_login_a={overflow_preserved_after_login_a}, "
+                f"after_restart_b={overflow_preserved_after_restart_b}, "
+                f"meta_present_keys={meta_side_extension_preserved}, "
+                f"before={overflow_doc_before!r}, after_login_a={overflow_doc_after_a!r}, "
+                f"after_restart_b={overflow_doc_after_b!r})"
             )
         log_before = state_before_login.get("legacy_import_log")
         if (
@@ -2791,31 +2860,49 @@ def perform_rehearsal(args: argparse.Namespace) -> int:
                 "imported_to_after_login_a": imported_to_login_a,
                 "after_login_a_to_after_restart_login_b": login_a_to_restart_b,
             },
-            "progression_overflow_loss_observed": overflow_loss_observed,
-            "progression_overflow_fields_lost": lost_fields,
+            "progression_overflow_preserved": overflow_preserved,
+            "progression_overflow_preserved_after_login_a": overflow_preserved_after_login_a,
+            "progression_overflow_preserved_after_restart_b": overflow_preserved_after_restart_b,
+            "progression_overflow_document_before_login": overflow_doc_before,
+            "progression_overflow_document_after_login_a": overflow_doc_after_a,
+            "progression_overflow_document_after_restart_b": overflow_doc_after_b,
+            "progression_meta_side_extension_preserved": meta_side_extension_preserved,
+            "progression_meta_present_keys_before_login": meta_keys_before,
+            "progression_meta_present_keys_after_login_a": meta_keys_after_a,
+            "progression_meta_present_keys_after_restart_b": meta_keys_after_b,
             "filesystem_account_save_files_before": 0,
             "filesystem_account_save_files_after": 0,
             "account_save_files_written": 0,
             "stage_data_files_copied_from_repo_authored_allowlist": stage_info["copied_files"],
             "stage_pak_keys_copied": False,
         }
-        evidence.report["known_defects"] = {
-            "progression_overflow_loss": {
-                "defect": "Post-login boundary commit serializes runtime progression::State, "
-                          "which has no unknown-field capture; imported progression.overflow keys "
-                          "are lost and named progression documents are rewritten to runtime shapes.",
-                "observed": overflow_loss_observed,
-                "lost_overflow_fields": lost_fields,
-                "overflow_document_before_login": imported_to_login_a["progression_overflow_before"],
-                "overflow_document_after_login_a": imported_to_login_a["progression_overflow_after"],
-                "documents_removed_by_login_commit": imported_to_login_a["documents_removed"],
-                "documents_added_by_login_commit": imported_to_login_a["documents_added"],
-                "documents_changed_by_login_commit": imported_to_login_a["documents_changed"],
-                "state_rev_before_login": state_before_login["accounts"]["state_rev"],
-                "state_rev_after_login_a": state_after_login_a["accounts"]["state_rev"],
-                "backup_restore_before_login_equals_imported_state": True,
-                "limitation": "Known migration/rehearsal limitation; not fixed in this tool-owned run.",
-            },
+        evidence.report["overflow_preservation"] = {
+            "verified": overflow_preserved,
+            "verified_after_login_a": overflow_preserved_after_login_a,
+            "verified_after_restart_b": overflow_preserved_after_restart_b,
+            "progression_overflow_document_retained": overflow_doc_after_b == overflow_doc_before,
+            "side_extension_present_after_login_a": imported_to_login_a[
+                "progression_overflow_side_extension_present"
+            ],
+            "side_extension_present_after_restart_b": login_a_to_restart_b[
+                "progression_overflow_side_extension_present"
+            ],
+            "overflow_document_before_login": overflow_doc_before,
+            "overflow_document_after_login_a": overflow_doc_after_a,
+            "overflow_document_after_restart_b": overflow_doc_after_b,
+            "progression_meta_present_keys_before_login": meta_keys_before,
+            "progression_meta_present_keys_after_login_a": meta_keys_after_a,
+            "progression_meta_present_keys_after_restart_b": meta_keys_after_b,
+            "progression_meta_side_extension_preserved": meta_side_extension_preserved,
+            "documents_removed_by_login_commit": imported_to_login_a["documents_removed"],
+            "documents_added_by_login_commit": imported_to_login_a["documents_added"],
+            "documents_changed_by_login_commit": imported_to_login_a["documents_changed"],
+            "state_rev_before_login": state_before_login["accounts"]["state_rev"],
+            "state_rev_after_login_a": state_after_login_a["accounts"]["state_rev"],
+            "state_rev_after_restart_b": state_after_login_b["accounts"]["state_rev"],
+            "note": "Runtime progression::State captures unknown progression keys via "
+                    "#[serde(flatten)] extra; progression.overflow and side_extension survive "
+                    "the login boundary commit, server restart and relogin.",
         }
 
         # Verify no per-account save files were created in the stage data dir.
@@ -2930,10 +3017,12 @@ def render_summary(report: dict[str, Any]) -> str:
         f"  backup order: {report.get('backup_restore', {}).get('backup_order')}",
         f"  restore drill status: {report.get('backup_restore', {}).get('restore_drill', {}).get('status')}",
         f"  imported state equal after restore: {report.get('backup_restore', {}).get('custom_restore_imported_state_check', {}).get('imported_state_equal_after_restore')}",
-        "Post-login boundary commit (documented defect)",
-        f"  progression.overflow loss observed: {report.get('restart_persistence', {}).get('progression_overflow_loss_observed')}",
-        f"  lost overflow fields: {report.get('restart_persistence', {}).get('progression_overflow_fields_lost')}",
-        f"  documents removed/added/changed: {report.get('known_defects', {}).get('progression_overflow_loss', {}).get('documents_removed_by_login_commit')} / {report.get('known_defects', {}).get('progression_overflow_loss', {}).get('documents_added_by_login_commit')} / {report.get('known_defects', {}).get('progression_overflow_loss', {}).get('documents_changed_by_login_commit')}",
+        "Post-login boundary commit (overflow preservation)",
+        f"  progression.overflow preserved across login/restart: {report.get('restart_persistence', {}).get('progression_overflow_preserved')}",
+        f"  side_extension present after login/restart: {report.get('overflow_preservation', {}).get('side_extension_present_after_login_a')} / {report.get('overflow_preservation', {}).get('side_extension_present_after_restart_b')}",
+        f"  progression.overflow document before/after login/restart: {report.get('overflow_preservation', {}).get('overflow_document_before_login')} / {report.get('overflow_preservation', {}).get('overflow_document_after_login_a')} / {report.get('overflow_preservation', {}).get('overflow_document_after_restart_b')}",
+        f"  progression.meta side_extension preserved: {report.get('restart_persistence', {}).get('progression_meta_side_extension_preserved')}",
+        f"  documents removed/added/changed: {report.get('overflow_preservation', {}).get('documents_removed_by_login_commit')} / {report.get('overflow_preservation', {}).get('documents_added_by_login_commit')} / {report.get('overflow_preservation', {}).get('documents_changed_by_login_commit')}",
         "",
         "Sanitized evidence: no passwords, credentials, account keys or secrets are present;",
         "backup dump kept outside evidence because it necessarily contains the argon2id hash.",

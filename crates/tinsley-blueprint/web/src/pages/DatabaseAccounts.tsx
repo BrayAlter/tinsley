@@ -5,8 +5,12 @@ import type {
   DbAccountDetail,
   DbAccountListResponse,
   DbDossier,
+  DbInviteCode,
+  DbInvitesResponse,
   DbMailClaim,
   DbOnlineSession,
+  DbRegistrationPolicyResponse,
+  DbSnapshotMetadata,
 } from '../types';
 import { routeHref, encodePath } from '../router';
 import type { Route } from '../router';
@@ -85,8 +89,18 @@ function DatabaseAccountList() {
     return api<DbAccountListResponse>(`/api/accounts?${params.toString()}`, { signal });
   }, [debouncedQuery, status, offset, limit]);
 
+  const accessState = useAsync<{ invites: DbInvitesResponse; policy: DbRegistrationPolicyResponse }>(async (signal) => {
+    const [invites, policy] = await Promise.all([
+      api<DbInvitesResponse>('/api/accounts/invites', { signal }),
+      api<DbRegistrationPolicyResponse>('/api/accounts/registration-policy', { signal }),
+    ]);
+    return { invites, policy };
+  }, []);
+
   const data = state.data;
   const accounts = data?.accounts ?? [];
+  const invites: DbInviteCode[] = accessState.data?.invites?.invites ?? [];
+  const policy = accessState.data?.policy?.policy ?? null;
 
   return (
     <div className="players-page pl-index">
@@ -290,12 +304,73 @@ function DatabaseAccountList() {
         )}
       </Card>
 
+      <Card
+        title="Registration policy and invite history"
+        eyebrow="access.v_registration_settings · access.v_invite_codes"
+        actions={
+          <Pill tone={policy ? 'info' : 'muted'} dot>
+            {policy ? `policy: ${policy.policy}` : 'policy unavailable'}
+          </Pill>
+        }
+      >
+        <div className="stack">
+          <InlineAlert tone="info" compact title="Read-only access policy views">
+            Registration policy and invite metadata are read from migration 0006 views. Invite code hashes are never exposed; creating invites and
+            changing policy remain server-owned.
+            {policy?.updated_by ? ` Last updated by ${policy.updated_by}${policy.updated_at_ms ? ` at ${fmtDateTime(policy.updated_at_ms)}` : ''}.` : ''}
+          </InlineAlert>
+          {accessState.error ? (
+            <InlineAlert tone="warn" compact>
+              Access policy read failed: {accessState.error.message}
+            </InlineAlert>
+          ) : invites.length === 0 ? (
+            <EmptyState compact icon="key" title="No invite codes recorded" hint="Invite history will appear here once the server creates invite codes." />
+          ) : (
+            <div className="table-wrap">
+              <table className="table table-compact">
+                <thead>
+                  <tr>
+                    <th scope="col">Invite</th>
+                    <th scope="col" className="num">Uses</th>
+                    <th scope="col">Created by</th>
+                    <th scope="col">Created</th>
+                    <th scope="col">Expires</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invites.map((inv) => (
+                    <tr key={inv.invite_id}>
+                      <td className="mono">{inv.invite_id}</td>
+                      <td className="num mono">
+                        {inv.uses}/{inv.max_uses}
+                      </td>
+                      <td>{inv.created_by}</td>
+                      <td>{inv.created_at_ms ? fmtDateTime(inv.created_at_ms) : '—'}</td>
+                      <td>{inv.expires_at_ms ? fmtDateTime(inv.expires_at_ms) : 'Never'}</td>
+                      <td>
+                        <Pill tone={inv.disabled_at_ms ? 'danger' : 'ok'} dot>
+                          {inv.disabled_at_ms ? 'disabled' : 'active'}
+                        </Pill>
+                      </td>
+                      <td>{inv.note || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Card>
+
       <InviteDialog
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
         canMutate={canMutate}
         onDone={() => {
           state.reload(true);
+          accessState.reload(true);
           toast.push('Invite code was created via the server account API.', 'ok', 'Invite created');
         }}
       />
@@ -467,6 +542,11 @@ function DatabaseAccountDetail({ id }: { id: string }) {
   const mail = dossier?.mail;
   const gameplay = dossier?.gameplay;
   const snapshots = dossier?.account_snapshots;
+  const characters = dossier?.characters ?? [];
+  const roster = dossier?.roster ?? [];
+  const walletRows = dossier?.wallet ?? [];
+  const inventoryRows = dossier?.inventory ?? [];
+  const snapshotItems: DbSnapshotMetadata[] = snapshots?.items ?? [];
   const sessions: DbOnlineSession[] = detail.online_sessions_detail ?? [];
   const auditRows = detail.recent_admin_audit ?? [];
   const adminMails = mail?.admin_mails ?? [];
@@ -758,20 +838,172 @@ function DatabaseAccountDetail({ id }: { id: string }) {
           </div>
         </Card>
 
-        <Card title="Gameplay, inventory and character administration" eyebrow="Fail-closed read models">
+        <Card
+          title="Gameplay, inventory and character administration"
+          eyebrow="Read-only views · migration 0006"
+          actions={
+            <Pill tone={gameplay?.available ? 'ok' : 'warn'} dot>
+              {gameplay?.available ? 'read-only' : 'unavailable'}
+            </Pill>
+          }
+        >
           <div className="stack">
-            <InlineAlert tone="warn" compact icon="ban" title="Gameplay read models are unavailable in database mode">
-              {gameplay?.reason || 'Blueprint has no SELECT grant on gameplay tables; local save files are never read in database mode.'}
-            </InlineAlert>
+            {gameplay?.available ? (
+              <InlineAlert tone="info" compact title="Read-only gameplay views">
+                {gameplay.note || 'Gameplay state is read from least-privilege views; mutations remain server-owned.'}
+              </InlineAlert>
+            ) : (
+              <InlineAlert tone="warn" compact icon="ban" title="Gameplay read models are unavailable in database mode">
+                {gameplay?.reason || 'Gameplay views are not selectable for this role; local save files are never read in database mode.'}
+              </InlineAlert>
+            )}
+
+            <div className="pill-row">
+              <Pill tone="muted">Level {fmtNumber(dossier?.level ?? 0, true)}</Pill>
+              <Pill tone="muted">Team EXP {fmtNumber(dossier?.team_exp ?? 0, true)}</Pill>
+              <Pill tone="muted">Map {text(dossier?.map_id ?? 0)}</Pill>
+              {dossier?.current_task_name ? <Pill tone="info">Task: {dossier.current_task_name}</Pill> : null}
+              <Pill tone="muted">Roster {roster.length}</Pill>
+              <Pill tone="muted">Inventory {inventoryRows.length}</Pill>
+              <Pill tone="muted">Completed quests {fmtNumber(dossier?.quests?.completed_count ?? 0, true)}</Pill>
+            </div>
+
+            <h3 className="dossier-sub-title">Characters (game.v_player_characters)</h3>
+            {characters.length === 0 ? (
+              <p className="muted-text">No character rows are recorded for this account.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table table-compact">
+                  <thead>
+                    <tr>
+                      <th scope="col">Inst</th>
+                      <th scope="col">Character</th>
+                      <th scope="col" className="num">Level</th>
+                      <th scope="col" className="num">Break</th>
+                      <th scope="col" className="num">EXP</th>
+                      <th scope="col" className="num">Motive</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {characters.map((c) => (
+                      <tr key={c.inst_id}>
+                        <td className="mono">{c.inst_id}</td>
+                        <td>{c.name || `#${c.character_id}`}</td>
+                        <td className="num mono">{c.level}</td>
+                        <td className="num mono">{c.break_level}</td>
+                        <td className="num mono">{c.exp ?? 0}</td>
+                        <td className="num mono">{c.motive_uniq_id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <h3 className="dossier-sub-title">Roster (game.v_player_roster)</h3>
+            <p className="mono">{roster.length > 0 ? roster.join(', ') : '—'}</p>
+
+            <h3 className="dossier-sub-title">Wallets (game.v_player_wallets)</h3>
+            {walletRows.length === 0 ? (
+              <p className="muted-text">No wallet balances are recorded for this account.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table table-compact">
+                  <thead>
+                    <tr>
+                      <th scope="col">Currency</th>
+                      <th scope="col" className="num">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {walletRows.map((w) => (
+                      <tr key={w.money_type}>
+                        <td>
+                          {w.display_name || w.name || `Money type ${w.money_type}`} <span className="mono muted-text">#{w.money_type}</span>
+                        </td>
+                        <td className="num mono">{fmtNumber(w.amount, true)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <h3 className="dossier-sub-title">Inventory (game.v_player_inventory)</h3>
+            {inventoryRows.length === 0 ? (
+              <p className="muted-text">No inventory stacks are recorded for this account.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table table-compact">
+                  <thead>
+                    <tr>
+                      <th scope="col">Item</th>
+                      <th scope="col">Name</th>
+                      <th scope="col">Category</th>
+                      <th scope="col" className="num">Count</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {inventoryRows.slice(0, 100).map((it) => (
+                      <tr key={it.item_id}>
+                        <td className="mono">{it.item_id}</td>
+                        <td>{it.name}</td>
+                        <td>{it.category || '—'}</td>
+                        <td className="num mono">{fmtNumber(it.count, true)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <h3 className="dossier-sub-title">Quest state (game.v_player_quest_states)</h3>
             <p className="muted-text">
-              Unavailable surfaces: <span className="mono">{(gameplay?.unavailable_surfaces ?? []).join(', ') || 'progression, characters, roster, wallet, inventory, quests'}</span>.
-              Developer Mode direct item/wallet edits are disabled in database mode and fail closed with <span className="mono">503 DB_MODE_UNAVAILABLE</span>.
+              Current task: <span className="mono">{dossier?.current_task_name || '—'}</span> · Active quests:{' '}
+              <span className="mono">{dossier?.quests?.active_quests?.length ?? 0}</span> · Completed:{' '}
+              <span className="mono">{dossier?.quests?.completed_count ?? 0}</span> · Quest state rows:{' '}
+              <span className="mono">{gameplay?.quest_states?.length ?? 0}</span>
             </p>
-            <p className="muted-text">{gameplay?.required_work || 'A tinsley_migrator read-only view migration is required before the dossier can show gameplay rows.'}</p>
-            <InlineAlert tone="info" compact title="Account snapshots and recovery">
-              {snapshots?.reason || 'Blueprint has no SELECT grant on game.account_snapshots and restore is server-owned.'} Local checkpoint create/clone/restore fail
-              closed in database mode; legacy local checkpoint listing remains read-only in Archive.
+
+            <h3 className="dossier-sub-title">Account snapshots (game.v_account_snapshots)</h3>
+            <InlineAlert tone={snapshots?.available ? 'info' : 'warn'} compact title="Snapshot metadata is read-only">
+              {snapshots?.reason || 'Snapshot metadata is readable without payload; create/restore remain server-owned.'}
             </InlineAlert>
+            {snapshotItems.length === 0 ? (
+              <p className="muted-text">No snapshot metadata rows are recorded for this account.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table table-compact">
+                  <thead>
+                    <tr>
+                      <th scope="col">Snapshot</th>
+                      <th scope="col">Name</th>
+                      <th scope="col">Source</th>
+                      <th scope="col">Created</th>
+                      <th scope="col">SHA-256</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snapshotItems.map((s) => (
+                      <tr key={s.snapshot_id}>
+                        <td className="mono">{s.snapshot_id}</td>
+                        <td>{s.name}</td>
+                        <td>{s.source}</td>
+                        <td>{s.created_at_ms ? fmtDateTime(s.created_at_ms) : '—'}</td>
+                        <td className="mono" title={s.sha256}>
+                          {s.sha256.slice(0, 12)}…
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <p className="muted-text">
+              Developer Mode direct item/wallet edits are disabled in database mode and fail closed with{' '}
+              <span className="mono">503 DB_MODE_UNAVAILABLE</span>. Local save files are never read or written.
+            </p>
           </div>
         </Card>
 

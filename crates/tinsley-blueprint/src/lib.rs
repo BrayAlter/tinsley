@@ -394,6 +394,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/players/{account}", get(api_players::get_player))
         // Database-mode account management (explicitly unavailable in file mode)
         .route("/api/accounts", get(api_accounts::list))
+        .route(
+            "/api/accounts/invites",
+            post(api_accounts::create_invite).get(api_accounts::list_invites),
+        )
+        .route(
+            "/api/accounts/registration-policy",
+            get(api_accounts::registration_policy),
+        )
         .route("/api/accounts/{id}", get(api_accounts::detail))
         .route("/api/accounts/{id}/status", post(api_accounts::set_status))
         .route(
@@ -404,7 +412,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/accounts/{id}/credential-reset",
             post(api_accounts::credential_reset),
         )
-        .route("/api/accounts/invites", post(api_accounts::create_invite))
         .route(
             "/api/players/{account}/dev/items",
             post(api_players::dev_items),

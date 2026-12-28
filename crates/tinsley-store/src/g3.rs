@@ -1196,6 +1196,7 @@ async fn apply_state(
     conn: &mut PgConnection,
     account_id: Uuid,
     p: &ParsedState,
+    delivered_admin_mail_ids: &[i64],
 ) -> Result<(u64, u64), StoreError> {
     // 1. account_progress (progress top-level + presence flags)
     let (role_id, gender, role_name, second_role_name, named, map_id, main_task_id, main_task_doc) =
@@ -1624,6 +1625,57 @@ async fn apply_state(
         .execute(&mut *conn)
         .await
         .map_err(StoreError::from_sqlx)?;
+    }
+
+    // 15b. Admin mail recipient delivery projection. The server passes only
+    // ids that were actually delivered into the inbox (login/live push or
+    // mailbox list), never ids merely marked delivered by read/claim. Stamped
+    // idempotently inside the same transaction as the account mail_state
+    // projection, so a failed commit rolls this back too. The runtime role
+    // has read-only access to admin.mail_* unless a forward migration grants
+    // column UPDATE on delivered_at; when the grant is absent we skip safely
+    // instead of aborting the whole gameplay transaction.
+    if !delivered_admin_mail_ids.is_empty() {
+        let can_update_delivered: bool = sqlx::query_scalar(
+            "SELECT has_column_privilege(current_user, 'admin.mail_recipients', \
+             'delivered_at', 'UPDATE') \
+             OR has_table_privilege(current_user, 'admin.mail_recipients', 'UPDATE')",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        if can_update_delivered {
+            sqlx::query(
+                "UPDATE admin.mail_recipients r \
+                 SET delivered_at = now() \
+                 FROM game.accounts a \
+                 WHERE a.account_id = $1 \
+                   AND r.mail_id = ANY($2::bigint[]) \
+                   AND r.delivered_at IS NULL \
+                   AND ( \
+                       r.account_id = a.account_id \
+                       OR ( \
+                           r.account_id IS NULL \
+                           AND r.account_label = ANY( \
+                               ARRAY[a.account_id::text, a.username_norm, \
+                                     a.username_display, a.role_id::text] \
+                               || CASE WHEN COALESCE(a.legacy_source, '') <> '' \
+                                       THEN ARRAY[a.legacy_source] \
+                                       ELSE ARRAY[]::text[] END \
+                           ) \
+                       ) \
+                   )",
+            )
+            .bind(account_id)
+            .bind(delivered_admin_mail_ids)
+            .execute(&mut *conn)
+            .await
+            .map_err(StoreError::from_sqlx)?;
+        } else {
+            tracing::warn!(
+                "admin mail delivery projection skipped: tinsley_server lacks UPDATE on admin.mail_recipients.delivered_at"
+            );
+        }
     }
 
     // 16. welcome projection: claimed_at / delivered_at exactly once
@@ -2449,11 +2501,16 @@ impl Store {
     /// revision fence, validate the envelope, synchronize relational tables and
     /// documents, update welcome/mail projection timestamps, record operation
     /// metadata, bump `state_rev` and the session revision, commit.
-    pub async fn commit_account_state(
+    /// Commit a gameplay envelope. `delivered_admin_mail_ids` are admin mail
+    /// ids actually delivered to the account inbox in this operation; they are
+    /// projected to `admin.mail_recipients.delivered_at` in the same
+    /// transaction (idempotent, rollback-safe).
+    pub async fn commit_account_state_with_mail_deliveries(
         &self,
         lease: &SessionLease,
         state: &Value,
         options: &G3WriteOptions,
+        delivered_admin_mail_ids: &[i64],
     ) -> Result<G3CommitResult, StoreError> {
         let parsed = parse_envelope(state)?;
         let op_meta = parse_write_options(options)?;
@@ -2541,8 +2598,13 @@ impl Store {
             });
         }
 
-        let (welcome_delivered, welcome_claimed) =
-            apply_state(&mut *tx, lease.account_id.0, &parsed).await?;
+        let (welcome_delivered, welcome_claimed) = apply_state(
+            &mut *tx,
+            lease.account_id.0,
+            &parsed,
+            delivered_admin_mail_ids,
+        )
+        .await?;
 
         let new_rev: i64 = sqlx::query_scalar(
             "UPDATE game.accounts SET state_rev = state_rev + 1 \
@@ -2595,6 +2657,56 @@ impl Store {
             welcome_delivered,
             welcome_claimed,
         })
+    }
+
+    /// Commit a gameplay envelope with no admin-mail delivery projection.
+    pub async fn commit_account_state(
+        &self,
+        lease: &SessionLease,
+        state: &Value,
+        options: &G3WriteOptions,
+    ) -> Result<G3CommitResult, StoreError> {
+        self.commit_account_state_with_mail_deliveries(lease, state, options, &[])
+            .await
+    }
+
+    /// Read the active Blueprint reward-policy and economy documents in one
+    /// repeatable-read read-only transaction so a live session reload applies a
+    /// consistent configuration snapshot.
+    pub async fn load_active_policy_and_economy_docs(
+        &self,
+    ) -> Result<(Option<Value>, Option<Value>), StoreError> {
+        let mut tx = self.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::from_sqlx)?;
+        let rp_row = sqlx::query(
+            "SELECT v.version, v.policy FROM admin.reward_policy_active a \
+             JOIN admin.reward_policy_versions v ON v.version = a.active_version \
+             WHERE a.singleton",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        let reward_policy = match rp_row {
+            Some(row) => {
+                let version: i64 = row.try_get("version")?;
+                let policy: Value = row.try_get("policy")?;
+                Some(json!({"version": version, "policy": policy}))
+            }
+            None => None,
+        };
+        let economy_profile: Option<Value> = sqlx::query_scalar(
+            "SELECT p.profile FROM admin.economy_active a \
+             JOIN admin.economy_profiles p ON p.profile_id = a.profile_id \
+             WHERE a.singleton",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        let _ = tx.rollback().await;
+        Ok((reward_policy, economy_profile))
     }
 
     /// Read-only list of Welcome entitlement rows for an account.
@@ -2804,7 +2916,7 @@ impl Store {
         }
 
         let (welcome_delivered, welcome_claimed) =
-            apply_state(&mut *tx, account_id.0, &parsed).await?;
+            apply_state(&mut *tx, account_id.0, &parsed, &[]).await?;
 
         let new_rev: i64 = sqlx::query_scalar(
             "UPDATE game.accounts SET state_rev = state_rev + 1 \

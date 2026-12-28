@@ -12,6 +12,7 @@ mod gateway;
 mod g3;
 mod handshake;
 mod http_dir;
+mod idempotency;
 mod item_spend;
 mod mitm;
 mod progress;

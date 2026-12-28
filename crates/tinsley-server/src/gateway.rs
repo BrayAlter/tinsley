@@ -2843,24 +2843,74 @@ fn mail_state_lock() -> &'static std::sync::Mutex<()> {
 /// concurrent connections cannot produce duplicate or missed reads. Returns the
 /// number of live sessions that accepted the frame batch.
 pub(crate) fn notify_mail_accounts(data_dir: &std::path::Path, accounts: &[String]) -> usize {
-    if crate::g3::db_mode_active() {
-        return 0;
-    }
+    let db_mode = crate::g3::db_mode_active();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut targets: Vec<String> = Vec::new();
     {
         let reg = mail_push_registry().lock().unwrap_or_else(|e| e.into_inner());
         for raw in accounts {
             let account = raw.trim();
-            if account.is_empty() || !seen.insert(account.to_string()) {
+            if account.is_empty() {
                 continue;
             }
-            if reg.get(account).map_or(false, |subs| {
-                subs.iter().any(|s| !s.tx.is_closed())
-            }) {
+            let dedupe_key = if db_mode {
+                account.to_ascii_lowercase()
+            } else {
+                account.to_string()
+            };
+            if !seen.insert(dedupe_key) {
+                continue;
+            }
+            let live = if db_mode {
+                // DB sessions register under the normalized username; Blueprint
+                // resolves recipients by display name, so match case-insensitively.
+                let want = account.to_ascii_lowercase();
+                reg.iter().any(|(k, subs)| {
+                    k.to_ascii_lowercase() == want
+                        && subs.iter().any(|s| !s.tx.is_closed())
+                })
+            } else {
+                reg.get(account).map_or(false, |subs| {
+                    subs.iter().any(|s| !s.tx.is_closed())
+                })
+            };
+            if live {
                 targets.push(account.to_string());
             }
         }
+    }
+    if db_mode {
+        // The HTTP notify task has no task-local G3 session/store, so it cannot
+        // build account frames. Wake each matching live connection; that task
+        // reloads admin.mail_* rows, commits delivered mail_state +
+        // admin.mail_recipients.delivered_at, then sends the 20612 push after
+        // the commit succeeds (lease/fencing enforced by that session).
+        let mut notified = 0usize;
+        let mut reg = mail_push_registry().lock().unwrap_or_else(|e| e.into_inner());
+        for account in targets {
+            let want = account.to_ascii_lowercase();
+            let keys: Vec<String> = reg
+                .keys()
+                .filter(|k| k.to_ascii_lowercase() == want)
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(subs) = reg.get_mut(&key) {
+                    subs.retain(|s| {
+                        if s.tx.send(Vec::new()).is_ok() {
+                            notified += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if subs.is_empty() {
+                        reg.remove(&key);
+                    }
+                }
+            }
+        }
+        return notified;
     }
     let mut notified = 0usize;
     for account in targets {
@@ -2927,6 +2977,10 @@ fn build_mail_push_frames(
         st.delivered.push(*id);
     }
     save_mail_state(data_dir, account, &st);
+    // These ids were delivered to the inbox by the login/live push. In DB mode
+    // the next boundary commit stamps admin.mail_recipients.delivered_at in
+    // the same transaction (read/claim handlers never call this).
+    crate::g3::note_admin_mail_deliveries(&fresh_ids);
     let dynamic_read = crate::progression::State::load(data_dir, account)
         .map(|s| s.red_points.dynamic_read)
         .unwrap_or_default();
@@ -2980,15 +3034,21 @@ fn mail_list_action_paged(
         older
     };
     let wires: Vec<proto::MailWire> = selected.iter().map(|m| m.wire()).collect();
-    let mut changed = false;
-    for m in &selected {
-        if !mst.delivered.contains(&m.id) {
-            mst.delivered.push(m.id);
-            changed = true;
-        }
+    let newly_delivered: Vec<u64> = selected
+        .iter()
+        .map(|m| m.id)
+        .filter(|id| !mst.delivered.contains(id))
+        .collect();
+    for id in &newly_delivered {
+        mst.delivered.push(*id);
     }
-    if changed {
+    if !newly_delivered.is_empty() {
         save_mail_state(data_dir, account, &mst);
+        // Every mail returned by the list is now in the client's inbox; pass
+        // the displayed ids so admin.mail_recipients.delivered_at is stamped
+        // in the same commit transaction (idempotent, never on claim/read).
+        let displayed: Vec<u64> = selected.iter().map(|m| m.id).collect();
+        crate::g3::note_admin_mail_deliveries(&displayed);
     }
     proto::sc_mail_list_wire_paged(&wires, from_mail_id, count)
 }
@@ -4466,6 +4526,14 @@ async fn session(
     // G2 database-mode session lease (present only after a successful DB login).
     let mut session_lease: Option<tinsley_store::SessionLease> = None;
     let mut last_lease_beat = std::time::Instant::now();
+    // DB-mode fallback: poll for newly planted admin mail even when the
+    // Blueprint backend did not call /internal/mail/notify (immediate notify
+    // still wakes through mail_push_rx). File mode never polls.
+    let mut mail_poll = tokio::time::interval_at(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(2),
+    );
+    mail_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     /// Commit the current runtime state + helper cache through the G3 session
     /// context before any success frame is written; Err closes the connection.
     macro_rules! g3_commit_now {
@@ -4521,6 +4589,69 @@ async fn session(
                 }
             }
             Some(frames) = mail_push_rx.recv() => {
+                // DB mode live notify wake: the HTTP task cannot access a
+                // connection's task-local session, so it sends an empty marker.
+                // Reload admin mail, build fresh frames, commit mailbox delivery
+                // + delivered_at inside the lease fence, then push only after
+                // the commit succeeds. No duplicate push: delivered state is
+                // committed before any later wake sees it.
+                if frames.is_empty() && crate::g3::in_session() {
+                    if account.is_empty() || keys.is_none() {
+                        continue;
+                    }
+                    if let Some(db) = db.as_ref() {
+                        if let Some(current) = session_lease.clone() {
+                            match db.verify(&current).await {
+                                Ok(verified) => {
+                                    crate::g3::set_lease(verified.clone());
+                                    session_lease = Some(verified);
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        "#{n} live mail refresh rejected: reason={}",
+                                        safe_reason(&e)
+                                    );
+                                    release_lease_now!();
+                                    break 'conn;
+                                }
+                            }
+                        }
+                    }
+                    if let Err(e) = crate::g3::refresh_admin_mail_rows().await {
+                        warn!(
+                            "#{n} live mail admin row refresh failed: reason={}",
+                            safe_reason(&e)
+                        );
+                        release_lease_now!();
+                        break 'conn;
+                    }
+                    let frames = build_mail_push_frames(&cfg.data_dir, &account);
+                    if frames.is_empty() {
+                        continue;
+                    }
+                    if let Err(e) = g3_commit_now!() {
+                        warn!(
+                            "#{n} G3 live mail commit rejected reason={}",
+                            safe_reason(&e)
+                        );
+                        release_lease_now!();
+                        break 'conn;
+                    }
+                    if let Some(sk) = keys.as_ref() {
+                        info!("#{n} live mail push for '{account}': {} frames", frames.len());
+                        for (rcmd, rbody) in frames {
+                            let envbytes = proto::build_envelope(rcmd, &rbody);
+                            if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                tx_seq += 1;
+                                match socket.write_all(&fr).await {
+                                    Ok(()) => info!("#{n} sent live push cmd={rcmd} ({} bytes)", fr.len()),
+                                    Err(e) => warn!("#{n} live mail push write failed: {e}"),
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if !account.is_empty() {
                     if let Some(sk) = keys.as_ref() {
                         if !frames.is_empty() {
@@ -4534,6 +4665,47 @@ async fn session(
                                         Err(e) => warn!("#{n} live mail push write failed: {e}"),
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            _ = mail_poll.tick(),
+                if crate::g3::in_session()
+                    && session_lease.is_some()
+                    && !account.is_empty()
+                    && keys.is_some() =>
+            {
+                if let Err(e) = crate::g3::refresh_admin_mail_rows().await {
+                    warn!(
+                        "#{n} live mail poll admin row refresh failed: reason={}",
+                        safe_reason(&e)
+                    );
+                    release_lease_now!();
+                    break 'conn;
+                }
+                let frames = build_mail_push_frames(&cfg.data_dir, &account);
+                if frames.is_empty() {
+                    continue;
+                }
+                if let Err(e) = g3_commit_now!() {
+                    warn!(
+                        "#{n} G3 live mail poll commit rejected reason={}",
+                        safe_reason(&e)
+                    );
+                    release_lease_now!();
+                    break 'conn;
+                }
+                if let Some(sk) = keys.as_ref() {
+                    info!("#{n} live mail poll push for '{account}': {} frames", frames.len());
+                    for (rcmd, rbody) in frames {
+                        let envbytes = proto::build_envelope(rcmd, &rbody);
+                        if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                            tx_seq += 1;
+                            match socket.write_all(&fr).await {
+                                Ok(()) => info!("#{n} sent live push cmd={rcmd} ({} bytes)", fr.len()),
+                                Err(e) => warn!("#{n} live mail push write failed: {e}"),
                             }
                         }
                     }
@@ -4801,6 +4973,42 @@ async fn session(
                                                             // database error: fail closed and close
                                                             // before any command can write.
                                                             warn!("#{n} session rejected before app cmd={}: reason={}", env.cmd, safe_reason(&e));
+                                                            release_lease_now!();
+                                                            break 'conn;
+                                                        }
+                                                    }
+                                                    // Live configuration refresh: load active
+                                                    // Blueprint reward-policy/economy docs in one
+                                                    // read-only snapshot before command dispatch so
+                                                    // changes apply to the next operation without
+                                                    // relog. Mail commands also refresh admin mail
+                                                    // rows so newly planted admin mail is visible
+                                                    // even if a notify wake was missed.
+                                                    if let Err(e) = crate::g3::refresh_config_from_store().await {
+                                                        warn!(
+                                                            "#{n} policy/economy refresh failed before cmd={}: reason={}",
+                                                            env.cmd,
+                                                            safe_reason(&e)
+                                                        );
+                                                        release_lease_now!();
+                                                        break 'conn;
+                                                    }
+                                                    let mail_cmd = matches!(
+                                                        env.cmd,
+                                                        proto::CMD_CS_MAIL_GET_LIST
+                                                            | proto::CMD_CS_MAIL_READ
+                                                            | proto::CMD_CS_MAIL_RECV_ONE
+                                                            | proto::CMD_CS_MAIL_RECV_ALL
+                                                            | proto::CMD_CS_MAIL_DEL
+                                                            | proto::CMD_CS_MAIL_DEL_ALL_READ
+                                                    );
+                                                    if mail_cmd {
+                                                        if let Err(e) = crate::g3::refresh_admin_mail_rows().await {
+                                                            warn!(
+                                                                "#{n} admin mail refresh failed before cmd={}: reason={}",
+                                                                env.cmd,
+                                                                safe_reason(&e)
+                                                            );
                                                             release_lease_now!();
                                                             break 'conn;
                                                         }
@@ -15417,6 +15625,381 @@ mod g3_redirection_tests {
             let _ = std::fs::remove_dir_all(&dir);
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn db_mode_notify_wakes_live_session_without_building_frames() {
+        let dir = temp_dir("dbnotify");
+        let dir_task = dir.clone();
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::begin_cache_only_for_test(crate::g3::default_test_envelope());
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            register_mail_push("dbacct", 9101, tx);
+            // Blueprint resolves recipients by display name; DB sessions are
+            // registered under the normalized (lowercase) account name.
+            let n = notify_mail_accounts(&dir_task, &["DBacct".to_string()]);
+            assert_eq!(n, 1, "case-insensitive DB session match wakes one connection");
+            let wake = rx.try_recv().expect("wake marker queued");
+            assert!(wake.is_empty(), "DB mode wake carries no prebuilt frames");
+            // Duplicate spellings for one target must not double-wake.
+            let n2 = notify_mail_accounts(&dir_task, &["dbacct".to_string(), "DBACCT".to_string()]);
+            assert_eq!(n2, 1);
+            assert!(rx.try_recv().unwrap().is_empty());
+            unregister_mail_push("dbacct", 9101);
+            assert_eq!(notify_mail_accounts(&dir_task, &["DBacct".to_string()]), 0);
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn db_mode_mail_delivery_ids_noted_only_on_push_or_list() {
+        let dir = temp_dir("mailnote");
+        let dir_task = dir.clone();
+        let admin_rows = vec![
+            serde_json::json!({
+                "mail_id": 1001u64,
+                "sender": "Admin",
+                "subject": "Pushed",
+                "body": "Body",
+                "attachments": [],
+                "created_at_ms": 1_700_000_000_000i64,
+                "expires_at": 4_000_000_000_000i64,
+                "created_by": "test",
+                "recipient_account_id": null,
+                "account_label": "acct",
+                "delivered_at": null,
+                "delivered_at_ms": null
+            }),
+            serde_json::json!({
+                "mail_id": 1002u64,
+                "sender": "Admin",
+                "subject": "Claimed only",
+                "body": "Body",
+                "attachments": [],
+                "created_at_ms": 1_700_000_000_000i64,
+                "expires_at": 4_000_000_000_000i64,
+                "created_by": "test",
+                "recipient_account_id": null,
+                "account_label": "acct",
+                "delivered_at": null,
+                "delivered_at_ms": null
+            }),
+        ];
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::begin_cache_only_for_test_with_mail(
+                crate::g3::default_test_envelope(),
+                Vec::new(),
+                admin_rows,
+            );
+            // Direct claim of an unseen admin mail marks mail_state.delivered
+            // but must not queue a delivery timestamp.
+            let mut mst = MailState::default();
+            let mut items: Vec<(u32, u32)> = Vec::new();
+            let mut wallet = 0u64;
+            let mut pstate = crate::progression::State::default();
+            let mut ach = crate::achievements::State {
+                progress: HashMap::new(),
+                completed: std::collections::HashSet::new(),
+                claimed: std::collections::HashSet::new(),
+                claimed_groups: std::collections::HashSet::new(),
+                finish_time: HashMap::new(),
+            };
+            let mut roster: Vec<u32> = Vec::new();
+            let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+            let newly = claim_mail_items(
+                &dir_task,
+                "acct",
+                &[1002],
+                &mut mst,
+                &mut items,
+                &mut wallet,
+                &mut pstate,
+                &mut ach,
+                &mut roster,
+                &mut out,
+            );
+            assert_eq!(newly, vec![1002]);
+            assert!(
+                crate::g3::take_pending_admin_mail_deliveries_for_test().is_empty(),
+                "claim must not queue admin.mail_recipients.delivered_at"
+            );
+            // Push delivery of 1001 queues 1001 (and static mail ids), not the
+            // already-delivered/claimed 1002.
+            let frames = build_mail_push_frames(&dir_task, "acct");
+            assert!(!frames.is_empty());
+            let pending = crate::g3::take_pending_admin_mail_deliveries_for_test();
+            assert!(pending.contains(&1001), "push delivery queued: {pending:?}");
+            assert!(!pending.contains(&1002), "claimed-only mail not queued: {pending:?}");
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn db_mode_mail_list_queues_displayed_admin_ids() {
+        let dir = temp_dir("maillistnote");
+        let dir_task = dir.clone();
+        let admin_rows = vec![serde_json::json!({
+            "mail_id": 1003u64,
+            "sender": "Admin",
+            "subject": "Listed",
+            "body": "Body",
+            "attachments": [],
+            "created_at_ms": 1_700_000_000_000i64,
+            "expires_at": 4_000_000_000_000i64,
+            "created_by": "test",
+            "recipient_account_id": null,
+            "account_label": "acct",
+            "delivered_at": null,
+            "delivered_at_ms": null
+        })];
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::begin_cache_only_for_test_with_mail(
+                crate::g3::default_test_envelope(),
+                Vec::new(),
+                admin_rows,
+            );
+            let _ = mail_list_action_paged(&dir_task, "acct", 0, -1);
+            let pending = crate::g3::take_pending_admin_mail_deliveries_for_test();
+            assert!(pending.contains(&1003), "listed admin mail queued: {pending:?}");
+            // Second list is a no-op and queues nothing new.
+            let _ = mail_list_action_paged(&dir_task, "acct", 0, -1);
+            assert!(crate::g3::take_pending_admin_mail_deliveries_for_test().is_empty());
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn real_db_session_live_policy_and_economy_refresh() {
+        let server_url = ["TINSLEY_TEST_SERVER_URL", "TINSLEY_DATABASE_URL"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
+        let migrator_url = ["TINSLEY_TEST_MIGRATOR_URL", "TINSLEY_MIGRATOR_DATABASE_URL"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
+        let (Some(server_url), Some(migrator_url)) = (server_url, migrator_url) else {
+            eprintln!("SKIP: set server and migrator DB URLs to run live policy/economy refresh test");
+            return;
+        };
+        use sqlx::Connection as _;
+        use tinsley_store::{
+            RegisterAccountRequest, RegistrationPolicy, SecondLoginPolicy, Store, StoreConfig,
+        };
+        let mut lock_conn = sqlx::PgConnection::connect(&migrator_url)
+            .await
+            .expect("connect advisory-lock connection");
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(0x4732_5445_5354_4C4Fi64)
+            .execute(&mut lock_conn)
+            .await
+            .expect("acquire cross-process test lock");
+        let store = Store::connect(&server_url, StoreConfig::default().with_max_connections(4))
+            .await
+            .expect("connect server store");
+        store
+            .check_schema_version()
+            .await
+            .expect("schema current");
+        let mut mig = sqlx::PgConnection::connect(&migrator_url)
+            .await
+            .expect("connect migrator connection");
+        let prev_version: Option<i64> = sqlx::query_scalar(
+            "SELECT active_version FROM admin.reward_policy_active WHERE singleton",
+        )
+        .fetch_one(&mut mig)
+        .await
+        .unwrap();
+        let prev_profile: Option<String> =
+            sqlx::query_scalar("SELECT profile_id FROM admin.economy_active WHERE singleton")
+                .fetch_one(&mut mig)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE admin.reward_policy_active SET active_version = NULL WHERE singleton")
+            .execute(&mut mig)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE admin.economy_active SET profile_id = NULL WHERE singleton")
+            .execute(&mut mig)
+            .await
+            .unwrap();
+        let v1: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM admin.reward_policy_versions",
+        )
+        .fetch_one(&mut mig)
+        .await
+        .unwrap();
+        let v2 = v1 + 1;
+        let p1 = format!("srv_policy_{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        let p2 = format!("{p1}_b");
+        sqlx::query(
+            "INSERT INTO admin.reward_policy_versions (version, policy, created_by) \
+             VALUES ($1, $2, 'server-test'), ($3, $4, 'server-test')",
+        )
+        .bind(v1)
+        .bind(serde_json::json!({"global": {"item_multiplier": 2.0}}))
+        .bind(v2)
+        .bind(serde_json::json!({"global": {"item_multiplier": 3.0}}))
+        .execute(&mut mig)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO admin.economy_profiles (profile_id, profile, created_by) \
+             VALUES ($1, $2, 'server-test'), ($3, $4, 'server-test')",
+        )
+        .bind(&p1)
+        .bind(serde_json::json!({"schema": 1, "fields": {"max_stamina": 500, "stamina_regen_max": 240}}))
+        .bind(&p2)
+        .bind(serde_json::json!({"schema": 1, "fields": {"max_stamina": 640, "stamina_regen_max": 240}}))
+        .execute(&mut mig)
+        .await
+        .unwrap();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let uname = format!("g3cfg{:x}{:x}", nanos & 0xffffff, (nanos >> 24) & 0xffff);
+        let password = "G3-Server-Test-Passphrase-2026!";
+        let resp = store
+            .register_account(&RegisterAccountRequest {
+                username: uname.clone(),
+                password: password.to_string(),
+                display_name: None,
+                invite_code: None,
+                policy: RegistrationPolicy::OperatorOnly,
+                actor: "operator:g3-server-test".to_string(),
+                idempotency_key: None,
+                existing_account: false,
+            })
+            .await
+            .expect("register");
+        let instance = store
+            .register_server_instance("server", Some(4322), None, serde_json::json!({"gate": 7002}))
+            .await
+            .expect("instance");
+        let lease = store
+            .login_with_password(&uname, password, instance, 1, SecondLoginPolicy::Takeover, 60)
+            .await
+            .expect("login")
+            .lease;
+        let db = GatewayDb {
+            store: Arc::new(store.clone()),
+            instance_id: instance,
+            second_login_policy: SecondLoginPolicy::Takeover,
+            lease_secs: 60,
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let _ = crate::progression::init(&root);
+        let _ = crate::systems::init(&root);
+        let dir = temp_dir("livecfg");
+        let dir_task = dir.clone();
+        let lease_task = lease.clone();
+        let db_task = db.clone();
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::init_session(&db_task, lease_task).await.expect("init session");
+            // No active rows: identity policy / authored stamina defaults and
+            // no fallback to a local blueprint file.
+            let r0 = crate::reward_policy::apply_reward_policy(
+                &dir_task,
+                tinsley_policy::SOURCE_QUEST,
+                tinsley_policy::CATEGORY_MAIN_QUEST,
+                &[(101, 2)],
+            );
+            assert_eq!(r0.policy_version, 0);
+            assert_eq!(r0.rewards, vec![(101, 2)]);
+            assert_eq!(crate::g3::economy_profile_doc(), Some(serde_json::json!({})));
+
+            sqlx::query(
+                "UPDATE admin.reward_policy_active SET active_version = $1 WHERE singleton",
+            )
+            .bind(v1)
+            .execute(&mut mig)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE admin.economy_active SET profile_id = $1 WHERE singleton")
+                .bind(&p1)
+                .execute(&mut mig)
+                .await
+                .unwrap();
+            assert!(crate::g3::refresh_config_from_store().await.unwrap());
+            let r1 = crate::reward_policy::apply_reward_policy(
+                &dir_task,
+                tinsley_policy::SOURCE_QUEST,
+                tinsley_policy::CATEGORY_MAIN_QUEST,
+                &[(101, 2)],
+            );
+            assert_eq!(r1.policy_version, v1 as u64);
+            assert_eq!(r1.rewards, vec![(101, 4)]);
+            assert_eq!(
+                crate::g3::economy_profile_doc().unwrap()["fields"]["max_stamina"],
+                serde_json::json!(500)
+            );
+            if let Some(cfg) = crate::progression::stamina_config_for_data_dir(&dir_task) {
+                assert_eq!(cfg.max_stamina, 500, "economy refresh applied to stamina config");
+            }
+
+            // Activate the next versions and refresh again without relog.
+            sqlx::query(
+                "UPDATE admin.reward_policy_active SET active_version = $1 WHERE singleton",
+            )
+            .bind(v2)
+            .execute(&mut mig)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE admin.economy_active SET profile_id = $1 WHERE singleton")
+                .bind(&p2)
+                .execute(&mut mig)
+                .await
+                .unwrap();
+            assert!(crate::g3::refresh_config_from_store().await.unwrap());
+            let r2 = crate::reward_policy::apply_reward_policy(
+                &dir_task,
+                tinsley_policy::SOURCE_QUEST,
+                tinsley_policy::CATEGORY_MAIN_QUEST,
+                &[(101, 2)],
+            );
+            assert_eq!(r2.policy_version, v2 as u64);
+            assert_eq!(r2.rewards, vec![(101, 6)]);
+            if let Some(cfg) = crate::progression::stamina_config_for_data_dir(&dir_task) {
+                assert_eq!(cfg.max_stamina, 640);
+            }
+
+            sqlx::query(
+                "UPDATE admin.reward_policy_active SET active_version = $1 WHERE singleton",
+            )
+            .bind(prev_version)
+            .execute(&mut mig)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE admin.economy_active SET profile_id = $1 WHERE singleton")
+                .bind(prev_profile)
+                .execute(&mut mig)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM admin.reward_policy_versions WHERE version = ANY($1)")
+                .bind(vec![v1, v2])
+                .execute(&mut mig)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM admin.economy_profiles WHERE profile_id = ANY($1)")
+                .bind(vec![p1, p2])
+                .execute(&mut mig)
+                .await
+                .unwrap();
+            let _ = resp;
+        })
+        .await;
+        let _ = db.release(&lease).await;
+        let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(0x4732_5445_5354_4C4Fi64)
+            .execute(&mut lock_conn)
+            .await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

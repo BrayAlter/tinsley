@@ -298,11 +298,17 @@ function DatabaseHealthSection() {
             </table>
           </div>
 
-          <h3 className="subhead-title">Recommended read grants not yet present</h3>
+          <h3 className="subhead-title">Required read view grants</h3>
           <p className="muted-text small">
-            These relations are intentionally not granted to <span className="mono">tinsley_blueprint</span> today; the matching read models fail closed
-            until a <span className="mono">tinsley_migrator</span> migration adds read-only views. Blueprint never requests elevated privileges at
-            runtime.
+            Required gameplay/snapshot/access read views granted to <span className="mono">tinsley_blueprint</span> by forward-only migration{' '}
+            <span className="mono">0006_blueprint_read_models.sql</span>. Blueprint never requests elevated privileges at runtime and holds no write
+            privilege on <span className="mono">game</span>/<span className="mono">access</span> tables.
+            {health.missing_grants && health.missing_grants.length > 0 ? (
+              <>
+                {' '}
+                Missing: <span className="mono">{health.missing_grants.join(', ')}</span>.
+              </>
+            ) : null}
           </p>
           <div className="table-wrap">
             <table className="table table-compact">

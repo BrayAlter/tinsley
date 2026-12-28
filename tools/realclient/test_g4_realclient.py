@@ -8,6 +8,8 @@ Run with:
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -24,6 +26,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import g4_common as gc  # noqa: E402
+import g4_session as gs  # noqa: E402
 import g4_realclient as rc  # noqa: E402
 import prepare_g4_realclient as prep  # noqa: E402
 
@@ -584,6 +587,787 @@ class RealclientTests(unittest.TestCase):
             with mock.patch.object(rc.gc, "pid_image", return_value=None):
                 code = rc.cmd_status(self._args(root=str(root)))
             self.assertEqual(code, 0)
+        finally:
+            _cleanup(root)
+
+
+class SessionReconstructionTests(unittest.TestCase):
+    @staticmethod
+    def _ev(t, d, cmd, body=None, kind="app"):
+        return {"t_ms": t, "dir": d, "kind": kind, "cmd": cmd, "body": body if body is not None else ""}
+
+    def test_build_reconstruction_extracts_pairs_quests_rewards_and_segments(self):
+        cap1 = [
+            self._ev(0, "sys", 0, "mitm #1 from 127.0.0.1:50000 -> 127.0.0.1:41000", kind="state"),
+            self._ev(100, "c2s", 10001, {"username": "g4c_a_1"}),
+            self._ev(110, "s2c", 10002, {"result": 0}),
+            self._ev(200, "c2s", 10311, {"task_id": 101}),
+            self._ev(210, "s2c", 10312, {"result": 0}),
+            self._ev(220, "s2c", 10302, {"task_id": 101, "step": 1}),
+            self._ev(230, "s2c", 10212, {"id#1": 1001, "num#2": 3}),
+            self._ev(240, "s2c", 10212, {"item_id": 1001, "num": -1}),
+            self._ev(250, "s2c", 10404, {"money_type": 1, "value": -50}),
+            self._ev(300, "c2s", 10001, {"username": "g4c_a_1"}),
+            self._ev(310, "s2c", 10002, {"result": 0}),
+        ]
+        cap2 = [
+            self._ev(10, "c2s", 10213, {"item_id": 1001}),
+            self._ev(20, "s2c", 10214, {"result": 5}),
+        ]
+        run_caps = [
+            {"run_id": "run-1", "captures": [{"name": "mitm-1.log", "events": cap1}]},
+            {"run_id": "run-2", "captures": [{"name": "mitm-2.log", "events": cap2}]},
+        ]
+        summary = gs.build_reconstruction(run_caps, gap_seconds=300)
+        phases = [s["phase"] for s in summary["segments"]]
+        self.assertEqual(phases, ["initial", "relogin", "restart"])
+        self.assertEqual(summary["totals"]["runs"], 2)
+        first = summary["segments"][0]
+        self.assertIn("10311", [str(p["cmd"]) for p in first["requests"]])
+        accept = next(p for p in first["requests"] if p["cmd"] == 10311)
+        self.assertTrue(accept["matched"])
+        self.assertEqual(accept["result"], 0)
+        self.assertTrue(first["quest_progression"])
+        self.assertEqual(first["rewards"]["items_granted"][0]["item_id"], 1001)
+        self.assertEqual(first["rewards"]["items_granted"][0]["count"], 3)
+        self.assertEqual(first["rewards"]["items_consumed"][0]["count"], 1)
+        self.assertEqual(first["rewards"]["net_item_delta"][1001], 2)
+        self.assertEqual(first["rewards"]["money_changes"][0]["value"], -50)
+        self.assertEqual(first["rewards"]["money_changes"][0]["kind"], "consume")
+        second = summary["segments"][1]
+        self.assertTrue(any(e["cmd"] == 10001 for e in second["requests"]))
+        third = summary["segments"][2]
+        self.assertTrue(any(a["severity"] == "error" for a in third["anomalies"]))
+
+    def test_events_from_capture_prefers_matching_timeline_and_falls_back(self):
+        root = _tmp_root()
+        try:
+            cap = root / "mitm-1.log"
+            cap.write_text("mitm #1\n" + "\n".join(json.dumps(e) for e in [
+                self._ev(10, "c2s", 10311, "01"), self._ev(20, "s2c", 10312, "0a00"),
+            ]) + "\n", encoding="utf-8")
+            tl = root / "mitm-1.timeline.json"
+            tl.write_text(json.dumps([
+                {"t_ms": 10, "dir": "c2s", "kind": "app", "cmd": 10311, "name": "task accept", "body": {"task_id": 101}},
+                {"t_ms": 20, "dir": "s2c", "kind": "app", "cmd": 10312, "name": "task accept rsp", "body": {"result": 0}},
+            ]), encoding="utf-8")
+            evs = gs.events_from_capture(cap, tl)
+            apps = [e for e in evs if e["kind"] == "app"]
+            self.assertEqual(apps[0]["body"], {"task_id": 101})
+            self.assertEqual(apps[0]["name"], "task accept")
+            # mismatched timeline length -> raw hex fallback
+            tl.write_text(json.dumps([{"kind": "app", "cmd": 10311, "body": {"x": 1}}]), encoding="utf-8")
+            evs2 = gs.events_from_capture(cap, tl)
+            apps2 = [e for e in evs2 if e["kind"] == "app"]
+            self.assertEqual(apps2[0]["body"], "01")
+        finally:
+            _cleanup(root)
+
+    def test_render_report_includes_db_blueprint_and_log_sections(self):
+        summary = gs.build_reconstruction([{"run_id": "r1", "captures": [{"name": "mitm-1.log", "events": [
+            self._ev(10, "c2s", 10001, {"username": "u"}), self._ev(20, "s2c", 10002, {"result": 0}),
+        ]}]}])
+        before = {"account": {"state_rev": 3}, "operations": [], "quests": {}, "achievements": [],
+                  "bag_items": [], "wallets": [], "mail": [], "welcome_deliveries": [], "admin_mail": [],
+                  "documents": [], "table_counts": {}}
+        after = {"account": {"state_rev": 8}, "operations": [{"operation_id": "op-1", "operation_kind": "task.accept",
+                  "result_revision": 8, "details": {"task_id": 101}}],
+                 "quests": {"states": [{"scope": "main", "task_key": "main", "task_id": 101, "step_idx": 1}],
+                            "accepted": [{"task_id": 101, "position": 0}], "completions": []},
+                 "achievements": [{"achievement_id": 7, "progress": 1, "completed": True}],
+                 "bag_items": [{"item_id": 1001, "count": 2}], "wallets": [{"money_type": 1, "amount": 50}],
+                 "mail": [{"mail_id": 1, "delivered": True}], "welcome_deliveries": [], "admin_mail": [],
+                 "documents": [], "table_counts": {}}
+        db_diff = {"before": "b", "after": "a", "snapshot_before_utc": "t0", "snapshot_after_utc": "t1",
+                   "accounts": {"primary": rc.diff_accounts(before, after)}}
+        bp = {"admin_audit_new": [{"id": 2, "ts_utc": "t", "actor": "owner", "action": "mail.send",
+                                   "target": "primary", "result": "ok", "detail": {"subject": "hi"}}],
+              "admin_audit_new_count": 1, "total_rows_before": 1, "total_rows_after": 2,
+              "local_audit_new": [{"action": "mail.send"}], "local_audit_new_count": 1}
+        md = gs.render_reconstruction_markdown(summary, db_diff=db_diff, blueprint_audit=bp,
+                                               server_logs={"logs/ps.log": {"lines": 5, "db_mode_marker": True,
+                                                                            "error_lines": 0, "warn_lines": 0, "bytes": 120}},
+                                               collector={"checkpoints": [{"label": "chk-1", "captured_utc": "t"}]})
+        for needle in ("## Segments", "## Requests and responses", "## Quest progression",
+                       "## Rewards and resource consumption", "## Database state transitions",
+                       "task.accept", "achievement_id", "## Blueprint admin audit snapshot",
+                       "mail.send", "## Server / DB-mode logs", "## Automated collection checkpoints"):
+            self.assertIn(needle, md)
+        self.assertIn("initial", md)
+
+
+class SnapshotEnhancementTests(unittest.TestCase):
+    def test_snapshot_account_includes_operations_quests_rewards_mail_and_revisions(self):
+        def fake_json(sec, role, db, sql):
+            if "FROM game.accounts WHERE" in sql:
+                return {"state_rev": 5, "status": "active", "role_id": 1001}
+            if "FROM ops.account_sessions" in sql:
+                return {"state": "active", "revision_seen": 5}
+            if "FROM game.account_progress" in sql:
+                return {"map_id": 1, "main_task_id": 101}
+            if "FROM game.account_documents" in sql:
+                return [{"domain": "progress", "doc_rev": 2, "bytes": 10, "md5": "aa", "doc": {"map": 1}}]
+            if "json_build_object('bag_items'" in sql:
+                return {"bag_items": 1, "quest_states": 1, "account_operations": 1}
+            if "FROM game.account_mail" in sql:
+                return [{"mail_id": 1, "delivered": True, "read": False, "claimed": False, "deleted": False}]
+            if "FROM game.welcome_deliveries" in sql:
+                return [{"mail_id": 900000001, "mode": "automatic", "template_revision": 1, "delivered": True}]
+            if "FROM admin.mail_recipients" in sql:
+                return []
+            if "FROM game.account_operations" in sql:
+                return [{"operation_id": "op-1", "operation_kind": "task.accept", "result_revision": 5,
+                         "request_hash": "h", "details": {"task_id": 101}, "created_at": "t"}]
+            if "FROM game.quest_states" in sql:
+                return [{"scope": "main", "task_key": "main", "task_id": 101, "step_idx": 1}]
+            if "FROM game.quest_accepted" in sql:
+                return [{"task_id": 101, "position": 0}]
+            if "FROM game.quest_completions" in sql:
+                return []
+            if "FROM game.achievement_state" in sql:
+                return [{"achievement_id": 7, "progress": 1, "completed": True, "claimed": False}]
+            if "FROM game.bag_items" in sql:
+                return [{"item_id": 10, "count": 2}]
+            if "FROM game.wallets" in sql:
+                return [{"money_type": 1, "amount": 50}]
+            if "FROM game.wallet_legacy" in sql:
+                return {"amount": 50}
+            raise AssertionError(f"unexpected SQL: {sql[:120]}")
+
+        acct = {"label": "primary", "username": "g4c_a_1", "account_id": "11111111-1111-1111-1111-111111111111"}
+        with mock.patch.object(gc, "psql_json", side_effect=fake_json), \
+                mock.patch.object(gc, "psql_value", return_value=""):
+            a = rc.snapshot_account(FAKE_SECRETS, gc.G4_DATABASE, acct)
+        for key in ("operations", "quests", "achievements", "bag_items", "wallets", "wallet_legacy", "revisions"):
+            self.assertIn(key, a)
+        self.assertEqual(a["operations"][0]["operation_kind"], "task.accept")
+        self.assertEqual(a["quests"]["states"][0]["task_id"], 101)
+        self.assertEqual(a["achievements"][0]["achievement_id"], 7)
+        self.assertEqual(a["bag_items"][0]["count"], 2)
+        self.assertEqual(a["wallets"][0]["amount"], 50)
+        self.assertEqual(a["documents"][0]["doc"], {"map": 1})
+        self.assertFalse(a["revisions"]["account_revisions_table"]["present"])
+        self.assertEqual(a["revisions"]["document_revs"], {"progress": 2})
+
+    def test_snapshot_blueprint_audit_reads_db_and_local_audit(self):
+        root = _tmp_root()
+        try:
+            data = root / "data"
+            bp = data / "blueprint"
+            bp.mkdir(parents=True)
+            (bp / "audit.jsonl").write_text(
+                json.dumps({"action": "mail.welcome_activate", "actor": "owner"}) + "\n" +
+                json.dumps({"action": "mail.send", "detail": f"secret {ACCOUNT_PW}"}) + "\n", encoding="utf-8")
+            rt = {"paths": {"data": str(data)}}
+            calls = []
+
+            def fake_json(sec, role, db, sql):
+                calls.append(sql)
+                if "admin.audit_log" in sql:
+                    return {"total_rows": 2, "max_id": 2, "entries": [
+                        {"id": 1, "action": "account.policy_set", "actor": "operator:g4-realclient"},
+                        {"id": 2, "action": "mail.welcome_activate", "actor": "operator:g4-realclient"},
+                    ]}
+                return {"welcome": {"enabled": True, "active_revision": 1}, "welcome_revisions": 1,
+                        "admin_mail_messages": 0, "admin_mail_recipients": 0}
+
+            with mock.patch.object(gc, "psql_json", side_effect=fake_json):
+                out = rc.snapshot_blueprint_audit(FAKE_SECRETS, gc.G4_DATABASE, rt)
+            self.assertEqual(out["admin_audit_log"]["max_id"], 2)
+            self.assertEqual(len(out["admin_audit_log"]["entries"]), 2)
+            self.assertTrue(out["local_audit"]["present"])
+            self.assertEqual(out["local_audit"]["lines"], 2)
+            self.assertEqual(len(out["local_audit"]["entries"]), 2)
+            self.assertTrue(out["digest"])
+            # query failure is recorded, local audit is still captured
+            with mock.patch.object(gc, "psql_json", side_effect=RuntimeError("no db")):
+                out2 = rc.snapshot_blueprint_audit(FAKE_SECRETS, gc.G4_DATABASE, rt)
+            self.assertIn("no db", out2["admin_audit_log"]["error"])
+            self.assertEqual(out2["local_audit"]["lines"], 2)
+        finally:
+            _cleanup(root)
+
+    def test_write_snapshot_doc_redacts_raw_hex_and_base64_secret(self):
+        root = _tmp_root()
+        try:
+            doc = {"note": ACCOUNT_PW, "hex": ACCOUNT_PW.encode().hex(),
+                   "b64": base64.b64encode(ACCOUNT_PW.encode()).decode()}
+            out = root / "snap.json"
+            hits = rc.write_snapshot_doc(out, doc, FAKE_SECRETS, [ACCOUNT_PW])
+            self.assertGreater(hits, 0)
+            text = out.read_text(encoding="utf-8")
+            for val in (ACCOUNT_PW, ACCOUNT_PW.encode().hex(), base64.b64encode(ACCOUNT_PW.encode()).decode()):
+                self.assertNotIn(val, text)
+        finally:
+            _cleanup(root)
+
+    def test_diff_accounts_reports_operations_quests_rewards_mail_and_revisions(self):
+        before = {
+            "account": {"state_rev": 3, "status": "active"},
+            "documents": [{"domain": "progress", "doc_rev": 1, "md5": "aa"}],
+            "table_counts": {"bag_items": 0, "account_operations": 0},
+            "operations": [],
+            "quests": {"states": [], "accepted": [], "completions": []},
+            "achievements": [],
+            "bag_items": [],
+            "wallets": [{"money_type": 1, "amount": 100}],
+            "wallet_legacy": {"amount": 100},
+            "mail": [],
+            "welcome_deliveries": [], "admin_mail": [],
+            "revisions": {"state_rev": 3, "document_revs": {"progress": 1},
+                          "account_revisions_table": {"present": False}},
+        }
+        after = {
+            "account": {"state_rev": 6, "status": "active"},
+            "documents": [{"domain": "progress", "doc_rev": 2, "md5": "bb"}],
+            "table_counts": {"bag_items": 1, "account_operations": 1},
+            "operations": [{"operation_id": "op-1", "operation_kind": "task.accept", "result_revision": 6,
+                            "request_hash": "h", "details": {"task_id": 101}}],
+            "quests": {
+                "states": [{"scope": "main", "task_key": "main", "task_id": 101, "step_idx": 1,
+                            "progress": [1], "finished": [], "slot": 0, "task_type": 0, "subquest": False}],
+                "accepted": [{"task_id": 101, "position": 0}],
+                "completions": [{"task_id": 101, "completed": True, "completed_pos": 0,
+                                 "finish_claimed": False, "finish_claimed_pos": None}],
+            },
+            "achievements": [{"achievement_id": 7, "progress": 1, "completed": True, "claimed": False}],
+            "bag_items": [{"item_id": 10, "count": 2}],
+            "wallets": [{"money_type": 1, "amount": 50}],
+            "wallet_legacy": {"amount": 50},
+            "mail": [{"mail_id": 1, "delivered": True, "read": False, "claimed": False, "deleted": False}],
+            "welcome_deliveries": [], "admin_mail": [],
+            "revisions": {"state_rev": 6, "document_revs": {"progress": 2},
+                          "account_revisions_table": {"present": False}},
+        }
+        d = rc.diff_accounts(before, after)
+        self.assertEqual(d["state_rev"]["delta"], 3)
+        self.assertEqual(len(d["operations_added"]), 1)
+        self.assertEqual(d["operations_added"][0]["operation_kind"], "task.accept")
+        self.assertEqual(len(d["quest_changes"]["states"]["added"]), 1)
+        self.assertEqual(len(d["quest_changes"]["accepted"]["added"]), 1)
+        self.assertEqual(len(d["quest_changes"]["completions"]["added"]), 1)
+        self.assertEqual(d["achievement_changes"][0]["achievement_id"], 7)
+        self.assertEqual(d["bag_changes"][0], {"item_id": 10, "before": None, "after": 2, "delta": 2})
+        self.assertEqual(d["wallet_changes"]["wallets"][0]["delta"], -50)
+        self.assertEqual(d["wallet_changes"]["wallet_legacy"]["delta"], -50)
+        self.assertEqual(len(d["mail_changes"]["account_mail_added"]), 1)
+        self.assertEqual(d["account_revisions"]["document_rev_changes"][0],
+                         {"domain": "progress", "before": 1, "after": 2})
+
+    def test_diff_blueprint_audit_reports_new_admin_and_local_entries(self):
+        before = {"admin_audit_log": {"total_rows": 1, "max_id": 1, "entries": [{"id": 1, "action": "old"}]},
+                  "local_audit": {"present": True, "lines": 1, "entries": [{"action": "old"}]},
+                  "admin_state": {"welcome": {"enabled": True}}}
+        after = {"admin_audit_log": {"total_rows": 3, "max_id": 3, "entries": [
+                     {"id": 1, "action": "old"}, {"id": 2, "action": "mail.send"},
+                     {"id": 3, "action": "rewards.policy_update"}]},
+                 "local_audit": {"present": True, "lines": 3, "entries": [
+                     {"action": "old"}, {"action": "mail.send"}, {"action": "rewards.policy_update"}]},
+                 "admin_state": {"welcome": {"enabled": False}}}
+        d = rc.diff_blueprint_audit(before, after)
+        self.assertEqual(d["admin_audit_new_count"], 2)
+        self.assertEqual([e["action"] for e in d["admin_audit_new"]], ["mail.send", "rewards.policy_update"])
+        self.assertEqual(d["local_audit_new_count"], 2)
+        self.assertTrue(d["admin_state_changed"])
+        self.assertEqual(rc.diff_blueprint_audit({}, after)["admin_audit_new_count"], 3)
+
+
+class RecordingTests(unittest.TestCase):
+    def _fixture(self, root: Path, password: str = ACCOUNT_PW):
+        paths = gc.runtime_paths(root)
+        for d in (paths["stage"], paths["data"], paths["bin"], paths["logs"], paths["run"], paths["snapshots"]):
+            Path(d).mkdir(parents=True, exist_ok=True)
+        run_id = "20261228T000000Z"
+        run_dir = Path(paths["logs"]) / f"run-{run_id}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "ps.log").write_text("G2 database account mode active\n", encoding="utf-8")
+        (run_dir / "recorder.log").write_text("gateway listening on 127.0.0.1:40000\n", encoding="utf-8")
+        (Path(paths["data"]) / "logs").mkdir(parents=True, exist_ok=True)
+        rt = {
+            "schema_version": 1, "root": paths["root"], "paths": paths, "ports": dict(gc.DEFAULT_PORTS),
+            "database": gc.G4_DATABASE, "repo_commit": "deadbeef" * 5,
+            "repo_branch": "feature/phase-iii-persistence",
+            "binaries": {"source_bin_dir": "target/debug"}, "stage": {"manifest_ver": "1.0.1.16"},
+            "evidence_dir": str(root / "evidence"),
+            "accounts": [{"label": "primary", "username": "<DISPOSABLE_ACCOUNT>"}],
+            "secrets_file": str(root / "secrets" / "dev-secrets.json"),
+        }
+        gc.write_json(paths["runtime_json"], rt)
+        creds = {"accounts": [{
+            "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
+            "account_id": "11111111-1111-1111-1111-111111111111",
+            "role_id": 1001, "status": "active", "password": password,
+        }]}
+        gc.write_json(paths["credentials"], creds)
+        state = {
+            "schema_version": 1, "run_id": run_id, "started_utc": gc.iso_utc(),
+            "pids": {"ps": 1, "recorder": 2}, "ports": dict(gc.DEFAULT_PORTS),
+            "run_dir": str(run_dir),
+            "logs": {"ps": str(run_dir / "ps.log"), "recorder": str(run_dir / "recorder.log")},
+            "saved_dir": str(gc.PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
+        }
+        gc.write_json(Path(paths["run"]) / "current.json", state)
+        return rt, creds, state, run_dir
+
+    def test_collector_tick_monitors_captures_logs_and_writes_checkpoint(self):
+        root = _tmp_root()
+        try:
+            rt, creds, state, run_dir = self._fixture(root)
+            cap = Path(rt["paths"]["data"]) / "logs" / "mitm-1.log"
+            cap.write_text("mitm #1\n" + "\n".join(json.dumps(e) for e in [
+                {"t_ms": 10, "dir": "c2s", "kind": "app", "cmd": 10001, "body": "0a01"},
+                {"t_ms": 20, "dir": "s2c", "kind": "app", "cmd": 10002, "body": "0a00"},
+            ]) + "\n", encoding="utf-8")
+            session = {
+                "session_id": "S1", "active": True, "run_id": state["run_id"], "run_dir": str(run_dir),
+                "started_utc": gc.iso_utc(), "snapshot_interval_seconds": 60, "heartbeat_seconds": 1,
+            }
+            gc.write_json(rc._session_path(root), session)
+            fake_doc = {
+                "label": "chk-S1-01", "captured_utc": gc.iso_utc(),
+                "accounts": {"primary": {"account": {"state_rev": 7}}},
+                "blueprint_audit": {"admin_audit_log": {"max_id": 2, "total_rows": 2},
+                                    "local_audit": {"present": True, "lines": 1}},
+            }
+            calls = []
+            st, made = rc._collector_tick(root, session, None, snapshot_fn=lambda lbl: calls.append(lbl) or fake_doc,
+                                          rt=rt, sec=FAKE_SECRETS, creds=creds)
+            self.assertEqual(made, "chk-S1-01")
+            self.assertEqual(calls, ["chk-S1-01"])
+            self.assertEqual(st["captures_seen"], 1)
+            self.assertEqual(st["captures"][0]["app_events"], 2)
+            self.assertTrue(st["logs"]["ps"]["db_mode_marker"])
+            self.assertEqual(len(st["checkpoints"]), 1)
+            self.assertEqual(st["checkpoints"][0]["state_rev"], {"primary": 7})
+            self.assertTrue((rc._collector_path(root)).is_file())
+            self.assertTrue((Path(rt["paths"]["snapshots"]) / "chk-S1-01.json").is_file())
+            # second tick within interval: no new checkpoint
+            st2, made2 = rc._collector_tick(root, session, st, snapshot_fn=lambda lbl: calls.append(lbl) or fake_doc,
+                                            rt=rt, sec=FAKE_SECRETS, creds=creds)
+            self.assertIsNone(made2)
+            self.assertEqual(len(st2["checkpoints"]), 1)
+        finally:
+            _cleanup(root)
+
+    def test_record_status_and_missing_session(self):
+        root = _tmp_root()
+        try:
+            self._fixture(root)
+            self.assertEqual(rc.cmd_record_status(mock.Mock(root=str(root))), 0)
+            session = {"session_id": "S1", "active": True, "run_id": "r1", "bundle": "b1",
+                       "before_label": "b", "started_label": "s", "after_label": None,
+                       "collector_pid": None}
+            gc.write_json(rc._session_path(root), session)
+            gc.write_json(rc._collector_path(root), {"session_id": "S1", "ticks": 3, "heartbeat_utc": gc.iso_utc(),
+                                                     "captures_seen": 1, "checkpoints": [{"label": "chk-S1-01"}]})
+            buf = io.StringIO()
+            with mock.patch.object(rc, "_pid_is_our_python", return_value=False), contextlib.redirect_stdout(buf):
+                self.assertEqual(rc.cmd_record_status(mock.Mock(root=str(root))), 0)
+            out = buf.getvalue()
+            self.assertIn("S1", out)
+            self.assertIn("chk-S1-01", out)
+            self.assertNotIn(ACCOUNT_PW, out)
+        finally:
+            _cleanup(root)
+
+    def test_record_start_requires_saved_dir_and_stop_refuses_without_session(self):
+        root = _tmp_root()
+        try:
+            rt, creds, _state, _run_dir = self._fixture(root)
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)):
+                self.assertEqual(rc.cmd_record_start(mock.Mock(root=str(root), saved_dir=None)), 2)
+                self.assertEqual(rc.cmd_record_stop(mock.Mock(root=str(root))), 1)
+        finally:
+            _cleanup(root)
+
+    def test_record_stop_finalizes_session_snapshot_and_analyze(self):
+        root = _tmp_root()
+        try:
+            rt, creds, _state, _run_dir = self._fixture(root)
+            session = {
+                "schema_version": 1, "session_id": "S1", "active": True, "run_id": "r1",
+                "run_dir": str(_run_dir), "before_label": "before-x", "started_label": "started-x",
+                "after_label": None, "bundle": "b1", "collector_pid": None, "heartbeat_seconds": 1,
+            }
+            gc.write_json(rc._session_path(root), session)
+            fake_doc = {"label": "99-after-S1", "captured_utc": gc.iso_utc(),
+                        "accounts": {"primary": {"account": {"state_rev": 9}}}}
+            args = mock.Mock(root=str(root), after=None, bundle=None, evidence_dir=str(root / "evidence"),
+                             force=False, no_analyze=False, segment_gap_seconds=300)
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    mock.patch.object(rc, "build_snapshot_doc", return_value=fake_doc), \
+                    mock.patch.object(rc, "cmd_stop", return_value=0) as stop_mock, \
+                    mock.patch.object(rc, "cmd_analyze", return_value=0) as analyze_mock:
+                code = rc.cmd_record_stop(args)
+            self.assertEqual(code, 0)
+            stop_mock.assert_called_once()
+            an = analyze_mock.call_args[0][0]
+            self.assertTrue(an.allow_no_captures)
+            self.assertEqual(an.bundle, "b1")
+            self.assertEqual(an.after, "99-after-S1")
+            self.assertTrue((Path(rt["paths"]["snapshots"]) / "99-after-S1.json").is_file())
+            saved = json.loads(rc._session_path(root).read_text(encoding="utf-8"))
+            self.assertFalse(saved["active"])
+            self.assertTrue(saved["stopped_utc"])
+            self.assertEqual(saved["after_label"], "99-after-S1")
+            self.assertEqual(saved["analyze_rc"], 0)
+            self.assertIn("sessions", saved["bundle_path"])
+        finally:
+            _cleanup(root)
+
+
+class CredentialHelperTests(unittest.TestCase):
+    def _fixture(self, root: Path):
+        paths = gc.runtime_paths(root)
+        for d in (paths["stage"], paths["data"], paths["bin"], paths["logs"], paths["run"], paths["snapshots"]):
+            Path(d).mkdir(parents=True, exist_ok=True)
+        rt = {"paths": paths, "database": gc.G4_DATABASE, "ports": dict(gc.DEFAULT_PORTS)}
+        gc.write_json(paths["runtime_json"], rt)
+        creds = {"accounts": [{
+            "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
+            "account_id": "11111111-1111-1111-1111-111111111111", "password": ACCOUNT_PW,
+        }]}
+        gc.write_json(paths["credentials"], creds)
+        return rt, creds
+
+    def test_credentials_never_prints_password_and_copies_without_echo(self):
+        root = _tmp_root()
+        try:
+            rt, creds = self._fixture(root)
+            buf = io.StringIO()
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    mock.patch.object(rc, "_copy_to_clipboard", return_value=True) as clip, \
+                    contextlib.redirect_stdout(buf):
+                code = rc.cmd_credentials(mock.Mock(root=str(root), label="primary", blueprint_owner=False,
+                                                    copy_password=True))
+            self.assertEqual(code, 0)
+            clip.assert_called_once_with(ACCOUNT_PW)
+            self.assertNotIn(ACCOUNT_PW, buf.getvalue())
+            self.assertIn("copied to clipboard", buf.getvalue())
+            buf2 = io.StringIO()
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    contextlib.redirect_stdout(buf2):
+                self.assertEqual(rc.cmd_credentials(mock.Mock(root=str(root), label="primary",
+                                                              blueprint_owner=False, copy_password=False)), 0)
+            self.assertNotIn(ACCOUNT_PW, buf2.getvalue())
+            self.assertIn("<DISPOSABLE_ACCOUNT>", buf2.getvalue())
+        finally:
+            _cleanup(root)
+
+    def test_blueprint_owner_bootstrap_credential_copy(self):
+        root = _tmp_root()
+        try:
+            rt, creds = self._fixture(root)
+            boot = Path(rt["paths"]["data"]) / "blueprint" / "bootstrap-owner-password.txt"
+            boot.parent.mkdir(parents=True, exist_ok=True)
+            boot.write_text("Blueprint-Owner-Secret-99\n", encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    mock.patch.object(rc, "_copy_to_clipboard", return_value=True) as clip, \
+                    contextlib.redirect_stdout(buf):
+                code = rc.cmd_credentials(mock.Mock(root=str(root), label="primary", blueprint_owner=True,
+                                                    copy_password=True))
+            self.assertEqual(code, 0)
+            clip.assert_called_once_with("Blueprint-Owner-Secret-99")
+            self.assertNotIn("Blueprint-Owner-Secret-99", buf.getvalue())
+            boot.unlink()
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rc.cmd_credentials(mock.Mock(root=str(root), label="primary",
+                                                              blueprint_owner=True, copy_password=True)), 1)
+        finally:
+            _cleanup(root)
+
+
+class AnalyzeEnhancedTests(unittest.TestCase):
+    def _fixture(self, root: Path):
+        paths = gc.runtime_paths(root)
+        for d in (paths["stage"], paths["data"], paths["bin"], paths["logs"], paths["run"], paths["snapshots"]):
+            Path(d).mkdir(parents=True, exist_ok=True)
+        run_id = "20261228T000000Z"
+        run_dir = Path(paths["logs"]) / f"run-{run_id}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "ps.log").write_text("G2 database account mode active\nwallet ok\n", encoding="utf-8")
+        (run_dir / "recorder.log").write_text("gateway listening on 127.0.0.1:40000\n", encoding="utf-8")
+        (Path(paths["data"]) / "logs").mkdir(parents=True, exist_ok=True)
+        rt = {
+            "schema_version": 1, "root": paths["root"], "paths": paths, "ports": dict(gc.DEFAULT_PORTS),
+            "database": gc.G4_DATABASE, "repo_commit": "deadbeef" * 5,
+            "repo_branch": "feature/phase-iii-persistence", "binaries": {"source_bin_dir": "target/debug"},
+            "stage": {"manifest_ver": "1.0.1.16"}, "evidence_dir": str(root / "evidence"),
+            "accounts": [{"label": "primary", "username": "<DISPOSABLE_ACCOUNT>"}],
+            "secrets_file": str(root / "secrets" / "dev-secrets.json"),
+        }
+        gc.write_json(paths["runtime_json"], rt)
+        creds = {"accounts": [{
+            "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
+            "account_id": "11111111-1111-1111-1111-111111111111",
+            "role_id": 1001, "status": "active", "password": ACCOUNT_PW,
+        }]}
+        gc.write_json(paths["credentials"], creds)
+        state = {
+            "schema_version": 1, "run_id": run_id, "started_utc": gc.iso_utc(), "started_epoch": time.time() - 1,
+            "pids": {"ps": 1, "recorder": 2}, "ports": dict(gc.DEFAULT_PORTS), "run_dir": str(run_dir),
+            "logs": {"ps": str(run_dir / "ps.log"), "recorder": str(run_dir / "recorder.log")},
+            "saved_dir": str(gc.PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
+        }
+        gc.write_json(Path(paths["run"]) / "current.json", state)
+        return rt, creds, state, run_dir
+
+    def _snapshots(self, rt: dict):
+        before = {
+            "schema_version": 1, "kind": "g4-realclient-db-snapshot", "label": "before", "database": gc.G4_DATABASE,
+            "captured_utc": "2026-12-28T00:00:00Z",
+            "accounts": {"primary": {
+                "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
+                "account_id": "11111111-1111-1111-1111-111111111111",
+                "account": {"state_rev": 3, "status": "active"},
+                "documents": [{"domain": "progress", "doc_rev": 1, "md5": "aa", "doc": {"map": 1}}],
+                "table_counts": {"bag_items": 0, "quest_states": 0, "account_operations": 0},
+                "operations": [], "quests": {"states": [], "accepted": [], "completions": []},
+                "achievements": [], "bag_items": [], "wallets": [{"money_type": 1, "amount": 100}],
+                "wallet_legacy": {"amount": 100}, "mail": [], "welcome_deliveries": [], "admin_mail": [],
+                "revisions": {"state_rev": 3, "document_revs": {"progress": 1},
+                              "account_revisions_table": {"present": False}},
+            }},
+            "blueprint_audit": {
+                "admin_audit_log": {"total_rows": 1, "max_id": 1, "entries": [
+                    {"id": 1, "ts_utc": "2026-12-28T00:00:00Z", "actor": "operator:g4-realclient",
+                     "action": "account.policy_set", "target": "policy", "result": "ok", "detail": {}}]},
+                "admin_state": {"welcome": {"enabled": True, "active_revision": 1}},
+                "local_audit": {"present": True, "lines": 0, "entries": []},
+            },
+        }
+        after = json.loads(json.dumps(before))
+        after["label"] = "after"
+        after["captured_utc"] = "2026-12-28T00:10:00Z"
+        a = after["accounts"]["primary"]
+        a["account"]["state_rev"] = 8
+        a["documents"] = [{"domain": "progress", "doc_rev": 2, "md5": "bb", "doc": {"map": 2}}]
+        a["table_counts"] = {"bag_items": 1, "quest_states": 1, "account_operations": 1}
+        a["operations"] = [{"operation_id": "op-1", "operation_kind": "task.accept", "result_revision": 8,
+                            "request_hash": "h1", "details": {"task_id": 101}}]
+        a["quests"] = {
+            "states": [{"scope": "main", "task_key": "main", "task_id": 101, "step_idx": 1,
+                        "progress": [1], "finished": [], "slot": 0, "task_type": 0, "subquest": False}],
+            "accepted": [{"task_id": 101, "position": 0}],
+            "completions": [{"task_id": 101, "completed": True, "completed_pos": 0,
+                             "finish_claimed": False, "finish_claimed_pos": None}],
+        }
+        a["achievements"] = [{"achievement_id": 7, "progress": 1, "completed": True, "claimed": False}]
+        a["bag_items"] = [{"item_id": 1001, "count": 2}]
+        a["wallets"] = [{"money_type": 1, "amount": 50}]
+        a["wallet_legacy"] = {"amount": 50}
+        a["mail"] = [{"mail_id": 1, "delivered": True, "read": False, "claimed": False, "deleted": False}]
+        a["welcome_deliveries"] = [{"mail_id": 900000001, "mode": "automatic", "template_revision": 1,
+                                    "sender": "Tinsley Team", "subject": "Welcome", "delivered": True}]
+        a["revisions"] = {"state_rev": 8, "document_revs": {"progress": 2},
+                          "account_revisions_table": {"present": False}}
+        after["blueprint_audit"] = {
+            "admin_audit_log": {"total_rows": 2, "max_id": 2, "entries": before["blueprint_audit"]["admin_audit_log"]["entries"] + [
+                {"id": 2, "ts_utc": "2026-12-28T00:05:00Z", "actor": "owner", "action": "mail.send",
+                 "target": "primary", "result": "ok", "detail": {"subject": "G4 test mail"}}]},
+            "admin_state": {"welcome": {"enabled": True, "active_revision": 1}},
+            "local_audit": {"present": True, "lines": 1, "entries": [{"action": "mail.send"}]},
+        }
+        snapdir = Path(rt["paths"]["snapshots"])
+        gc.write_json(snapdir / "before.json", before)
+        gc.write_json(snapdir / "after.json", after)
+
+    def _args(self, root: Path, **kw):
+        ns = mock.Mock()
+        defaults = dict(root=str(root), bundle="session-x", before="before", after="after", run=None,
+                        runs=None, all_runs=False, evidence_dir=str(root / "evidence"), force=True,
+                        segment_gap_seconds=300, allow_no_captures=False)
+        defaults.update(kw)
+        for k, v in defaults.items():
+            setattr(ns, k, v)
+        return ns
+
+    def test_analyze_builds_reconstruction_blueprint_audit_and_db_deltas_without_secrets(self):
+        root = _tmp_root()
+        try:
+            rt, creds, state, run_dir = self._fixture(root)
+            self._snapshots(rt)
+            cap_dir = Path(rt["paths"]["data"]) / "logs"
+            cap1 = cap_dir / "mitm-1.log"
+            cap1.write_text("mitm #1 from 127.0.0.1:50000 -> 127.0.0.1:41000\n" + "\n".join(json.dumps(e) for e in [
+                {"t_ms": 100, "dir": "c2s", "kind": "app", "cmd": 10001, "body": "0a01"},
+                {"t_ms": 110, "dir": "s2c", "kind": "app", "cmd": 10002, "body": "0a00"},
+                {"t_ms": 200, "dir": "c2s", "kind": "app", "cmd": 10311, "body": "0a01"},
+                {"t_ms": 210, "dir": "s2c", "kind": "app", "cmd": 10312, "body": "0a00"},
+                {"t_ms": 220, "dir": "s2c", "kind": "app", "cmd": 10302, "body": "0a01"},
+                {"t_ms": 230, "dir": "s2c", "kind": "app", "cmd": 10212, "body": "0a01"},
+                {"t_ms": 240, "dir": "s2c", "kind": "app", "cmd": 10404, "body": "0a01"},
+            ]) + "\n", encoding="utf-8")
+            cap2 = cap_dir / "mitm-2.log"
+            cap2.write_text("mitm #2 from 127.0.0.1:50001 -> 127.0.0.1:41000\n" + "\n".join(json.dumps(e) for e in [
+                {"t_ms": 500, "dir": "c2s", "kind": "app", "cmd": 10001, "body": "0a01"},
+                {"t_ms": 510, "dir": "s2c", "kind": "app", "cmd": 10002, "body": "0a00"},
+                {"t_ms": 600, "dir": "c2s", "kind": "app", "cmd": 10213, "body": "0a01"},
+                {"t_ms": 610, "dir": "s2c", "kind": "app", "cmd": 10214, "body": "0a01"},
+                {"t_ms": 620, "dir": "s2c", "kind": "app", "cmd": 10212, "body": "0a01"},
+            ]) + "\n", encoding="utf-8")
+            # collector/session context files in run dir
+            gc.write_json(run_dir / "session.json", {"session_id": "S1", "active": False, "run_id": state["run_id"]})
+            gc.write_json(run_dir / "collector.json", {"session_id": "S1", "checkpoints": [
+                {"label": "chk-S1-01", "captured_utc": "2026-12-28T00:05:00Z", "state_rev": {"primary": 8}}]})
+
+            def fake_tool(argv, env_extra=None, timeout=300):
+                if argv and str(argv[0]).endswith("analyze_capture.py"):
+                    out_dir = Path(env_extra["TINSLEY_CAPTURES_DIR"])
+                    for cap in argv[1:]:
+                        cap = Path(cap)
+                        raws = [json.loads(l) for l in cap.read_text(encoding="utf-8").splitlines() if l.strip().startswith("{")]
+                        tl = []
+                        for ev in raws:
+                            cmd = ev["cmd"]
+                            if cmd == 10001:
+                                body = {"username": "<DISPOSABLE_ACCOUNT>", "password": ACCOUNT_PW}
+                            elif cmd == 10002:
+                                body = {"result": 0}
+                            elif cmd == 10311:
+                                body = {"task_id": 101}
+                            elif cmd == 10312:
+                                body = {"result": 0}
+                            elif cmd == 10302:
+                                body = {"task_id": 101, "step": 1}
+                            elif cmd == 10212:
+                                body = {"item_id": 1001, "num": 3 if cap.stem.endswith("-1") else -1}
+                            elif cmd == 10404:
+                                body = {"money_type": 1, "value": -50}
+                            elif cmd == 10213:
+                                body = {"item_id": 1001}
+                            elif cmd == 10214:
+                                body = {"result": 5}
+                            else:
+                                body = {"_hex": ev.get("body", "")}
+                            tl.append({"t_ms": ev.get("t_ms", 0), "dir": ev.get("dir"), "kind": "app",
+                                       "cmd": cmd, "name": f"cmd{cmd}", "body": body})
+                        (out_dir / f"{cap.stem}.timeline.json").write_text(json.dumps(tl), encoding="utf-8")
+                    return 0, "timeline ok", ""
+                return 0, "", ""
+
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    mock.patch.object(rc, "_run_tool", side_effect=fake_tool):
+                code = rc.cmd_analyze(self._args(root))
+            self.assertEqual(code, 0)
+            bundle = root / "evidence" / "sessions" / "session-x"
+            doc = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
+            self.assertEqual(doc["counts"]["captures"], 2)
+            self.assertEqual(doc["counts"]["segments"], 2)
+            self.assertEqual([s["phase"] for s in doc["reconstruction"]["segments"]], ["initial", "reconnect"])
+            self.assertEqual(doc["secrets_remaining_in_bundle"], [])
+            self.assertGreater(doc["redactions_applied"], 0)
+            self.assertTrue(doc["server_logs"]["logs/ps.log"]["db_mode_marker"])
+            self.assertTrue(doc["collection"]["collector_present"])
+            self.assertEqual(doc["blueprint_audit_diff"]["admin_audit_new_count"], 1)
+            summary = json.loads((bundle / "reconstruction-summary.json").read_text(encoding="utf-8"))
+            phases = [s["phase"] for s in summary["segments"]]
+            self.assertEqual(phases, ["initial", "reconnect"])
+            s0 = summary["segments"][0]
+            self.assertTrue(any(p["cmd"] == 10311 and p["matched"] for p in s0["requests"]))
+            self.assertTrue(s0["quest_progression"])
+            self.assertEqual(s0["rewards"]["items_granted"][0]["count"], 3)
+            self.assertEqual(s0["rewards"]["money_changes"][0]["value"], -50)
+            s1 = summary["segments"][1]
+            self.assertTrue(any(a["severity"] == "error" for a in s1["anomalies"]))
+            diff = json.loads((bundle / "snapshot-diff.json").read_text(encoding="utf-8"))
+            acct = diff["accounts"]["primary"]
+            self.assertEqual(acct["state_rev"]["delta"], 5)
+            self.assertEqual(acct["operations_added"][0]["operation_kind"], "task.accept")
+            self.assertEqual(len(acct["quest_changes"]["states"]["added"]), 1)
+            self.assertEqual(acct["achievement_changes"][0]["achievement_id"], 7)
+            self.assertEqual(acct["bag_changes"][0]["item_id"], 1001)
+            self.assertEqual(acct["wallet_changes"]["wallets"][0]["delta"], -50)
+            self.assertEqual(len(acct["mail_changes"]["account_mail_added"]), 1)
+            self.assertEqual(diff["blueprint_audit"]["admin_audit_new"][0]["action"], "mail.send")
+            for name in ("blueprint-audit-before.json", "blueprint-audit-after.json",
+                         "blueprint-audit-diff.json", "snapshot-diff.json",
+                         "reconstruction-summary.json", "reconstruction-report.md",
+                         "context/collector.json", "context/record-session.json"):
+                self.assertTrue((bundle / name).is_file(), name)
+            report = (bundle / "reconstruction-report.md").read_text(encoding="utf-8")
+            for needle in ("Quest progression", "mail.send", "task.accept", "Rewards and resource consumption",
+                           "Automated collection checkpoints", "chk-S1-01"):
+                self.assertIn(needle, report)
+            for f in bundle.rglob("*"):
+                if f.is_file():
+                    self.assertFalse(gc.scan_file_for_secrets(f, FAKE_SECRETS, [ACCOUNT_PW]),
+                                     f"secret survived in {f}")
+        finally:
+            _cleanup(root)
+
+    def test_analyze_segments_restart_across_runs(self):
+        root = _tmp_root()
+        try:
+            rt, creds, _state, _run_dir = self._fixture(root)
+            # replace current run state with two run dirs and captures separated in time
+            paths = rt["paths"]
+            run_a = Path(paths["logs"]) / "run-runA"
+            run_b = Path(paths["logs"]) / "run-runB"
+            for d in (run_a, run_b):
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "ps.log").write_text("ps\n", encoding="utf-8")
+                (d / "recorder.log").write_text("rec\n", encoding="utf-8")
+            cap_dir = Path(paths["data"]) / "logs"
+            cap_a = cap_dir / "mitm-a.log"
+            cap_b = cap_dir / "mitm-b.log"
+            cap_a.write_text(json.dumps({"t_ms": 10, "dir": "c2s", "kind": "app", "cmd": 10001, "body": "0a01"}) + "\n"
+                             + json.dumps({"t_ms": 20, "dir": "s2c", "kind": "app", "cmd": 10002, "body": "0a00"}) + "\n",
+                             encoding="utf-8")
+            cap_b.write_text(json.dumps({"t_ms": 30, "dir": "c2s", "kind": "app", "cmd": 10001, "body": "0a01"}) + "\n"
+                             + json.dumps({"t_ms": 40, "dir": "s2c", "kind": "app", "cmd": 10002, "body": "0a00"}) + "\n",
+                             encoding="utf-8")
+            now = time.time()
+            os.utime(run_a / "ps.log", (now - 1000, now - 1000))
+            os.utime(run_b / "ps.log", (now - 100, now - 100))
+            os.utime(cap_a, (now - 900, now - 900))
+            os.utime(cap_b, (now - 50, now - 50))
+            gc.write_json(Path(paths["run"]) / "current.json", {
+                "schema_version": 1, "run_id": "runB", "pids": {}, "ports": dict(gc.DEFAULT_PORTS),
+                "run_dir": str(run_b),
+                "logs": {"ps": str(run_b / "ps.log"), "recorder": str(run_b / "recorder.log")},
+            })
+            args = self._args(root, bundle="multi-run", before=None, after=None, run=None,
+                              runs="runA,runB", all_runs=False, evidence_dir=str(root / "evidence"),
+                              force=True, allow_no_captures=False)
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    mock.patch.object(rc, "_run_tool", return_value=(0, "", "")):
+                code = rc.cmd_analyze(args)
+            self.assertEqual(code, 0)
+            bundle = root / "evidence" / "sessions" / "multi-run"
+            doc = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
+            self.assertEqual(doc["run_ids"], ["runA", "runB"])
+            self.assertEqual([s["phase"] for s in doc["reconstruction"]["segments"]], ["initial", "restart"])
+            summary = json.loads((bundle / "reconstruction-summary.json").read_text(encoding="utf-8"))
+            self.assertEqual([s["run_id"] for s in summary["segments"]], ["runA", "runB"])
+            self.assertTrue((bundle / "logs" / "run-runA" / "ps.log").is_file())
+            self.assertTrue((bundle / "logs" / "run-runB" / "ps.log").is_file())
+        finally:
+            _cleanup(root)
+
+    def test_analyze_allow_no_captures_builds_bundle_with_report(self):
+        root = _tmp_root()
+        try:
+            rt, creds, _state, _run_dir = self._fixture(root)
+            self._snapshots(rt)
+            args = self._args(root, bundle="empty-ok", run=None, runs=None, all_runs=False,
+                              before="before", after="after", evidence_dir=str(root / "evidence"),
+                              force=True, allow_no_captures=True)
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    mock.patch.object(rc, "_run_tool", return_value=(0, "", "")):
+                code = rc.cmd_analyze(args)
+            self.assertEqual(code, 0)
+            bundle = root / "evidence" / "sessions" / "empty-ok"
+            doc = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
+            self.assertEqual(doc["counts"]["captures"], 0)
+            self.assertEqual(doc["counts"]["segments"], 0)
+            self.assertEqual(doc["secrets_remaining_in_bundle"], [])
+            self.assertTrue((bundle / "reconstruction-report.md").is_file())
+            self.assertTrue((bundle / "snapshot-diff.json").is_file())
+            report = (bundle / "reconstruction-report.md").read_text(encoding="utf-8")
+            self.assertIn("No capture segments were present", report)
         finally:
             _cleanup(root)
 

@@ -621,6 +621,7 @@ async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Va
         json!("heuristic_from_account_name_not_authoritative"),
     );
     let meta = &st.metadata;
+    let gameplay_map = crate::db::gameplay_overview_map(rt.pool()).await?;
     let mut players: Vec<Value> = Vec::new();
     for row in &rows {
         let account = row.get("account").and_then(|v| v.as_str()).unwrap_or("");
@@ -630,6 +631,56 @@ async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Va
                 continue;
             }
         }
+        let account_id = row
+            .get("account_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let gp = gameplay_map.get(account_id);
+        let map_id = gp
+            .and_then(|g| g.get("map_id"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let location = semantic::resolve_location(meta, map_id.max(0) as u64);
+        let level = gp
+            .and_then(|g| g.get("team_level"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let team_exp = gp
+            .and_then(|g| g.get("team_exp"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let roster_count = gp
+            .and_then(|g| g.get("roster_count"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let side_quests = gp
+            .and_then(|g| g.get("side_quests"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let completed_tasks = gp
+            .and_then(|g| g.get("completed_tasks"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let main_task_id = gp
+            .and_then(|g| g.get("main_task_id"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let current_task_name = if main_task_id != 0 {
+            Some(meta.quest_display(&main_task_id.to_string()))
+        } else {
+            None
+        };
+        let current_task = if main_task_id != 0 {
+            json!({
+                "task_id": main_task_id,
+                "name": meta.quest_name(&main_task_id.to_string()),
+                "display_name": meta.quest_display(&main_task_id.to_string()),
+                "status": if completed_tasks > 0 { "active" } else { "active" },
+                "resolved": meta.quest_name(&main_task_id.to_string()).is_some(),
+            })
+        } else {
+            Value::Null
+        };
         players.push(json!({
             "account": account,
             "account_class": account_class,
@@ -646,30 +697,30 @@ async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Va
             "uid": row.get("role_id"),
             "online": row.get("online"),
             "online_sessions": row.get("online_sessions"),
-            "level": 0,
+            "level": level,
             "level_label": meta.terminology_label("team_level", "Reputation Level"),
             "world_level": 0,
             "world_level_label": meta.terminology_label("world_level", "World Level"),
-            "team_exp": 0,
-            "map_id": 0,
-            "map_name": Value::Null,
-            "map_label": Value::Null,
-            "map_kind": Value::Null,
-            "map_kind_label": Value::Null,
-            "current_task": Value::Null,
-            "current_task_name": Value::Null,
-            "current_task_status": Value::Null,
+            "team_exp": team_exp,
+            "map_id": map_id,
+            "map_name": location.get("name").cloned().unwrap_or(Value::Null),
+            "map_label": location.get("display_name").cloned().unwrap_or(Value::Null),
+            "map_kind": location.get("kind").cloned().unwrap_or(Value::Null),
+            "map_kind_label": location.get("kind_label").cloned().unwrap_or(Value::Null),
+            "current_task": current_task,
+            "current_task_name": current_task_name,
+            "current_task_status": if main_task_id != 0 { Some("active") } else { None },
             "current_task_objective": Value::Null,
-            "active_task_name": Value::Null,
-            "active_task_id": Value::Null,
+            "active_task_name": if main_task_id != 0 { Some(meta.quest_display(&main_task_id.to_string())) } else { None },
+            "active_task_id": if main_task_id != 0 { json!(main_task_id) } else { Value::Null },
             "active_quest": Value::Null,
-            "quests_active_count": 0,
-            "completed_tasks": 0,
-            "roster_count": 0,
+            "quests_active_count": side_quests + if main_task_id != 0 { 1 } else { 0 },
+            "completed_tasks": completed_tasks,
+            "roster_count": roster_count,
             "modified_ms": row.get("updated_at_ms"),
             "synthetic": account_class == "synthetic",
             "database_mode": true,
-            "source": "game.v_account_summary",
+            "source": "game.v_account_summary+ops.v_online_sessions+game.v_player_*",
         }));
     }
     let total = players.len();
@@ -683,8 +734,8 @@ async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Va
         "account_class_confidence": "heuristic",
         "account_class_authoritative": false,
         "database_mode": true,
-        "source": "game.v_account_summary+ops.v_online_sessions",
-        "note": "File-backed gameplay fields (level, quests, wallet, roster, inventory) are not read from local JSON in database mode.",
+        "source": "game.v_account_summary+ops.v_online_sessions+game.v_player_*",
+        "note": "Gameplay fields are read from least-privilege views granted by migration 0006; developer edits remain disabled and local save JSON is never read in database mode.",
     })))
 }
 
@@ -695,6 +746,8 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
     };
     let detail = crate::db::account_detail_json(rt.pool(), account_id, base).await?;
     let meta = &st.metadata;
+    let catalog = load_catalog(&st.cfg);
+    let tasks = data::load_tasks(&st.cfg.data_dir);
     let (account_class, account_class_basis) = classify_account(account);
     let display = detail
         .get("account")
@@ -703,8 +756,174 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         .to_string();
     let role_id = detail.get("role_id").and_then(|v| v.as_i64()).unwrap_or(0);
     let mail = crate::db::account_mail_summary(rt.pool(), account_id, &display, role_id).await?;
-    let persistence = detail.get("persistence").cloned().unwrap_or(Value::Null);
-    let mut persistence_obj = persistence.clone();
+    let gameplay = crate::db::load_account_gameplay(rt.pool(), account_id).await?;
+    let snapshots = crate::db::list_account_snapshots(rt.pool(), Some(account_id), 100).await?;
+
+    let progress_legacy = gameplay
+        .get("progress")
+        .filter(|v| !v.is_null())
+        .cloned();
+    let prog_legacy = gameplay.get("prog").filter(|v| !v.is_null()).cloned();
+    let progress_row = gameplay.get("progress_row");
+    let team_state = gameplay.get("team_state");
+    let map_id = progress_row
+        .and_then(|r| r.get("map_id"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0) as u64;
+    let location = semantic::resolve_location(meta, map_id);
+    let level = team_state
+        .and_then(|t| t.get("team_level"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let team_exp = team_state
+        .and_then(|t| t.get("team_exp"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let pending_team_exp = team_state
+        .and_then(|t| t.get("pending_team_exp"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let claimed_levels = team_state
+        .and_then(|t| t.get("claimed_levels"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
+    let mut characters = Vec::new();
+    if let Some(rows) = gameplay.get("characters").and_then(|v| v.as_array()) {
+        for c in rows {
+            let inst_id = c.get("inst_id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let char_id = c.get("char_id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let cid_s = char_id.to_string();
+            let (char_name, char_icon) = catalog
+                .by_id
+                .get(&cid_s)
+                .map(|i| &catalog.items[*i])
+                .map(|ci| (Some(ci.name.clone()), ci.icon_url.clone()))
+                .unwrap_or((None, None));
+            characters.push(json!({
+                "inst_id": inst_id.to_string(),
+                "character_id": char_id,
+                "name": char_name,
+                "icon_url": char_icon,
+                "level": c.get("level").cloned().unwrap_or(json!(1)),
+                "exp": c.get("exp").cloned().unwrap_or(json!(0)),
+                "break_level": c.get("break_level").cloned().unwrap_or(json!(0)),
+                "claimed_break_levels": c.get("claimed_break_levels").cloned().unwrap_or_else(|| json!([])),
+                "motive_uniq_id": c.get("motive_uniq_id").cloned().unwrap_or(json!(0)),
+                "skin_id": c.get("skin_id").cloned().unwrap_or(json!(0)),
+                "updated_at_ms": c.get("updated_at_ms").cloned().unwrap_or(Value::Null),
+            }));
+        }
+    }
+    let roster = gameplay
+        .get("roster_ids")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
+    let mut inventory = Vec::new();
+    if let Some(rows) = gameplay.get("inventory").and_then(|v| v.as_array()) {
+        for entry in rows {
+            let Some(iid) = entry.get("item_id").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let count = entry.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+            let id = iid.to_string();
+            let (name, category, icon_url, rarity) =
+                match catalog.by_id.get(&id).map(|i| &catalog.items[*i]) {
+                    Some(it) => (
+                        it.name.clone(),
+                        it.category.clone(),
+                        it.icon_url.clone(),
+                        it.rarity,
+                    ),
+                    None => (format!("Unknown item {id}"), "unknown".to_string(), None, None),
+                };
+            inventory.push(json!({
+                "item_id": iid,
+                "count": count,
+                "name": name,
+                "category": category,
+                "icon_url": icon_url,
+                "rarity": rarity,
+                "position": entry.get("position").cloned().unwrap_or(json!(0)),
+                "updated_at_ms": entry.get("updated_at_ms").cloned().unwrap_or(Value::Null),
+            }));
+        }
+    }
+
+    let wallet = semantic::resolve_wallet(
+        meta,
+        prog_legacy.as_ref(),
+        progress_legacy.as_ref(),
+        Some(&catalog),
+    );
+    let currency_catalog = semantic::resolve_currency_catalog(meta, &catalog);
+
+    let quest_state = semantic::resolve_player_quests(
+        meta,
+        tasks.as_ref(),
+        progress_legacy.as_ref(),
+        prog_legacy.as_ref(),
+    );
+    let main_task = quest_state.main.clone();
+    let main_obj = main_task.as_object();
+    let active_task_name = quest_state
+        .primary_active
+        .as_ref()
+        .filter(|q| q.get("resolved").and_then(|v| v.as_bool()).unwrap_or(false))
+        .and_then(|q| q.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let current_task_name = if main_obj.is_some() {
+        main_task
+            .get("display_name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
+    let current_task_status = if main_obj.is_some() {
+        main_task
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
+    let side_tasks_active = quest_state.active_side_tasks.clone();
+    let quests = json!({
+        "main": main_task,
+        "accepted_tasks": prog_legacy
+            .as_ref()
+            .and_then(|p| p.get("accepted_tasks"))
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+        "accepted_quests": quest_state.accepted,
+        "side_tasks_active": side_tasks_active,
+        "active_quests": quest_state.active_quests,
+        "primary_active": quest_state.primary_active,
+        "tracked_quests": quest_state.tracked,
+        "completed_count": quest_state.completed.len(),
+        "tracked_tasks": [],
+    });
+
+    let team_members = gameplay
+        .get("team")
+        .and_then(|t| t.get("members"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let team = json!({
+        "slot": team_state.and_then(|t| t.get("slot")).and_then(|v| v.as_i64()).unwrap_or(1),
+        "team_level": level,
+        "team_exp": team_exp,
+        "pending_team_exp": pending_team_exp,
+        "claimed_levels": claimed_levels,
+        "members": team_members,
+        "members_detail": gameplay.get("team_members").cloned().unwrap_or_else(|| json!([])),
+    });
+
+    let mut persistence_obj = detail.get("persistence").cloned().unwrap_or(Value::Null);
     if let Some(obj) = persistence_obj.as_object_mut() {
         obj.insert(
             "read_views".into(),
@@ -714,15 +933,52 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
                 "game.v_mail_claims",
                 "game.welcome_deliveries (select columns)",
                 "game.account_mail (select columns)",
+                "game.v_player_progress",
+                "game.v_player_characters",
+                "game.v_player_roster",
+                "game.v_player_inventory",
+                "game.v_player_wallets",
+                "game.v_player_wallet_legacy",
+                "game.v_player_unique_items",
+                "game.v_player_quest_states",
+                "game.v_player_quest_completions",
+                "game.v_player_quest_accepted",
+                "game.v_player_team_state",
+                "game.v_player_team_members",
+                "game.v_account_snapshots",
+                "access.v_invite_codes",
+                "access.v_registration_settings",
                 "admin.mail_batches/admin.mail_messages/admin.mail_recipients",
                 "admin.audit_log"
             ]),
         );
         obj.insert(
             "gameplay_read_models".into(),
-            json!("unavailable: no SELECT grant on gameplay tables; requires tinsley_migrator read-only view migration"),
+            json!("available: read-only security_invoker views granted to tinsley_blueprint by migration 0006"),
         );
     }
+
+    let gameplay_block = json!({
+        "available": true,
+        "status": "available",
+        "read_only": true,
+        "source": gameplay.get("source").cloned().unwrap_or_else(|| json!([])),
+        "unavailable_surfaces": ["developer_edits", "gameplay_mutations", "snapshot_create_restore"],
+        "note": "Read-only gameplay views granted by migration 0006; gameplay mutations remain server-owned and Developer Mode edits fail closed.",
+        "progress": progress_row,
+        "team_state": team_state,
+        "team_members": gameplay.get("team_members"),
+        "characters": gameplay.get("characters"),
+        "roster": gameplay.get("roster"),
+        "inventory": gameplay.get("inventory"),
+        "wallets": gameplay.get("wallets"),
+        "wallet_legacy": gameplay.get("wallet_legacy"),
+        "unique_items": gameplay.get("unique_items"),
+        "quest_states": gameplay.get("quest_states"),
+        "quest_completions": gameplay.get("quest_completions"),
+        "accepted_tasks": gameplay.get("accepted_tasks"),
+    });
+
     Ok(Json(json!({
         "account": display,
         "account_id": detail.get("account_id"),
@@ -740,63 +996,54 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         "account_class_authoritative": false,
         "uid": detail.get("role_id"),
         "online": detail.get("online"),
-        "level": 0,
+        "level": level,
         "level_label": meta.terminology_label("team_level", "Reputation Level"),
         "world_level": 0,
         "world_level_label": meta.terminology_label("world_level", "World Level"),
-        "team_exp": 0,
+        "team_exp": team_exp,
         "team_exp_label": meta.terminology_label("team_exp", "Reputation EXP"),
-        "map_id": 0,
-        "map_name": Value::Null,
-        "map_label": Value::Null,
-        "map_kind": Value::Null,
-        "map_kind_label": Value::Null,
-        "location": Value::Null,
-        "active_task_name": Value::Null,
-        "current_task_name": Value::Null,
-        "current_task_status": Value::Null,
+        "map_id": map_id,
+        "map_name": location.get("name"),
+        "map_label": location.get("display_name"),
+        "map_kind": location.get("kind"),
+        "map_kind_label": location.get("kind_label"),
+        "location": location,
+        "active_task_name": active_task_name,
+        "current_task_name": current_task_name,
+        "current_task_status": current_task_status,
         "stamina": Value::Null,
         "stamina_label": meta.terminology_label("stamina", "Vitality"),
-        "characters": [],
-        "roster": [],
-        "wallet": [],
-        "currency_catalog": [],
-        "inventory": [],
-        "quests": {
-            "main": Value::Null,
-            "accepted_tasks": [],
-            "accepted_quests": [],
-            "side_tasks_active": [],
-            "active_quests": [],
-            "primary_active": Value::Null,
-            "tracked_quests": [],
-            "completed_count": 0,
-            "tracked_tasks": [],
-        },
+        "characters": characters,
+        "roster": roster,
+        "wallet": wallet,
+        "currency_catalog": currency_catalog,
+        "inventory": inventory,
+        "unique_items": gameplay.get("unique_items"),
+        "wallet_legacy": gameplay.get("wallet_legacy"),
+        "quests": quests,
         "terminology": meta.terminology_json(),
         "metadata": {
             "loaded": meta.loaded,
             "schema": meta.schema,
             "coverage": meta.coverage,
         },
-        "team": Value::Null,
+        "team": team,
         "reactor": {"gems": []},
         "mail": mail,
         "files": [],
         "database_mode": true,
         "persistence": persistence_obj,
-        "gameplay": {
-            "available": false,
-            "status": "unavailable",
-            "reason": "Blueprint connects as tinsley_blueprint and has no SELECT grant on gameplay tables (game.account_progress, bag_items, wallets, characters, account_roster, unique_items, quest_states, quest_completions); local save JSON is never read in database mode.",
-            "unavailable_surfaces": ["progression", "characters", "roster", "wallet", "inventory", "quests", "team_gems", "developer_edits"],
-            "required_work": "A tinsley_migrator migration adding read-only security_invoker views (or column grants) for the gameplay read models, granted to tinsley_blueprint, then wiring them into the dossier and quest inspector.",
-        },
+        "gameplay": gameplay_block,
         "account_snapshots": {
-            "available": false,
-            "reason": "Blueprint has no SELECT grant on game.account_snapshots and snapshot restore is server-owned.",
+            "available": true,
+            "status": "metadata_only",
+            "read_only": true,
+            "metadata_only": true,
+            "items": snapshots,
+            "reason": "Snapshot metadata is readable through game.v_account_snapshots (payload excluded); create/clone/restore remain server-owned and fail closed in Blueprint.",
+            "mutations": "unavailable: server-owned",
         },
-        "note": "Database mode reads account identity/status/sessions plus mail/welcome summaries from readable views and admin.mail_*; gameplay progression/inventory/characters/quests are unavailable and local save files are never read or written.",
+        "note": "Database mode reads account identity/status/sessions, mail/welcome, and read-only gameplay/snapshot metadata views granted by migration 0006; local save files are never read or written and gameplay mutations remain server-owned.",
     })))
 }
 

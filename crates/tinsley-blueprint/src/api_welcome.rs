@@ -134,6 +134,7 @@ fn validate_attachments(
     attachments: &[MailAttachment],
     account_for_ownership: Option<&str>,
     protected: &std::collections::HashSet<String>,
+    db_owned_chars: Option<&std::collections::HashSet<u64>>,
 ) -> ApiResult<(Vec<Value>, Vec<String>, Vec<String>)> {
     let mut resolved = Vec::new();
     let mut warnings = Vec::new();
@@ -165,14 +166,25 @@ fn validate_attachments(
         errors.extend(check.errors.iter().cloned());
         warnings.extend(check.warnings.iter().cloned());
         if st.db.is_some() {
-            // Blueprint has no SELECT grant on game.account_roster; refuse to
-            // claim an ownership check we cannot perform instead of silently
-            // weakening duplicate-character protection.
-            if check.character_id.is_some() && account_for_ownership.is_some() {
-                errors.push(format!(
-                    "attachment item {} is a character acquisition; character ownership cannot be verified in database mode and is refused",
-                    a.item_id
-                ));
+            // Database mode verifies ownership through game.v_player_roster
+            // (migration 0006) when the caller looked it up; fail closed if the
+            // ownership set is unavailable instead of weakening protection.
+            if let (Some(cid), Some(acct)) = (check.character_id.as_deref(), account_for_ownership) {
+                if let Ok(cid_num) = cid.parse::<u64>() {
+                    if let Some(owned) = db_owned_chars {
+                        if owned.contains(&cid_num) {
+                            errors.push(format!(
+                                "recipient '{acct}' already owns character {cid} ({}); duplicate character dispatch is refused",
+                                check.display_name
+                            ));
+                        }
+                    } else {
+                        errors.push(format!(
+                            "attachment item {} is a character acquisition; character ownership could not be verified in database mode and is refused",
+                            a.item_id
+                        ));
+                    }
+                }
             }
         } else if let (Some(cid), Some(acct)) = (check.character_id.as_deref(), account_for_ownership) {
             if let Ok(cid_num) = cid.parse::<u32>() {
@@ -378,7 +390,7 @@ pub async fn save_draft(
     let mut errors = validate_subject_body(&req.sender, &req.subject, &req.body);
     let protected = crate::api_rewards::protected_item_ids_for_state(&st).await?;
     let (resolved, warnings, aerrors) =
-        validate_attachments(&st, &req.attachments, None, &protected)?;
+        validate_attachments(&st, &req.attachments, None, &protected, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -469,7 +481,7 @@ pub async fn activate(
     };
     let mut errors = validate_subject_body(&draft.sender, &draft.subject, &draft.body);
     let (_resolved, _warnings, aerrors) =
-        validate_attachments(&st, &draft.attachments, None, &protected)?;
+        validate_attachments(&st, &draft.attachments, None, &protected, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -571,6 +583,7 @@ pub async fn enable(
         &active.template.attachments,
         None,
         &protected,
+        None,
     )?;
     errors.extend(aerrors);
     if !errors.is_empty() {
@@ -820,7 +833,7 @@ async fn db_activate(st: &Arc<AppState>, auth: &AuthUser) -> ApiResult<Json<Valu
     let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
     let mut errors = validate_subject_body(&body.sender, &body.subject, &body.body);
     let (_resolved, _warnings, aerrors) =
-        validate_attachments(st, &body.attachments, None, &protected)?;
+        validate_attachments(st, &body.attachments, None, &protected, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -906,7 +919,7 @@ async fn db_enable(st: &Arc<AppState>, auth: &AuthUser) -> ApiResult<Json<Value>
     let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
     let mut errors = validate_subject_body(&body.sender, &body.subject, &body.body);
     let (_resolved, _warnings, aerrors) =
-        validate_attachments(st, &body.attachments, None, &protected)?;
+        validate_attachments(st, &body.attachments, None, &protected, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -987,8 +1000,23 @@ async fn db_test_send(
     };
     let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
     let mut errors = validate_subject_body(&tpl.sender, &tpl.subject, &tpl.body);
-    let (resolved, warnings, aerrors) =
-        validate_attachments(st, &tpl.attachments, Some(&account_label), &protected)?;
+    let owned_chars = if let Some(rt) = &st.db {
+        let map = crate::db::roster_characters(rt.pool(), &[account_label.clone()]).await?;
+        Some(
+            map.get(&account_label.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
+    let (resolved, warnings, aerrors) = validate_attachments(
+        st,
+        &tpl.attachments,
+        Some(&account_label),
+        &protected,
+        owned_chars.as_ref(),
+    )?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -1143,7 +1171,7 @@ pub async fn test_send(
     let protected = crate::api_rewards::protected_item_ids_for_state(&st).await?;
     let mut errors = validate_subject_body(&tpl.sender, &tpl.subject, &tpl.body);
     let (resolved, warnings, aerrors) =
-        validate_attachments(&st, &tpl.attachments, Some(&req.account), &protected)?;
+        validate_attachments(&st, &tpl.attachments, Some(&req.account), &protected, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(

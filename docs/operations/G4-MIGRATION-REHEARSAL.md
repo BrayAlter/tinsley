@@ -26,8 +26,10 @@ Unit tests:
 python -m unittest discover -s tools/migration/tests -p 'test_*.py' -v
 ```
 
-Result: `Ran 53 tests ... OK` (36 pre-existing tests + 17 new tests in
-`tools/migration/tests/test_rehearse_g4.py`).
+Result: `Ran 56 tests ... OK` (36 pre-existing tests + 20 tests in
+`tools/migration/tests/test_rehearse_g4.py`). The rehearsal script was run
+against binaries rebuilt from the current working tree, including migrations
+through `0007_mail_recipient_delivered_at_grant.sql`.
 
 Secrets were read only from the external local file
 `$HOME/tinsley-dev/secrets/dev-secrets.json` at runtime and passed to
@@ -44,30 +46,40 @@ evidence or committed.
    key `side_extension` to exercise `progression.overflow`. The legacy roster
    fixture is `[1001, 1006]`; the runtime prepends main detective `1002`, so the
    expected logged roster is `[1002, 1001, 1006]`.
-2. **Login log assertions**: `login_log_markers()` now requires the actual
-   runtime reload line:
+2. **Login log assertions**: `login_log_markers()` requires the actual runtime
+   reload line:
    `progression loaded: wallet1=500 chars=3 motives=1 equipment=1 roster=[1002, 1001, 1006]`
    and `progress loaded: named=true gender=1 map=11001`.
 3. **Backup/restore reordered before accepted server login**: the verified
    `pg_dump` backup, `backup_restore.py restore-drill` and custom restore exact
-   state check now run before `login-a`/`login-after-restart-b`. This makes the
+   state check run before `login-a`/`login-after-restart-b`. This makes the
    restored database equal the exact pre-login imported gameplay state and
-   original document set (including `progression.overflow`).
+   original document set (including `progression.overflow`), independent of
+   post-login runtime normalizations.
 4. **Safe `--recreate-existing`**: only names starting with
    `tinsley_g4_rehearsal` may be recreated; reserved databases
    (`tinsley_dev`, `postgres`, `template0`, `template1`) and all other names are
    refused. Recreation uses `DROP DATABASE IF EXISTS "<db>" WITH (FORCE);` and
    verifies absence before `CREATE DATABASE`.
 5. **Unique scratch restore names**: each run uses a random 8-hex run token
-   (`2129d278` in this run), giving
-   `tinsley_g2_restore_g4_2129d278` (restore-drill policy name) and
-   `tinsley_g4_restore_2129d278` (custom restore). Both were dropped and
+   (`36b357e3` in this run), giving
+   `tinsley_g2_restore_g4_36b357e3` (restore-drill policy name) and
+   `tinsley_g4_restore_36b357e3` (custom restore). Both were dropped and
    verified absent.
-6. **Post-login state diff capture + known defect reporting**: the script now
-   records pre-login vs post-login state changes, document adds/removes/rewrites,
-   `progression.overflow` loss and restart relational-state equality instead of
-   failing on the known runtime rewrite.
-7. **Stale evidence cleanup**: owned output subtrees (`logs/`, `synthetic/`,
+6. **Overflow preservation verification (no longer a known defect)**: the
+   script asserts that the pre-login `progression.overflow` document is
+   retained exactly and `side_extension` remains present after the login
+   boundary commit and after server restart/relogin. It also verifies
+   `progression.meta.present_keys` retains `side_extension` and loses no
+   pre-login key. The report records `overflow_preservation` and
+   `restart_persistence.progression_overflow_preserved*` fields; loss is a
+   failure, not an expected outcome.
+7. **Schema version follows the binary**: migration checks use the
+   `expected_version` reported by `tinsley-db migrate` (currently `7`) and
+   require `health.schema_version == health.expected_schema_version ==
+   expected_version` and `to_version == expected_version` instead of hardcoding
+   schema 5.
+8. **Stale evidence cleanup**: owned output subtrees (`logs/`, `synthetic/`,
    `restore/`) and report files are removed before rebuilding, so no pre-fix
    synthetic shapes remain.
 
@@ -79,10 +91,11 @@ evidence or committed.
 - Recreated with `DROP DATABASE IF EXISTS "tinsley_g4_rehearsal" WITH (FORCE);`:
   `true`.
 - Created new database owned by migrator; schema migrations applied:
-  `[1, 2, 3, 4, 5]` (`from_version 0`, `to_version 5`).
+  `[1, 2, 3, 4, 5, 6, 7]` (`from_version 0`, `to_version 7`,
+  `expected_version 7`).
 - Repeated `tinsley-db migrate`: `already_current = true` (no-op).
-- Health: `ok = true`, `schema_version = 5`, `expected_schema_version = 5`,
-  PostgreSQL `17.12`.
+- Health: `ok = true`, `schema_version = 7`,
+  `expected_schema_version = 7`, `schema_ok = true`, PostgreSQL `17.12`.
 
 ### Synthetic fixture construction and dry-run plan (no DB import in this stage)
 
@@ -128,16 +141,6 @@ per-domain reconciliations passed (`7/7`):
   documents (progression docs include `progression.overflow`); all 7 accounts
   verified with expected document splits.
 
-| Label | Source format | Source files | Envelope SHA-256 |
-|---|---|---:|---|
-| `synth_alpha` | synthetic | 20 | `90b43163812720cb518ddd458098c14b96e322c93bf1d5a85500018c995dc18f` |
-| `synth_beta` | synthetic | 10 | `c80cd885571783eefb82e5402f57572bc0ff31650f173e0e28e3e11d6236ef12` |
-| `real-01` | isolated corpus copy (`a`) | 1 | `ec6a679cdd4d550810748554d492b1a1aa41ba711465f9c73d2293c69b440d4e` |
-| `real-02` | isolated corpus copy (`d`) | 7 | `34b0379683fbd09c77009f452892e0c91fc81d46bdf558dc6c4510ce53c9b226` |
-| `real-03` | isolated corpus copy (`mig-test`) | 5 | `4fea8799794b44a24c6394c792a5d2260c4a0156b47b5f193c66c520c5fe8318` |
-| `real-04` | isolated corpus copy (`conformance-7`) | 13 | `ec5adc8948203e52c05391f5e4e6ad0391637a93f896ba298bd15e536d53f8ab` |
-| `real-05` | isolated corpus copy (`official-replay-1`) | 13 | `b3fafdc43cbc0e73c8a59439c72f04b9a26192e8cd6f7c8538ac2a25bb6422b4` |
-
 ### Idempotency
 
 `7/7` accounts passed repeated-import checks:
@@ -153,7 +156,7 @@ per-domain reconciliations passed (`7/7`):
   `g4_rehearsal_injected_failure` for `synth_beta`; trigger/function removed
   afterwards in the disposable DB.
 - Importer exited `1` with
-  `g3-import-state failed: database error: ... g4_rehearsal_injected_failure`.
+  `g3-import-state failed: database error: error returned from database: g4_rehearsal_injected_failure`.
 - Attempted mutations (`wallet = 9999`, role_name `RollbackMustNotPersist`,
   bag item `9001`, team slot `7`) were absent; full state equal before/after;
   `state_rev` unchanged; `legacy_import_log` unchanged;
@@ -181,39 +184,43 @@ per-domain reconciliations passed (`7/7`):
   `tinsley_g4_rehearsal`.
 - Backup file (kept outside evidence because the dump contains the argon2id
   credential hash):
-  `$HOME/tinsley-dev/backups/g4-rehearsal/tinsley_g4_rehearsal_20261228T151043Z_g4-rehearsal.pgdump`
-  - SHA-256: `96b9d16cba0b04a2f794d7ab1d02808354250de682bf21e41b6e6f14c9b33e3f`
-  - Size: `140273` bytes; TOC objects: `319`; `verify.verified = true`.
+  `$HOME/tinsley-dev/backups/g4-rehearsal/tinsley_g4_rehearsal_20261228T155716Z_g4-rehearsal.pgdump`
+  - SHA-256: `d2c6cc481a588252bea460ed1c9263109f794f42fea973b8cb719c47ebbf95c0`
+  - Size: `176634` bytes; TOC objects: `450`; `verify.verified = true`.
 - State revisions at backup: `real-01..05 = 1`, `synth_beta = 1`,
   `synth_alpha = 3` (ticket issue + redemption bump the account row
   `state_rev`; gameplay content verified equal to imported state via
   `pre_login_gameplay_content_equals_imported_state = true` and zero diffs).
-- Restore drill (`tinsley_g2_restore_g4_2129d278`): status `PASS`, inventory
-  matches, `44` tables source/restored, `359` rows source/restored,
+- Restore drill (`tinsley_g2_restore_g4_36b357e3`): status `PASS`, inventory
+  matches, `44` tables source/restored, `361` rows source/restored,
   `verification_diffs = []`; scratch dropped and verified absent.
-- Custom restore (`tinsley_g4_restore_2129d278`): all `7` accounts checked;
+- Custom restore (`tinsley_g4_restore_36b357e3`): all `7` accounts checked;
   exact state equality after restore `true`; `legacy_import_log` equal `true`;
   restored state_revs match backup; scratch dropped and verified absent.
-- Evidence report: `restore/tinsley_g2_restore_g4_2129d278_restore_drill.json`.
+- Evidence report:
+  `restore/tinsley_g2_restore_g4_36b357e3_restore_drill.json`.
 
-### Server login, restart persistence and post-login boundary defect
+### Server login, restart persistence and overflow preservation
 
 - Two separate server processes (stop/restart) logged in `synth_alpha` through
-  the gate protocol (`auth-smoke`): both accepted, username echo matched,
-  `role_id = <ROLE_ID_REDACTED>` matched.
+  the gate protocol (`auth-smoke`): both accepted (`result = 0`), username echo
+  matched, `role_id = <ROLE_ID_REDACTED>` matched.
 - Both logs contain:
   - `account 'synth_alpha' progress loaded: named=true gender=1 map=11001 task=Some((1001, 1))`
   - `account 'synth_alpha' progression loaded: wallet1=500 chars=3 motives=1 equipment=1 roster=[1002, 1001, 1006]`
 - `stage_data` used `37` authored files copied from the repo allowlist; no
   `pak_keys.json`; `0` per-account save files written.
 - `state_rev`: `3` before login -> `4` after `login-a` -> `4` after restart
-  `login-b`. Restart relational table diff `[]`; no documents added/removed
-  between `login-a` and `login-b`.
+  `login-b`. Restart relational table diff `[]`; no documents added/removed/
+  changed between `login-a` and `login-b`; document `doc_rev` maps identical.
 - Post-login boundary commit diff (captured in
-  `restart_persistence.post_login_state_diffs` and `known_defects`):
-  - **`progression.overflow` lost**: before
-    `{"fields":{"side_extension":{"x":1}}}`; after `null`; lost fields
-    `["side_extension"]`; document removed.
+  `restart_persistence.post_login_state_diffs` and `overflow_preservation`):
+  - **`progression.overflow` preserved**: before
+    `{"fields":{"side_extension":{"x":1}}}`; after `login-a` identical; after
+    restart `login-b` identical; document retained, no removed documents, no
+    lost fields. `side_extension` present after login and after restart;
+    `progression.meta.present_keys` includes `side_extension` before and after
+    both logins with no pre-login key lost.
   - Documents added (runtime defaults): `progression.affinity`,
     `progression.case`, `progression.coffee`, `progression.constellation`,
     `progression.gacha`, `progression.house`, `progression.intel`,
@@ -222,6 +229,8 @@ per-domain reconciliations passed (`7/7`):
   - Documents changed: `progression.activity`, `progression.meta`,
     `progression.misc`, `progression.profile`, `progression.quest_aux`,
     `progression.world_clock`.
+  - Document count went `23 -> 34`; `progression.overflow` was neither removed
+    nor rewritten (`doc_rev` unchanged).
   - Other runtime normalizations observed in the same boundary commit:
     `account_roster` 2 -> 3 rows (runtime prepends main `1002`),
     `characters` 2 -> 3 rows, `character_levels` adds/normalizes `1006` to
@@ -234,8 +243,8 @@ per-domain reconciliations passed (`7/7`):
 
 Under `$HOME/tinsley-dev/g4-evidence/migration`:
 
-- `rehearsal-report.json` (schema `g4-migration-rehearsal-report-v1`, 117455
-  bytes) and `rehearsal-summary.txt`;
+- `rehearsal-report.json` (schema `g4-migration-rehearsal-report-v1`, 127282
+  bytes) and `rehearsal-summary.txt` (2370 bytes);
 - `logs/server-pre-enrollment.log`, `logs/server-login-a.log`,
   `logs/server-login-b.log`;
 - `synthetic/source/` (36 deterministic fixture files);
@@ -243,15 +252,16 @@ Under `$HOME/tinsley-dev/g4-evidence/migration`:
   `synthetic/build/envelopes/synth_beta.json`, `synthetic/build/build-envelopes-summary.txt`;
 - `synthetic/plan/g3-import-plan.json`, `synthetic/plan/g3-import-plan-summary.txt`;
 - `synthetic/injected-failure-envelope.json`;
-- `restore/tinsley_g2_restore_g4_2129d278_restore_drill.json`.
+- `restore/tinsley_g2_restore_g4_36b357e3_restore_drill.json`.
 
 Sanitization check: `known_secret_values_in_evidence = 0`; ticket and passwords
 redacted/never written; backup dump deliberately kept outside evidence.
 
 ## Tests
 
-`tools/migration/tests/test_rehearse_g4.py` adds 17 deterministic unit tests
-(no DB, network, secrets or repository `data/` access) covering:
+`tools/migration/tests/test_rehearse_g4.py` contains 20 deterministic unit tests
+(no DB, network, secrets or repository `data/` access); the full migration
+suite is `56` tests, all passing, covering:
 
 - database target validation and `--recreate-existing` prefix guard;
 - `DROP DATABASE ... WITH (FORCE)` SQL guard/refusals and parser flag;
@@ -261,22 +271,22 @@ redacted/never written; backup dump deliberately kept outside evidence.
 - runtime-shaped synthetic fixture structures and envelope projection of
   `progression.overflow`;
 - projected-state reconciliation match and mutation/missing-overflow detection;
-- post-login state diff summarizer (overflow loss, doc add/remove/rewrite,
-  doc_rev-only, no-op);
+- post-login state diff summarizer: overflow retention/preservation, loss and
+  value-change detection, `side_extension` presence, `progression.meta`
+  `present_keys` extraction, doc add/remove/rewrite, doc_rev-only change, no-op;
 - stale evidence cleanup, deterministic UUIDs and deep-diff behavior.
 
 ## Limitations and known defects
 
-1. **`progression.overflow` loss on post-login boundary commit (known defect,
-   out of scope to fix in `tools/migration`)**: store round-trip preserves
-   unknown progression keys in `progression.overflow`, but runtime
-   `progression::State` has no unknown-field capture. When the gateway commits
-   the boundary envelope on login, unknown overflow keys are dropped and named
-   progression documents are rewritten/added in runtime shapes, advancing
-   `state_rev`. This rehearsal reproduces and records the defect; it does not
-   patch server/store code. Mitigation for this run: backup/restore is executed
-   before any accepted login, so the restored database preserves the exact
-   imported state including `progression.overflow`.
+1. **`progression.overflow` loss is fixed and verified**: runtime
+   `progression::State` now captures unknown progression keys via
+   `#[serde(flatten)] extra`; this rehearsal confirms the overflow document and
+   `side_extension` survive login commit, mutation/rewrite boundary, server
+   restart and relogin. The earlier historical defect description is retained
+   in `docs/operations/G4-OVERFLOW-PRESERVATION.md`; see that document for the
+   focused live verification. Mitigation is no longer required, though
+   backup/restore still runs before login so the restored database equals the
+   exact imported state.
 2. **Other login-boundary normalizations**: roster main-character prepend
    (`1002`), auto-started root side task (`9006`), runtime default achievement
    rows, legacy `character_levels` fallback for `1006`, empty-gem team

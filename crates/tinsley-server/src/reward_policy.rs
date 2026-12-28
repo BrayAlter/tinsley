@@ -73,7 +73,13 @@ fn parse_policy_store(raw: &[u8]) -> Result<LoadedPolicy, String> {
 /// Load the active reward policy for `data_dir`, cached by path+mtime+size.
 /// Missing/corrupt/unsupported files resolve to the identity policy.
 fn load_policy(data_dir: &Path) -> LoadedPolicy {
-    if let Some(doc) = crate::g3::reward_policy_doc() {
+    if crate::g3::db_mode_active() {
+        // Database mode resolves policy only from the active persisted admin
+        // document (or identity when none). Never fall back to a local
+        // blueprint/reward_policy.json file in DB mode.
+        let Some(doc) = crate::g3::reward_policy_doc() else {
+            return LoadedPolicy::identity();
+        };
         let version = doc.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
         let parsed = doc
             .get("policy")
@@ -440,6 +446,34 @@ mod tests {
         assert!(is_currency_item("770001"));
         assert!(!is_currency_item("101"));
         assert!(!is_currency_item("not-an-id"));
+    }
+
+    #[tokio::test]
+    async fn db_session_uses_cached_identity_doc_and_ignores_local_policy_file() {
+        ensure_tables();
+        let dir = temp_data_dir("dbsession");
+        write_policy(
+            &dir,
+            5,
+            serde_json::json!({
+                "global": {"item_multiplier": 4.0},
+                "categories": {},
+                "sources": {},
+                "protected_item_ids": []
+            }),
+        );
+        let dir_task = dir.clone();
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::begin_cache_only_for_test(crate::g3::default_test_envelope());
+            // No active policy row in the DB session cache: identity policy is
+            // used even though a local blueprint/reward_policy.json exists.
+            let r = apply_reward_policy(&dir_task, "quest", "main_quest", &[(101, 2)]);
+            assert_eq!(r.rewards, vec![(101, 2)]);
+            assert_eq!(r.policy_version, 0);
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

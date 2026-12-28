@@ -311,8 +311,11 @@ class StateChangeSummaryTests(unittest.TestCase):
         ]
         diff = r.summarize_state_changes(before, after)
         self.assertFalse(diff["state_equal"])
+        self.assertFalse(diff["progression_overflow_retained"])
         self.assertTrue(diff["progression_overflow_loss_observed"])
         self.assertEqual(diff["progression_overflow_fields_lost"], ["side_extension"])
+        self.assertEqual(diff["progression_overflow_preserved_fields"], [])
+        self.assertFalse(diff["progression_overflow_side_extension_present"])
         self.assertEqual(diff["progression_overflow_before"], {"fields": {"side_extension": {"x": 1}}})
         self.assertIsNone(diff["progression_overflow_after"])
         self.assertEqual(diff["documents_removed"], ["progression.overflow"])
@@ -320,6 +323,55 @@ class StateChangeSummaryTests(unittest.TestCase):
         self.assertEqual(diff["documents_changed"], ["progression.meta", "progression.profile"])
         self.assertIn("accounts", diff["tables_changed"])
         self.assertTrue(any("state_rev" in d for d in diff["tables_changed"]["accounts"]))
+
+    def test_preserved_overflow_fields_are_not_reported_as_loss(self):
+        before = self._state()
+        after = copy.deepcopy(before)
+        after["accounts"]["state_rev"] = 2
+        for doc in after["account_documents"]:
+            if doc["domain"] == "progression.overflow":
+                doc["doc_rev"] = 2
+            elif doc["domain"] == "progression.profile":
+                doc["doc"]["head_icon_id"] = 9
+                doc["doc_rev"] = 2
+        diff = r.summarize_state_changes(before, after)
+        self.assertTrue(diff["progression_overflow_retained"])
+        self.assertFalse(diff["progression_overflow_loss_observed"])
+        self.assertEqual(diff["progression_overflow_fields_lost"], [])
+        self.assertEqual(diff["progression_overflow_preserved_fields"], ["side_extension"])
+        self.assertTrue(diff["progression_overflow_side_extension_present"])
+        self.assertEqual(
+            diff["progression_overflow_after"],
+            {"fields": {"side_extension": {"x": 1}}},
+        )
+        self.assertEqual(diff["documents_removed"], [])
+        self.assertEqual(diff["documents_added"], [])
+        self.assertEqual(diff["documents_changed"], ["progression.profile"])
+        self.assertEqual(diff["documents_doc_rev_changed_only"], ["progression.overflow"])
+
+    def test_changed_overflow_value_is_not_reported_as_preserved(self):
+        before = self._state()
+        after = copy.deepcopy(before)
+        for doc in after["account_documents"]:
+            if doc["domain"] == "progression.overflow":
+                doc["doc"] = {"fields": {"side_extension": {"x": 2}}}
+        diff = r.summarize_state_changes(before, after)
+        self.assertFalse(diff["progression_overflow_retained"])
+        self.assertTrue(diff["progression_overflow_loss_observed"])
+        self.assertEqual(diff["progression_overflow_fields_lost"], [])
+        self.assertEqual(diff["progression_overflow_preserved_fields"], ["side_extension"])
+        self.assertTrue(diff["progression_overflow_side_extension_present"])
+
+    def test_progression_meta_present_keys_extracted(self):
+        state = self._state()
+        self.assertEqual(
+            r.progression_meta_present_keys(state),
+            ["profile", "side_extension"],
+        )
+        state["account_documents"] = [
+            d for d in state["account_documents"] if d["domain"] != "progression.meta"
+        ]
+        self.assertIsNone(r.progression_meta_present_keys(state))
 
     def test_noop_and_doc_rev_only_changes(self):
         before = self._state()

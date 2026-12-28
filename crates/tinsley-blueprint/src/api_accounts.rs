@@ -333,3 +333,37 @@ pub async fn create_invite(
         "result": resp,
     })))
 }
+
+/// Invite history read model from `access.v_invite_codes` (never the code hash).
+pub async fn list_invites(
+    State(st): State<Arc<AppState>>,
+    auth: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let _ = auth;
+    let rt = require_db(&st)?;
+    let invites = db::list_invite_codes(rt.pool()).await?;
+    let count = invites.len();
+    Ok(Json(json!({
+        "count": count,
+        "invites": invites,
+        "database_mode": true,
+        "source": "access.v_invite_codes",
+        "note": "Invite history comes from access.v_invite_codes (code hashes are never exposed). Invite creation is proxied to the server account API.",
+    })))
+}
+
+/// Registration policy read model from `access.v_registration_settings`.
+pub async fn registration_policy(
+    State(st): State<Arc<AppState>>,
+    auth: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let _ = auth;
+    let rt = require_db(&st)?;
+    let policy = db::registration_policy(rt.pool()).await?;
+    Ok(Json(json!({
+        "policy": policy,
+        "database_mode": true,
+        "source": "access.v_registration_settings",
+        "note": "Registration policy is read-only in Blueprint; policy changes are server-owned.",
+    })))
+}

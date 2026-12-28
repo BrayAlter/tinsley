@@ -847,9 +847,109 @@ export interface DatabaseHealth {
   game_write_privilege: boolean;
   readable: DatabaseHealthRelation[];
   recommended_grants: DatabaseHealthRelation[];
+  missing_grants?: string[];
   checks: DatabaseHealthCheck[];
   generated_at_ms: number;
   note: string;
+}
+
+export interface DbSnapshotMetadata {
+  snapshot_id: string;
+  account_id: string;
+  account?: string | null;
+  name: string;
+  source: string;
+  source_revision?: number | null;
+  created_at_ms?: number | null;
+  sha256: string;
+  payload_ref?: string | null;
+  metadata_only?: boolean;
+}
+
+export interface DbInviteCode {
+  invite_id: string;
+  max_uses: number;
+  uses: number;
+  expires_at_ms?: number | null;
+  created_by: string;
+  created_at_ms?: number | null;
+  disabled_at_ms?: number | null;
+  note?: string | null;
+}
+
+export interface DbRegistrationPolicy {
+  singleton?: boolean;
+  policy: string;
+  updated_by?: string | null;
+  updated_at_ms?: number | null;
+}
+
+export interface DbInvitesResponse {
+  count: number;
+  invites: DbInviteCode[];
+  database_mode: boolean;
+  source: string;
+  note?: string;
+}
+
+export interface DbRegistrationPolicyResponse {
+  policy: DbRegistrationPolicy | null;
+  database_mode: boolean;
+  source: string;
+  note?: string;
+}
+
+export interface DbCharacterRow {
+  inst_id: string;
+  character_id: number;
+  name?: string | null;
+  icon_url?: string | null;
+  level: number;
+  exp?: number;
+  break_level: number;
+  motive_uniq_id: number;
+  skin_id?: number;
+  updated_at_ms?: number | null;
+}
+
+export interface DbInventoryRow {
+  item_id: number;
+  count: number;
+  name: string;
+  category?: string;
+  icon_url?: string | null;
+  rarity?: number | null;
+  position?: number;
+}
+
+export interface DbWalletRow {
+  money_type: number;
+  amount: number;
+  display_name?: string;
+  name?: string | null;
+}
+
+export interface DbDossierGameplay {
+  available: boolean;
+  status: string;
+  read_only?: boolean;
+  source?: string[];
+  unavailable_surfaces?: string[];
+  note?: string;
+  reason?: string;
+  required_work?: string;
+  progress?: unknown;
+  team_state?: unknown;
+  team_members?: unknown[];
+  characters?: unknown[];
+  roster?: unknown[];
+  inventory?: unknown[];
+  wallets?: unknown[];
+  wallet_legacy?: unknown;
+  unique_items?: unknown[];
+  quest_states?: unknown[];
+  quest_completions?: unknown[];
+  accepted_tasks?: unknown[];
 }
 
 export interface DbAccountSummary {
@@ -971,6 +1071,37 @@ export interface DbDossier {
   account_id: string;
   status: string;
   online: boolean;
+  level?: number;
+  team_exp?: number;
+  map_id?: number;
+  map_name?: string | null;
+  map_label?: string | null;
+  current_task_name?: string | null;
+  characters?: DbCharacterRow[];
+  roster?: number[];
+  wallet?: DbWalletRow[];
+  inventory?: DbInventoryRow[];
+  unique_items?: unknown[];
+  wallet_legacy?: { amount: number; updated_at_ms?: number | null } | null;
+  quests?: {
+    main?: unknown;
+    accepted_tasks?: unknown[];
+    accepted_quests?: unknown[];
+    side_tasks_active?: unknown[];
+    active_quests?: unknown[];
+    primary_active?: unknown;
+    tracked_quests?: unknown[];
+    completed_count?: number;
+    tracked_tasks?: unknown[];
+  };
+  team?: {
+    slot?: number;
+    team_level?: number;
+    team_exp?: number;
+    pending_team_exp?: number;
+    members?: unknown[];
+    members_detail?: unknown[];
+  } | null;
   mail: {
     claimed_ids: number[];
     deleted_ids: number[];
@@ -978,16 +1109,15 @@ export interface DbDossier {
     claims: DbMailClaim[];
     welcome_deliveries: DbWelcomeDelivery[];
   };
-  gameplay: {
-    available: boolean;
-    status: string;
-    reason: string;
-    unavailable_surfaces: string[];
-    required_work: string;
-  };
+  gameplay: DbDossierGameplay;
   account_snapshots: {
     available: boolean;
-    reason: string;
+    status?: string;
+    read_only?: boolean;
+    metadata_only?: boolean;
+    items?: DbSnapshotMetadata[];
+    reason?: string;
+    mutations?: string;
   };
   persistence: Record<string, unknown>;
   note: string;

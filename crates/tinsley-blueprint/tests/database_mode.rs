@@ -1159,8 +1159,8 @@ async fn db_mode_unsupported_file_mutations_fail_closed_without_local_writes() {
     assert_eq!(feature("archive_checkpoints").unwrap()["status"], "partial");
     assert_eq!(feature("welcome_mail").unwrap()["status"], "implemented");
     assert_eq!(feature("database_health").unwrap()["status"], "implemented");
-    assert_eq!(feature("gameplay_read_models").unwrap()["status"], "unavailable");
-    assert_eq!(feature("account_snapshots").unwrap()["status"], "unavailable");
+    assert_eq!(feature("gameplay_read_models").unwrap()["status"], "implemented");
+    assert_eq!(feature("account_snapshots").unwrap()["status"], "partial");
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,18 +1185,26 @@ async fn db_g4_health_audit_mail_dossier_and_overview() {
     assert_eq!(health.body["connected"], true, "{}", health.raw);
     assert_eq!(health.body["schema_ok"], true, "{}", health.raw);
     assert_eq!(health.body["role"], "tinsley_blueprint");
-    assert!(health.body["schema_version"].as_i64().unwrap_or(0) >= 5);
+    assert!(health.body["schema_version"].as_i64().unwrap_or(0) >= 6);
     assert_eq!(health.body["game_write_privilege"], false, "{}", health.raw);
     assert_eq!(health.body["ok"], true, "{}", health.raw);
     let checks = health.body["checks"].as_array().unwrap();
     assert!(checks.iter().all(|c| c["ok"] == true), "{}", health.raw);
+    assert!(checks.iter().any(|c| c["id"] == "read_grants" && c["ok"] == true));
     let readable = health.body["readable"].as_array().unwrap();
     assert!(readable.iter().all(|r| r["select"] == true), "{}", health.raw);
+    assert!(readable.iter().any(|r| r["relation"] == "game.v_player_progress"));
+    assert!(readable.iter().any(|r| r["relation"] == "game.v_account_snapshots"));
+    assert!(readable.iter().any(|r| r["relation"] == "access.v_invite_codes"));
     let recommended = health.body["recommended_grants"].as_array().unwrap();
     let rec = |rel: &str| recommended.iter().find(|r| r["relation"] == rel).cloned();
-    assert_eq!(rec("game.account_progress").unwrap()["granted"], false);
-    assert_eq!(rec("game.account_snapshots").unwrap()["granted"], false);
-    assert_eq!(rec("game.quest_states").unwrap()["granted"], false);
+    assert_eq!(rec("game.v_player_progress").unwrap()["granted"], true);
+    assert_eq!(rec("game.v_account_snapshots").unwrap()["granted"], true);
+    assert_eq!(rec("game.v_player_quest_states").unwrap()["granted"], true);
+    assert_eq!(rec("access.v_invite_codes").unwrap()["granted"], true);
+    assert_eq!(rec("access.v_registration_settings").unwrap()["granted"], true);
+    assert!(recommended.iter().all(|r| r["granted"] == true), "{}", health.raw);
+    assert_eq!(health.body["missing_grants"], json!([]));
     let raw_lower = health.raw.to_lowercase();
     assert!(!raw_lower.contains("postgresql://"));
     assert!(!raw_lower.contains("sslmode"));
@@ -1243,11 +1251,15 @@ async fn db_g4_health_audit_mail_dossier_and_overview() {
         .unwrap_or("")
         .contains("ops.v_online_sessions"));
 
-    // --- archive list exposes database availability + fail-closed snapshot status ---
+    // --- archive list exposes database snapshot metadata + fail-closed mutations ---
     let archive = ctx.get("/api/archive/checkpoints", &owner).await;
     assert_eq!(archive.status, StatusCode::OK, "{}", archive.raw);
     assert_eq!(archive.body["database_mode"], true);
-    assert_eq!(archive.body["database_snapshots"]["available"], false);
+    assert_eq!(archive.body["database_snapshots"]["available"], true);
+    assert_eq!(archive.body["database_snapshots"]["status"], "metadata_only");
+    assert_eq!(archive.body["database_snapshots"]["read_only"], true);
+    assert_eq!(archive.body["database_snapshots"]["metadata_only"], true);
+    assert!(archive.body["database_snapshots"]["items"].is_array());
     assert!(archive.body["database_snapshots"]["reason"]
         .as_str()
         .unwrap_or("")
@@ -1412,17 +1424,23 @@ async fn db_g4_health_audit_mail_dossier_and_overview() {
     assert_eq!(delivery["claims"][0]["mail_id"], mail_id);
     assert_eq!(delivery["mail_ids_malformed"], false);
 
-    // --- player dossier exposes readable mail/welcome data and fails closed on gameplay ---
+    // --- player dossier exposes readable gameplay/mail/snapshot data (read-only views) ---
     let dossier = ctx.get(&format!("/api/players/{display}"), &owner).await;
     assert_eq!(dossier.status, StatusCode::OK, "{}", dossier.raw);
     assert_eq!(dossier.body["database_mode"], true);
-    assert_eq!(dossier.body["gameplay"]["available"], false);
-    assert_eq!(dossier.body["gameplay"]["status"], "unavailable");
-    assert!(dossier.body["gameplay"]["reason"]
-        .as_str()
-        .unwrap_or("")
-        .contains("no SELECT grant"));
-    assert_eq!(dossier.body["account_snapshots"]["available"], false);
+    assert_eq!(dossier.body["gameplay"]["available"], true);
+    assert_eq!(dossier.body["gameplay"]["status"], "available");
+    assert_eq!(dossier.body["gameplay"]["read_only"], true);
+    assert!(dossier.body["characters"].is_array());
+    assert!(dossier.body["roster"].is_array());
+    assert!(dossier.body["wallet"].is_array());
+    assert!(dossier.body["inventory"].is_array());
+    assert!(dossier.body["quests"].is_object());
+    assert_eq!(dossier.body["account_snapshots"]["available"], true);
+    assert_eq!(dossier.body["account_snapshots"]["status"], "metadata_only");
+    assert!(dossier.body["account_snapshots"]["items"].is_array());
+    assert!(dossier.body["gameplay"]["characters"].is_array());
+    assert!(dossier.body["gameplay"]["quest_states"].is_array());
     let mail_obj = &dossier.body["mail"];
     assert!(mail_obj["claimed_ids"].is_array());
     assert!(mail_obj["deleted_ids"].is_array());
@@ -1437,16 +1455,21 @@ async fn db_g4_health_audit_mail_dossier_and_overview() {
     // local save files are never consulted in database mode
     assert_eq!(dossier.body["files"], json!([]));
 
-    // --- quest inspector fails closed in database mode ---
+    // --- quest inspector reads read-only gameplay views in database mode ---
     let quest = ctx
         .get(&format!("/api/quests/inspect?account={display}"), &owner)
         .await;
-    assert_eq!(quest.status, StatusCode::SERVICE_UNAVAILABLE, "{}", quest.raw);
-    assert_eq!(quest.error_code().as_deref(), Some("DB_MODE_UNAVAILABLE"));
+    assert_eq!(quest.status, StatusCode::OK, "{}", quest.raw);
+    assert_eq!(quest.body["database_mode"], true);
+    assert_eq!(quest.body["account"], display.as_str());
+    assert!(quest.body["source"]
+        .as_str()
+        .unwrap_or("")
+        .contains("v_player_quest_states"));
     let quest_export = ctx
         .get(&format!("/api/quests/export?account={display}"), &owner)
         .await;
-    assert_eq!(quest_export.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(quest_export.status, StatusCode::OK, "{}", quest_export.raw);
 
     // --- capabilities report G4 posture honestly ---
     let caps = ctx.get("/api/capabilities", &owner).await;
@@ -1459,8 +1482,22 @@ async fn db_g4_health_audit_mail_dossier_and_overview() {
             .unwrap_or_default()
     };
     assert_eq!(status_of("database_health"), "implemented");
-    assert_eq!(status_of("gameplay_read_models"), "unavailable");
-    assert_eq!(status_of("account_snapshots"), "unavailable");
+    assert_eq!(status_of("gameplay_read_models"), "implemented");
+    assert_eq!(status_of("account_snapshots"), "partial");
+    assert_eq!(status_of("quest_inspector"), "implemented");
+
+    // --- invite history + registration policy read views ---
+    let invites = ctx.get("/api/accounts/invites", &owner).await;
+    assert_eq!(invites.status, StatusCode::OK, "{}", invites.raw);
+    assert_eq!(invites.body["database_mode"], true);
+    assert_eq!(invites.body["source"], "access.v_invite_codes");
+    assert!(invites.body["invites"].is_array());
+    assert!(!invites.raw.contains("code_hash"));
+    let policy = ctx.get("/api/accounts/registration-policy", &owner).await;
+    assert_eq!(policy.status, StatusCode::OK, "{}", policy.raw);
+    assert_eq!(policy.body["database_mode"], true);
+    assert_eq!(policy.body["source"], "access.v_registration_settings");
+    assert!(policy.body["policy"]["policy"].is_string());
 
     // --- no shared local JSON files were created by G4 flows ---
     for name in [
@@ -1610,21 +1647,26 @@ async fn db_g4_authorization_and_fail_closed_posture() {
         Some("DB_MODE_UNAVAILABLE")
     );
 
-    // Quest inspection fails closed for every role in database mode.
-    for who in [&owner, &gm, &readonly] {
-        let quest = ctx
-            .get("/api/quests/inspect?account=alice", who)
+    // Quest inspection is read-only and available to any authenticated role in
+    // database mode when the account exists in game.v_account_summary.
+    let accounts = ctx.get("/api/accounts?limit=1", &owner).await;
+    if let Some(display) = accounts.body["accounts"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|a| a["account"].as_str())
+        .map(|s| s.to_string())
+    {
+        for who in [&owner, &gm, &readonly] {
+            let quest = ctx
+                .get(&format!("/api/quests/inspect?account={display}"), who)
+                .await;
+            assert_eq!(quest.status, StatusCode::OK, "{}", quest.raw);
+            assert_eq!(quest.body["database_mode"], true);
+        }
+        let missing = ctx
+            .get("/api/quests/inspect?account=no_such_account_zz", &readonly)
             .await;
-        assert_eq!(
-            quest.status,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{}",
-            quest.raw
-        );
-        assert_eq!(
-            quest.error_code().as_deref(),
-            Some("DB_MODE_UNAVAILABLE")
-        );
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.raw);
     }
 
     // Database mode creates no shared game-state/admin-data JSON files. Local
