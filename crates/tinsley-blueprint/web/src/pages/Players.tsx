@@ -15,7 +15,7 @@ import { fallbackItemLabel, itemKey, rememberItems } from '../names';
 import type { CatalogItem, Id, PlayerDetail, PlayerListResponse, PlayerSummary, ServiceStatus } from '../types';
 import { routeHref, encodePath } from '../router';
 import type { Route } from '../router';
-import { featureBlocks, findCapability, isAdminRole, isStaffRole, useSession } from '../session';
+import { featureBlocks, findCapability, isAdminRole, isStaffRole, useDatabaseMode, useSession } from '../session';
 import {
   cx,
   fmtBytes,
@@ -33,8 +33,7 @@ import { NumberField } from '../components/NumberField';
 import { Modal } from '../components/Modal';
 import { DataValue } from '../components/DataValue';
 import { useToast } from '../components/Toast';
-import {
-  Card,
+import { Card,
   EmptyState,
   ErrorState,
   Field,
@@ -44,6 +43,7 @@ import {
   Segmented,
   SkeletonRows,
 } from '../components/ui';
+import { DatabaseAccountsPage } from './DatabaseAccounts';
 
 /* ================================================================== */
 /* Account class + backend extras                                      */
@@ -233,6 +233,8 @@ const AGGREGATE_PAGE = 200;
 const AGGREGATE_CAP = 2000;
 
 export function PlayersPage({ route }: { route: Route }) {
+  const dbMode = useDatabaseMode();
+  if (dbMode) return <DatabaseAccountsPage route={route} />;
   const account = route.path[0] ?? '';
   if (account) return <PlayerDetailView account={account} />;
   return <PlayerListView />;

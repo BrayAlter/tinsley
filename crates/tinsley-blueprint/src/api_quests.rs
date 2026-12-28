@@ -558,6 +558,11 @@ pub async fn inspect(
     Query(q): Query<InspectQuery>,
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "quest inspector reads local save files and gameplay tables are not readable by Blueprint in database mode; account inspection fails closed",
+        ));
+    }
     let account = q
         .account
         .filter(|a| !a.is_empty())
@@ -572,6 +577,11 @@ pub async fn export(
     Query(q): Query<InspectQuery>,
 ) -> ApiResult<Response> {
     let _ = auth;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "quest inspector export reads local save files and gameplay tables are not readable by Blueprint in database mode; account inspection fails closed",
+        ));
+    }
     let account = q
         .account
         .filter(|a| !a.is_empty())

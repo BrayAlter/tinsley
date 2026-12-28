@@ -258,6 +258,35 @@ async fn file_mode_regressions_and_db_endpoints_unavailable() {
     };
     assert_eq!(status_of("account_status_management"), "unavailable");
     assert_eq!(status_of("sparrow_post_mail"), "implemented");
+    assert_eq!(status_of("players"), "implemented");
+
+    // New G4 database-only endpoints fail closed in default file mode.
+    let health = ctx.get("/api/database/health", &owner).await;
+    assert_eq!(health.status, StatusCode::SERVICE_UNAVAILABLE, "{}", health.raw);
+    assert_eq!(health.error_code().as_deref(), Some("DB_MODE_UNAVAILABLE"));
+
+    // File-mode audit response shape stays local (no database merge keys).
+    let audit = ctx.get("/api/audit?limit=5", &owner).await;
+    assert_eq!(audit.status, StatusCode::OK, "{}", audit.raw);
+    assert!(audit.body.get("database_mode").is_none());
+    assert!(audit.body.get("sources").is_none());
+
+    // File-mode mail options still come from the staged data directory.
+    let opts = ctx.get("/api/mail/options", &owner).await;
+    assert_eq!(opts.status, StatusCode::OK, "{}", opts.raw);
+    assert!(opts.body.get("database_mode").is_none());
+    let names: Vec<String> = opts.body["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+    assert!(names.contains(&"alice".to_string()), "{names:?}");
+
+    // File-mode quest inspector remains local-save backed.
+    let quest = ctx.get("/api/quests/inspect?account=alice", &owner).await;
+    assert_eq!(quest.status, StatusCode::OK, "{}", quest.raw);
+    assert_eq!(quest.body["account"], "alice");
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,16 +1099,8 @@ async fn db_mode_unsupported_file_mutations_fail_closed_without_local_writes() {
         .await;
     assert_eq!(restore.status, StatusCode::SERVICE_UNAVAILABLE);
 
-    let send = ctx
-        .send(
-            "POST",
-            "/api/mail/send",
-            json!({"recipients":"alice","subject":"x","body":"y","attachments":[],"confirm":"SEND"}),
-            &owner,
-        )
-        .await;
-    assert_eq!(send.status, StatusCode::SERVICE_UNAVAILABLE, "{}", send.raw);
-    assert_eq!(send.error_code().as_deref(), Some("DB_MODE_UNAVAILABLE"));
+    let send_file_guard = ctx.get("/api/mail", &owner).await;
+    assert_eq!(send_file_guard.status, StatusCode::OK, "{}", send_file_guard.raw);
 
     let dev_items = ctx
         .send(
@@ -1137,4 +1158,490 @@ async fn db_mode_unsupported_file_mutations_fail_closed_without_local_writes() {
     assert_eq!(feature("sparrow_post_mail").unwrap()["status"], "partial");
     assert_eq!(feature("archive_checkpoints").unwrap()["status"], "partial");
     assert_eq!(feature("welcome_mail").unwrap()["status"], "implemented");
+    assert_eq!(feature("database_health").unwrap()["status"], "implemented");
+    assert_eq!(feature("gameplay_read_models").unwrap()["status"], "unavailable");
+    assert_eq!(feature("account_snapshots").unwrap()["status"], "unavailable");
+}
+
+// ---------------------------------------------------------------------------
+// G4: database health, audit read model, Sparrow mail, dossier, overview,
+// archive fail-closed representation against real PostgreSQL
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn db_g4_health_audit_mail_dossier_and_overview() {
+    let Some(url) = db_url() else { return };
+    let _guard = db_lock().lock().await;
+    use tinsley_blueprint::db;
+    let ctx = start_db(Fixture::new(), &url, None, None).await;
+    let owner = ctx.owner().await;
+    let rt = ctx.state.db.as_ref().unwrap();
+
+    // --- database health / privilege posture ---
+    let health = ctx.get("/api/database/health", &owner).await;
+    assert_eq!(health.status, StatusCode::OK, "{}", health.raw);
+    assert_eq!(health.body["mode"], "database");
+    assert_eq!(health.body["database_mode"], true);
+    assert_eq!(health.body["connected"], true, "{}", health.raw);
+    assert_eq!(health.body["schema_ok"], true, "{}", health.raw);
+    assert_eq!(health.body["role"], "tinsley_blueprint");
+    assert!(health.body["schema_version"].as_i64().unwrap_or(0) >= 5);
+    assert_eq!(health.body["game_write_privilege"], false, "{}", health.raw);
+    assert_eq!(health.body["ok"], true, "{}", health.raw);
+    let checks = health.body["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| c["ok"] == true), "{}", health.raw);
+    let readable = health.body["readable"].as_array().unwrap();
+    assert!(readable.iter().all(|r| r["select"] == true), "{}", health.raw);
+    let recommended = health.body["recommended_grants"].as_array().unwrap();
+    let rec = |rel: &str| recommended.iter().find(|r| r["relation"] == rel).cloned();
+    assert_eq!(rec("game.account_progress").unwrap()["granted"], false);
+    assert_eq!(rec("game.account_snapshots").unwrap()["granted"], false);
+    assert_eq!(rec("game.quest_states").unwrap()["granted"], false);
+    let raw_lower = health.raw.to_lowercase();
+    assert!(!raw_lower.contains("postgresql://"));
+    assert!(!raw_lower.contains("sslmode"));
+    assert!(!raw_lower.contains("password"));
+
+    // --- audit read model merges admin.audit_log with local Blueprint audit ---
+    let marker = format!(
+        "g4.test.audit.{}",
+        tinsley_blueprint::util::now_ms()
+    );
+    db::admin_audit(
+        rt.pool(),
+        "g4_actor",
+        "admin",
+        &marker,
+        Some("g4_target"),
+        json!({"note":"g4 audit read model", "kind":"test"}),
+    )
+    .await
+    .unwrap();
+    let audit = ctx
+        .get(&format!("/api/audit?action={marker}&limit=10"), &owner)
+        .await;
+    assert_eq!(audit.status, StatusCode::OK, "{}", audit.raw);
+    assert_eq!(audit.body["database_mode"], true);
+    assert_eq!(audit.body["sources"], json!(["admin.audit_log", "blueprint_local_audit"]));
+    let entries = audit.body["entries"].as_array().unwrap();
+    let hit = entries
+        .iter()
+        .find(|e| e["action"] == marker.as_str())
+        .expect("admin.audit_log entry must be returned by /api/audit");
+    assert_eq!(hit["actor"], "g4_actor");
+    assert_eq!(hit["source"], "admin.audit_log");
+    assert_eq!(hit["target"], "g4_target");
+
+    // --- overview reads database account/session stats ---
+    let overview = ctx.get("/api/overview", &owner).await;
+    assert_eq!(overview.status, StatusCode::OK, "{}", overview.raw);
+    assert_eq!(overview.body["database_mode"], true);
+    assert_eq!(overview.body["database"]["accounts_view"], "game.v_account_summary");
+    assert_eq!(overview.body["database"]["online_view"], "ops.v_online_sessions");
+    assert!(overview.body["online_source"]
+        .as_str()
+        .unwrap_or("")
+        .contains("ops.v_online_sessions"));
+
+    // --- archive list exposes database availability + fail-closed snapshot status ---
+    let archive = ctx.get("/api/archive/checkpoints", &owner).await;
+    assert_eq!(archive.status, StatusCode::OK, "{}", archive.raw);
+    assert_eq!(archive.body["database_mode"], true);
+    assert_eq!(archive.body["database_snapshots"]["available"], false);
+    assert!(archive.body["database_snapshots"]["reason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("account_snapshots"));
+    assert!(archive.body["checkpoints"].is_array());
+
+    // --- mail options / preview / send / list on admin.mail_* ---
+    let opts = ctx.get("/api/mail/options", &owner).await;
+    assert_eq!(opts.status, StatusCode::OK, "{}", opts.raw);
+    assert_eq!(opts.body["database_mode"], true);
+    let option_accounts: Vec<String> = opts.body["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+    assert!(option_accounts.contains(&"all".to_string()));
+
+    let accounts = ctx.get("/api/accounts?limit=1", &owner).await;
+    let Some(account) = accounts.body["accounts"].as_array().and_then(|a| a.first()).cloned()
+    else {
+        eprintln!("NOTE: database has no accounts; mail/dossier assertions skipped");
+        return;
+    };
+    let account_id = account["account_id"].as_str().unwrap().to_string();
+    let display = account["account"].as_str().unwrap().to_string();
+    assert!(
+        option_accounts.contains(&display),
+        "DB account {display} missing from /api/mail/options: {option_accounts:?}"
+    );
+
+    // preview for a real DB account (no attachments)
+    let preview = ctx
+        .send(
+            "POST",
+            "/api/mail/preview",
+            json!({
+                "recipients": display,
+                "subject": "G4 preview",
+                "body": "preview body",
+                "attachments": []
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.raw);
+    assert_eq!(preview.body["database_mode"], true);
+    assert_eq!(preview.body["recipient_count"], 1);
+    assert!(preview.body["errors"].as_array().unwrap().is_empty(), "{}", preview.raw);
+
+    // preview broadcast resolves every non-deleted DB account
+    let preview_all = ctx
+        .send(
+            "POST",
+            "/api/mail/preview",
+            json!({"recipients":"all","subject":"G4 broadcast preview","body":"x","attachments":[]}),
+            &owner,
+        )
+        .await;
+    assert_eq!(preview_all.status, StatusCode::OK, "{}", preview_all.raw);
+    assert!(preview_all.body["recipient_count"].as_i64().unwrap_or(0) >= 1);
+
+    // unknown recipient is rejected before any write
+    let bad_recipient = ctx
+        .send(
+            "POST",
+            "/api/mail/send",
+            json!({"recipients":"g4_missing_account_zz","subject":"x","body":"y","attachments":[],"confirm":"SEND"}),
+            &owner,
+        )
+        .await;
+    assert_eq!(bad_recipient.status, StatusCode::BAD_REQUEST, "{}", bad_recipient.raw);
+
+    // bad confirm is rejected
+    let bad_confirm = ctx
+        .send(
+            "POST",
+            "/api/mail/send",
+            json!({"recipients": display, "subject":"G4 mail","body":"body","attachments":[],"confirm":"SEND-NOW"}),
+            &owner,
+        )
+        .await;
+    assert_eq!(bad_confirm.status, StatusCode::BAD_REQUEST, "{}", bad_confirm.raw);
+
+    let subject = format!(
+        "G4 DB Sparrow {} {}",
+        std::process::id(),
+        tinsley_blueprint::util::now_ms()
+    );
+    let send = ctx
+        .send(
+            "POST",
+            "/api/mail/send",
+            json!({
+                "recipients": display,
+                "subject": subject,
+                "body": "database sparrow body",
+                "attachments": [],
+                "confirm": "SEND",
+                "reason": "g4 integration test"
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(send.status, StatusCode::OK, "{}", send.raw);
+    assert_eq!(send.body["database_mode"], true);
+    assert_eq!(send.body["via"], "admin_mail_tables");
+    let batch_id = send.body["batch_id"].as_str().unwrap().to_string();
+    let mail_id = send.body["mail_ids"][0].as_i64().unwrap();
+    assert!(mail_id >= 1000, "admin mail id {mail_id}");
+    assert_eq!(send.body["sent_to"], 1);
+
+    // rows were written transactionally to admin.mail_*
+    let row: (String, String, String) = sqlx::query_as(
+        "SELECT m.subject, m.body, r.account_id::text \
+         FROM admin.mail_messages m JOIN admin.mail_recipients r ON r.mail_id = m.mail_id \
+         WHERE m.mail_id = $1 AND m.batch_id = $2",
+    )
+    .bind(mail_id)
+    .bind(&batch_id)
+    .fetch_one(rt.pool())
+    .await
+    .expect("admin.mail_messages/mail_recipients rows must exist");
+    assert_eq!(row.0, subject);
+    assert_eq!(row.1, "database sparrow body");
+    assert_eq!(row.2, account_id);
+
+    let batch_mode: String =
+        sqlx::query_scalar("SELECT mode FROM admin.mail_batches WHERE batch_id = $1")
+            .bind(&batch_id)
+            .fetch_one(rt.pool())
+            .await
+            .unwrap();
+    assert_eq!(batch_mode, "targeted");
+
+    // admin audit recorded the send in the durable database trail
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM admin.audit_log WHERE action = 'mail.send' AND target = $1",
+    )
+    .bind(&batch_id)
+    .fetch_one(rt.pool())
+    .await
+    .unwrap();
+    assert!(audit_count >= 1);
+
+    // GET /api/mail reads the batch back from admin.mail_* and includes claims
+    let list = ctx.get("/api/mail", &owner).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.raw);
+    assert_eq!(list.body["database_mode"], true);
+    let delivery = list.body["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["batch_id"] == batch_id.as_str())
+        .expect("sent batch must appear in /api/mail database mode");
+    assert_eq!(delivery["subject"], subject.as_str());
+    assert!(delivery["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r == &json!(display)));
+    assert_eq!(delivery["claims"][0]["mail_id"], mail_id);
+    assert_eq!(delivery["mail_ids_malformed"], false);
+
+    // --- player dossier exposes readable mail/welcome data and fails closed on gameplay ---
+    let dossier = ctx.get(&format!("/api/players/{display}"), &owner).await;
+    assert_eq!(dossier.status, StatusCode::OK, "{}", dossier.raw);
+    assert_eq!(dossier.body["database_mode"], true);
+    assert_eq!(dossier.body["gameplay"]["available"], false);
+    assert_eq!(dossier.body["gameplay"]["status"], "unavailable");
+    assert!(dossier.body["gameplay"]["reason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("no SELECT grant"));
+    assert_eq!(dossier.body["account_snapshots"]["available"], false);
+    let mail_obj = &dossier.body["mail"];
+    assert!(mail_obj["claimed_ids"].is_array());
+    assert!(mail_obj["deleted_ids"].is_array());
+    let admin_mails = mail_obj["admin_mails"].as_array().unwrap();
+    let dossier_mail = admin_mails
+        .iter()
+        .find(|m| m["mail_id"] == mail_id)
+        .expect("dossier must include sent admin mail");
+    assert_eq!(dossier_mail["subject"], subject.as_str());
+    assert!(mail_obj["claims"].is_array());
+    assert!(mail_obj["welcome_deliveries"].is_array());
+    // local save files are never consulted in database mode
+    assert_eq!(dossier.body["files"], json!([]));
+
+    // --- quest inspector fails closed in database mode ---
+    let quest = ctx
+        .get(&format!("/api/quests/inspect?account={display}"), &owner)
+        .await;
+    assert_eq!(quest.status, StatusCode::SERVICE_UNAVAILABLE, "{}", quest.raw);
+    assert_eq!(quest.error_code().as_deref(), Some("DB_MODE_UNAVAILABLE"));
+    let quest_export = ctx
+        .get(&format!("/api/quests/export?account={display}"), &owner)
+        .await;
+    assert_eq!(quest_export.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // --- capabilities report G4 posture honestly ---
+    let caps = ctx.get("/api/capabilities", &owner).await;
+    let features = caps.body["features"].as_array().unwrap();
+    let status_of = |id: &str| -> String {
+        features
+            .iter()
+            .find(|f| f["id"] == id)
+            .map(|f| f["status"].as_str().unwrap_or("").to_string())
+            .unwrap_or_default()
+    };
+    assert_eq!(status_of("database_health"), "implemented");
+    assert_eq!(status_of("gameplay_read_models"), "unavailable");
+    assert_eq!(status_of("account_snapshots"), "unavailable");
+
+    // --- no shared local JSON files were created by G4 flows ---
+    for name in [
+        "mail.json",
+        "mail_deliveries.json",
+        "welcome_mail.json",
+        "welcome_deliveries.json",
+        "welcome_test_history.json",
+        "reward_policy.json",
+        "economy_profiles.json",
+        "economy_active.json",
+    ] {
+        assert!(
+            !ctx.fixture.bp.join(name).exists(),
+            "database mode wrote shared local file {name}"
+        );
+    }
+
+    // --- cleanup only this test's disposable rows ---
+    let _ = sqlx::query(
+        "DELETE FROM admin.mail_recipients WHERE mail_id IN \
+         (SELECT mail_id FROM admin.mail_messages WHERE batch_id = $1)",
+    )
+    .bind(&batch_id)
+    .execute(rt.pool())
+    .await;
+    let _ = sqlx::query("DELETE FROM admin.mail_messages WHERE batch_id = $1")
+        .bind(&batch_id)
+        .execute(rt.pool())
+        .await;
+    let _ = sqlx::query("DELETE FROM admin.mail_batches WHERE batch_id = $1")
+        .bind(&batch_id)
+        .execute(rt.pool())
+        .await;
+}
+
+// ---------------------------------------------------------------------------
+// G4: role authorization and fail-closed posture in database mode
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn db_g4_authorization_and_fail_closed_posture() {
+    let Some(url) = db_url() else { return };
+    let _guard = db_lock().lock().await;
+    let ctx = start_db(Fixture::new(), &url, None, None).await;
+    let owner = ctx.owner().await;
+    let gm = ctx
+        .create_admin(&owner, "g4gm", "G4-gm-pass-12345!", "gm")
+        .await;
+    let readonly = ctx
+        .create_admin(&owner, "g4ro", "G4-ro-pass-12345!", "readonly")
+        .await;
+
+    // Database health and account reads are available to any authenticated role.
+    for who in [&owner, &gm, &readonly] {
+        let health = ctx.get("/api/database/health", who).await;
+        assert_eq!(health.status, StatusCode::OK, "{}", health.raw);
+        let accounts = ctx.get("/api/accounts?limit=1", who).await;
+        assert_eq!(accounts.status, StatusCode::OK, "{}", accounts.raw);
+        assert_eq!(accounts.body["database_mode"], true, "{}", accounts.raw);
+    }
+
+    // Audit is owner/admin only; GM and read-only are rejected.
+    for who in [&gm, &readonly] {
+        let audit = ctx.get("/api/audit?limit=5", who).await;
+        assert_eq!(audit.status, StatusCode::FORBIDDEN, "{}", audit.raw);
+    }
+    let audit = ctx.get("/api/audit?limit=5", &owner).await;
+    assert_eq!(audit.status, StatusCode::OK, "{}", audit.raw);
+    assert_eq!(audit.body["database_mode"], true);
+    assert_eq!(
+        audit.body["sources"],
+        json!(["admin.audit_log", "blueprint_local_audit"])
+    );
+
+    // Sparrow preview requires GM+; read-only cannot preview, send or list.
+    let preview = ctx
+        .send(
+            "POST",
+            "/api/mail/preview",
+            json!({"recipients":"all","subject":"g4 auth preview","body":"x","attachments":[]}),
+            &gm,
+        )
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.raw);
+    assert_eq!(preview.body["database_mode"], true);
+
+    let ro_preview = ctx
+        .send(
+            "POST",
+            "/api/mail/preview",
+            json!({"recipients":"all","subject":"g4 auth preview","body":"x","attachments":[]}),
+            &readonly,
+        )
+        .await;
+    assert_eq!(ro_preview.status, StatusCode::FORBIDDEN, "{}", ro_preview.raw);
+    let ro_send = ctx
+        .send(
+            "POST",
+            "/api/mail/send",
+            json!({"recipients":"all","subject":"x","body":"y","attachments":[],"confirm":"SEND"}),
+            &readonly,
+        )
+        .await;
+    assert_eq!(ro_send.status, StatusCode::FORBIDDEN, "{}", ro_send.raw);
+    let ro_mail = ctx.get("/api/mail", &readonly).await;
+    assert_eq!(ro_mail.status, StatusCode::FORBIDDEN, "{}", ro_mail.raw);
+
+    // Account mutations require owner/admin (and fail closed without the API).
+    let some_id = "00000000-0000-0000-0000-000000000000";
+    for who in [&gm, &readonly] {
+        let status = ctx
+            .send(
+                "POST",
+                &format!("/api/accounts/{some_id}/status"),
+                json!({"action":"suspend","confirm":some_id}),
+                who,
+            )
+            .await;
+        assert_eq!(status.status, StatusCode::FORBIDDEN, "{}", status.raw);
+        let invite = ctx
+            .send(
+                "POST",
+                "/api/accounts/invites",
+                json!({"confirm":"CREATE INVITE CODE"}),
+                who,
+            )
+            .await;
+        assert_eq!(invite.status, StatusCode::FORBIDDEN, "{}", invite.raw);
+    }
+    let owner_status = ctx
+        .send(
+            "POST",
+            &format!("/api/accounts/{some_id}/status"),
+            json!({"action":"suspend","confirm":some_id}),
+            &owner,
+        )
+        .await;
+    assert_eq!(
+        owner_status.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        owner_status.raw
+    );
+    assert_eq!(
+        owner_status.error_code().as_deref(),
+        Some("DB_MODE_UNAVAILABLE")
+    );
+
+    // Quest inspection fails closed for every role in database mode.
+    for who in [&owner, &gm, &readonly] {
+        let quest = ctx
+            .get("/api/quests/inspect?account=alice", who)
+            .await;
+        assert_eq!(
+            quest.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            quest.raw
+        );
+        assert_eq!(
+            quest.error_code().as_deref(),
+            Some("DB_MODE_UNAVAILABLE")
+        );
+    }
+
+    // Database mode creates no shared game-state/admin-data JSON files. Local
+    // Blueprint admins.json/audit.jsonl are the intentional legacy auth store.
+    for name in [
+        "mail.json",
+        "mail_deliveries.json",
+        "welcome_mail.json",
+        "welcome_test_history.json",
+        "reward_policy.json",
+        "economy_profiles.json",
+        "economy_active.json",
+    ] {
+        assert!(
+            !ctx.fixture.bp.join(name).exists(),
+            "database mode wrote shared local file {name}"
+        );
+    }
+    assert!(ctx.fixture.bp.join("admins.json").is_file());
 }

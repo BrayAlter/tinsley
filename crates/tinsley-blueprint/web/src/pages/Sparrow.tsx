@@ -8,7 +8,7 @@ import { fallbackItemLabel, itemKey, useItemNames } from '../names';
 import type { Id, MailAttachment, MailDelivery, MailPayload, MailPreview } from '../types';
 import { navigate } from '../router';
 import type { Route } from '../router';
-import { isStaffRole, useCapability, useSession } from '../session';
+import { isStaffRole, useCapability, useDatabaseMode, useSession } from '../session';
 import { clampInt, cx, fmtDateTime, fmtNumber, fmtRelative, localInputToMs, msToLocalInput, text } from '../format';
 import { Icon } from '../components/Icons';
 import { AccountPicker } from '../components/AccountPicker';
@@ -102,6 +102,7 @@ export function SparrowPage({ route }: { route: Route }) {
   const { user } = useSession();
   const staff = isStaffRole(user.role);
   const { feature: mailFeature, blocked: capabilityBlocked } = useCapability('sparrow_post_mail');
+  const dbMode = useDatabaseMode();
   const toast = useToast();
   const accountsState = useAccounts();
   const accounts = accountsState.accounts;
@@ -540,6 +541,14 @@ export function SparrowPage({ route }: { route: Route }) {
     <div className="sparrow-page">
       {header}
       <CapabilityNotice id="sparrow_post_mail" />
+      {dbMode ? (
+        <InlineAlert tone="gold" compact icon="database" title="Database mode — admin.mail_* persistence">
+          Recipients come from <span className="mono">game.v_account_summary</span>; preview, dispatch and history use{' '}
+          <span className="mono">admin.mail_batches/mail_messages/mail_recipients</span> transactionally and local{' '}
+          <span className="mono">mail.json</span> is never read or written. Character-acquisition attachments fail closed because character ownership
+          cannot be verified; the server reads mail rows at login/session and owns mailbox claim state.
+        </InlineAlert>
+      ) : null}
 
       <div className="sparrow-workspace">
         {/* ------------------------------ composer ----------------------------- */}

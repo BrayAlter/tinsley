@@ -1565,12 +1565,10 @@ async fn apply_state(
         .map_err(StoreError::from_sqlx)?;
     }
 
-    // 15. account_mail projection from mail_state arrays
-    sqlx::query("DELETE FROM game.account_mail WHERE account_id = $1")
-        .bind(account_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(StoreError::from_sqlx)?;
+    // 15. account_mail projection from mail_state arrays. Existing rows are
+    // updated in place so read/claim/delivered/deleted timestamps survive
+    // unrelated commits; only rows no longer present are removed. A timestamp
+    // is stamped exactly once on the false -> true transition.
     let mut mail_rows: BTreeMap<i64, (bool, bool, bool, bool)> = BTreeMap::new();
     for id in &p.mail.claimed {
         mail_rows.entry(*id).or_insert((false, false, false, false)).0 = true;
@@ -1584,6 +1582,16 @@ async fn apply_state(
     for id in &p.mail.read {
         mail_rows.entry(*id).or_insert((false, false, false, false)).3 = true;
     }
+    let desired_mail_ids: Vec<i64> = mail_rows.keys().copied().collect();
+    sqlx::query(
+        "DELETE FROM game.account_mail WHERE account_id = $1 \
+         AND NOT (mail_id = ANY($2::bigint[]))",
+    )
+    .bind(account_id)
+    .bind(&desired_mail_ids)
+    .execute(&mut *conn)
+    .await
+    .map_err(StoreError::from_sqlx)?;
     for (mail_id, (claimed, deleted, delivered, read)) in &mail_rows {
         sqlx::query(
             "INSERT INTO game.account_mail \
@@ -1592,7 +1600,20 @@ async fn apply_state(
                      CASE WHEN $5 THEN now() ELSE NULL END, \
                      CASE WHEN $6 THEN now() ELSE NULL END, \
                      CASE WHEN $3 THEN now() ELSE NULL END, \
-                     CASE WHEN $4 THEN now() ELSE NULL END)",
+                     CASE WHEN $4 THEN now() ELSE NULL END) \
+             ON CONFLICT (account_id, mail_id) DO UPDATE SET \
+              delivered_at = CASE WHEN EXCLUDED.delivered_at IS NULL THEN NULL \
+                                  WHEN game.account_mail.delivered_at IS NULL THEN now() \
+                                  ELSE game.account_mail.delivered_at END, \
+              read_at = CASE WHEN EXCLUDED.read_at IS NULL THEN NULL \
+                             WHEN game.account_mail.read_at IS NULL THEN now() \
+                             ELSE game.account_mail.read_at END, \
+              claimed_at = CASE WHEN EXCLUDED.claimed_at IS NULL THEN NULL \
+                                WHEN game.account_mail.claimed_at IS NULL THEN now() \
+                                ELSE game.account_mail.claimed_at END, \
+              deleted_at = CASE WHEN EXCLUDED.deleted_at IS NULL THEN NULL \
+                                WHEN game.account_mail.deleted_at IS NULL THEN now() \
+                                ELSE game.account_mail.deleted_at END",
         )
         .bind(account_id)
         .bind(mail_id)
@@ -1708,8 +1729,11 @@ async fn apply_state(
             "INSERT INTO game.account_documents (account_id, domain, doc_schema, doc_rev, doc, updated_at) \
              VALUES ($1, $2, 1, 1, $3, now()) \
              ON CONFLICT (account_id, domain) DO UPDATE SET \
-              doc_schema = 1, doc_rev = game.account_documents.doc_rev + 1, \
-              doc = EXCLUDED.doc, updated_at = now()",
+              doc_schema = 1, \
+              doc_rev = game.account_documents.doc_rev + 1, \
+              doc = EXCLUDED.doc, updated_at = now() \
+             WHERE game.account_documents.doc IS DISTINCT FROM EXCLUDED.doc \
+                OR game.account_documents.doc_schema <> 1",
         )
         .bind(account_id)
         .bind(&domain)

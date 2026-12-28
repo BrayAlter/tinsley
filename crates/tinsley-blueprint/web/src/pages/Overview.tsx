@@ -8,7 +8,7 @@ import { cx, fmtDuration, fmtRelative, heuristicTone, shortSha, text, toNum } fr
 import { BrandEmblem } from '../components/Brand';
 import { Icon } from '../components/Icons';
 import type { IconName } from '../components/Icons';
-import { isAdminRole, useSession } from '../session';
+import { isAdminRole, useDatabaseMode, useSession } from '../session';
 import {
   CapabilityNotice,
   Card,
@@ -97,6 +97,7 @@ const QUICK_LINKS: { href: string; label: string; icon: IconName }[] = [
 
 export function OverviewPage() {
   const { user } = useSession();
+  const dbMode = useDatabaseMode();
   const isAdmin = isAdminRole(user.role);
   const { data, error, loading, reload, loadedAt } = useAsync<Overview>(
     (signal) => api<Overview>('/api/overview', { signal }).then(normalizeOverview),
@@ -157,6 +158,16 @@ export function OverviewPage() {
       {header}
 
       <CapabilityNotice id="overview" />
+
+      {dbMode || data.database_mode ? (
+        <div className="stack-sm">
+          <InlineAlert tone="info" compact icon="database" title="Database mode active">
+            Registered accounts and online sessions are read from PostgreSQL (<span className="mono">game.v_account_summary</span> /{' '}
+            <span className="mono">ops.v_online_sessions</span>); local save files are not read. See{' '}
+            <a href="#/settings">Settings</a> for database health and documented read-model gaps.
+          </InlineAlert>
+        </div>
+      ) : null}
 
       {error ? (
         <div className="stack-sm">
@@ -278,7 +289,7 @@ export function OverviewPage() {
                   {fmtInt(data.account_class_counts.unknown)} unclassified · {fmtInt(data.account_class_counts.player)} players (heuristic)
                 </span>
               ) : (
-                'Accounts in the local save registry'
+                data.database_mode ? 'Accounts registered in game.v_account_summary (database mode)' : 'Accounts in the local save registry'
               )
             }
           />

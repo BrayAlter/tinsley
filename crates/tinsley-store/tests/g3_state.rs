@@ -1508,3 +1508,89 @@ async fn legacy_import_is_idempotent_by_source_hash_and_requires_account() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn mail_timestamps_and_unchanged_doc_rev_survive_unrelated_commits() {
+    with_env(|env| async move {
+        baseline(&env).await;
+        let (account_id, _, mut lease) =
+            register_and_login(&env, SecondLoginPolicy::Takeover, 60).await;
+        let envelope = sample_envelope("stable");
+        let r1 = env
+            .server
+            .commit_account_state(&lease, &envelope, &G3WriteOptions::default())
+            .await
+            .expect("first commit");
+        assert_eq!(r1.revision, Revision(1));
+        let stamp = |env: &TestEnv| {
+            let pool = env.migrator.pool().clone();
+            async move {
+                sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                    "SELECT read_at::text, delivered_at::text FROM game.account_mail \
+                     WHERE account_id = $1 AND mail_id = 11",
+                )
+                .bind(account_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let (read1, delivered1) = stamp(&env).await;
+        assert!(read1.is_some() && delivered1.is_some());
+        let doc_rev = |env: &TestEnv, domain: &'static str| {
+            let pool = env.migrator.pool().clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT doc_rev FROM game.account_documents WHERE account_id = $1 AND domain = $2",
+                )
+                .bind(account_id)
+                .bind(domain)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let gacha_rev1 = doc_rev(&env, "progression.gacha").await;
+        let profile_rev1 = doc_rev(&env, "progression.profile").await;
+
+        lease.revision_seen = r1.revision;
+        let mut envelope2 = envelope.clone();
+        envelope2["progress"]["map_id"] = json!(1002);
+        let r2 = env
+            .server
+            .commit_account_state(&lease, &envelope2, &G3WriteOptions::default())
+            .await
+            .expect("second commit");
+        assert_eq!(r2.revision, Revision(2));
+        let (read2, delivered2) = stamp(&env).await;
+        assert_eq!(read2, read1, "read_at must survive unrelated commit");
+        assert_eq!(delivered2, delivered1, "delivered_at must survive unrelated commit");
+        assert_eq!(
+            doc_rev(&env, "progression.gacha").await,
+            gacha_rev1,
+            "unchanged document doc_rev must not increment"
+        );
+        assert_eq!(doc_rev(&env, "progression.profile").await, profile_rev1);
+
+        lease.revision_seen = r2.revision;
+        let mut envelope3 = envelope2.clone();
+        envelope3["progression"]["gacha"]["1001"]["total_draws"] = json!(4);
+        let r3 = env
+            .server
+            .commit_account_state(&lease, &envelope3, &G3WriteOptions::default())
+            .await
+            .expect("third commit");
+        assert_eq!(r3.revision, Revision(3));
+        assert_eq!(
+            doc_rev(&env, "progression.gacha").await,
+            gacha_rev1 + 1,
+            "changed document increments doc_rev once"
+        );
+        assert_eq!(doc_rev(&env, "progression.profile").await, profile_rev1);
+        let (read3, delivered3) = stamp(&env).await;
+        assert_eq!(read3, read1);
+        assert_eq!(delivered3, delivered1);
+        assert_eq!(env.server.load_account_state(account_id).await.unwrap(), envelope3);
+    })
+    .await;
+}

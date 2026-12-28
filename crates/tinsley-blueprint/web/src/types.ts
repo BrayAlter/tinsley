@@ -125,6 +125,8 @@ export interface AuditEntry {
   result: string;
   detail: unknown;
   correlation_id: unknown;
+  source?: string | null;
+  actor_kind?: string | null;
 }
 
 export interface Overview {
@@ -138,6 +140,13 @@ export interface Overview {
   account_class_counts?: { player: number; tester: number; synthetic: number; unknown: number } | null;
   account_class_confidence?: string | null;
   account_class_authoritative?: boolean | null;
+  database_mode?: boolean;
+  database?: {
+    mode: string;
+    accounts_view?: string;
+    online_view?: string;
+    note?: string;
+  } | null;
   uptime: { blueprint_seconds: number; gateway_seconds: number | null };
   cpu_percent: number | null;
   memory_mb: number | null;
@@ -799,4 +808,187 @@ export interface AdminsResponse {
 
 export interface MailOptionsResponse {
   accounts: string[];
+}
+
+/* Database mode (G4) */
+
+export interface DatabaseHealthCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  note: string;
+}
+
+export interface DatabaseHealthRelation {
+  id?: string;
+  relation: string;
+  purpose: string;
+  select?: boolean;
+  granted?: boolean;
+  feature?: string;
+}
+
+export interface DatabaseHealth {
+  mode: string;
+  database_mode: boolean;
+  status: string;
+  ok: boolean;
+  connected: boolean;
+  schema_version: number;
+  expected_schema_version: number;
+  schema_ok: boolean;
+  server_version: string;
+  role: string;
+  database: string;
+  accounts_visible: number | null;
+  latency_ms: number;
+  pool: { size: number; idle: number; max_connections: number };
+  account_api_configured: boolean;
+  game_write_privilege: boolean;
+  readable: DatabaseHealthRelation[];
+  recommended_grants: DatabaseHealthRelation[];
+  checks: DatabaseHealthCheck[];
+  generated_at_ms: number;
+  note: string;
+}
+
+export interface DbAccountSummary {
+  account_id: string;
+  account: string;
+  username_display: string;
+  status: string;
+  role_id: number | null;
+  state_rev: number | null;
+  existing_account: boolean;
+  created_at_ms: number | null;
+  updated_at_ms: number | null;
+  online: boolean;
+  online_sessions: number;
+  account_class?: string | null;
+  account_class_basis?: string | null;
+  source?: string | null;
+}
+
+export interface DbAccountListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  accounts: DbAccountSummary[];
+  database_mode: boolean;
+  source: string;
+  account_api_configured: boolean;
+}
+
+export interface DbOnlineSession {
+  session_id: string;
+  instance_id: string;
+  process_kind: string;
+  pid: number | null;
+  conn_id: number | null;
+  revision_seen: number;
+  created_at_ms: number;
+  last_seen_at_ms: number;
+  lease_expires_at_ms: number;
+  state: string;
+}
+
+export interface DbAuditRow {
+  id: number | string;
+  ts_ms: number;
+  actor: string;
+  actor_kind?: string;
+  role: string;
+  action: string;
+  target: string | null;
+  result: string;
+  detail: unknown;
+  correlation_id: string | null;
+}
+
+export interface DbAccountDetail {
+  account_id: string;
+  account: string;
+  username_display?: string;
+  status: string;
+  role_id: number | null;
+  state_rev: number | null;
+  existing_account: boolean;
+  created_at_ms: number | null;
+  updated_at_ms: number | null;
+  online: boolean;
+  online_sessions_detail: DbOnlineSession[];
+  recent_admin_audit: DbAuditRow[];
+  account_class?: string | null;
+  account_class_basis?: string | null;
+  database_mode: boolean;
+  persistence: Record<string, unknown>;
+}
+
+export interface DbMailClaim {
+  account: string;
+  account_id?: string;
+  mail_id: number;
+  delivered: boolean;
+  read: boolean;
+  claimed: boolean;
+  deleted: boolean;
+  delivered_at_ms: number | null;
+  read_at_ms?: number | null;
+  claimed_at_ms: number | null;
+  deleted_at_ms?: number | null;
+  entitlement_key?: string | null;
+  welcome_mode?: string | null;
+  welcome_expires_at_ms?: number | null;
+}
+
+export interface DbAdminMail {
+  mail_id: number;
+  batch_id?: string | null;
+  sender?: string;
+  subject: string;
+  created_at_ms: number;
+  expires_at_ms: number | null;
+  created_by?: string;
+  delivered_at_ms: number | null;
+  claimed: boolean;
+  delivered?: boolean;
+  deleted?: boolean;
+}
+
+export interface DbWelcomeDelivery {
+  mail_id: number;
+  mode: string;
+  entitlement_key: string;
+  expires_at_ms: number | null;
+  delivered_at_ms: number | null;
+  read_at_ms: number | null;
+  claimed_at_ms: number | null;
+  deleted_at_ms: number | null;
+}
+
+export interface DbDossier {
+  account: string;
+  account_id: string;
+  status: string;
+  online: boolean;
+  mail: {
+    claimed_ids: number[];
+    deleted_ids: number[];
+    admin_mails: DbAdminMail[];
+    claims: DbMailClaim[];
+    welcome_deliveries: DbWelcomeDelivery[];
+  };
+  gameplay: {
+    available: boolean;
+    status: string;
+    reason: string;
+    unavailable_surfaces: string[];
+    required_work: string;
+  };
+  account_snapshots: {
+    available: boolean;
+    reason: string;
+  };
+  persistence: Record<string, unknown>;
+  note: string;
 }

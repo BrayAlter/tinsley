@@ -769,6 +769,48 @@ pub struct ReplayArgs {
     pub out: String,
     pub account: String,
     pub wait_ms: u64,
+    /// Environment variable holding the DB account password. When set, the
+    /// rebuilt CS_Account_Login (10001) body carries field 2 from this env var
+    /// and replaces any captured field 2. The value is never printed/logged.
+    pub password_env: Option<String>,
+    /// Optional delay between requests (milliseconds) for timing/concurrency tests.
+    pub request_delay_ms: u64,
+    /// Optional time to keep the connection open after the last request.
+    pub hold_ms: u64,
+}
+
+fn rebuild_login_body(body: &[u8], acct: &[u8], password: Option<&[u8]>) -> Vec<u8> {
+    let f = parse_fields(body);
+    let mut nb = Vec::new();
+    for (field, wt, varint, bytes) in &f {
+        if *field == 1 || *field == 8 || *field == 9 {
+            continue;
+        }
+        if *field == 2 && password.is_some() {
+            continue;
+        }
+        match wt {
+            0 => put_varint_field(&mut nb, *field, *varint),
+            2 => put_bytes_field(&mut nb, *field, bytes),
+            _ => {}
+        }
+    }
+    put_bytes_field(&mut nb, 1, acct);
+    if let Some(pw) = password {
+        put_bytes_field(&mut nb, 2, pw);
+    }
+    nb
+}
+
+fn env_password(var: &str, label: &str) -> Result<Vec<u8>, String> {
+    if var.trim().is_empty() {
+        return Err(format!("{label}: --password-env must name an environment variable"));
+    }
+    match std::env::var(var) {
+        Ok(v) if !v.is_empty() => Ok(v.into_bytes()),
+        Ok(_) => Err(format!("{label}: password environment variable {var} is empty")),
+        Err(_) => Err(format!("{label}: password environment variable {var} is not set")),
+    }
 }
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -791,6 +833,10 @@ fn is_timeout(e: &str) -> bool {
 }
 
 pub fn replay(args: ReplayArgs) -> Result<(), String> {
+    let password = match args.password_env.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(var) => Some(env_password(var, "replay")?),
+        None => None,
+    };
     let raw = std::fs::read_to_string(&args.capture).map_err(|e| format!("read capture: {e}"))?;
     let mut reqs: Vec<(u32, Vec<u8>)> = Vec::new();
     for line in raw.lines() {
@@ -815,20 +861,7 @@ pub fn replay(args: ReplayArgs) -> Result<(), String> {
     let acct = args.account.as_bytes().to_vec();
     for (cmd, body) in reqs.iter_mut() {
         if *cmd == CMD_CS_ACCOUNT_LOGIN {
-            let f = parse_fields(body);
-            let mut nb = Vec::new();
-            for (field, wt, varint, bytes) in &f {
-                if *field == 1 || *field == 8 || *field == 9 {
-                    continue;
-                }
-                match wt {
-                    0 => put_varint_field(&mut nb, *field, *varint),
-                    2 => put_bytes_field(&mut nb, *field, bytes),
-                    _ => {}
-                }
-            }
-            put_bytes_field(&mut nb, 1, &acct);
-            *body = nb;
+            *body = rebuild_login_body(body, &acct, password.as_deref());
         }
     }
     let addr = format!("{}:{}", args.host, args.port);
@@ -840,6 +873,9 @@ pub fn replay(args: ReplayArgs) -> Result<(), String> {
     let mut total_replies = 0usize;
     let mut closed = false;
     for (i, (cmd, body)) in reqs.iter().enumerate() {
+        if i > 0 && args.request_delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(args.request_delay_ms));
+        }
         conn.s
             .set_read_timeout(Some(Duration::from_millis(args.wait_ms.max(1))))
             .ok();
@@ -892,6 +928,9 @@ pub fn replay(args: ReplayArgs) -> Result<(), String> {
         total_replies,
         args.out
     );
+    if args.hold_ms > 0 {
+        std::thread::sleep(Duration::from_millis(args.hold_ms));
+    }
     Ok(())
 }
 
@@ -934,6 +973,552 @@ pub fn gm(args: GmArgs) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// G4 live concurrency/crash session tool arguments.
+pub struct G4SessionArgs {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    /// Environment variable holding the DB password (never a CLI password flag).
+    pub password_env: String,
+    pub label: String,
+    pub script: Option<String>,
+    pub out: Option<String>,
+    /// Delay after login before ready/script in milliseconds.
+    pub login_delay_ms: u64,
+    /// Touch this file after a successful login (coordination barrier).
+    pub ready_file: Option<String>,
+    /// Wait for this file to exist before running script steps.
+    pub wait_file: Option<String>,
+    pub wait_file_timeout_ms: u64,
+    /// Keep the connection open for this many milliseconds after the script.
+    pub hold_ms: u64,
+    /// Only perform CS_Account_Login (skip role login/list snapshot commands).
+    pub login_only: bool,
+    /// Default reply collection window per request in milliseconds.
+    pub wait_ms: u64,
+    /// Default delay before each scripted send in milliseconds.
+    pub delay_ms: u64,
+}
+
+struct JsonlSink {
+    file: Option<std::fs::File>,
+}
+
+impl JsonlSink {
+    fn new(path: Option<&str>) -> Result<Self, String> {
+        match path {
+            None => Ok(Self { file: None }),
+            Some(p) => {
+                let path = std::path::Path::new(p);
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .map_err(|e| format!("open g4-session output {p}: {e}"))?;
+                Ok(Self { file: Some(file) })
+            }
+        }
+    }
+
+    fn emit(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        let line = serde_json::to_string(value).map_err(|e| format!("serialize event: {e}"))?;
+        if let Some(f) = self.file.as_mut() {
+            writeln!(f, "{line}").map_err(|e| format!("write g4-session output: {e}"))?;
+            let _ = f.flush();
+        } else {
+            println!("{line}");
+        }
+        Ok(())
+    }
+}
+
+fn g4_role_id_for(account: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in account.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    1_000_000_000 + (h % 3_000_000_000)
+}
+
+fn collect_app_replies(
+    conn: &mut Conn,
+    wait_ms: u64,
+) -> (Vec<(u32, Vec<u8>)>, bool, Option<String>) {
+    conn.s
+        .set_read_timeout(Some(Duration::from_millis(wait_ms.max(1))))
+        .ok();
+    let mut replies = Vec::new();
+    loop {
+        match conn.read_frame() {
+            Ok((mt, hdr, payload)) => {
+                if mt == MT_APP {
+                    if let Some((_seq, pt)) = open_frame(&conn.s2c, &hdr, &payload) {
+                        if let Some((rcmd, rbody)) = parse_envelope(&pt) {
+                            replies.push((rcmd, rbody));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if is_timeout(&e) {
+                    return (replies, false, None);
+                }
+                return (replies, true, Some(e));
+            }
+        }
+    }
+}
+
+fn replies_json(replies: &[(u32, Vec<u8>)]) -> Vec<serde_json::Value> {
+    replies
+        .iter()
+        .map(|(c, b)| json!({"cmd": c, "body": hex(b)}))
+        .collect()
+}
+
+fn encode_g4_action_body(action_id: u64, task_type: u64, progress: u64) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_varint_field(&mut body, 1, action_id);
+    put_varint_field(&mut body, 2, task_type);
+    put_varint_field(&mut body, 3, progress);
+    body
+}
+
+fn encode_g4_achievement_claim_body(id: u64) -> Vec<u8> {
+    let mut inner = Vec::new();
+    put_varint_field(&mut inner, 1, id);
+    let mut body = Vec::new();
+    put_bytes_field(&mut body, 1, &inner);
+    body
+}
+
+fn g4_send_spec(send: &serde_json::Value) -> Result<(u32, Vec<u8>), String> {
+    let obj = send.as_object().ok_or("send must be an object")?;
+    let mut cmd = obj.get("cmd").and_then(|v| v.as_u64()).map(|v| v as u32);
+    let body = if let Some(action) = obj.get("action") {
+        let a = action.as_object().ok_or("send.action must be an object")?;
+        let aid = a
+            .get("action_id")
+            .and_then(|v| v.as_u64())
+            .ok_or("send.action.action_id (u64) is required")?;
+        let task_type = a.get("task_type").and_then(|v| v.as_u64()).unwrap_or(1);
+        let progress = a.get("progress").and_then(|v| v.as_u64()).unwrap_or(1);
+        if cmd.is_none() {
+            cmd = Some(10303);
+        }
+        encode_g4_action_body(aid, task_type, progress)
+    } else if let Some(claim) = obj.get("claim") {
+        let c = claim.as_object().ok_or("send.claim must be an object")?;
+        let kind = c.get("kind").and_then(|v| v.as_str()).unwrap_or("achievement");
+        let id = c
+            .get("id")
+            .and_then(|v| v.as_u64())
+            .ok_or("send.claim.id (u64) is required")?;
+        match kind {
+            "achievement" => {
+                if cmd.is_none() {
+                    cmd = Some(20452);
+                }
+                encode_g4_achievement_claim_body(id)
+            }
+            "achievement_claim" => {
+                if cmd.is_none() {
+                    cmd = Some(20452);
+                }
+                encode_g4_achievement_claim_body(id)
+            }
+            other => return Err(format!("unknown send.claim.kind {other}")),
+        }
+    } else if let Some(h) = obj.get("body_hex").and_then(|v| v.as_str()) {
+        unhex(h)
+    } else {
+        let mut body = Vec::new();
+        if let Some(m) = obj.get("varint_fields").and_then(|v| v.as_object()) {
+            for (k, v) in m {
+                let field = k
+                    .parse::<u32>()
+                    .map_err(|_| format!("varint_fields key {k} must be a field number"))?;
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| format!("varint_fields.{k} must be an unsigned integer"))?;
+                put_varint_field(&mut body, field, n);
+            }
+        }
+        if let Some(m) = obj.get("bytes_fields_hex").and_then(|v| v.as_object()) {
+            for (k, v) in m {
+                let field = k
+                    .parse::<u32>()
+                    .map_err(|_| format!("bytes_fields_hex key {k} must be a field number"))?;
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| format!("bytes_fields_hex.{k} must be a hex string"))?;
+                put_bytes_field(&mut body, field, &unhex(s));
+            }
+        }
+        body
+    };
+    let cmd = cmd.ok_or("send.cmd is required when no action/claim sets a default")?;
+    Ok((cmd, body))
+}
+
+fn wait_for_file(path: &str, timeout_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        if std::path::Path::new(path).exists() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn touch_file(path: &str, content: &str) -> Result<(), String> {
+    let p = std::path::Path::new(path);
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    std::fs::write(p, content.as_bytes()).map_err(|e| format!("write {path}: {e}"))
+}
+
+fn g4_script_steps(script: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
+    let Some(path) = script else { return Ok(Vec::new()) };
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("read script {path}: {e}"))?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse script JSON: {e}"))?;
+    if let Some(arr) = doc.as_array() {
+        Ok(arr.clone())
+    } else if let Some(arr) = doc.get("steps").and_then(|v| v.as_array()) {
+        Ok(arr.clone())
+    } else {
+        Err("script must be a JSON array of step objects or {\"steps\":[...]}".into())
+    }
+}
+
+/// Open a DB-authenticated gate session, optionally execute a JSON step script
+/// (delays/barriers/selected post-login commands/crafted action or claim
+/// requests), keep it connected, and emit JSONL evidence. The password is read
+/// only from the named environment variable and is never printed/logged.
+pub fn g4_session(args: G4SessionArgs) -> Result<(), String> {
+    let password = env_password(&args.password_env, "g4-session")?;
+    let script = g4_script_steps(args.script.as_deref())?;
+    let mut sink = JsonlSink::new(args.out.as_deref())?;
+    let addr = format!("{}:{}", args.host, args.port);
+    let sock = TcpStream::connect(&addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    sock.set_nodelay(true).ok();
+    sock.set_read_timeout(Some(Duration::from_millis(3000))).ok();
+    sock.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    let mut conn = handshake(sock, false)?;
+    sink.emit(&json!({
+        "event": "connected",
+        "label": args.label,
+        "host": args.host,
+        "port": args.port,
+        "username": args.username,
+        "pid": std::process::id(),
+    }))?;
+
+    let mut login: Vec<(u32, Vec<u8>, bool)> = Vec::new();
+    let mut login_body = Vec::new();
+    put_bytes_field(&mut login_body, 1, args.username.as_bytes());
+    put_bytes_field(&mut login_body, 2, &password);
+    login.push((CMD_CS_ACCOUNT_LOGIN, login_body, true));
+    if !args.login_only {
+        let rid = g4_role_id_for(&args.username);
+        let mut role_body = Vec::new();
+        put_varint_field(&mut role_body, 1, rid);
+        login.push((CMD_CS_ROLE_LOGIN, role_body, false));
+        login.push((10101, Vec::new(), false)); // character list
+        login.push((10300, Vec::new(), false)); // task list
+        login.push((10910, Vec::new(), false)); // unlock data
+    }
+    let login_wait = args.wait_ms.max(300);
+    let mut login_accepted = false;
+    for (idx, (cmd, body, redact_body)) in login.iter().enumerate() {
+        if let Err(e) = conn.send_app(*cmd, body) {
+            let _ = sink.emit(&json!({
+                "event": "login_send_error", "label": args.label,
+                "index": idx, "cmd": cmd, "error": e,
+            }));
+            return Err(format!("login send failed for cmd {cmd}: {e}"));
+        }
+        let wait_ms = if idx == 0 { login_wait.max(800) } else { login_wait };
+        let (replies, closed, read_err) = collect_app_replies(&mut conn, wait_ms);
+        let accepted = if *cmd == CMD_CS_ACCOUNT_LOGIN {
+            replies
+                .iter()
+                .find(|(c, _)| *c == CMD_SC_ACCOUNT_LOGIN)
+                .map(|(_, b)| fv(&parse_fields(b), 1).unwrap_or(0) == 0)
+        } else {
+            None
+        };
+        sink.emit(&json!({
+            "event": "login_step",
+            "label": args.label,
+            "index": idx,
+            "cmd": cmd,
+            "login_request_body_redacted": redact_body,
+            "replies": replies_json(&replies),
+            "accepted": accepted,
+            "closed": closed,
+            "error": read_err,
+        }))?;
+        if *cmd == CMD_CS_ACCOUNT_LOGIN {
+            match accepted {
+                Some(true) => login_accepted = true,
+                Some(false) => {
+                    sink.emit(&json!({
+                        "event": "summary", "label": args.label,
+                        "login_ok": false, "commands_sent": 0, "closed": closed,
+                        "error": "account_login_rejected",
+                    }))?;
+                    return Err("account login rejected".into());
+                }
+                None => {
+                    sink.emit(&json!({
+                        "event": "summary", "label": args.label,
+                        "login_ok": false, "commands_sent": 0, "closed": closed,
+                        "error": if closed { "connection_closed_during_login" } else { "no_sc_account_login_reply" },
+                    }))?;
+                    return Err("account login reply missing or connection closed".into());
+                }
+            }
+        }
+        if closed {
+            sink.emit(&json!({
+                "event": "summary", "label": args.label,
+                "login_ok": login_accepted, "commands_sent": 0, "closed": true,
+                "error": read_err.unwrap_or_else(|| "connection_closed".into()),
+            }))?;
+            return Err("connection closed during login".into());
+        }
+    }
+    if !login_accepted {
+        return Err("account login was not accepted".into());
+    }
+    if args.login_delay_ms > 0 {
+        std::thread::sleep(Duration::from_millis(args.login_delay_ms));
+    }
+    if let Some(path) = args.ready_file.as_deref() {
+        touch_file(path, &format!("{}\n", std::process::id()))?;
+        sink.emit(&json!({
+            "event": "ready_file", "label": args.label, "path": path,
+        }))?;
+    }
+    if let Some(path) = args.wait_file.as_deref() {
+        let ok = wait_for_file(path, args.wait_file_timeout_ms);
+        sink.emit(&json!({
+            "event": "wait_file", "label": args.label, "path": path,
+            "ok": ok, "timeout_ms": args.wait_file_timeout_ms,
+        }))?;
+        if !ok {
+            let _ = sink.emit(&json!({
+                "event": "summary", "label": args.label, "login_ok": true,
+                "commands_sent": 0, "closed": false, "error": "wait_file_timeout",
+            }));
+            return Err(format!("timed out waiting for file {path}"));
+        }
+    }
+
+    let mut commands_sent = 0usize;
+    let mut conn_closed = false;
+    let mut script_error: Option<String> = None;
+    for (step_idx, step) in script.iter().enumerate() {
+        let Some(obj) = step.as_object() else {
+            script_error = Some(format!("script step {step_idx} is not an object"));
+            break;
+        };
+        if let Some(ms) = obj.get("wait_ms").and_then(|v| v.as_u64()) {
+            std::thread::sleep(Duration::from_millis(ms));
+            let _ = sink.emit(&json!({
+                "event": "wait", "label": args.label, "step": step_idx, "wait_ms": ms,
+            }));
+        }
+        if let Some(path) = obj.get("wait_file").and_then(|v| v.as_str()) {
+            let timeout = obj
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(args.wait_file_timeout_ms);
+            let ok = wait_for_file(path, timeout);
+            let _ = sink.emit(&json!({
+                "event": "wait_file", "label": args.label, "step": step_idx,
+                "path": path, "ok": ok, "timeout_ms": timeout,
+            }));
+            if !ok {
+                script_error = Some(format!("step {step_idx}: wait_file timeout {path}"));
+                break;
+            }
+        }
+        if let Some(path) = obj.get("touch_file").and_then(|v| v.as_str()) {
+            let content = obj.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if let Err(e) = touch_file(path, content) {
+                script_error = Some(format!("step {step_idx}: {e}"));
+                break;
+            }
+            let _ = sink.emit(&json!({
+                "event": "touch_file", "label": args.label, "step": step_idx, "path": path,
+            }));
+        }
+        if obj.get("close").and_then(|v| v.as_bool()) == Some(true) {
+            let _ = sink.emit(&json!({
+                "event": "close", "label": args.label, "step": step_idx,
+            }));
+            conn_closed = true;
+            break;
+        }
+        if let Some(ms) = obj.get("hold_ms").and_then(|v| v.as_u64()) {
+            if ms > 0 {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            let _ = sink.emit(&json!({
+                "event": "hold", "label": args.label, "step": step_idx, "hold_ms": ms,
+            }));
+        }
+        if let Some(send) = obj.get("send") {
+            let (cmd, body) = match g4_send_spec(send) {
+                Ok(v) => v,
+                Err(e) => {
+                    script_error = Some(format!("step {step_idx}: {e}"));
+                    break;
+                }
+            };
+            let delay = obj
+                .get("delay_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(args.delay_ms);
+            let wait = obj
+                .get("wait_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(args.wait_ms);
+            let tag = obj.get("tag").and_then(|v| v.as_str()).unwrap_or("");
+            if delay > 0 {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            let started = std::time::Instant::now();
+            if let Err(e) = conn.send_app(cmd, &body) {
+                let _ = sink.emit(&json!({
+                    "event": "send_error", "label": args.label, "step": step_idx,
+                    "tag": tag, "cmd": cmd, "request_hex": hex(&body),
+                    "delay_ms": delay, "error": e, "closed": true,
+                }));
+                conn_closed = true;
+                break;
+            }
+            commands_sent += 1;
+            let (replies, closed, read_err) = collect_app_replies(&mut conn, wait);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let _ = sink.emit(&json!({
+                "event": "send", "label": args.label, "step": step_idx, "tag": tag,
+                "cmd": cmd, "request_hex": hex(&body),
+                "delay_ms": delay, "wait_ms": wait,
+                "replies": replies_json(&replies),
+                "elapsed_ms": elapsed_ms,
+                "closed": closed, "error": read_err,
+            }));
+            if closed {
+                conn_closed = true;
+                break;
+            }
+        }
+    }
+    if args.hold_ms > 0 && !conn_closed {
+        std::thread::sleep(Duration::from_millis(args.hold_ms));
+        let _ = sink.emit(&json!({
+            "event": "hold", "label": args.label, "hold_ms": args.hold_ms,
+        }));
+    }
+    if !conn_closed {
+        // Dropping conn closes the TCP connection (connection-loss / clean end).
+    }
+    sink.emit(&json!({
+        "event": "summary",
+        "label": args.label,
+        "login_ok": true,
+        "commands_sent": commands_sent,
+        "closed": conn_closed,
+        "script_error": script_error,
+        "hold_ms": args.hold_ms,
+        "pid": std::process::id(),
+    }))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod g4_tests {
+    use super::*;
+
+    #[test]
+    fn login_body_rebuild_replaces_account_and_password() {
+        let mut orig = Vec::new();
+        put_bytes_field(&mut orig, 1, b"olduser");
+        put_bytes_field(&mut orig, 2, b"oldpass");
+        put_bytes_field(&mut orig, 8, b"sdk-token");
+        put_bytes_field(&mut orig, 9, b"hei-token");
+        put_varint_field(&mut orig, 5, 7);
+        let rebuilt = rebuild_login_body(&orig, b"newuser", Some(b"dbpass"));
+        let f = parse_fields(&rebuilt);
+        assert_eq!(fb(&f, 1).as_deref(), Some(&b"newuser"[..]));
+        assert_eq!(fb(&f, 2).as_deref(), Some(&b"dbpass"[..]));
+        assert!(fb(&f, 8).is_none());
+        assert!(fb(&f, 9).is_none());
+        assert_eq!(fv(&f, 5), Some(7));
+        // File-mode default: no password env -> existing field 2 preserved/absent.
+        let file_mode = rebuild_login_body(&orig, b"newuser", None);
+        let ff = parse_fields(&file_mode);
+        assert_eq!(fb(&ff, 2).as_deref(), Some(&b"oldpass"[..]));
+        let no_pass = rebuild_login_body(&[], b"acct", None);
+        let nf = parse_fields(&no_pass);
+        assert_eq!(fb(&nf, 1).as_deref(), Some(&b"acct"[..]));
+        assert!(fb(&nf, 2).is_none());
+    }
+
+    #[test]
+    fn g4_action_and_claim_bodies_match_client_encoders() {
+        let body = encode_g4_action_body(11001001, 2, 1);
+        let f = parse_fields(&body);
+        assert_eq!(fv(&f, 1), Some(11001001));
+        assert_eq!(fv(&f, 2), Some(2));
+        assert_eq!(fv(&f, 3), Some(1));
+        let claim = encode_g4_achievement_claim_body(10101);
+        let cf = parse_fields(&claim);
+        let inner = fb(&cf, 1).unwrap();
+        assert_eq!(fv(&parse_fields(&inner), 1), Some(10101));
+        let spec = json!({"claim": {"kind": "achievement", "id": 10101}});
+        let (cmd, b) = g4_send_spec(&spec).unwrap();
+        assert_eq!(cmd, 20452);
+        assert_eq!(b, claim);
+        let spec2 = json!({"action": {"action_id": 1234, "task_type": 1}});
+        let (cmd2, b2) = g4_send_spec(&spec2).unwrap();
+        assert_eq!(cmd2, 10303);
+        assert_eq!(b2, encode_g4_action_body(1234, 1, 1));
+        let spec3 = json!({"cmd": 20012, "varint_fields": {"1": 360}});
+        let (cmd3, b3) = g4_send_spec(&spec3).unwrap();
+        assert_eq!(cmd3, 20012);
+        assert_eq!(fv(&parse_fields(&b3), 1), Some(360));
+    }
+
+    #[test]
+    fn g4_role_id_matches_known_fnv_value() {
+        // Same formula as tools/capture/test_integrated_gameplay.role_id_for.
+        let mut h: u64 = 0xCBF29CE484222325;
+        for b in b"qaudtest" {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001B3);
+        }
+        let expected = 1_000_000_000 + (h % 3_000_000_000);
+        assert_eq!(g4_role_id_for("qaudtest"), expected);
+    }
 }
 
 /// Protocol-level authentication smoke test arguments.

@@ -12,6 +12,8 @@ use crate::AppState;
 use axum::extract::State;
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Utc};
+use sqlx::Row;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -533,6 +535,22 @@ pub fn notify_game_server_mail(st: &AppState, accounts: &[String]) -> bool {
 
 pub async fn options(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let _ = auth;
+    if let Some(rt) = &st.db {
+        let rows = crate::db::list_accounts_for_mail(rt.pool()).await?;
+        let mut list: Vec<String> = vec!["all".to_string()];
+        for row in rows {
+            if let Some(name) = row.get("account").and_then(|v| v.as_str()) {
+                if !name.is_empty() {
+                    list.push(name.to_string());
+                }
+            }
+        }
+        return Ok(Json(json!({
+            "accounts": list,
+            "database_mode": true,
+            "source": "game.v_account_summary",
+        })));
+    }
     let accounts = data::discover_accounts(&st.cfg.data_dir);
     let mut list: Vec<String> = vec!["all".to_string()];
     list.extend(accounts.into_iter().map(|a| a.account));
@@ -698,7 +716,138 @@ fn legacy_reward_resolution(
 }
 
 fn build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
-    let mut resolved = resolve_recipients(st, &req.recipients)?;
+    let resolved = resolve_recipients(st, &req.recipients)?;
+    let protected = crate::api_rewards::protected_item_ids(&st.store).map_err(|e| {
+        ApiError::internal(format!("reward_policy.json could not be read: {e}"))
+    })?;
+    build_preview_with(st, req, resolved, protected, false)
+}
+
+/// Resolve recipients from `game.v_account_summary` for database mode. The
+/// canonical display name from the database is used for recipient labels.
+async fn db_resolve_recipients(
+    st: &AppState,
+    v: &Value,
+) -> Result<ResolvedRecipients, ApiError> {
+    let rt = st.db.as_ref().ok_or_else(|| ApiError::unavailable("database mode required"))?;
+    let rows = crate::db::list_accounts_for_mail(rt.pool()).await?;
+    let mut by_display: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let mut by_id: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let mut all_pairs: Vec<(String, String)> = Vec::new();
+    for row in rows {
+        let id = row.get("account_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let display = row.get("account").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if id.is_empty() || display.is_empty() {
+            continue;
+        }
+        by_display.insert(display.to_ascii_lowercase(), (id.clone(), display.clone()));
+        by_id.insert(id.clone(), (id.clone(), display.clone()));
+        all_pairs.push((id, display));
+    }
+    let all_accounts: Vec<String> = all_pairs.iter().map(|(_, d)| d.clone()).collect();
+    let resolved_at = now_ms();
+    let snapshot = RecipientSnapshot {
+        accounts: all_accounts.clone(),
+        resolved_at_ms: resolved_at,
+        source: "database_accounts_dispatch".to_string(),
+        needs_review: false,
+    };
+    let lookup = |raw: &str| -> Option<String> {
+        if let Some((_, d)) = by_display.get(&raw.to_ascii_lowercase()) {
+            return Some(d.clone());
+        }
+        by_id.get(raw).map(|(_, d)| d.clone())
+    };
+    let mut errors = Vec::new();
+    match v {
+        Value::String(s) => {
+            if s == "all" {
+                return Ok(ResolvedRecipients {
+                    broadcast: true,
+                    accounts: all_accounts,
+                    snapshot,
+                    errors,
+                });
+            }
+            if !crate::util::is_safe_account(s) {
+                return Err(ApiError::bad_request("invalid recipient account name"));
+            }
+            let canonical = match lookup(s) {
+                Some(d) => d,
+                None => {
+                    errors.push(format!(
+                        "recipient '{s}' was not found in the database accounts"
+                    ));
+                    s.clone()
+                }
+            };
+            Ok(ResolvedRecipients {
+                broadcast: false,
+                accounts: vec![canonical],
+                snapshot,
+                errors,
+            })
+        }
+        Value::Array(arr) => {
+            let mut set = BTreeSet::new();
+            let mut broadcast = false;
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return Err(ApiError::bad_request("recipients must be strings"));
+                };
+                if s == "all" {
+                    broadcast = true;
+                    continue;
+                }
+                if !crate::util::is_safe_account(s) {
+                    return Err(ApiError::bad_request(format!("invalid account name '{s}'")));
+                }
+                match lookup(s) {
+                    Some(d) => {
+                        set.insert(d);
+                    }
+                    None => {
+                        errors.push(format!(
+                            "recipient '{s}' was not found in the database accounts"
+                        ));
+                        set.insert(s.to_string());
+                    }
+                }
+            }
+            let accounts = if broadcast {
+                all_accounts
+            } else {
+                set.into_iter().collect()
+            };
+            Ok(ResolvedRecipients {
+                broadcast,
+                accounts,
+                snapshot,
+                errors,
+            })
+        }
+        _ => Err(ApiError::bad_request(
+            "recipients must be \"all\" or an array of account names",
+        )),
+    }
+}
+
+async fn db_build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
+    let resolved = db_resolve_recipients(st, &req.recipients).await?;
+    let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
+    build_preview_with(st, req, resolved, protected, true)
+}
+
+fn build_preview_with(
+    st: &AppState,
+    req: &PreviewReq,
+    resolved: ResolvedRecipients,
+    protected: std::collections::HashSet<String>,
+    db_mode: bool,
+) -> ApiResult<PreviewOutcome> {
+    let mut resolved = resolved;
     let mut errors = std::mem::take(&mut resolved.errors);
     let mut warnings: Vec<String> = Vec::new();
     let subject = req.subject.trim().to_string();
@@ -719,9 +868,6 @@ fn build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
         }
     }
     let entities = load_entities(&st.cfg);
-    let protected = crate::api_rewards::protected_item_ids(&st.store).map_err(|e| {
-        ApiError::internal(format!("reward_policy.json could not be read: {e}"))
-    })?;
     let mut attachments_resolved = Vec::new();
     let mut resolved_names = Vec::new();
     for a in &req.attachments {
@@ -757,7 +903,19 @@ fn build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
         errors.extend(check.errors.iter().cloned());
         warnings.extend(check.warnings.iter().cloned());
         // Duplicate-owned-character handling across the selected recipients.
-        if let Some(cid) = check.character_id.as_deref() {
+        if db_mode {
+            // Blueprint has no SELECT grant on game.account_roster; refuse to
+            // claim an ownership check we cannot perform.
+            if (check.character_id.is_some()
+                || check.reward_class == "character_acquisition")
+                && !resolved.accounts.is_empty()
+            {
+                errors.push(format!(
+                    "attachment item {} is a character acquisition; character ownership cannot be verified in database mode and is refused",
+                    a.item_id
+                ));
+            }
+        } else if let Some(cid) = check.character_id.as_deref() {
             let cid_num = cid.parse::<u32>().unwrap_or(0);
             let mut owners = Vec::new();
             if cid_num != 0 {
@@ -823,8 +981,13 @@ pub async fn preview(
     Json(req): Json<PreviewReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
-    let out = build_preview(&st, &req)?;
-    Ok(Json(json!({
+    let db_mode = st.db.is_some();
+    let out = if db_mode {
+        db_build_preview(&st, &req).await?
+    } else {
+        build_preview(&st, &req)?
+    };
+    let mut body = json!({
         "recipient_count": out.resolved.accounts.len(),
         "recipients": out.resolved.accounts,
         "attachments_resolved": out.attachments_resolved,
@@ -832,7 +995,12 @@ pub async fn preview(
         "errors": out.errors,
         "recipient_snapshot_at_ms": out.resolved.snapshot.resolved_at_ms,
         "excludes_future_accounts": true,
-    })))
+    });
+    if db_mode {
+        body["database_mode"] = json!(true);
+        body["source"] = json!("game.v_account_summary+admin.mail_*");
+    }
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]
@@ -856,9 +1024,7 @@ pub async fn send(
 ) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
     if st.db.is_some() {
-        return Err(ApiError::unavailable(
-            "Sparrow Post bulk send writes local mail.json and is unavailable in database mode; use the server-owned mail/admin flow (Welcome test mail uses admin.mail_* tables)",
-        ));
+        return db_send(&st, &auth, &req).await;
     }
     if req.confirm != "SEND" {
         return Err(ApiError::bad_request("confirm must be \"SEND\""));
@@ -1025,6 +1191,443 @@ fn catalog_name(st: &AppState, item_id: &str) -> String {
         .unwrap_or_else(|| format!("Item {item_id}"))
 }
 
+// ---------------------------------------------------------------------------
+// Database-mode Sparrow Post: admin.mail_batches/mail_messages/mail_recipients
+// ---------------------------------------------------------------------------
+
+async fn db_send(
+    st: &Arc<AppState>,
+    auth: &AuthUser,
+    req: &SendReq,
+) -> ApiResult<Json<Value>> {
+    if req.confirm != "SEND" {
+        return Err(ApiError::bad_request("confirm must be \"SEND\""));
+    }
+    let preview_req = PreviewReq {
+        recipients: req.recipients.clone(),
+        subject: req.subject.clone(),
+        body: req.body.clone(),
+        attachments: req.attachments.clone(),
+        expires_at_ms: req.expires_at_ms,
+    };
+    let out = db_build_preview(st, &preview_req).await?;
+    if !out.errors.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "mail validation failed: {}",
+            out.errors.join("; ")
+        )));
+    }
+    let rt = st.db.as_ref().expect("db mode");
+    let rows = crate::db::list_accounts_for_mail(rt.pool()).await?;
+    let mut by_display: std::collections::HashMap<String, (tinsley_store::AccountId, String)> =
+        std::collections::HashMap::new();
+    let mut by_id: std::collections::HashMap<String, (tinsley_store::AccountId, String)> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let id = row.get("account_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let display = row.get("account").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let Ok(aid) = id.parse::<tinsley_store::AccountId>() else {
+            continue;
+        };
+        if display.is_empty() {
+            continue;
+        }
+        by_display.insert(display.to_ascii_lowercase(), (aid, display.clone()));
+        by_id.insert(id, (aid, display));
+    }
+    let mut recipients: Vec<(tinsley_store::AccountId, String)> = Vec::new();
+    for acct in &out.resolved.accounts {
+        let pair = by_display
+            .get(&acct.to_ascii_lowercase())
+            .or_else(|| by_id.get(acct))
+            .cloned();
+        match pair {
+            Some((id, display)) => recipients.push((id, display)),
+            None => {
+                return Err(ApiError::bad_request(format!(
+                    "recipient '{acct}' was not found in the database accounts"
+                )))
+            }
+        }
+    }
+    if recipients.is_empty() {
+        return Err(ApiError::bad_request("mail validation failed: no recipients selected"));
+    }
+    let sent_at_ms = now_ms();
+    let batch_id = format!("batch_{}_{}", sent_at_ms, random_hex(4));
+    let sender = "Sparrow Post".to_string();
+    let attachments_json = serde_json::to_value(&req.attachments).map_err(ApiError::from)?;
+    let expires_at = out.expires_at_ms.unwrap_or(i64::MAX);
+    let batch_mode = if out.resolved.broadcast {
+        "broadcast"
+    } else {
+        "targeted"
+    };
+    let note = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let mut tx = rt
+        .store
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("mail send transaction failed"))?;
+    sqlx::query(
+        "INSERT INTO admin.mail_batches (batch_id, created_by, mode, note) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&batch_id)
+    .bind(&auth.username)
+    .bind(batch_mode)
+    .bind(&note)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("mail batch insert failed"))?;
+    let mut mail_ids: Vec<i64> = Vec::new();
+    if out.resolved.broadcast {
+        let mail_id: i64 = sqlx::query_scalar(
+            "INSERT INTO admin.mail_messages \
+             (batch_id, sender, subject, body, attachments, created_at_ms, expires_at, created_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING mail_id",
+        )
+        .bind(&batch_id)
+        .bind(&sender)
+        .bind(&out.subject)
+        .bind(&out.body)
+        .bind(&attachments_json)
+        .bind(sent_at_ms)
+        .bind(expires_at)
+        .bind(&auth.username)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("mail message insert failed"))?;
+        for (account_id, label) in &recipients {
+            sqlx::query(
+                "INSERT INTO admin.mail_recipients (mail_id, account_id, account_label, delivered_at) \
+                 VALUES ($1, $2, $3, NULL)",
+            )
+            .bind(mail_id)
+            .bind(account_id)
+            .bind(label)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("mail recipient insert failed"))?;
+        }
+        mail_ids.push(mail_id);
+    } else {
+        for (account_id, label) in &recipients {
+            let mail_id: i64 = sqlx::query_scalar(
+                "INSERT INTO admin.mail_messages \
+                 (batch_id, sender, subject, body, attachments, created_at_ms, expires_at, created_by) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING mail_id",
+            )
+            .bind(&batch_id)
+            .bind(&sender)
+            .bind(&out.subject)
+            .bind(&out.body)
+            .bind(&attachments_json)
+            .bind(sent_at_ms)
+            .bind(expires_at)
+            .bind(&auth.username)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("mail message insert failed"))?;
+            sqlx::query(
+                "INSERT INTO admin.mail_recipients (mail_id, account_id, account_label, delivered_at) \
+                 VALUES ($1, $2, $3, NULL)",
+            )
+            .bind(mail_id)
+            .bind(account_id)
+            .bind(label)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("mail recipient insert failed"))?;
+            mail_ids.push(mail_id);
+        }
+    }
+    let mut audit_detail = json!({
+        "batch_id": batch_id,
+        "sent_to": recipients.len(),
+        "broadcast": out.resolved.broadcast,
+        "mail_ids": mail_ids,
+        "mode": "database_admin_mail",
+    });
+    if let Some(r) = &note {
+        audit_detail["reason"] = json!(r);
+    }
+    crate::db::admin_audit_in_tx(
+        &mut tx,
+        &auth.username,
+        &auth.role_str,
+        "mail.send",
+        Some(&batch_id),
+        audit_detail,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("mail send commit failed"))?;
+    let detail = format!(
+        "batch {} sent_to {} via admin.mail_* tables{}{}",
+        batch_id,
+        recipients.len(),
+        note.as_deref()
+            .map(|r| format!("; reason: {r}"))
+            .unwrap_or_default(),
+        if out.resolved.broadcast {
+            "; broadcast"
+        } else {
+            ""
+        }
+    );
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "mail.send",
+        &batch_id,
+        "ok",
+        &detail,
+    );
+    Ok(Json(json!({
+        "batch_id": batch_id,
+        "sent_to": recipients.len(),
+        "mail_ids": mail_ids,
+        "sent_at_ms": sent_at_ms,
+        "database_mode": true,
+        "via": "admin_mail_tables",
+        "note": "Mail rows were written transactionally to admin.mail_batches/mail_messages/mail_recipients; the server reads them on login/session and owns mailbox claim state.",
+    })))
+}
+
+async fn db_list_mail(st: &Arc<AppState>) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let pool = rt.pool();
+    let batch_rows = sqlx::query(
+        "SELECT batch_id, created_by, created_at, mode, note FROM admin.mail_batches \
+         ORDER BY created_at DESC, batch_id DESC LIMIT 200",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("mail batch query failed"))?;
+    let batch_ids: Vec<String> = batch_rows
+        .iter()
+        .filter_map(|r| r.try_get::<String, _>("batch_id").ok())
+        .collect();
+    if batch_ids.is_empty() {
+        return Ok(Json(json!({
+            "deliveries": [],
+            "migration_warnings": [],
+            "database_mode": true,
+            "source": "admin.mail_batches/admin.mail_messages/admin.mail_recipients",
+        })));
+    }
+    let msg_rows = sqlx::query(
+        "SELECT mail_id, batch_id, sender, subject, body, attachments, created_at_ms, \
+                expires_at, created_by \
+         FROM admin.mail_messages WHERE batch_id = ANY($1::text[]) ORDER BY mail_id ASC",
+    )
+    .bind(&batch_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("mail message query failed"))?;
+    let recip_rows = sqlx::query(
+        "SELECT r.mail_id, r.account_id::text AS account_id, r.account_label, r.delivered_at \
+         FROM admin.mail_recipients r JOIN admin.mail_messages m ON m.mail_id = r.mail_id \
+         WHERE m.batch_id = ANY($1::text[]) ORDER BY r.mail_id ASC, r.account_label ASC",
+    )
+    .bind(&batch_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("mail recipient query failed"))?;
+    let mail_ids: Vec<i64> = msg_rows
+        .iter()
+        .filter_map(|r| r.try_get::<i64, _>("mail_id").ok())
+        .collect();
+    let mut claim_rows = Vec::new();
+    if !mail_ids.is_empty() {
+        claim_rows = sqlx::query(
+            "SELECT account_id::text AS account_id, mail_id, delivered_at, claimed_at, deleted_at \
+             FROM game.v_mail_claims WHERE mail_id = ANY($1::bigint[])",
+        )
+        .bind(&mail_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::internal("mail claim query failed"))?;
+    }
+    let mut claim_map: std::collections::HashMap<(String, i64), (bool, bool, bool)> =
+        std::collections::HashMap::new();
+    for row in &claim_rows {
+        let aid: String = row.try_get::<String, _>("account_id").unwrap_or_default();
+        let mid: i64 = row.try_get::<i64, _>("mail_id").unwrap_or(0);
+        let delivered: Option<DateTime<Utc>> = row.try_get("delivered_at").ok().flatten();
+        let claimed: Option<DateTime<Utc>> = row.try_get("claimed_at").ok().flatten();
+        let deleted: Option<DateTime<Utc>> = row.try_get("deleted_at").ok().flatten();
+        claim_map.insert(
+            (aid, mid),
+            (delivered.is_some(), claimed.is_some(), deleted.is_some()),
+        );
+    }
+    let mut account_labels: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for row in crate::db::list_accounts_for_mail(pool).await? {
+        if let (Some(id), Some(name)) = (
+            row.get("account_id").and_then(|v| v.as_str()),
+            row.get("account").and_then(|v| v.as_str()),
+        ) {
+            account_labels.insert(id.to_string(), name.to_string());
+        }
+    }
+    struct Msg {
+        mail_id: i64,
+        batch_id: String,
+        sender: String,
+        subject: String,
+        body: String,
+        attachments: Value,
+        created_at_ms: i64,
+        expires_at: i64,
+        created_by: String,
+    }
+    struct Recip {
+        mail_id: i64,
+        account_id: Option<String>,
+        account_label: Option<String>,
+        delivered_at: Option<DateTime<Utc>>,
+    }
+    let mut msgs_by_batch: std::collections::HashMap<String, Vec<Msg>> =
+        std::collections::HashMap::new();
+    for row in &msg_rows {
+        let m = Msg {
+            mail_id: row.try_get("mail_id").unwrap_or(0),
+            batch_id: row.try_get::<String, _>("batch_id").unwrap_or_default(),
+            sender: row.try_get::<String, _>("sender").unwrap_or_default(),
+            subject: row.try_get::<String, _>("subject").unwrap_or_default(),
+            body: row.try_get::<String, _>("body").unwrap_or_default(),
+            attachments: row.try_get::<Value, _>("attachments").unwrap_or_else(|_| json!([])),
+            created_at_ms: row.try_get::<i64, _>("created_at_ms").unwrap_or(0),
+            expires_at: row.try_get::<i64, _>("expires_at").unwrap_or(i64::MAX),
+            created_by: row.try_get::<String, _>("created_by").unwrap_or_default(),
+        };
+        msgs_by_batch.entry(m.batch_id.clone()).or_default().push(m);
+    }
+    let mut recips_by_msg: std::collections::HashMap<i64, Vec<Recip>> =
+        std::collections::HashMap::new();
+    for row in &recip_rows {
+        let r = Recip {
+            mail_id: row.try_get("mail_id").unwrap_or(0),
+            account_id: row.try_get::<Option<String>, _>("account_id").ok().flatten(),
+            account_label: row.try_get::<Option<String>, _>("account_label").ok().flatten(),
+            delivered_at: row.try_get::<Option<DateTime<Utc>>, _>("delivered_at").ok().flatten(),
+        };
+        recips_by_msg.entry(r.mail_id).or_default().push(r);
+    }
+    let mut out = Vec::new();
+    for brow in &batch_rows {
+        let batch_id: String = brow.try_get::<String, _>("batch_id").unwrap_or_default();
+        let batch_mode: String = brow.try_get::<String, _>("mode").unwrap_or_default();
+        let Some(msgs) = msgs_by_batch.get(&batch_id) else {
+            continue;
+        };
+        if msgs.is_empty() {
+            continue;
+        }
+        let first = &msgs[0];
+        let mut recipients: Vec<String> = Vec::new();
+        let mut claims: Vec<Value> = Vec::new();
+        let mut mail_ids: Vec<i64> = Vec::new();
+        let mut total_recipients = 0usize;
+        for m in msgs {
+            mail_ids.push(m.mail_id);
+            let recips = recips_by_msg.get(&m.mail_id);
+            for r in recips.into_iter().flatten() {
+                total_recipients += 1;
+                let label = r
+                    .account_label
+                    .clone()
+                    .or_else(|| {
+                        r.account_id
+                            .as_ref()
+                            .and_then(|id| account_labels.get(id).cloned())
+                    })
+                    .or_else(|| r.account_id.clone())
+                    .unwrap_or_default();
+                let aid = r.account_id.clone().unwrap_or_default();
+                let claim = claim_map
+                    .get(&(aid.clone(), m.mail_id))
+                    .cloned()
+                    .unwrap_or((false, false, false));
+                if !recipients.contains(&label) {
+                    recipients.push(label.clone());
+                }
+                claims.push(json!({
+                    "account": label,
+                    "mail_id": m.mail_id,
+                    "claimed": claim.1,
+                    "deleted": claim.2,
+                    "delivered": r.delivered_at.is_some() || claim.0,
+                    "mail_id_missing": false,
+                }));
+            }
+        }
+        let attachments: Vec<Value> = first
+            .attachments
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|a| {
+                        let item_id = match a.get("item_id") {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(Value::Number(n)) => n.to_string(),
+                            _ => String::new(),
+                        };
+                        let count = a.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let name = catalog_name(st, &item_id);
+                        json!({"item_id": item_id, "count": count, "name": name})
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expires_at_ms = if first.expires_at == i64::MAX
+            || first.expires_at <= 0
+            || first.expires_at > 8_000_000_000_000_000_000
+        {
+            Value::Null
+        } else {
+            json!(first.expires_at)
+        };
+        let broadcast =
+            batch_mode == "broadcast" || (msgs.len() == 1 && total_recipients > 1);
+        out.push(json!({
+            "batch_id": batch_id,
+            "created_at_ms": first.created_at_ms,
+            "created_by": first.created_by,
+            "subject": first.subject,
+            "body": first.body,
+            "recipients": recipients,
+            "recipient_count": recipients.len(),
+            "attachments": attachments,
+            "expires_at_ms": expires_at_ms,
+            "claims": claims,
+            "mail_ids": mail_ids,
+            "mail_ids_malformed": false,
+            "broadcast": broadcast,
+            "needs_review": false,
+            "recipient_snapshot": broadcast,
+            "sender": first.sender,
+            "source": "admin.mail_messages",
+        }));
+    }
+    Ok(Json(json!({
+        "deliveries": out,
+        "migration_warnings": [],
+        "database_mode": true,
+        "source": "admin.mail_batches/admin.mail_messages/admin.mail_recipients",
+        "note": "Sparrow Post history is read from admin.mail_* in database mode; local mail.json/mail_deliveries.json are never read.",
+    })))
+}
+
 fn mail_state_lists(data_dir: &std::path::Path, account: &str) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
     let st = data::load_mail_state(data_dir, account);
     (st.claimed, st.deleted, st.delivered)
@@ -1045,6 +1648,9 @@ fn delivery_mail_id(d: &Delivery, idx: usize) -> Option<u64> {
 
 pub async fn list(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
+    if st.db.is_some() {
+        return db_list_mail(&st).await;
+    }
     let deliv_path = st.cfg.shared_path("mail_deliveries.json");
     let deliv_file = load_delivery_file_checked(&deliv_path)
         .map_err(|e| ApiError::internal(format!("mail_deliveries.json could not be read: {e}")))?;

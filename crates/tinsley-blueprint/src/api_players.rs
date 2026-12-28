@@ -696,8 +696,35 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
     let detail = crate::db::account_detail_json(rt.pool(), account_id, base).await?;
     let meta = &st.metadata;
     let (account_class, account_class_basis) = classify_account(account);
+    let display = detail
+        .get("account")
+        .and_then(|v| v.as_str())
+        .unwrap_or(account)
+        .to_string();
+    let role_id = detail.get("role_id").and_then(|v| v.as_i64()).unwrap_or(0);
+    let mail = crate::db::account_mail_summary(rt.pool(), account_id, &display, role_id).await?;
+    let persistence = detail.get("persistence").cloned().unwrap_or(Value::Null);
+    let mut persistence_obj = persistence.clone();
+    if let Some(obj) = persistence_obj.as_object_mut() {
+        obj.insert(
+            "read_views".into(),
+            json!([
+                "game.v_account_summary",
+                "ops.v_online_sessions",
+                "game.v_mail_claims",
+                "game.welcome_deliveries (select columns)",
+                "game.account_mail (select columns)",
+                "admin.mail_batches/admin.mail_messages/admin.mail_recipients",
+                "admin.audit_log"
+            ]),
+        );
+        obj.insert(
+            "gameplay_read_models".into(),
+            json!("unavailable: no SELECT grant on gameplay tables; requires tinsley_migrator read-only view migration"),
+        );
+    }
     Ok(Json(json!({
-        "account": account,
+        "account": display,
         "account_id": detail.get("account_id"),
         "status": detail.get("status"),
         "role_id": detail.get("role_id"),
@@ -754,11 +781,22 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         },
         "team": Value::Null,
         "reactor": {"gems": []},
-        "mail": {"claimed_ids": [], "deleted_ids": [], "admin_mails": []},
+        "mail": mail,
         "files": [],
         "database_mode": true,
-        "persistence": detail.get("persistence"),
-        "note": "Database mode reads account identity/status/sessions only; local save files are never read or written.",
+        "persistence": persistence_obj,
+        "gameplay": {
+            "available": false,
+            "status": "unavailable",
+            "reason": "Blueprint connects as tinsley_blueprint and has no SELECT grant on gameplay tables (game.account_progress, bag_items, wallets, characters, account_roster, unique_items, quest_states, quest_completions); local save JSON is never read in database mode.",
+            "unavailable_surfaces": ["progression", "characters", "roster", "wallet", "inventory", "quests", "team_gems", "developer_edits"],
+            "required_work": "A tinsley_migrator migration adding read-only security_invoker views (or column grants) for the gameplay read models, granted to tinsley_blueprint, then wiring them into the dossier and quest inspector.",
+        },
+        "account_snapshots": {
+            "available": false,
+            "reason": "Blueprint has no SELECT grant on game.account_snapshots and snapshot restore is server-owned.",
+        },
+        "note": "Database mode reads account identity/status/sessions plus mail/welcome summaries from readable views and admin.mail_*; gameplay progression/inventory/characters/quests are unavailable and local save files are never read or written.",
     })))
 }
 

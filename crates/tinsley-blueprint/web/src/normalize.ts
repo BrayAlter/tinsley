@@ -296,6 +296,15 @@ export function normalizeOverview(raw: unknown): import('./types').Overview {
     account_class_counts: classCounts,
     account_class_confidence: nullableStr(o.account_class_confidence),
     account_class_authoritative: typeof o.account_class_authoritative === 'boolean' ? o.account_class_authoritative : null,
+    database_mode: Boolean(o.database_mode),
+    database: o.database && typeof o.database === 'object'
+      ? {
+          mode: str(rec(o.database).mode, 'database'),
+          accounts_view: nullableStr(rec(o.database).accounts_view) ?? undefined,
+          online_view: nullableStr(rec(o.database).online_view) ?? undefined,
+          note: nullableStr(rec(o.database).note) ?? undefined,
+        }
+      : null,
     uptime: { blueprint_seconds: toNum(uptime.blueprint_seconds) ?? 0, gateway_seconds: toNum(uptime.gateway_seconds) },
     cpu_percent: toNum(o.cpu_percent),
     memory_mb: toNum(o.memory_mb),
@@ -344,6 +353,8 @@ export function normalizeAuditEntries(raw: unknown): AuditEntry[] {
         result: str(r.result, '—'),
         detail: r.detail ?? null,
         correlation_id: r.correlation_id ?? null,
+        source: nullableStr(r.source),
+        actor_kind: nullableStr(r.actor_kind),
       } satisfies AuditEntry;
     })
     .filter((e) => e.action !== '—' || e.id !== '');

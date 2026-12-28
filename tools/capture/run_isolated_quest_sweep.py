@@ -66,6 +66,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import g4_db_mode as dbmode  # noqa: E402
 
 SCHEMA_VERSION = 1
 EXPECTED_TASK_COUNT = 910
@@ -305,6 +306,440 @@ def validate_full_limits(
         "time_budget": float(time_budget),
         "retry_replay_wait_ms": retry_replay_wait_ms,
     }
+
+
+# ---------------------------------------------------------------------------
+# Explicit DB-mode helpers (default file mode is untouched)
+# ---------------------------------------------------------------------------
+
+DEFAULT_DB_EXE = ROOT / "target/debug/tinsley-db.exe"
+DEFAULT_BASELINE_RESULT = "<USER_HOME>/tinsley-dev/g2-evidence/alpha-g1-sweep-result-2.json"
+DB_POLICY = "operator_only"
+DB_ACTOR = "operator:g4-sweep"
+DB_SECOND_LOGIN_POLICIES = ("takeover", "reject")
+MAX_DB_LEASE_SECS = 86400
+
+
+def framework_db_extra_args(ctx, work_dir: Path) -> list:
+    """Framework flags for explicit DB mode (paths only, never secrets)."""
+    if not ctx.get("db"):
+        return []
+    tmp = ctx["db"].get("tmp_dir") or str((Path(work_dir) / "db-tmp").resolve())
+    return [
+        "--db-mode",
+        "--db-exe", str(ctx["db"]["db_exe"]),
+        "--db-tmp-dir", tmp,
+        "--record-final-state",
+    ]
+
+
+def framework_db_env(ctx) -> dict | None:
+    """TINSLEY_* env for the framework child in DB mode (server+migrator URLs)."""
+    if not ctx.get("db"):
+        return None
+    urls = ctx["db_urls"]
+    return {
+        "TINSLEY_DATABASE_URL": urls["server_url"],
+        "TINSLEY_MIGRATOR_DATABASE_URL": urls["migrator_url"],
+    }
+
+
+def server_db_env(ctx) -> dict | None:
+    """Gated DB server env: storage mode + gate + URL + second-login/lease."""
+    if not ctx.get("db"):
+        return None
+    urls = ctx["db_urls"]
+    return {
+        "TINSLEY_STORAGE_MODE": "postgres",
+        "TINSLEY_ENABLE_G2_ACCOUNT_DB": "1",
+        "TINSLEY_DATABASE_URL": urls["server_url"],
+        "TINSLEY_SECOND_LOGIN_POLICY": str(ctx["db"]["second_login_policy"]),
+        "TINSLEY_LEASE_SECS": str(int(ctx["db"]["lease_secs"])),
+    }
+
+
+def server_role_env(ctx) -> dict:
+    """Clean env with only the server-role DB URL (for tools/db verification)."""
+    return dbmode.clean_pg_env({"TINSLEY_DATABASE_URL": ctx["db_urls"]["server_url"]})
+
+
+def ensure_db_ready(args, ctx: dict, work_dir: Path) -> dict | None:
+    """Create the dedicated DB if absent, migrate to schema 5, set operator policy."""
+    if not ctx.get("db"):
+        return None
+    db = ctx["db"]
+    if not db.get("tmp_dir"):
+        db["tmp_dir"] = str((Path(work_dir) / "db-tmp").resolve())
+    Path(db["tmp_dir"]).mkdir(parents=True, exist_ok=True)
+    try:
+        setup = dbmode.ensure_sweep_database(
+            ctx["db_secrets"],
+            database=db["database"],
+            pg_bin=args.pg_bin,
+            db_exe=Path(args.db_exe).resolve(),
+            tools_exe=Path(args.tools_exe).resolve(),
+            policy=DB_POLICY,
+            actor=DB_ACTOR,
+        )
+        env = server_role_env(ctx)
+        health = dbmode.verify_db_health(Path(args.db_exe).resolve(), env=env)
+        policy = dbmode.registration_policy_get(Path(args.tools_exe).resolve(), env=env)
+    except dbmode.DbModeError as e:
+        raise SweepError(f"DB mode setup/verification failed: {e}") from None
+    if policy.get("policy") != DB_POLICY:
+        raise SweepError(
+            f"DB registration policy is {policy.get('policy')!r}, expected {DB_POLICY!r}"
+        )
+    db["setup"] = copy.deepcopy(setup)
+    db["preflight"] = {
+        "checked_at": iso_utc(),
+        "health": health["health"],
+        "schema_version": health["schema_version"],
+        "policy": policy,
+    }
+    return db
+
+
+def db_provenance(ctx: dict):
+    """Safe-to-serialize DB provenance block (no URLs/passwords/tokens)."""
+    if not ctx.get("db"):
+        return None
+    return copy.deepcopy(ctx["db"])
+
+
+# ---------------------------------------------------------------------------
+# Baseline comparison
+# ---------------------------------------------------------------------------
+
+COMPARE_FIELD_GROUPS = {
+    "progression": [
+        "actions", "side_actions", "finish", "step_updates", "persisted_finish",
+        "reconnect_checked", "reconnect_unchanged", "reconnect_duplicate_finish",
+        "verification_category", "seeded_prerequisites", "fixture_assisted",
+        "completion_fixture_kinds", "setup_fixture_kinds", "type20_deps",
+        "world_time_driver", "item_handin_driver", "delivery_trigger_tasks",
+        "delivery_trigger_fixture_kind", "fixture_writes",
+    ],
+    "rewards": ["reward_frames", "newcomer_chars", "newcomer_events"],
+    "successor": [
+        "letter_waits", "letter_23002_login_ids", "world_time_waits",
+        "item_handin_waits",
+    ],
+}
+
+
+def _norm_fixture_writes(rows):
+    out = []
+    for w in rows or []:
+        if not isinstance(w, dict):
+            out.append(w)
+            continue
+        out.append({
+            "kind": w.get("kind"),
+            "completion_affecting": bool(w.get("completion_affecting")),
+            "action_id": w.get("action_id"),
+            "detail": w.get("detail"),
+        })
+    return out
+
+
+def _norm_letter_waits(rows):
+    keys = (
+        "action_id", "wait_type", "letter_id", "option_id", "request_cmd",
+        "delivered_23002", "trigger_int_args", "delivery_trigger_task",
+        "delivery_trigger_fixture",
+    )
+    return [{k: (r or {}).get(k) for k in keys} for r in (rows or [])]
+
+
+def _norm_world_time_waits(rows):
+    keys = (
+        "action_id", "owner", "role", "target_minute", "request_cmd",
+        "wait_step_id", "wait_step_idx", "reply_20013", "reply_20013_before_10302",
+        "wait_action_progress_1", "step_advanced_in_row", "persisted_past_wait",
+        "persisted_clock_exact", "persisted_clock_anchor", "reconnect_checked",
+        "reconnect_state_unchanged", "reconnect_clock_safe",
+    )
+    return [{k: (r or {}).get(k) for k in keys} for r in (rows or [])]
+
+
+def _norm_item_handin_waits(rows):
+    keys = (
+        "action_id", "owner", "role", "request_cmd", "cost", "wait_step_id",
+        "wait_step_idx", "next_step_id", "ack_result", "ack_progress",
+        "spend_frame_10212", "step_advanced_in_row", "persisted_past_wait",
+        "persisted_cost_items_zero", "reconnect_checked", "reconnect_state_unchanged",
+        "reconnect_cost_items_zero", "reconnect_ack_10304_count",
+        "reconnect_spend_frame_10212",
+    )
+    out = []
+    for r in rows or []:
+        d = {k: (r or {}).get(k) for k in keys}
+        d["grant_events"] = [
+            {k: (g or {}).get(k) for k in (
+                "action_id", "items", "ack_result", "ack_progress",
+                "bag_change_10212", "award_10217",
+            )}
+            for g in ((r or {}).get("grant_events") or [])
+        ]
+        out.append(d)
+    return out
+
+
+def _norm_field(field: str, value):
+    if field == "fixture_writes":
+        return _norm_fixture_writes(value)
+    if field == "letter_waits":
+        return _norm_letter_waits(value)
+    if field == "world_time_waits":
+        return _norm_world_time_waits(value)
+    if field == "item_handin_waits":
+        return _norm_item_handin_waits(value)
+    return value
+
+
+def _short_json(value, limit: int = 400):
+    try:
+        text = json.dumps(value, sort_keys=True, default=str)
+    except Exception:
+        text = repr(value)
+    return text if len(text) <= limit else text[:limit] + "...<truncated>"
+
+
+def compare_reports_to_baseline(
+    candidate_doc: dict,
+    baseline_doc: dict,
+    *,
+    candidate_mode: str = "postgres",
+    baseline_path: str | None = None,
+    baseline_sha256: str | None = None,
+    partial: bool = False,
+) -> dict:
+    """Task-by-task identity/status/progression/rewards/successor comparison.
+
+    Compares the candidate report's final merged rows against an accepted
+    baseline result document. Mismatches are recorded verbatim (never
+    auto-reclassified or hidden).
+    """
+    base_rows = {}
+    for r in baseline_doc.get("results") or []:
+        if isinstance(r, dict) and r.get("task_id") is not None:
+            base_rows[str(r["task_id"])] = r
+    cand_rows = {}
+    for r in candidate_doc.get("results") or []:
+        if isinstance(r, dict) and r.get("task_id") is not None:
+            cand_rows[str(r["task_id"])] = r
+    base_ids = canonical_task_keys(base_rows)
+    cand_ids = canonical_task_keys(cand_rows)
+    base_set, cand_set = set(base_ids), set(cand_ids)
+    compared_ids = [tid for tid in cand_ids if tid in base_set]
+    missing_in_candidate = sorted(base_set - cand_set, key=lambda x: (len(x), x))
+    extra_in_candidate = sorted(cand_set - base_set, key=lambda x: (len(x), x))
+
+    base_prov = baseline_doc.get("provenance") or {}
+    cand_prov = candidate_doc.get("provenance") or {}
+    base_counts = baseline_doc.get("counts") or {}
+    cand_counts = candidate_doc.get("counts") or {}
+
+    def counts_equal(a, b):
+        norm = lambda d: {str(k): int(v) for k, v in (d or {}).items() if isinstance(v, (int, float))}
+        return dict(sorted(norm(a).items())) == dict(sorted(norm(b).items()))
+
+    status_mismatches = []
+    field_mismatches = []
+    task_by_task = []
+    group_counts = {g: 0 for g in COMPARE_FIELD_GROUPS}
+    for tid in compared_ids:
+        b = base_rows[tid]
+        c = cand_rows[tid]
+        diffs = []
+        if str(b.get("status")) != str(c.get("status")):
+            entry = {
+                "task_id": tid,
+                "baseline_status": b.get("status"),
+                "candidate_status": c.get("status"),
+                "baseline_reason": b.get("reason"),
+                "candidate_reason": c.get("reason"),
+                "baseline_errors": b.get("errors"),
+                "candidate_errors": c.get("errors"),
+            }
+            status_mismatches.append(entry)
+            diffs.append({"category": "status", "field": "status",
+                          "baseline": b.get("status"), "candidate": c.get("status")})
+        if str(b.get("task_type")) != str(c.get("task_type")):
+            diffs.append({"category": "identity", "field": "task_type",
+                          "baseline": b.get("task_type"), "candidate": c.get("task_type")})
+            field_mismatches.append({"task_id": tid, "category": "identity", "field": "task_type",
+                                     "baseline": b.get("task_type"), "candidate": c.get("task_type")})
+        if str(b.get("status")) != "passed" and str(c.get("status")) != "passed":
+            # Non-passed rows: status + reason identity is the contract.
+            if b.get("reason") != c.get("reason"):
+                diffs.append({"category": "status", "field": "reason",
+                              "baseline": _short_json(b.get("reason")), "candidate": _short_json(c.get("reason"))})
+                field_mismatches.append({"task_id": tid, "category": "status", "field": "reason",
+                                         "baseline": _short_json(b.get("reason")), "candidate": _short_json(c.get("reason"))})
+        else:
+            for group, fields in COMPARE_FIELD_GROUPS.items():
+                for field in fields:
+                    bv = _norm_field(field, b.get(field))
+                    cv = _norm_field(field, c.get(field))
+                    if bv == cv:
+                        continue
+                    group_counts[group] += 1
+                    diff = {
+                        "category": group, "field": field,
+                        "baseline": _short_json(bv), "candidate": _short_json(cv),
+                    }
+                    diffs.append(diff)
+                    field_mismatches.append({"task_id": tid, **diff})
+        task_by_task.append({
+            "task_id": tid,
+            "baseline_status": b.get("status"),
+            "candidate_status": c.get("status"),
+            "matches_baseline": not diffs,
+            "diff_count": len(diffs),
+            "diffs": diffs,
+        })
+
+    base_digest = base_prov.get("task_ids_digest")
+    cand_digest = cand_prov.get("task_ids_digest") or tasks_digest(cand_ids)
+    base_ds = base_prov.get("dataset_set_sha256")
+    cand_ds = cand_prov.get("dataset_set_sha256")
+    tasks_with_diffs = [t["task_id"] for t in task_by_task if not t["matches_baseline"]]
+    summary = {
+        "candidate_mode": candidate_mode,
+        "partial": bool(partial),
+        "baseline_task_count": len(base_ids),
+        "candidate_task_count": len(cand_ids),
+        "compared_task_count": len(compared_ids),
+        "uncompared_baseline_task_count": len(missing_in_candidate),
+        "counts_match": counts_equal(base_counts, cand_counts),
+        "task_ids_digest_match": base_digest == cand_digest,
+        "dataset_set_sha256_match": base_ds == cand_ds,
+        "full_task_identity_match": (len(base_ids) == len(cand_ids) and base_set == cand_set and base_digest == cand_digest),
+        "status_mismatch_count": len(status_mismatches),
+        "field_mismatch_count": len(field_mismatches),
+        "field_mismatch_counts_by_group": group_counts,
+        "tasks_with_diffs_count": len(tasks_with_diffs),
+        "tasks_with_diffs": tasks_with_diffs[:200],
+        "all_status_match": not status_mismatches,
+        "all_compared_fields_match": not field_mismatches,
+        "identical_to_baseline": (not status_mismatches and not field_mismatches and not extra_in_candidate
+                                  and not missing_in_candidate and base_digest == cand_digest),
+    }
+    return {
+        "schema_version": 1,
+        "generated": iso_utc(),
+        "baseline": {
+            "path": baseline_path,
+            "sha256": baseline_sha256,
+            "generated": baseline_doc.get("generated"),
+            "tested_commit": baseline_doc.get("tested_commit"),
+            "counts": base_counts,
+            "task_count": base_prov.get("task_count", len(base_ids)),
+            "task_ids_digest": base_digest,
+            "dataset_set_sha256": base_ds,
+        },
+        "candidate": {
+            "mode": candidate_mode,
+            "generated": candidate_doc.get("generated"),
+            "tested_commit": candidate_doc.get("tested_commit"),
+            "counts": cand_counts,
+            "task_count": len(cand_ids),
+            "task_ids_digest": cand_digest,
+            "dataset_set_sha256": cand_ds,
+        },
+        "identity": {
+            "missing_in_candidate": missing_in_candidate,
+            "extra_in_candidate": extra_in_candidate,
+            "task_ids_digest_match": base_digest == cand_digest,
+            "count_match": len(base_ids) == len(cand_ids),
+            "task_type_mismatch_count": sum(
+                1 for t in field_mismatches if t["field"] == "task_type"
+            ),
+        },
+        "status": {
+            "match_count": len(compared_ids) - len(status_mismatches),
+            "mismatch_count": len(status_mismatches),
+            "mismatches": status_mismatches,
+        },
+        "fields": {
+            "compared_fields": COMPARE_FIELD_GROUPS,
+            "mismatch_count": len(field_mismatches),
+            "mismatch_counts_by_group": group_counts,
+            "mismatches": field_mismatches[:500],
+            "mismatch_list_truncated": len(field_mismatches) > 500,
+        },
+        "task_by_task": task_by_task,
+        "summary": summary,
+    }
+
+
+def baseline_compare_summary(cmp: dict) -> dict:
+    """Compact compare block safe to inline in report provenance."""
+    if not cmp:
+        return {}
+    return {
+        "baseline": cmp.get("baseline"),
+        "candidate": cmp.get("candidate"),
+        "identity": cmp.get("identity"),
+        "status": cmp.get("status"),
+        "fields_mismatch_count": (cmp.get("fields") or {}).get("mismatch_count"),
+        "fields_mismatch_counts_by_group": (cmp.get("fields") or {}).get("mismatch_counts_by_group"),
+        "fields_mismatches_sample": ((cmp.get("fields") or {}).get("mismatches") or [])[:50],
+        "summary": cmp.get("summary"),
+    }
+
+
+def render_baseline_compare_markdown(cmp: dict) -> str:
+    s = cmp.get("summary") or {}
+    b = cmp.get("baseline") or {}
+    c = cmp.get("candidate") or {}
+    lines = [
+        "# DB-mode sweep vs accepted baseline",
+        "",
+        f"Generated {cmp.get('generated')}.",
+        f"Candidate mode: `{s.get('candidate_mode')}`  ",
+        f"Baseline: `{b.get('path')}` (sha256 `{b.get('sha256')}`)  ",
+        "",
+        "| Metric | Baseline | Candidate |",
+        "|---|---:|---:|",
+        f"| Tasks | {s.get('baseline_task_count')} | {s.get('candidate_task_count')} |",
+    ]
+    for status in sorted(set(b.get("counts") or {}) | set(c.get("counts") or {})):
+        lines.append(
+            f"| status `{status}` | {(b.get('counts') or {}).get(status, 0)} | {(c.get('counts') or {}).get(status, 0)} |"
+        )
+    lines += [
+        "",
+        f"- task_ids_digest match: **{s.get('task_ids_digest_match')}**",
+        f"- dataset_set_sha256 match: **{s.get('dataset_set_sha256_match')}**",
+        f"- counts match: **{s.get('counts_match')}**",
+        f"- status mismatches: **{s.get('status_mismatch_count')}**",
+        f"- field mismatches: **{s.get('field_mismatch_count')}** (by group: {s.get('field_mismatch_counts_by_group')})",
+        f"- tasks with diffs: **{s.get('tasks_with_diffs_count')}**",
+        f"- identical_to_baseline: **{s.get('identical_to_baseline')}**",
+        "",
+    ]
+    mism = (cmp.get("status") or {}).get("mismatches") or []
+    if mism:
+        lines += ["## Status mismatches", "", "| Task | Baseline | Candidate | Candidate errors |", "|---|---|---|---|"]
+        for m in mism[:200]:
+            errs = "; ".join(str(x) for x in (m.get("candidate_errors") or []))[:200]
+            lines.append(
+                f"| {m.get('task_id')} | {m.get('baseline_status')} | {m.get('candidate_status')} | {errs} |"
+            )
+        lines.append("")
+    fm = (cmp.get("fields") or {}).get("mismatches") or []
+    if fm:
+        lines += ["## Field mismatches (first 100)", "", "| Task | Group | Field | Baseline | Candidate |", "|---|---|---|---|---|"]
+        for m in fm[:100]:
+            lines.append(
+                f"| {m.get('task_id')} | {m.get('category')} | {m.get('field')} | "
+                f"`{str(m.get('baseline'))[:120]}` | `{str(m.get('candidate'))[:120]}` |"
+            )
+        lines.append("")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -790,7 +1225,7 @@ def verify_dataset_lock(lock: dict, provenance: dict, pin: dict, task_ids) -> No
 # Isolated server stage
 # ---------------------------------------------------------------------------
 
-def build_server_env(stage_data: Path, gate_port: int, http_port: int) -> dict:
+def build_server_env(stage_data: Path, gate_port: int, http_port: int, extra_env: dict | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("TINSLEY_")}
     env.update({
         "TINSLEY_DATA_DIR": str(Path(stage_data).resolve()),
@@ -802,6 +1237,10 @@ def build_server_env(stage_data: Path, gate_port: int, http_port: int) -> dict:
         "TINSLEY_HTTP_PORT": str(http_port),
         "RUST_LOG": "info",
     })
+    # Explicit DB mode only: gated PostgreSQL storage variables are merged in
+    # here and never written to argv, logs, or provenance (URLs are secrets).
+    if extra_env:
+        env.update(extra_env)
     # Deliberately absent: TINSLEY_SAVED_DIR, TINSLEY_MANIFEST,
     # TINSLEY_GATE_FORWARD, TINSLEY_UDP_*, TINSLEY_PROBE_FILE,
     # TINSLEY_RECORD_PROFILE, TINSLEY_FINISHED_PT.
@@ -859,10 +1298,10 @@ class IsolatedStage:
         self.provenance_path.write_text(json.dumps(prov, indent=1), encoding="utf-8")
         return prov
 
-    def start(self, server_exe: Path, gate_port: int, http_port: int, timeout: float = 20.0) -> None:
+    def start(self, server_exe: Path, gate_port: int, http_port: int, timeout: float = 20.0, extra_env: dict | None = None) -> None:
         if self.proc is not None:
             raise SweepError(f"stage {self.name}: server already started")
-        env = build_server_env(self.data_dir, gate_port, http_port)
+        env = build_server_env(self.data_dir, gate_port, http_port, extra_env=extra_env)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_handle = open(self.log_path, "wb")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -954,6 +1393,8 @@ def run_framework(
     task: str | None = None,
     timeout: float = 1800.0,
     replay_wait_ms: int | None = None,
+    extra_args: list[str] | None = None,
+    env_extra: dict[str, str] | None = None,
 ) -> dict:
     out_json = Path(out_json)
     out_md = Path(out_md)
@@ -976,7 +1417,13 @@ def run_framework(
         cmd += ["--task", str(task)]
     elif shard_count > 1:
         cmd += ["--shard-count", str(shard_count), "--shard-index", str(shard_index)]
+    if extra_args:
+        cmd += [str(x) for x in extra_args]
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("TINSLEY_")}
+    # Explicit DB mode only: DB URL variables are passed to the framework via
+    # its child environment (never argv, never printed, never in provenance).
+    if env_extra:
+        env.update(env_extra)
     started = time.time()
     popen_kwargs = {
         "cwd": str(ROOT),
@@ -1634,6 +2081,74 @@ def collect_context(args) -> dict:
     lock = None
     if args.dataset_lock:
         lock = load_dataset_lock(args.dataset_lock)
+    db = None
+    db_urls = None
+    db_secrets = None
+    baseline_doc = None
+    baseline_meta = None
+    if getattr(args, "db_mode", False):
+        lease = int(getattr(args, "db_lease_secs", 300))
+        if not (1 <= lease <= MAX_DB_LEASE_SECS):
+            raise SweepError(f"--db-lease-secs must be in 1..{MAX_DB_LEASE_SECS}, got {lease}")
+        second_login = str(getattr(args, "db_second_login_policy", "takeover"))
+        if second_login not in DB_SECOND_LOGIN_POLICIES:
+            raise SweepError(
+                f"--db-second-login-policy must be one of {DB_SECOND_LOGIN_POLICIES}, got {second_login!r}"
+            )
+        db_exe = Path(args.db_exe).resolve()
+        if not db_exe.is_file():
+            raise SweepError(f"--db-exe binary not found: {db_exe}")
+        if not Path(args.tools_exe).is_file():
+            raise SweepError(f"--tools-exe binary not found: {args.tools_exe}")
+        try:
+            db_secrets = dbmode.load_db_secrets(args.secrets_file)
+            db_urls = dbmode.secrets_url_set(db_secrets, args.db_name)
+        except dbmode.DbModeError as e:
+            raise SweepError(f"DB mode prerequisite failed: {e}") from None
+        db = {
+            "mode": "postgres",
+            "database": args.db_name,
+            "target": dbmode.redact_db_target(db_urls["server_url"]),
+            "db_exe": str(db_exe),
+            "tmp_dir": str(Path(args.db_tmp_dir).resolve()) if args.db_tmp_dir else "",
+            "second_login_policy": second_login,
+            "lease_secs": lease,
+            "registration_policy": DB_POLICY,
+            "account_model": "per-task disposable accounts (fresh password, operator_only registration)",
+            "seed_path": "tinsley-db g3-import-state envelope import per task",
+            "gates": {
+                "TINSLEY_STORAGE_MODE": "postgres",
+                "TINSLEY_ENABLE_G2_ACCOUNT_DB": "1",
+            },
+            "secrets_logged": False,
+            "setup": None,
+            "preflight": None,
+            "post_check": None,
+        }
+        baseline_path = args.baseline_result or DEFAULT_BASELINE_RESULT
+        bp = Path(baseline_path)
+        if not bp.is_file():
+            raise SweepError(f"accepted baseline result not found: {bp}")
+        try:
+            baseline_doc = json.loads(bp.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise SweepError(f"invalid baseline JSON {bp}: {e}") from e
+        if not isinstance(baseline_doc.get("results"), list):
+            raise SweepError(f"baseline result missing results list: {bp}")
+        baseline_meta = {
+            "path": str(bp),
+            "sha256": sha256_file(bp),
+            "generated": baseline_doc.get("generated"),
+            "tested_commit": baseline_doc.get("tested_commit"),
+            "counts": baseline_doc.get("counts"),
+            "task_count": len(baseline_doc.get("results") or []),
+        }
+    elif args.baseline_result:
+        bp = Path(args.baseline_result)
+        if not bp.is_file():
+            raise SweepError(f"baseline result not found: {bp}")
+        baseline_doc = json.loads(bp.read_text(encoding="utf-8"))
+        baseline_meta = {"path": str(bp), "sha256": sha256_file(bp), "generated": baseline_doc.get("generated")}
     return {
         "source_data": source_data,
         "tasks_doc": tasks_doc,
@@ -1646,6 +2161,11 @@ def collect_context(args) -> dict:
         "lock": lock,
         "framework_path": str(Path(args.framework).resolve()),
         "compat_report_path": str(Path(args.compat_report).resolve()),
+        "db": db,
+        "db_urls": db_urls,
+        "db_secrets": db_secrets,
+        "baseline_doc": baseline_doc,
+        "baseline_meta": baseline_meta,
     }
 
 
@@ -1667,6 +2187,23 @@ def verify_context_end(ctx: dict, provenance: dict | None = None) -> None:
         raise SweepError(f"source tree became dirty during sweep: {pin2['dirty_source_paths'][:8]}")
     if provenance is not None:
         verify_datasets_unchanged(ctx["source_data"], provenance, "source data")
+    if ctx.get("db"):
+        env = server_role_env(ctx)
+        try:
+            health = dbmode.verify_db_health(ctx["db"]["db_exe"], env=env)
+            policy = dbmode.registration_policy_get(ctx["pin"]["tools_path"], env=env)
+        except dbmode.DbModeError as e:
+            raise SweepError(f"DB health re-check failed after sweep: {e}") from None
+        if policy.get("policy") != DB_POLICY:
+            raise SweepError(
+                f"DB registration policy is {policy.get('policy')!r}, expected {DB_POLICY!r}"
+            )
+        ctx["db"]["post_check"] = {
+            "checked_at": iso_utc(),
+            "health": health["health"],
+            "schema_version": health["schema_version"],
+            "policy": policy,
+        }
 
 
 def write_provenance_summary(work_dir: Path, ctx: dict, provenance: dict, extra: dict) -> Path:
@@ -1701,18 +2238,22 @@ def run_dry_run(args, ctx, work_dir: Path) -> int:
     check_stage_residue_after = check_stage_residue(stage.data_dir)
     if check_stage_residue_after["unexpected"]:
         raise SweepError(f"dry-run stage has unexpected files: {check_stage_residue_after['unexpected'][:10]}")
+    ensure_db_ready(args, ctx, work_dir)
     verify_context_end(ctx, prov)
 
     lock = build_dataset_lock(prov, ctx["pin"], ctx["task_ids"], args.expected_task_count)
     lock_path = work_dir / "dataset-lock.json"
     lock_path.write_text(json.dumps(lock, indent=1), encoding="utf-8")
-    summary_path = write_provenance_summary(work_dir, ctx, prov, {
+    dry_extra = {
         "mode": "dry-run",
         "validator": validator,
         "dataset_lock": str(lock_path.resolve()),
         "work_dir": str(work_dir.resolve()),
         "stage_started": False,
-    })
+    }
+    if ctx.get("db"):
+        dry_extra["db"] = db_provenance(ctx)
+    summary_path = write_provenance_summary(work_dir, ctx, prov, dry_extra)
     print(f"DRY-RUN PASS work_dir={work_dir.resolve()}")
     print(f"  commit={ctx['pin']['commit_short']} head={ctx['pin']['commit']} source_clean={ctx['pin']['source_clean']}")
     print(f"  server_sha256={ctx['pin']['server_sha256']} tools_sha256={ctx['pin']['tools_sha256']}")
@@ -1721,6 +2262,20 @@ def run_dry_run(args, ctx, work_dir: Path) -> int:
     print(f"  ports_free=gate:{ctx['gate_port']},http:{ctx['http_port']} loopback={LOOPBACK_HOST}")
     print(f"  stage={prov['staged_data_dir']} isolated=True")
     print(f"  validator={validator.get('summary','')}")
+    if ctx.get("db"):
+        db = ctx["db"]
+        setup = db.get("setup") or {}
+        health = (db.get("preflight") or {}).get("health") or {}
+        print(
+            f"  db_mode=postgres database={db['database']} target={db['target'].get('host')}:{db['target'].get('port')}"
+            f" created_new={setup.get('created_new')} schema_version={health.get('schema_version')}"
+            f" policy={(db.get('preflight') or {}).get('policy', {}).get('policy')}"
+            f" second_login={db['second_login_policy']} lease_secs={db['lease_secs']}"
+        )
+        print(
+            f"  baseline={ctx['baseline_meta']['path']} sha256={ctx['baseline_meta']['sha256']}"
+            f" tasks={len(ctx['baseline_doc'].get('results') or [])} counts={ctx['baseline_doc'].get('counts')}"
+        )
     for w in ctx["warnings"]:
         print(f"  WARNING: {w}")
     print(f"  lock={lock_path.resolve()}")
@@ -1755,12 +2310,16 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
     if ctx["lock"]:
         verify_dataset_lock(ctx["lock"], prov, ctx["pin"], ctx["task_ids"])
     validator = run_validator(stage.data_dir)
+    ensure_db_ready(args, ctx, work_dir)
     results = []
     rows_by_id = {}
     stage_started = False
     stopped_rc = None
     try:
-        stage.start(Path(args.server_exe), ctx["gate_port"], ctx["http_port"])
+        start_kwargs = {}
+        if ctx.get("db"):
+            start_kwargs["extra_env"] = server_db_env(ctx)
+        stage.start(Path(args.server_exe), ctx["gate_port"], ctx["http_port"], **start_kwargs)
         stage_started = True
         for tid in smoke_tasks:
             out_json = work_dir / "smoke" / f"task-{tid}.json"
@@ -1768,10 +2327,14 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
             wait_kwargs = {}
             if initial_replay_wait is not None:
                 wait_kwargs["replay_wait_ms"] = initial_replay_wait
+            fw_kwargs = {}
+            if ctx.get("db"):
+                fw_kwargs["extra_args"] = framework_db_extra_args(ctx, work_dir)
+                fw_kwargs["env_extra"] = framework_db_env(ctx)
             res = run_framework(
                 Path(args.framework), Path(args.tools_exe), ctx["gate_port"], stage.data_dir,
                 out_json, out_md, task=tid, timeout=min(args.framework_timeout, 600.0),
-                **wait_kwargs,
+                **fw_kwargs, **wait_kwargs,
             )
             meta = {
                 "task_id": tid, "ok": res["ok"], "returncode": res.get("returncode"),
@@ -1851,6 +2414,20 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
         warnings=ctx["warnings"],
         replay_wait=replay_wait_block,
     )
+    smoke_cmp = None
+    if ctx.get("db"):
+        smoke_report["provenance"]["db"] = db_provenance(ctx)
+        if ctx.get("baseline_doc") is not None:
+            smoke_cmp = compare_reports_to_baseline(
+                smoke_report, ctx["baseline_doc"], candidate_mode="postgres",
+                baseline_path=ctx["baseline_meta"]["path"],
+                baseline_sha256=ctx["baseline_meta"]["sha256"], partial=True,
+            )
+            smoke_report["baseline_compare"] = smoke_cmp
+            (work_dir / "db-baseline-compare.json").write_text(
+                json.dumps(smoke_cmp, indent=1), encoding="utf-8")
+            (work_dir / "db-baseline-compare.md").write_text(
+                render_baseline_compare_markdown(smoke_cmp) + "\n", encoding="utf-8")
     verification = verify_partial_report(
         smoke_report, ctx["tasks_doc"], ctx["compat_doc"], prov, ctx["pin"],
         smoke_tasks, ctx.get("expected_task_count", len(ctx["task_ids"])),
@@ -1884,15 +2461,22 @@ def run_smoke(args, ctx, work_dir: Path) -> int:
         "warnings": ctx["warnings"],
         "smoke_ok": all(r.get("ok") for r in results if "task_id" in r),
     }
+    if ctx.get("db"):
+        summary["db"] = db_provenance(ctx)
+        if smoke_cmp is not None:
+            summary["baseline_compare"] = baseline_compare_summary(smoke_cmp)
     summary_path = work_dir / "smoke-summary.json"
     summary_path.write_text(json.dumps(summary, indent=1), encoding="utf-8")
-    write_provenance_summary(work_dir, ctx, prov, {
+    smoke_extra = {
         "mode": "smoke", "partial": True, "validator": validator,
         "smoke_summary": str(summary_path.resolve()),
         "smoke_report": str(smoke_report_path.resolve()),
         "scope": smoke_report["scope"],
         "stage_started": stage_started, "server_stop_returncode": stopped_rc,
-    })
+    }
+    if ctx.get("db"):
+        smoke_extra["db"] = db_provenance(ctx)
+    write_provenance_summary(work_dir, ctx, prov, smoke_extra)
     if not getattr(args, "keep_stage_data", False):
         shutil.rmtree(stage.root, ignore_errors=True)
     failed = [r for r in results if not r.get("ok")]
@@ -1973,6 +2557,9 @@ def execute_shard_wave(
     port_overrides: dict | None = None,
     max_workers: int = 1,
     replay_wait_ms: int | None = None,
+    extra_env: dict | None = None,
+    framework_extra_args: list[str] | None = None,
+    framework_env: dict | None = None,
 ) -> dict:
     """Run a batch of shards, each against its own staged data and server ports.
 
@@ -1982,7 +2569,13 @@ def execute_shard_wave(
     index so callers can append attempt metadata and merge deterministically
     regardless of completion order. All started servers are stopped even when
     a shard fails.
+
+    File mode is the default: ``extra_env``/``framework_extra_args``/
+    ``framework_env`` are only forwarded to the stage server / framework child
+    when explicitly supplied (DB mode), so file-mode call signatures and mocks
+    are unchanged.
     """
+    db_mode = extra_env is not None or framework_extra_args is not None or framework_env is not None
     indices = sorted(int(i) for i in indices)
     if not indices:
         raise SweepError("shard wave has no shard indices")
@@ -2028,13 +2621,22 @@ def execute_shard_wave(
             "out_json": str(out_json.resolve()),
             "error": None,
         }
+        if db_mode:
+            meta["storage_mode"] = "postgres"
         doc = None
         stop_rc = None
         try:
-            stage.start(server_exe, gate_port, http_port)
+            start_kwargs = {}
+            if extra_env is not None:
+                start_kwargs["extra_env"] = extra_env
+            stage.start(server_exe, gate_port, http_port, **start_kwargs)
             wait_kwargs = {}
             if replay_wait_ms is not None:
                 wait_kwargs["replay_wait_ms"] = replay_wait_ms
+            if framework_extra_args is not None:
+                wait_kwargs["extra_args"] = framework_extra_args
+            if framework_env is not None:
+                wait_kwargs["env_extra"] = framework_env
             res = run_framework(
                 framework, tools_exe, gate_port, stage.data_dir,
                 out_json, out_md, shard_index=idx, shard_count=shard_count,
@@ -2141,6 +2743,20 @@ def run_full(args, ctx, work_dir: Path) -> int:
     }
     deadline = time.monotonic() + time_budget
     plan = plan_shards(task_ids, shard_count)
+    db_mode = bool(ctx.get("db"))
+    ensure_db_ready(args, ctx, work_dir)
+    db_wave_kwargs = {}
+    db_fw_kwargs = {}
+    if db_mode:
+        db_wave_kwargs = {
+            "extra_env": server_db_env(ctx),
+            "framework_extra_args": framework_db_extra_args(ctx, work_dir),
+            "framework_env": framework_db_env(ctx),
+        }
+        db_fw_kwargs = {
+            "extra_args": db_wave_kwargs["framework_extra_args"],
+            "env_extra": db_wave_kwargs["framework_env"],
+        }
 
     main_stage = None
     main_prov = None
@@ -2178,6 +2794,7 @@ def run_full(args, ctx, work_dir: Path) -> int:
                 port_overrides=port_overrides,
                 max_workers=parallel_shards,
                 replay_wait_ms=initial_replay_wait_ms,
+                **db_wave_kwargs,
             )
             # Append in deterministic shard-index order, never completion order.
             for idx in batch_indices:
@@ -2223,8 +2840,11 @@ def run_full(args, ctx, work_dir: Path) -> int:
         used_ports.update((gate_port, http_port))
         round_overrides = {}
         round_meta_by_tid = {}
+        db_start_kwargs = {}
+        if db_mode:
+            db_start_kwargs["extra_env"] = db_wave_kwargs["extra_env"]
         try:
-            stage.start(Path(args.server_exe), gate_port, http_port)
+            stage.start(Path(args.server_exe), gate_port, http_port, **db_start_kwargs)
             for tid in failed_ids:
                 remaining = _budget_remaining(deadline, time_budget, f"task retry round {retry_round}")
                 out_json = work_dir / "retries" / f"retry-{retry_round}-{tid}.json"
@@ -2234,6 +2854,7 @@ def run_full(args, ctx, work_dir: Path) -> int:
                     out_json, out_md, task=tid,
                     timeout=min(framework_timeout, 900.0, remaining),
                     replay_wait_ms=retry_replay_wait_ms,
+                    **db_fw_kwargs,
                 )
                 meta = {
                     "kind": "task_retry", "round": retry_round, "task_id": tid,
@@ -2245,6 +2866,8 @@ def run_full(args, ctx, work_dir: Path) -> int:
                     "out_json": str(out_json.resolve()),
                     "error": res.get("error"),
                 }
+                if db_mode:
+                    meta["storage_mode"] = "postgres"
                 if res["ok"] and res.get("doc") is not None:
                     try:
                         row = validate_task_document(res["doc"], tid, f"retry {retry_round} task {tid}")
@@ -2329,6 +2952,9 @@ def run_full(args, ctx, work_dir: Path) -> int:
         },
         "results": ordered,
     }
+    if db_mode:
+        report["provenance"]["storage_mode"] = "postgres"
+        report["provenance"]["db"] = db_provenance(ctx)
     verify_merged_report(
         report, ctx["tasks_doc"], ctx["compat_doc"], main_prov, ctx["pin"],
         expected,
@@ -2339,14 +2965,35 @@ def run_full(args, ctx, work_dir: Path) -> int:
     )
     verify_datasets_unchanged(ctx["source_data"], main_prov, "source data after full sweep")
     verify_context_end(ctx, main_prov)
+    # DB provenance is complete only after the post-sweep health/policy check.
+    if db_mode:
+        report["provenance"]["db"] = db_provenance(ctx)
+
+    full_cmp = None
+    if ctx.get("baseline_doc") is not None:
+        full_cmp = compare_reports_to_baseline(
+            report, ctx["baseline_doc"],
+            candidate_mode="postgres" if db_mode else "file",
+            baseline_path=ctx["baseline_meta"]["path"],
+            baseline_sha256=ctx["baseline_meta"]["sha256"],
+            partial=False,
+        )
+        report["baseline_compare"] = full_cmp
+        cmp_json = work_dir / "db-baseline-compare.json"
+        cmp_md = work_dir / "db-baseline-compare.md"
+        cmp_json.write_text(json.dumps(full_cmp, indent=1), encoding="utf-8")
+        cmp_md.write_text(render_baseline_compare_markdown(full_cmp) + "\n", encoding="utf-8")
 
     out_json = Path(args.out_json).resolve() if args.out_json else (work_dir / "quest-executable-results.json")
     out_md = Path(args.out_md).resolve() if args.out_md else (work_dir / "quest-executable-results.md")
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_md.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(report, indent=1), encoding="utf-8")
-    out_md.write_text(render_markdown(report) + "\n", encoding="utf-8")
-    write_provenance_summary(work_dir, ctx, main_prov, {
+    md_text = render_markdown(report) + "\n"
+    if full_cmp is not None:
+        md_text += "\n" + render_baseline_compare_markdown(full_cmp) + "\n"
+    out_md.write_text(md_text, encoding="utf-8")
+    prov_extra = {
         "mode": "full",
         "dataset_lock": str(Path(args.dataset_lock).resolve()) if args.dataset_lock else "",
         "out_json": str(out_json),
@@ -2358,7 +3005,12 @@ def run_full(args, ctx, work_dir: Path) -> int:
         "retry_replay_wait_ms": retry_replay_wait_ms,
         "retry_attempts": retry_history,
         "override_attempts": override_history,
-    })
+    }
+    if db_mode:
+        prov_extra["db"] = db_provenance(ctx)
+    if full_cmp is not None:
+        prov_extra["baseline_compare"] = baseline_compare_summary(full_cmp)
+    write_provenance_summary(work_dir, ctx, main_prov, prov_extra)
     if not args.keep_stage_data:
         for child in work_dir.iterdir():
             if child.is_dir() and child.name.startswith("stage-"):
@@ -2367,6 +3019,23 @@ def run_full(args, ctx, work_dir: Path) -> int:
     print(f"  commit={ctx['pin']['commit_short']} counts={counts} total={len(ordered)}")
     print(f"  dataset_set_sha256={main_prov['dataset_set_sha256']}")
     print(f"  out_json={out_json} out_md={out_md}")
+    if db_mode:
+        db = ctx["db"]
+        setup = db.get("setup") or {}
+        health = (db.get("post_check") or {}).get("health") or {}
+        print(
+            f"  db_mode=postgres database={db['database']} target={db['target'].get('host')}:{db['target'].get('port')}"
+            f" created_new={setup.get('created_new')} schema_version={health.get('schema_version')}"
+            f" policy={(db.get('post_check') or {}).get('policy', {}).get('policy')}"
+            f" second_login={db['second_login_policy']} lease_secs={db['lease_secs']}"
+        )
+    if full_cmp is not None:
+        cs = full_cmp.get("summary") or {}
+        print(
+            f"  baseline={ctx['baseline_meta']['path']} sha256={ctx['baseline_meta']['sha256']}"
+            f" identical={cs.get('identical_to_baseline')} status_mismatches={cs.get('status_mismatch_count')}"
+            f" field_mismatches={cs.get('field_mismatch_count')} compare={work_dir / 'db-baseline-compare.json'}"
+        )
     return 0
 
 
@@ -2445,6 +3114,47 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--keep-stage-data", action="store_true")
     ap.add_argument("--allow-stale-build", action="store_true")
     ap.add_argument("--allow-dirty-source", action="store_true")
+    # Explicit database mode. File mode remains the default when --db-mode is
+    # absent: none of these flags are read and no DB helper is invoked.
+    ap.add_argument(
+        "--db-mode", action="store_true",
+        help="run against a gated PostgreSQL database (schema 5, dedicated DB) instead of files",
+    )
+    ap.add_argument(
+        "--db-name", default=dbmode.DEFAULT_SWEEP_DATABASE,
+        help=f"dedicated sweep database to create/migrate (default {dbmode.DEFAULT_SWEEP_DATABASE})",
+    )
+    ap.add_argument(
+        "--db-exe", default=str(DEFAULT_DB_EXE),
+        help="tinsley-db executable for migrate/health/schema checks and fixture imports (DB mode only)",
+    )
+    ap.add_argument(
+        "--db-tmp-dir", default="",
+        help="scratch directory for temporary fixture envelope files (DB mode only; default work-dir/db-tmp)",
+    )
+    ap.add_argument(
+        "--secrets-file", default=dbmode.DEFAULT_SECRETS_FILE,
+        help="external dev-secrets JSON with DB role credentials (DB mode only; never printed or logged)",
+    )
+    ap.add_argument(
+        "--pg-bin", default=dbmode.DEFAULT_PG_BIN,
+        help="PostgreSQL bin directory containing psql (DB mode only)",
+    )
+    ap.add_argument(
+        "--db-second-login-policy", choices=list(DB_SECOND_LOGIN_POLICIES), default="takeover",
+        help="TINSLEY_SECOND_LOGIN_POLICY forwarded to staged DB-mode servers",
+    )
+    ap.add_argument(
+        "--db-lease-secs", type=int, default=300,
+        help=f"TINSLEY_LEASE_SECS forwarded to staged DB-mode servers (1..{MAX_DB_LEASE_SECS})",
+    )
+    ap.add_argument(
+        "--baseline-result", default="",
+        help=(
+            "accepted baseline result JSON for task-by-task comparison "
+            f"(DB mode default: {DEFAULT_BASELINE_RESULT})"
+        ),
+    )
     return ap
 
 

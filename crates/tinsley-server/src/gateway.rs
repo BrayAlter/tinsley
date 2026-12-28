@@ -1158,23 +1158,98 @@ fn pending_subregion_frames() -> &'static std::sync::Mutex<HashMap<String, Vec<(
 }
 
 fn queue_subregion_frame(account: &str, cmd: u32, body: Vec<u8>) {
-    if account.is_empty() {
+    if account.is_empty() || crate::g3::process_db_mode() {
+        // DB mode never queues unverified out-of-band unlock pushes; pending
+        // UDP world updates are drained and committed inside a live session.
         return;
     }
-    pending_subregion_frames()
-        .lock()
-        .unwrap()
-        .entry(account.to_string())
-        .or_default()
-        .push((cmd, body));
+    let mut map = pending_subregion_frames().lock().unwrap();
+    let entry = map.entry(account.to_string()).or_default();
+    if entry.len() < 64 {
+        entry.push((cmd, body));
+    }
 }
 
 fn take_pending_subregion_frames(account: &str) -> Vec<(u32, Vec<u8>)> {
+    if crate::g3::process_db_mode() {
+        return Vec::new();
+    }
     pending_subregion_frames()
         .lock()
         .unwrap()
         .remove(account)
         .unwrap_or_default()
+}
+
+/// Bounded pending UDP location updates recorded by the async UDP task while
+/// the process is in DB mode. The UDP task has no task-local G3 session, so it
+/// must not read/write account state there; the next authenticated TCP command
+/// drains these into the session cache and commits them before sending frames.
+#[derive(Default, Clone)]
+struct PendingUdpWorldUpdate {
+    host_map_id: u64,
+    host_pos: [i32; 3],
+    subregions: Vec<u64>,
+}
+
+static PENDING_UDP_WORLD: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<String, PendingUdpWorldUpdate>>,
+> = std::sync::OnceLock::new();
+
+fn pending_udp_world() -> &'static std::sync::Mutex<HashMap<String, PendingUdpWorldUpdate>> {
+    PENDING_UDP_WORLD.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn record_pending_udp_world(
+    account: &str,
+    map_id: u64,
+    pos: [i32; 3],
+    region: Option<u32>,
+) {
+    if account.is_empty() || map_id == 0 {
+        return;
+    }
+    let mut map = pending_udp_world().lock().unwrap();
+    let entry = map.entry(account.to_string()).or_default();
+    entry.host_map_id = map_id;
+    entry.host_pos = pos;
+    if region.is_some() && !entry.subregions.contains(&map_id) && entry.subregions.len() < 32 {
+        entry.subregions.push(map_id);
+    }
+}
+
+/// Drain deferred UDP world updates into the active G3 session world document.
+/// Returns unlock/update frames to be emitted only after the boundary commit.
+fn drain_pending_udp_world(
+    data_dir: &std::path::Path,
+    account: &str,
+) -> Vec<(u32, Vec<u8>)> {
+    if !crate::g3::db_mode_active() || account.is_empty() {
+        return Vec::new();
+    }
+    let Some(upd) = pending_udp_world().lock().unwrap().remove(account) else {
+        return Vec::new();
+    };
+    let mut ws = load_world_state(data_dir, account);
+    if upd.host_map_id != 0 {
+        ws.host_map_id = upd.host_map_id;
+        ws.host_pos = upd.host_pos;
+    }
+    let mut frames = Vec::new();
+    for sub in upd.subregions {
+        if !ws.discovered_subregions.contains(&sub) {
+            ws.discovered_subregions.push(sub);
+            if let Some(region) = region_for_subregion(sub) {
+                frames.push((21204, proto::sc_unlock_sub_region_ntf(sub)));
+                frames.push((21205, proto::sc_sub_region_update_ntf(region, sub, 1)));
+                info!(
+                    "drained udp location: new sub-region {sub} (region {region}) for {account}"
+                );
+            }
+        }
+    }
+    save_world_state(data_dir, account, &ws);
+    frames
 }
 
 // ---- newbie + activity task event engine ---------------------------------
@@ -4416,6 +4491,23 @@ async fn session(
             g3_commit_if_active(&mut session_lease, snap).await
         }};
     }
+    macro_rules! release_lease_now {
+        () => {{
+            if let Some(db) = db.as_ref() {
+                if let Some(lease) = session_lease.take() {
+                    match db.release(&lease).await {
+                        Ok(owned) => info!("#{n} database session lease released: owned={owned}"),
+                        Err(e) => warn!(
+                            "#{n} database session lease release failed: reason={}",
+                            safe_reason(&e)
+                        ),
+                    }
+                }
+            } else {
+                session_lease = None;
+            }
+        }};
+    }
     'conn: loop {
         let nread = tokio::select! {
             r = socket.read(&mut buf) => {
@@ -4698,7 +4790,7 @@ async fn session(
                                                                     }
                                                                     Err(e) => {
                                                                         warn!("#{n} session heartbeat rejected: reason={}", safe_reason(&e));
-                                                                        session_lease = None;
+                                                                        release_lease_now!();
                                                                         break 'conn;
                                                                     }
                                                                 }
@@ -4709,7 +4801,7 @@ async fn session(
                                                             // database error: fail closed and close
                                                             // before any command can write.
                                                             warn!("#{n} session rejected before app cmd={}: reason={}", env.cmd, safe_reason(&e));
-                                                            session_lease = None;
+                                                            release_lease_now!();
                                                             break 'conn;
                                                         }
                                                     }
@@ -4935,16 +5027,21 @@ async fn session(
                                                         }
                                                     }
                                                 }
+                                                let udp_frames = drain_pending_udp_world(&cfg.data_dir, &account);
                                                 if let Err(e) = g3_commit_now!() {
                                                     warn!(
                                                         "#{n} G3 gameplay commit rejected cmd={} reason={}",
                                                         proto::CMD_CS_ENTER_MAP,
                                                         safe_reason(&e)
                                                     );
-                                                    session_lease = None;
+                                                    release_lease_now!();
                                                     break 'conn;
                                                 }
-                                                for (rcmd, rbody) in replies.into_iter().chain(task_frames_out.into_iter()) {
+                                                for (rcmd, rbody) in replies
+                                                    .into_iter()
+                                                    .chain(task_frames_out.into_iter())
+                                                    .chain(udp_frames.into_iter())
+                                                {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
                                                     if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
                                                         tx_seq += 1;
@@ -5251,13 +5348,14 @@ async fn session(
                                                             if !pending_awards.is_empty() {
                                                                 sframes.append(&mut pending_awards);
                                                             }
+                                                            sframes.extend(drain_pending_udp_world(&cfg.data_dir, &account));
                                                             if let Err(e) = g3_commit_now!() {
                                                                 warn!(
                                                                     "#{n} G3 gameplay commit rejected cmd={} reason={}",
                                                                     tasks::CMD_CS_TASK_ACTION_UPDATE,
                                                                     safe_reason(&e)
                                                                 );
-                                                                session_lease = None;
+                                                                release_lease_now!();
                                                                 break 'conn;
                                                             }
                                                             for (rcmd, rbody) in sframes {
@@ -5677,13 +5775,14 @@ async fn session(
                                                         tasks::sc_task_action_update(action_id, task_type, progress, 1),
                                                     ));
                                                 }
+                                                frames.extend(drain_pending_udp_world(&cfg.data_dir, &account));
                                                 if let Err(e) = g3_commit_now!() {
                                                     warn!(
                                                         "#{n} G3 gameplay commit rejected cmd={} reason={}",
                                                         tasks::CMD_CS_TASK_ACTION_UPDATE,
                                                         safe_reason(&e)
                                                     );
-                                                    session_lease = None;
+                                                    release_lease_now!();
                                                     break 'conn;
                                                 }
                                                 for (rcmd, rbody) in frames {
@@ -6133,16 +6232,21 @@ async fn session(
                                                         }
                                                     }
                                                 }
+                                                let udp_frames = drain_pending_udp_world(&cfg.data_dir, &account);
                                                 if let Err(e) = g3_commit_now!() {
                                                     warn!(
                                                         "#{n} G3 gameplay commit rejected cmd={} reason={}",
                                                         proto::CMD_CS_FIN_ENTER_MAP,
                                                         safe_reason(&e)
                                                     );
-                                                    session_lease = None;
+                                                    release_lease_now!();
                                                     break 'conn;
                                                 }
-                                                for (rcmd, rbody) in replies.into_iter().chain(task_frames_out.into_iter()) {
+                                                for (rcmd, rbody) in replies
+                                                    .into_iter()
+                                                    .chain(task_frames_out.into_iter())
+                                                    .chain(udp_frames.into_iter())
+                                                {
                                                     let envbytes = proto::build_envelope(rcmd, &rbody);
                                                     if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
                                                         tx_seq += 1;
@@ -9511,13 +9615,14 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                             // transaction before any success frame is emitted. A commit
                                             // failure (stale/superseded/expired/inactive/schema/database)
                                             // sends no success frame and closes the connection.
+                                            extra.extend(drain_pending_udp_world(&cfg.data_dir, &account));
                                             if let Err(e) = g3_commit_now!() {
                                                 warn!(
                                                     "#{n} G3 gameplay commit rejected cmd={} reason={}",
                                                     env.cmd,
                                                     safe_reason(&e)
                                                 );
-                                                session_lease = None;
+                                                release_lease_now!();
                                                 break 'conn;
                                             }
                                             // Pushes first: temp characters must exist on the client
@@ -9729,38 +9834,59 @@ async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Resu
                         let x = proto::field_varint(&loc, 1).unwrap_or(0) as i32;
                         let y = proto::field_varint(&loc, 2).unwrap_or(0) as i32;
                         let z = proto::field_varint(&loc, 3).unwrap_or(0) as i32;
-                        let mut ws = load_world_state(&cfg.data_dir, &udp_account);
-                        let mut dirty = false;
-                        if let Some(region) = region_for_subregion(map_id) {
-                            ws.host_map_id = map_id;
-                            ws.host_pos = [x, y, z];
-                            dirty = true;
-                            if !ws.discovered_subregions.contains(&map_id) {
-                                ws.discovered_subregions.push(map_id);
-                                queue_subregion_frame(
+                        if crate::g3::process_db_mode() {
+                            // The UDP task has no task-local G3 session. Defer
+                            // location/discovery to the next authenticated TCP
+                            // boundary commit instead of silently reading a
+                            // default world doc or writing un-fenced cache/file
+                            // state here.
+                            if let Some(region) = region_for_subregion(map_id) {
+                                record_pending_udp_world(
                                     &udp_account,
-                                    21204,
-                                    proto::sc_unlock_sub_region_ntf(map_id),
+                                    map_id,
+                                    [x, y, z],
+                                    Some(region),
                                 );
-                                queue_subregion_frame(
-                                    &udp_account,
-                                    21205,
-                                    proto::sc_sub_region_update_ntf(region, map_id, 1),
-                                );
-                                info!(
-                                    "udp location: new sub-region {map_id} (region {region}) for {udp_account} pos=({x},{y},{z})"
-                                );
+                            } else if map_id / 1_000_000_000 == 100
+                                || map_id / 1_000_000_000 == 101
+                                || map_id / 1_000_000_000 == 211
+                            {
+                                record_pending_udp_world(&udp_account, map_id, [x, y, z], None);
                             }
-                        } else if map_id / 1_000_000_000 == 100
-                            || map_id / 1_000_000_000 == 101
-                            || map_id / 1_000_000_000 == 211
-                        {
-                            ws.host_map_id = map_id;
-                            ws.host_pos = [x, y, z];
-                            dirty = true;
-                        }
-                        if dirty {
-                            save_world_state(&cfg.data_dir, &udp_account, &ws);
+                        } else {
+                            let mut ws = load_world_state(&cfg.data_dir, &udp_account);
+                            let mut dirty = false;
+                            if let Some(region) = region_for_subregion(map_id) {
+                                ws.host_map_id = map_id;
+                                ws.host_pos = [x, y, z];
+                                dirty = true;
+                                if !ws.discovered_subregions.contains(&map_id) {
+                                    ws.discovered_subregions.push(map_id);
+                                    queue_subregion_frame(
+                                        &udp_account,
+                                        21204,
+                                        proto::sc_unlock_sub_region_ntf(map_id),
+                                    );
+                                    queue_subregion_frame(
+                                        &udp_account,
+                                        21205,
+                                        proto::sc_sub_region_update_ntf(region, map_id, 1),
+                                    );
+                                    info!(
+                                        "udp location: new sub-region {map_id} (region {region}) for {udp_account} pos=({x},{y},{z})"
+                                    );
+                                }
+                            } else if map_id / 1_000_000_000 == 100
+                                || map_id / 1_000_000_000 == 101
+                                || map_id / 1_000_000_000 == 211
+                            {
+                                ws.host_map_id = map_id;
+                                ws.host_pos = [x, y, z];
+                                dirty = true;
+                            }
+                            if dirty {
+                                save_world_state(&cfg.data_dir, &udp_account, &ws);
+                            }
                         }
                     }
                 }
@@ -15003,6 +15129,8 @@ mod g3_redirection_tests {
         let acct_task = uname.clone();
 
         // --- session 1: initialize from DB, mutate via helpers, commit ---
+        let store_check = store.clone();
+        let account_id_pk = resp.account_id.0;
         let handle1 = crate::g3::new_handle();
         let db1 = db.clone();
         crate::g3::run_with_handle(handle1, async move {
@@ -15134,12 +15262,25 @@ mod g3_redirection_tests {
                 chars: &char_state,
                 wallet,
             };
-            let env = crate::g3::boundary_envelope(&snap).expect("boundary envelope");
-            let res = crate::g3::commit_boundary(env, G3WriteOptions::default())
+            let boundary_env = crate::g3::boundary_envelope(&snap).expect("boundary envelope");
+            let env_noop = boundary_env.clone();
+            let res = crate::g3::commit_boundary(boundary_env, G3WriteOptions::default())
                 .await
                 .expect("commit")
                 .expect("commit result");
             assert_eq!(res.revision.value(), 1);
+            let noop = crate::g3::commit_boundary(env_noop, G3WriteOptions::default())
+                .await
+                .expect("unchanged commit");
+            assert!(noop.is_none(), "unchanged state must not rewrite or bump revision");
+            let rev_after_noop: i64 = sqlx::query_scalar(
+                "SELECT state_rev FROM game.accounts WHERE account_id = $1",
+            )
+            .bind(account_id_pk)
+            .fetch_one(store_check.pool())
+            .await
+            .unwrap();
+            assert_eq!(rev_after_noop, 1, "read-only/no-op must not bump state_rev");
             let names: Vec<String> = std::fs::read_dir(&dir_task)
                 .map(|rd| {
                     rd.filter_map(|e| e.ok())
@@ -15252,5 +15393,38 @@ mod g3_redirection_tests {
             .execute(&mut lock_conn)
             .await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn db_mode_udp_world_updates_drain_into_session_once_and_emit_frames() {
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::begin_cache_only_for_test(crate::g3::default_test_envelope());
+            let dir = temp_dir("udpworld");
+            let acct = "udpacct";
+            record_pending_udp_world(acct, 100_001_001_007, [4, 5, 6], Some(100_001_001));
+            let frames = drain_pending_udp_world(&dir, acct);
+            assert_eq!(
+                frames.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+                vec![21204, 21205],
+                "first drain emits unlock/update frames"
+            );
+            let ws = load_world_state(&dir, acct);
+            assert_eq!(ws.host_map_id, 100_001_001_007);
+            assert_eq!(ws.host_pos, [4, 5, 6]);
+            assert_eq!(ws.discovered_subregions, vec![100_001_001_007]);
+            assert!(drain_pending_udp_world(&dir, acct).is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[test]
+    fn db_mode_subregion_queue_fails_closed_and_is_bounded() {
+        // File-mode queue stays bounded; DB-mode process flag suppresses it.
+        crate::g3::set_process_db_mode(true);
+        queue_subregion_frame("acct", 21204, vec![1]);
+        assert!(take_pending_subregion_frames("acct").is_empty());
+        crate::g3::set_process_db_mode(false);
     }
 }

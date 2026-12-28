@@ -75,6 +75,8 @@ struct SessionData {
     account_id: AccountId,
     lease: SessionLease,
     envelope: Value,
+    /// Last loaded/committed authoritative envelope (baseline for no-op checks).
+    committed_envelope: Value,
     welcome_rows: Vec<Value>,
     admin_rows: Vec<Value>,
     reward_policy: Option<Value>,
@@ -250,12 +252,14 @@ pub async fn init_session(db: &GatewayDb, lease: SessionLease) -> Result<(), Sto
     }
     let handle = active_handle()
         .ok_or_else(|| StoreError::Config("g3 session context is not scoped".into()))?;
+    let committed_envelope = envelope.clone();
     let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some(SessionData {
         store: Some(store),
         account_id,
         lease,
         envelope,
+        committed_envelope,
         welcome_rows,
         admin_rows,
         reward_policy,
@@ -720,7 +724,7 @@ pub async fn commit_boundary(
     let Some(handle) = active_handle() else {
         return Ok(None);
     };
-    let (store, lease) = {
+    let (store, lease, unchanged) = {
         let guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(d) = guard.as_ref() else {
             return Ok(None);
@@ -730,13 +734,20 @@ pub async fn commit_boundary(
                 "g3 session has no store handle".into(),
             ));
         };
-        (store, d.lease.clone())
+        (store, d.lease.clone(), d.committed_envelope == envelope)
     };
+    if unchanged {
+        // Read-only or net no-op commands must not rewrite the full state or
+        // advance the account revision. The in-memory envelope already equals
+        // the last loaded/committed authoritative state.
+        return Ok(None);
+    }
     let result = store.commit_account_state(&lease, &envelope, &options).await?;
     {
         let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(d) = guard.as_mut() {
             d.lease.revision_seen = result.revision;
+            d.committed_envelope = envelope.clone();
             d.envelope = envelope;
             d.dirty = false;
         }
@@ -801,7 +812,8 @@ pub fn begin_cache_only_for_test(envelope: Value) {
         store: None,
         account_id: tinsley_store::AccountId::new_v7(),
         lease: dummy_lease(),
-        envelope,
+        envelope: envelope.clone(),
+        committed_envelope: envelope,
         welcome_rows: Vec::new(),
         admin_rows: Vec::new(),
         reward_policy: None,
@@ -858,7 +870,8 @@ pub fn begin_cache_only_for_test_with_mail(
         store: None,
         account_id: tinsley_store::AccountId::new_v7(),
         lease: dummy_lease(),
-        envelope,
+        envelope: envelope.clone(),
+        committed_envelope: envelope,
         welcome_rows,
         admin_rows,
         reward_policy: None,

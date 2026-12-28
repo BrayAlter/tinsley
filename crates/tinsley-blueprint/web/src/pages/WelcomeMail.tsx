@@ -53,6 +53,7 @@ interface WmState {
   };
   audit?: Record<string, unknown>[];
   persistence?: Record<string, unknown>;
+  database_mode?: boolean;
 }
 
 interface ResolvedAttachment {
@@ -730,7 +731,19 @@ export function WelcomeMailPage() {
           </div>
         )}
         <p className="canon-muted" style={{ marginTop: 8 }}>
-          Persistence boundary: template at <span className="mono">blueprint/welcome_mail.json</span>, server entitlement ledger at <span className="mono">blueprint/welcome_deliveries.json</span>. See the final acceptance report for the Phase III transaction boundary.
+          {state?.database_mode ? (
+            <>
+              Persistence boundary: database mode stores immutable template revisions in{' '}
+              <span className="mono">admin.welcome_template_revisions</span> with the active pointer in{' '}
+              <span className="mono">admin.welcome_active</span>; drafts are process-local until activation, test mail writes{' '}
+              <span className="mono">admin.mail_*</span>, and automatic delivery/claim state is server-owned.
+            </>
+          ) : (
+            <>
+              Persistence boundary: template at <span className="mono">blueprint/welcome_mail.json</span>, server entitlement ledger at{' '}
+              <span className="mono">blueprint/welcome_deliveries.json</span>. See the final acceptance report for the Phase III transaction boundary.
+            </>
+          )}
         </p>
       </div>
 

@@ -70,6 +70,11 @@ pub enum AccountCmd {
         #[arg(long)]
         username: Option<String>,
     },
+    /// Read one account's authoritative G3 gameplay state envelope + revision
+    State {
+        #[arg(long)]
+        account_id: String,
+    },
     /// List accounts (bounded page)
     List {
         #[arg(long, default_value_t = 50)]
@@ -367,6 +372,18 @@ async fn run_db(cmd: AccountCmd) -> Result<(), String> {
                 (None, None) => return Err("pass --account-id or --username".into()),
             };
             account_json(&acc)
+        }
+        AccountCmd::State { account_id } => {
+            let id = parse_account_id(&account_id)?;
+            let acc = store.get_account(id).await.map_err(|e| store_err(&e))?;
+            let state = store.load_account_state(id).await.map_err(|e| store_err(&e))?;
+            json!({
+                "account_id": id.to_string(),
+                "username_norm": acc.username_norm,
+                "role_id": acc.role_id,
+                "state_rev": acc.state_rev,
+                "state": state,
+            })
         }
         AccountCmd::List { limit, offset } => {
             let accounts = store

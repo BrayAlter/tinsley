@@ -105,3 +105,14 @@ export function useCapability(id: string): { feature: Feature | undefined; block
   const feature = findCapability(features, id);
   return { feature, blocked: featureBlocks(feature), loaded: capabilitiesLoaded };
 }
+
+/**
+ * True only when the backend reports the explicit Blueprint database-mode
+ * capability (present only under TINSLEY_BLUEPRINT_DB_MODE=1). File mode keeps
+ * its existing views and endpoints unchanged.
+ */
+export function useDatabaseMode(): boolean {
+  const { features, capabilitiesLoaded } = useSession();
+  if (!capabilitiesLoaded) return false;
+  return findCapability(features, 'database_mode')?.status === 'implemented';
+}

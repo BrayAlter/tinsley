@@ -13,7 +13,7 @@ import type { IconName } from '../components/Icons';
 import { AccountPicker } from '../components/AccountPicker';
 import { DataValue } from '../components/DataValue';
 import { useToast } from '../components/Toast';
-import { useCapability } from '../session';
+import { useCapability, useDatabaseMode } from '../session';
 import {
   CapabilityNotice,
   EmptyState,
@@ -110,6 +110,7 @@ function taskOutcome(hasMain: boolean, conditions: QuestCondition[], blockers: s
 export function QuestsPage({ route }: { route: Route }) {
   const toast = useToast();
   const { feature: questFeature, blocked: questBlocked } = useCapability('quest_inspector');
+  const dbMode = useDatabaseMode();
   const accountsState = useAccounts();
   const queryAccount = route.query.account ?? '';
   const [account, setAccount] = useState(queryAccount);
@@ -121,10 +122,10 @@ export function QuestsPage({ route }: { route: Route }) {
 
   const state = useAsync<QuestInspect | null>(
     (signal) => {
-      if (!account || questBlocked) return Promise.resolve(null);
+      if (!account || questBlocked || dbMode) return Promise.resolve(null);
       return api<unknown>(`/api/quests/inspect?account=${encodeURIComponent(account)}`, { signal }).then(normalizeQuestInspect);
     },
-    [account, questBlocked],
+    [account, questBlocked, dbMode],
   );
   const data = account ? state.data : null;
 
@@ -192,6 +193,14 @@ export function QuestsPage({ route }: { route: Route }) {
       {header}
       <CapabilityNotice id="quest_inspector" />
 
+      {dbMode ? (
+        <InlineAlert tone="warn" icon="ban" compact title="Quest inspector fails closed in database mode">
+          Quest state inspection reads local save files and gameplay tables. Blueprint has no SELECT grant on{' '}
+          <span className="mono">game.quest_states</span>/<span className="mono">game.quest_completions</span>, so account inspection and export return{' '}
+          <span className="mono">503 DB_MODE_UNAVAILABLE</span> instead of reading local saves.
+        </InlineAlert>
+      ) : null}
+
       {questBlocked ? (
         <InlineAlert tone="warn" icon="ban" compact title="Quest inspector is unavailable in this build">
           {questFeature?.note || 'The backend reports the quest inspector capability as unavailable.'}
@@ -227,7 +236,7 @@ export function QuestsPage({ route }: { route: Route }) {
         </div>
       </section>
 
-      {questBlocked ? null : !account ? (
+      {dbMode ? null : questBlocked ? null : !account ? (
         <div className="card fq-empty-card">
           <EmptyState
             icon="map"

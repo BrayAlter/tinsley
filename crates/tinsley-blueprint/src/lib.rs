@@ -13,6 +13,7 @@ pub mod api_entities;
 pub mod api_foundry;
 pub mod api_mail;
 pub mod api_misc;
+pub mod api_database;
 pub mod api_monitor;
 pub mod api_players;
 pub mod api_quests;
@@ -387,6 +388,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/overview", get(api_misc::overview))
         .route("/api/builds", get(api_misc::builds))
         .route("/api/audit", get(api_misc::audit))
+        .route("/api/database/health", get(api_database::health))
         // Players
         .route("/api/players", get(api_players::list_players))
         .route("/api/players/{account}", get(api_players::get_player))

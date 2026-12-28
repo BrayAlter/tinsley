@@ -436,6 +436,279 @@ pub async fn account_detail_json(
 }
 
 // ---------------------------------------------------------------------------
+// G4 read models: audit, mail/account helpers, dossier, overview
+// ---------------------------------------------------------------------------
+
+/// Non-deleted accounts visible to Blueprint for mail recipient pickers and
+/// label resolution (`game.v_account_summary`). Bounded.
+pub async fn list_accounts_for_mail(pool: &PgPool) -> ApiResult<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT a.account_id::text AS account_id, a.username_display, a.role_id, a.status \
+         FROM game.v_account_summary a WHERE a.status <> 'deleted' \
+         ORDER BY a.username_display ASC, a.account_id ASC LIMIT 5000",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("account list query failed"))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        out.push(json!({
+            "account_id": row.try_get::<String, _>("account_id").unwrap_or_default(),
+            "account": row.try_get::<String, _>("username_display").unwrap_or_default(),
+            "role_id": row.try_get::<i64, _>("role_id").unwrap_or(0),
+            "status": row.try_get::<String, _>("status").unwrap_or_default(),
+        }));
+    }
+    Ok(out)
+}
+
+/// Overview account/online statistics for database mode. Class filtering is
+/// still performed by `api_players::classify_account` in the caller.
+pub async fn overview_stats(pool: &PgPool) -> ApiResult<(i64, Vec<String>, i64)> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM game.v_account_summary WHERE status <> 'deleted'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ApiError::internal("overview account count query failed"))?;
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT username_display FROM game.v_account_summary WHERE status <> 'deleted' \
+         ORDER BY username_display ASC, account_id ASC LIMIT 10000",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("overview account list query failed"))?;
+    let online: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT account_id) FROM ops.v_online_sessions",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ApiError::internal("overview online session query failed"))?;
+    Ok((total, names, online))
+}
+
+/// Bounded read over `admin.audit_log` mapped to the Blueprint audit entry
+/// shape. `q` searches actor, role, action, target, result and detail text.
+pub async fn query_admin_audit(
+    pool: &PgPool,
+    actor: &str,
+    action: &str,
+    q: &str,
+    limit: i64,
+) -> ApiResult<Vec<Value>> {
+    let limit = limit.clamp(1, 2000);
+    let rows = sqlx::query(
+        "SELECT id, ts, actor, actor_kind, role, action, target, result, detail, correlation_id \
+         FROM admin.audit_log \
+         WHERE ($1 = '' OR lower(actor) = lower($1)) \
+           AND ($2 = '' OR position($2 in lower(action)) > 0) \
+           AND ($3 = '' OR position($3 in lower(concat_ws(' ', actor, role, action, \
+                coalesce(target, ''), result, detail::text))) > 0) \
+         ORDER BY ts DESC, id DESC LIMIT $4",
+    )
+    .bind(actor)
+    .bind(action)
+    .bind(q)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("admin audit query failed"))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let ts: DateTime<Utc> = row
+            .try_get("ts")
+            .map_err(|_| ApiError::internal("admin audit decode failed"))?;
+        out.push(json!({
+            "id": row.try_get::<i64, _>("id").unwrap_or(0),
+            "ts_ms": ts_ms(ts),
+            "actor": row.try_get::<String, _>("actor").unwrap_or_default(),
+            "actor_kind": row.try_get::<String, _>("actor_kind").unwrap_or_default(),
+            "role": row.try_get::<String, _>("role").unwrap_or_default(),
+            "action": row.try_get::<String, _>("action").unwrap_or_default(),
+            "target": row.try_get::<Option<String>, _>("target").ok().flatten(),
+            "result": row.try_get::<String, _>("result").unwrap_or_default(),
+            "detail": row.try_get::<Value, _>("detail").unwrap_or_else(|_| json!({})),
+            "correlation_id": row.try_get::<Option<String>, _>("correlation_id").ok().flatten(),
+            "source": "admin.audit_log",
+        }));
+    }
+    Ok(out)
+}
+
+/// Dossier mail/welcome summary using only readable game views/columns and
+/// admin.mail_* tables. Local save/mail JSON is never read.
+pub async fn account_mail_summary(
+    pool: &PgPool,
+    account_id: AccountId,
+    account_label: &str,
+    role_id: i64,
+) -> ApiResult<Value> {
+    use sqlx::Row;
+    let id_text = account_id.to_string();
+    let labels = vec![
+        id_text.clone(),
+        account_label.to_string(),
+        role_id.to_string(),
+    ];
+    // Admin/Blueprint mail rows targeted by account id or a matching label
+    // (mirrors the server's account label matching in load_admin_mail_for_account).
+    let admin_rows = sqlx::query(
+        "SELECT m.mail_id, m.batch_id, m.sender, m.subject, m.created_at_ms, m.expires_at, \
+                m.created_by, r.account_id::text AS account_id, r.account_label, r.delivered_at \
+         FROM admin.mail_messages m \
+         JOIN admin.mail_recipients r ON r.mail_id = m.mail_id \
+         WHERE r.account_id = $1 OR (r.account_id IS NULL AND r.account_label = ANY($2::text[])) \
+         ORDER BY m.mail_id DESC LIMIT 200",
+    )
+    .bind(account_id)
+    .bind(&labels)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("account admin mail query failed"))?;
+    let mail_ids: Vec<i64> = admin_rows
+        .iter()
+        .filter_map(|r| r.try_get::<i64, _>("mail_id").ok())
+        .collect();
+    let mut claim_map: std::collections::HashMap<i64, (bool, Option<i64>, Option<i64>)> =
+        std::collections::HashMap::new();
+    if !mail_ids.is_empty() {
+        let claim_rows = sqlx::query(
+            "SELECT mail_id, delivered_at, claimed_at, deleted_at FROM game.v_mail_claims \
+             WHERE account_id = $1 AND mail_id = ANY($2::bigint[])",
+        )
+        .bind(account_id)
+        .bind(&mail_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::internal("account mail claim query failed"))?;
+        for row in &claim_rows {
+            let mid: i64 = row.try_get("mail_id").unwrap_or(0);
+            let delivered: Option<DateTime<Utc>> = row.try_get("delivered_at").ok().flatten();
+            let _claimed: Option<DateTime<Utc>> = row.try_get("claimed_at").ok().flatten();
+            let deleted: Option<DateTime<Utc>> = row.try_get("deleted_at").ok().flatten();
+            claim_map.insert(
+                mid,
+                (delivered.is_some(), delivered.map(ts_ms), deleted.map(ts_ms)),
+            );
+        }
+    }
+    let mut admin_mails = Vec::with_capacity(admin_rows.len());
+    for row in &admin_rows {
+        let mail_id: i64 = row.try_get("mail_id").unwrap_or(0);
+        let expires_at: i64 = row.try_get("expires_at").unwrap_or(i64::MAX);
+        let recipient_delivered: Option<DateTime<Utc>> =
+            row.try_get("delivered_at").ok().flatten();
+        let (claim_delivered, _claim_deliv_ms, claim_deleted_ms) =
+            claim_map.get(&mail_id).cloned().unwrap_or((false, None, None));
+        admin_mails.push(json!({
+            "mail_id": mail_id,
+            "batch_id": row.try_get::<Option<String>, _>("batch_id").ok().flatten(),
+            "sender": row.try_get::<String, _>("sender").unwrap_or_default(),
+            "subject": row.try_get::<String, _>("subject").unwrap_or_default(),
+            "created_at_ms": row.try_get::<i64, _>("created_at_ms").unwrap_or(0),
+            "expires_at_ms": if expires_at == i64::MAX { Value::Null } else { json!(expires_at) },
+            "created_by": row.try_get::<String, _>("created_by").unwrap_or_default(),
+            "account_id": row.try_get::<Option<String>, _>("account_id").ok().flatten(),
+            "account_label": row.try_get::<Option<String>, _>("account_label").ok().flatten(),
+            "delivered_at_ms": recipient_delivered.map(ts_ms),
+            "claimed": false,
+            "deleted": claim_deleted_ms.is_some(),
+            "delivered": recipient_delivered.is_some() || claim_delivered,
+        }));
+    }
+    // Mailbox claim state (includes Welcome deliveries projected into
+    // game.account_mail as well as server-projected admin mail state).
+    let claim_rows = sqlx::query(
+        "SELECT mail_id, delivered_at, read_at, claimed_at, deleted_at, entitlement_key, \
+                welcome_mode, welcome_expires_at \
+         FROM game.v_mail_claims WHERE account_id = $1 \
+         ORDER BY mail_id DESC LIMIT 200",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("account mail claim query failed"))?;
+    let mut claimed_ids = Vec::new();
+    let mut deleted_ids = Vec::new();
+    let mut claims = Vec::with_capacity(claim_rows.len());
+    for row in &claim_rows {
+        let mail_id: i64 = row.try_get("mail_id").unwrap_or(0);
+        let delivered_at: Option<DateTime<Utc>> = row.try_get("delivered_at").ok().flatten();
+        let read_at: Option<DateTime<Utc>> = row.try_get("read_at").ok().flatten();
+        let claimed_at: Option<DateTime<Utc>> = row.try_get("claimed_at").ok().flatten();
+        let deleted_at: Option<DateTime<Utc>> = row.try_get("deleted_at").ok().flatten();
+        let welcome_expires: Option<DateTime<Utc>> =
+            row.try_get("welcome_expires_at").ok().flatten();
+        if claimed_at.is_some() {
+            claimed_ids.push(mail_id);
+        }
+        if deleted_at.is_some() {
+            deleted_ids.push(mail_id);
+        }
+        claims.push(json!({
+            "account": account_label,
+            "account_id": id_text,
+            "mail_id": mail_id,
+            "delivered": delivered_at.is_some(),
+            "read": read_at.is_some(),
+            "claimed": claimed_at.is_some(),
+            "deleted": deleted_at.is_some(),
+            "delivered_at_ms": delivered_at.map(ts_ms),
+            "read_at_ms": read_at.map(ts_ms),
+            "claimed_at_ms": claimed_at.map(ts_ms),
+            "deleted_at_ms": deleted_at.map(ts_ms),
+            "entitlement_key": row.try_get::<Option<String>, _>("entitlement_key").ok().flatten(),
+            "welcome_mode": row.try_get::<Option<String>, _>("welcome_mode").ok().flatten(),
+            "welcome_expires_at_ms": welcome_expires.map(ts_ms),
+        }));
+    }
+    // Mark admin mail claim flags from the mailbox projection.
+    for m in admin_mails.iter_mut() {
+        if let Some(mid) = m.get("mail_id").and_then(|v| v.as_i64()) {
+            if claimed_ids.contains(&mid) {
+                m["claimed"] = json!(true);
+            }
+        }
+    }
+    let welcome_rows = sqlx::query(
+        "SELECT d.mail_id, d.mode, d.entitlement_key, d.expires_at, \
+                m.delivered_at, m.read_at, m.claimed_at, m.deleted_at \
+         FROM game.welcome_deliveries d \
+         LEFT JOIN game.account_mail m ON m.account_id = d.account_id AND m.mail_id = d.mail_id \
+         WHERE d.account_id = $1 ORDER BY d.mail_id DESC LIMIT 50",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("account welcome delivery query failed"))?;
+    let mut welcome = Vec::with_capacity(welcome_rows.len());
+    for row in &welcome_rows {
+        let expires_at: Option<DateTime<Utc>> = row.try_get("expires_at").ok().flatten();
+        let delivered_at: Option<DateTime<Utc>> = row.try_get("delivered_at").ok().flatten();
+        let read_at: Option<DateTime<Utc>> = row.try_get("read_at").ok().flatten();
+        let claimed_at: Option<DateTime<Utc>> = row.try_get("claimed_at").ok().flatten();
+        let deleted_at: Option<DateTime<Utc>> = row.try_get("deleted_at").ok().flatten();
+        welcome.push(json!({
+            "mail_id": row.try_get::<i64, _>("mail_id").unwrap_or(0),
+            "mode": row.try_get::<String, _>("mode").unwrap_or_default(),
+            "entitlement_key": row.try_get::<String, _>("entitlement_key").unwrap_or_default(),
+            "expires_at_ms": expires_at.map(ts_ms),
+            "delivered_at_ms": delivered_at.map(ts_ms),
+            "read_at_ms": read_at.map(ts_ms),
+            "claimed_at_ms": claimed_at.map(ts_ms),
+            "deleted_at_ms": deleted_at.map(ts_ms),
+        }));
+    }
+    Ok(json!({
+        "claimed_ids": claimed_ids,
+        "deleted_ids": deleted_ids,
+        "admin_mails": admin_mails,
+        "claims": claims,
+        "welcome_deliveries": welcome,
+    }))
+}
+
+// ---------------------------------------------------------------------------
 // server account API client (loopback HTTP only)
 // ---------------------------------------------------------------------------
 

@@ -5,7 +5,7 @@ import { normalizeCheckpointDetail, normalizeCheckpoints, normalizeCloneResult, 
 import { deriveGateway, gatewayBlockReason } from '../dev';
 import type { GatewayState } from '../dev';
 import type { CheckpointDetail, CheckpointFile, CheckpointSummary, ServiceStatus, VerifyResult } from '../types';
-import { isAdminRole, isStaffRole, useCapability, useSession } from '../session';
+import { isAdminRole, isStaffRole, useCapability, useDatabaseMode, useSession } from '../session';
 import { cx, fmtBytes, fmtRelative, text, titleCase, toNum } from '../format';
 import { Icon } from '../components/Icons';
 import { AccountPicker } from '../components/AccountPicker';
@@ -147,7 +147,8 @@ function ArchiveView() {
   const { user } = useSession();
   const toast = useToast();
   const { feature: archiveFeature, blocked: archiveBlocked } = useCapability('archive_checkpoints');
-  const canMutate = isAdminRole(user.role) && !archiveBlocked;
+  const dbMode = useDatabaseMode();
+  const canMutate = isAdminRole(user.role) && !archiveBlocked && !dbMode;
 
   const listState = useAsync<CheckpointSummaryExt[]>(
     (signal) =>
@@ -316,11 +317,15 @@ function ArchiveView() {
 
   const cloneBlockMessage = archiveBlocked
     ? `${archiveFeature?.label || 'Archive checkpoints'}: ${archiveFeature?.note || 'unavailable in this build'}.`
+    : dbMode
+      ? 'Cloning local checkpoints fails closed in database mode (503 DB_MODE_UNAVAILABLE); database account snapshots are unavailable.'
     : !canMutate
       ? 'Cloning requires an owner or admin role.'
       : undefined;
   const restoreRoleMessage = archiveBlocked
     ? `${archiveFeature?.label || 'Archive checkpoints'}: ${archiveFeature?.note || 'unavailable in this build'}.`
+    : dbMode
+      ? 'Restoring local checkpoints fails closed in database mode (503 DB_MODE_UNAVAILABLE); database account snapshots are unavailable.'
     : !canMutate
       ? 'Restoring requires an owner or admin role.'
       : undefined;
@@ -383,6 +388,8 @@ function ArchiveView() {
               title={
                 archiveBlocked
                   ? 'Archive checkpoints capability is unavailable.'
+                  : dbMode
+                    ? 'Creating local checkpoints fails closed in database mode; database account snapshots are unavailable.'
                   : canMutate
                     ? 'Create a new snapshot of an account'
                     : 'Creating snapshots requires an owner or admin role.'
@@ -396,6 +403,14 @@ function ArchiveView() {
       />
 
       <CapabilityNotice id="archive_checkpoints" />
+
+      {dbMode ? (
+        <InlineAlert tone="warn" icon="ban" compact title="Archive checkpoint mutations fail closed in database mode">
+          Local file checkpoint create, clone and restore return <span className="mono">503 DB_MODE_UNAVAILABLE</span> and write nothing locally. Legacy local
+          checkpoints remain readable; database account snapshots and recovery are unavailable because Blueprint has no grant on{' '}
+          <span className="mono">game.account_snapshots</span> (server-owned).
+        </InlineAlert>
+      ) : null}
 
       {archiveBlocked ? (
         <InlineAlert tone="warn" icon="ban" compact title="Archive checkpoints are unavailable in this build">

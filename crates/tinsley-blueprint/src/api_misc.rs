@@ -19,19 +19,19 @@ pub fn capabilities_value() -> Value {
 pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) -> Value {
     let mut features = vec![
         json!({"id":"overview","label":"Overview command center","status":"implemented","note":"Real service/process/dataset status; unavailable metrics are reported as null."}),
-        json!({"id":"players","label":"Players list and detail","status":"implemented","note": if db_mode { "Database mode: read from game.v_account_summary and ops.v_online_sessions; local save JSON is never read." } else { "Read from real save files in the data directory." }}),
+        json!({"id":"players","label":"Players list and detail","status": if db_mode { "partial" } else { "implemented" }, "note": if db_mode { "Database mode: identity/status from game.v_account_summary, sessions from ops.v_online_sessions, mail/welcome summaries from readable views and admin.mail_*; gameplay progression/inventory/characters/quests are unavailable (no gameplay table grants) and local save JSON is never read." } else { "Read from real save files in the data directory." }}),
         json!({"id":"catalog","label":"Game catalog","status":"implemented","note":"Merged from progression.json/items.json plus optional catalog_enrichment.json and local assets."}),
-        json!({"id":"sparrow_post_mail","label":"Sparrow Post mail","status": if db_mode { "partial" } else { "implemented" }, "note": if db_mode { "Database mode: bulk file mail send fails closed (DB_MODE_UNAVAILABLE); Welcome test mail writes admin.mail_batches/mail_messages/mail_recipients." } else { "Writes the shared admin mail file read by the game server (mail ids from 1000)." }}),
+        json!({"id":"sparrow_post_mail","label":"Sparrow Post mail","status": if db_mode { "partial" } else { "implemented" }, "note": if db_mode { "Database mode: options/preview/send/list use admin.mail_batches/mail_messages/mail_recipients and readable account/mail views; character acquisition attachments fail closed (ownership cannot be verified); local mail.json is never read or written; server mailbox picks up rows at login/session." } else { "Writes the shared admin mail file read by the game server (mail ids from 1000)." }}),
         json!({"id":"reward_policy","label":"Reward policy engine","status":"implemented","note": if db_mode { "Database mode: immutable versions in admin.reward_policy_versions with admin.reward_policy_active pointer." } else { "Deterministic preview, protected items, versioned immutable history." }}),
         json!({"id":"economy_profiles","label":"Economy profiles","status":"partial","note": if db_mode { "Database mode: profiles in admin.economy_profiles with admin.economy_active pointer; v1 has no server-side field application and unsupported_fields lists stored fields honestly." } else { "Profiles are stored and activated in Blueprint state, but v1 has no server-side field application; unsupported_fields lists every stored field honestly." }}),
-        json!({"id":"quest_inspector","label":"Quest inspector","status":"partial","note":"Read-only diagnostics over tasks.json and saves with static evidence-blocked predicates, resolved quest/objective names and locations from local authored tables where available."}),
+        json!({"id":"quest_inspector","label":"Quest inspector","status":"partial","note": if db_mode { "Database mode: static authored task predicates remain readable, but local save-backed player quest state is not read (no gameplay table grants); account inspection fails closed." } else { "Read-only diagnostics over tasks.json and saves with static evidence-blocked predicates, resolved quest/objective names and locations from local authored tables where available." }}),
         json!({"id":"monitoring","label":"Clockwork monitoring","status":"implemented","note":"Bounded log tails with secret redaction; native Win32 process/host telemetry without PowerShell or netstat subprocesses."}),
-        json!({"id":"archive_checkpoints","label":"Archive checkpoints","status": if db_mode { "partial" } else { "implemented" }, "note": if db_mode { "Database mode: local file checkpoint create/clone/restore fail closed (DB_MODE_UNAVAILABLE); read-only list/inspect/verify of existing checkpoints remain." } else { "List/inspect/verify/create/clone/restore; restore/clone require gateways stopped and refuse protected names." }}),
+        json!({"id":"archive_checkpoints","label":"Archive checkpoints","status": if db_mode { "partial" } else { "implemented" }, "note": if db_mode { "Database mode: local file checkpoint create/clone/restore fail closed (DB_MODE_UNAVAILABLE); read-only list/inspect/verify of legacy local checkpoints remain. Database account snapshots/recovery are unavailable (Blueprint has no SELECT grant on game.account_snapshots)." } else { "List/inspect/verify/create/clone/restore; restore/clone require gateways stopped and refuse protected names." }}),
         json!({"id":"welcome_mail","label":"Welcome Mail configuration","status": if db_mode { "implemented" } else { "implemented" }, "note": if db_mode { "Database mode: template draft (process-local) + immutable revisions admin.welcome_template_revisions + admin.welcome_active; test mail writes admin.mail_* tables; server owns automatic delivery/claim." } else { "File-backed template/ledger/test history under the canonical Blueprint shared directory." }}),
         json!({"id":"developer_mode","label":"Developer Mode offline edits","status":"implemented","note":"Owner/admin + password re-entry + confirm token + automatic pre-edit checkpoint; gateway must be stopped."}),
         json!({"id":"foundry","label":"Foundry diagnostics","status":"implemented","note":"Dataset hashes, blocker registry rows, recordings, compat report and redacted diagnostic bundle."}),
         json!({"id":"service_control","label":"Service control","status":"implemented","note":"Start/stop/restart for game_gateway and recorder_gateway with exact configured-binary and tracked-child ownership verification; Developer Mode required."}),
-        json!({"id":"audit_log","label":"Persistent audit history","status":"implemented","note":"Append-only audit.jsonl with secret redaction."}),
+        json!({"id":"audit_log","label":"Persistent audit history","status":"implemented","note": if db_mode { "Database mode: merged read of admin.audit_log (durable database trail) and local blueprint audit.jsonl with secret redaction; admin audit log remains append-only." } else { "Append-only audit.jsonl with secret redaction." }}),
         json!({"id":"builds","label":"Build information","status":"partial","note":"Read-only binary hashes; deployment/rollback actions are unavailable (P2)."}),
         json!({"id":"semantic_metadata","label":"Semantic metadata resolution","status":"implemented","note":"Centralized read-only resolution of quest names/objectives, currency names/icons, map locations and gameplay terminology from local authored tables and c_en localization; unresolved values keep technical-ID fallbacks."}),
         json!({"id":"account_creation","label":"Account creation","status":"unavailable","note":"No gateway integration exists for creating game accounts; Blueprint does not fake it."}),
@@ -45,6 +45,9 @@ pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) 
     ];
     if db_mode {
         features.push(json!({"id":"database_mode","label":"Blueprint database mode","status":"implemented","note":"Explicit TINSLEY_BLUEPRINT_DB_MODE=1 gate; connects as tinsley_blueprint; read views + admin config tables; account mutations via loopback server account API; unsupported file mutations fail closed."}));
+        features.push(json!({"id":"database_health","label":"Database health and privilege posture","status":"implemented","note":"GET /api/database/health reports connectivity, schema version, least-privilege role, relation privileges, pool state and documented missing grants without exposing URLs or tokens."}));
+        features.push(json!({"id":"gameplay_read_models","label":"Gameplay progression read models (database mode)","status":"unavailable","note":"Blueprint has no SELECT grant on gameplay tables (account_progress, bag_items, wallets, characters, account_roster, unique_items, quest_states); dossier and quest inspector fail closed. Requires a read-only tinsley_migrator migration granting security_invoker views."}));
+        features.push(json!({"id":"account_snapshots","label":"Account snapshots and recovery (database mode)","status":"unavailable","note":"Blueprint has no SELECT/DML grant on game.account_snapshots and recovery is server-owned; local checkpoints create/clone/restore fail closed. Requires server/store snapshot API plus read-only view grant."}));
     }
     json!({ "features": features })
 }
@@ -107,8 +110,20 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         crate::services::collect_services(&st.cfg),
         crate::services::system_metrics(st.cfg.probe_system, st.cfg.game_gate_port)
     );
+    let db_stats = match &st.db {
+        Some(rt) => Some(crate::db::overview_stats(rt.pool()).await?),
+        None => None,
+    };
     let gateway_up = services.iter().any(|s| s.id == "game_gateway" && s.healthy);
-    let (online_players, online_source) = if !gateway_up {
+    let (online_players, online_source) = if let Some((_, _, online)) = &db_stats {
+        (
+            Some(*online as usize),
+            format!(
+                "ops.v_online_sessions (database mode; {} active session account(s))",
+                online
+            ),
+        )
+    } else if !gateway_up {
         (
             None,
             format!(
@@ -140,19 +155,32 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
             Err(e) => (None, format!("session registry unreadable: {e}")),
         }
     };
-    let accounts = crate::data::discover_accounts(&st.cfg.data_dir);
     let mut class_counts = serde_json::Map::new();
     for key in ["player", "tester", "synthetic", "unknown"] {
         class_counts.insert(key.to_string(), json!(0));
     }
-    for info in &accounts {
-        let (class, _) = crate::api_players::classify_account(&info.account);
-        let cur = class_counts
-            .get(class)
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        class_counts.insert(class.to_string(), json!(cur + 1));
-    }
+    let registered_accounts: usize = if let Some((total, names, _)) = &db_stats {
+        for name in names {
+            let (class, _) = crate::api_players::classify_account(name);
+            let cur = class_counts
+                .get(class)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            class_counts.insert(class.to_string(), json!(cur + 1));
+        }
+        *total as usize
+    } else {
+        let accounts = crate::data::discover_accounts(&st.cfg.data_dir);
+        for info in &accounts {
+            let (class, _) = crate::api_players::classify_account(&info.account);
+            let cur = class_counts
+                .get(class)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            class_counts.insert(class.to_string(), json!(cur + 1));
+        }
+        accounts.len()
+    };
     let last_backup = st
         .store
         .last_backup()
@@ -212,10 +240,21 @@ pub async fn overview_value(st: &Arc<AppState>) -> ApiResult<Value> {
         "services": services,
         "online_players": online_players,
         "online_source": online_source,
-        "registered_accounts": accounts.len(),
+        "registered_accounts": registered_accounts,
         "account_class_counts": Value::Object(class_counts),
         "account_class_confidence": "heuristic",
         "account_class_authoritative": false,
+        "database_mode": st.db.is_some(),
+        "database": if st.db.is_some() {
+            json!({
+                "mode": "database",
+                "accounts_view": "game.v_account_summary",
+                "online_view": "ops.v_online_sessions",
+                "note": "Registered accounts and online sessions are read from PostgreSQL; local save files are not read in database mode."
+            })
+        } else {
+            Value::Null
+        },
         "uptime": {
             "blueprint_seconds": blueprint_seconds,
             "gateway_seconds": sys.process_uptime_s,
@@ -383,10 +422,10 @@ pub async fn audit(
     let action = q.action.unwrap_or_default().trim().to_ascii_lowercase();
     let needle = q.q.unwrap_or_default().trim().to_ascii_lowercase();
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
-    let mut entries = st.store.read_audit();
-    entries.reverse();
-    let mut out = Vec::new();
-    for e in entries {
+    let mut local_entries = Vec::new();
+    let mut local = st.store.read_audit();
+    local.reverse();
+    for e in local {
         if !actor.is_empty() && e.actor.to_ascii_lowercase() != actor {
             continue;
         }
@@ -409,12 +448,84 @@ pub async fn audit(
                 obj.insert("detail".into(), json!(redact(d)));
             }
         }
-        out.push(v);
-        if out.len() >= limit {
+        local_entries.push(v);
+        if local_entries.len() >= limit {
             break;
         }
     }
-    Ok(Json(json!({"entries": out})))
+    if let Some(rt) = &st.db {
+        let mut db_entries = crate::db::query_admin_audit(
+            rt.pool(),
+            &actor,
+            &action,
+            &needle,
+            limit as i64,
+        )
+        .await?;
+        for entry in db_entries.iter_mut() {
+            if let Some(detail) = entry.get_mut("detail") {
+                redact_value(detail);
+            }
+        }
+        for v in local_entries.iter_mut() {
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("source".into(), json!("blueprint_local_audit"));
+            }
+        }
+        // Merge durable admin.audit_log entries with local Blueprint audit
+        // entries, dropping near-duplicate mirror rows written to both stores.
+        let mut merged: Vec<Value> = Vec::with_capacity(db_entries.len() + local_entries.len());
+        for d in db_entries.iter() {
+            let d_actor = d.get("actor").and_then(|v| v.as_str()).unwrap_or("");
+            let d_action = d.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let d_target = d.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let d_ts = d.get("ts_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+            merged.push(d.clone());
+            // remove mirrored local entries within 3 seconds
+            local_entries.retain(|l| {
+                let l_actor = l.get("actor").and_then(|v| v.as_str()).unwrap_or("");
+                let l_action = l.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                let l_target = l.get("target").and_then(|v| v.as_str()).unwrap_or("");
+                let l_ts = l.get("ts_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                !(l_actor.eq_ignore_ascii_case(d_actor)
+                    && l_action == d_action
+                    && l_target == d_target
+                    && (l_ts - d_ts).abs() <= 3000)
+            });
+        }
+        merged.extend(local_entries);
+        merged.sort_by(|a, b| {
+            let at = a.get("ts_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+            let bt = b.get("ts_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+            bt.cmp(&at)
+        });
+        merged.truncate(limit);
+        return Ok(Json(json!({
+            "entries": merged,
+            "database_mode": true,
+            "sources": ["admin.audit_log", "blueprint_local_audit"],
+        })));
+    }
+    Ok(Json(json!({"entries": local_entries})))
+}
+
+fn redact_value(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            *s = redact(s);
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                redact_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for (_, item) in map.iter_mut() {
+                redact_value(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn _unused() -> ApiError {

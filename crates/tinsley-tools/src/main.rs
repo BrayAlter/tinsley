@@ -241,6 +241,62 @@ enum Cmd {
         /// Quiet window per request in milliseconds
         #[arg(long, default_value_t = 40)]
         wait_ms: u64,
+        /// Environment variable holding the DB password for CS_Account_Login
+        /// field 2 (never pass passwords on the command line or in logs).
+        /// Empty keeps file-mode login bodies unchanged.
+        #[arg(long, default_value = "")]
+        password_env: String,
+        /// Delay between requests in milliseconds (timing/concurrency tests)
+        #[arg(long, default_value_t = 0)]
+        request_delay_ms: u64,
+        /// Keep the TCP connection open this many ms after the last request
+        #[arg(long, default_value_t = 0)]
+        hold_ms: u64,
+    },
+    /// Open a DB-authenticated session and run a JSON step script
+    /// (delays/barriers/actions/claims; reusable for G4 concurrency/crash tests)
+    G4Session {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 40000)]
+        port: u16,
+        #[arg(long)]
+        username: String,
+        /// Environment variable holding the DB password (default TINSLEY_G4_PASSWORD)
+        #[arg(long, default_value = "TINSLEY_G4_PASSWORD")]
+        password_env: String,
+        /// Label written into every JSONL event
+        #[arg(long, default_value = "")]
+        label: String,
+        /// JSON script file: array of step objects or {"steps":[...]}
+        #[arg(long)]
+        script: Option<PathBuf>,
+        /// Output JSONL path (default: stdout)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Delay after login before ready/script in ms
+        #[arg(long, default_value_t = 0)]
+        login_delay_ms: u64,
+        /// Touch this file after a successful login (coordination barrier)
+        #[arg(long)]
+        ready_file: Option<PathBuf>,
+        /// Wait for this file before running script steps
+        #[arg(long)]
+        wait_file: Option<PathBuf>,
+        #[arg(long, default_value_t = 30000)]
+        wait_file_timeout_ms: u64,
+        /// Hold the connection open this many ms after the script
+        #[arg(long, default_value_t = 0)]
+        hold_ms: u64,
+        /// Only send CS_Account_Login (skip role login/list snapshot commands)
+        #[arg(long)]
+        login_only: bool,
+        /// Default reply collection window per request in ms
+        #[arg(long, default_value_t = 300)]
+        wait_ms: u64,
+        /// Default delay before each scripted send in ms
+        #[arg(long, default_value_t = 0)]
+        delay_ms: u64,
     },
     /// Send a private-server GM command (items, currency, equipment, testing)
     Gm {
@@ -746,6 +802,21 @@ fn cmd_patch(
 }
 
 fn main() {
+    // Debug builds of the clap parser / tokio runtime can exceed the default
+    // 1 MiB Windows main-thread stack (the release build optimizes this away).
+    // Run the CLI on a worker thread with a fixed generous stack so debug and
+    // release binaries behave identically.
+    let worker = std::thread::Builder::new()
+        .name("tinsley-tools".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(run_main)
+        .expect("spawn tinsley-tools worker thread");
+    if worker.join().is_err() {
+        std::process::exit(101);
+    }
+}
+
+fn run_main() {
     let cli = Cli::parse();
     let env = Env::from_env();
     let res = match cli.cmd {
@@ -807,13 +878,49 @@ fn main() {
             };
             probe::run(a)
         }
-        Cmd::Replay { host, port, capture, out, account, wait_ms } => probe::replay(probe::ReplayArgs {
+        Cmd::Replay { host, port, capture, out, account, wait_ms, password_env, request_delay_ms, hold_ms } => probe::replay(probe::ReplayArgs {
             host,
             port,
-            capture: capture.to_string_lossy().to_string(),
-            out: out.to_string_lossy().to_string(),
+            capture: capture.to_string_lossy().into_owned(),
+            out: out.to_string_lossy().into_owned(),
             account,
             wait_ms,
+            password_env: if password_env.trim().is_empty() { None } else { Some(password_env) },
+            request_delay_ms,
+            hold_ms,
+        }),
+        Cmd::G4Session {
+            host,
+            port,
+            username,
+            password_env,
+            label,
+            script,
+            out,
+            login_delay_ms,
+            ready_file,
+            wait_file,
+            wait_file_timeout_ms,
+            hold_ms,
+            login_only,
+            wait_ms,
+            delay_ms,
+        } => probe::g4_session(probe::G4SessionArgs {
+            host,
+            port,
+            username,
+            password_env,
+            label,
+            script: script.map(|p| p.to_string_lossy().into_owned()),
+            out: out.map(|p| p.to_string_lossy().into_owned()),
+            login_delay_ms,
+            ready_file: ready_file.map(|p| p.to_string_lossy().into_owned()),
+            wait_file: wait_file.map(|p| p.to_string_lossy().into_owned()),
+            wait_file_timeout_ms,
+            hold_ms,
+            login_only,
+            wait_ms,
+            delay_ms,
         }),
         Cmd::Gm { host, port, account, command } => probe::gm(probe::GmArgs {
             host,

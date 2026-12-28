@@ -4,7 +4,7 @@ import { api } from '../api';
 import { useAsync, useDebounced } from '../hooks';
 import { normalizeAuditEntries } from '../normalize';
 import type { AuditEntry } from '../types';
-import { isAdminRole, useSession } from '../session';
+import { isAdminRole, useDatabaseMode, useSession } from '../session';
 import { cx, fmtDateTime, fmtNumber, fmtRelative, heuristicTone, text } from '../format';
 import { Icon } from '../components/Icons';
 import { DataValue, JsonBlock } from '../components/DataValue';
@@ -113,6 +113,7 @@ export function AuditPage() {
 }
 
 function AuditView() {
+  const dbMode = useDatabaseMode();
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounced(query.trim(), 320);
   const [actor, setActor] = useState('');
@@ -196,7 +197,11 @@ function AuditView() {
       <PageHeader
         eyebrow=""
         title="Audit Log"
-        description="Append-only history of privileged actions, newest first. Secrets are excluded by the backend before entries are returned."
+        description={
+          dbMode
+            ? 'Append-only history of privileged actions, newest first. Database mode merges durable admin.audit_log rows with local Blueprint audit.jsonl; secrets are excluded by the backend before entries are returned.'
+            : 'Append-only history of privileged actions, newest first. Secrets are excluded by the backend before entries are returned.'
+        }
         meta={
           <>
             {state.data ? (
@@ -304,6 +309,14 @@ function AuditView() {
                 Timestamps in browser local time (<span className="mono">{zoneLabel}</span>) with seconds
               </span>
             </span>
+            {dbMode ? (
+              <span className="audit-context-item">
+                <Icon name="database" size={13} />
+                <span>
+                  Merged <span className="mono">admin.audit_log</span> + local audit
+                </span>
+              </span>
+            ) : null}
             <span className="audit-context-item audit-context-end">Newest first</span>
           </div>
         ) : null}
@@ -505,6 +518,12 @@ function AuditEntryRow({ entry: e, open, onToggle }: { entry: AuditEntry; open: 
                   <div className="audit-mono-copy">
                     <span className="mono">{entryId || '—'}</span>
                     {entryId ? <CopyButton value={entryId} label="entry ID" /> : null}
+                  </div>
+                </div>
+                <div className="audit-folio-item">
+                  <span className="detail-label">Source</span>
+                  <div className="audit-mono-copy">
+                    <span className="mono">{e.source || 'blueprint local audit'}</span>
                   </div>
                 </div>
                 <div className="audit-folio-item">

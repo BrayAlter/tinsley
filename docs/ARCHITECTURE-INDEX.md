@@ -267,3 +267,35 @@ remains the default and unchanged.
   production migration/cutover, push, protected save migration or service
   restart has been performed; the five protected-hold accounts and four
   blocking unowned legacy records remain quarantined/protected.
+
+## Phase III G4 database gameplay parity and real-client acceptance preparation
+
+G3 accepted baseline: `d4ea50575cbe9c3aed10eee82afc3805c3bb49f0` /
+`ba1a4064cd6f9768581faa12caa8d07b3e67bf7e`, schema version 5.
+
+- Audit and P0 corrections (`PHASE-III-G4-AUDIT.md`): read-only/no-op envelope
+  skip against last committed state; failure-path DB lease release; deferred
+  UDP world updates drained into a session commit; store mail timestamp and
+  `doc_rev` preservation; DB-mode tests.
+- Full 910-task DB-mode sweep: 807 passed / 45 not_drivable / 58 not_eligible /
+  0 failed, `identical=True` against accepted baseline, status/field mismatches
+  0; earlier timing-only attempt/retry evidence preserved.
+- Gameplay-domain parity: 13/13 live DB-mode domain flows passed
+  (`PHASE-III-G4-GAMEPLAY-PARITY.md`).
+- Actual migration rehearsal: 7 accounts imported/reconciled, idempotency,
+  trigger rollback, enrollment, backup/restore and restart verified; unknown
+  `progression.overflow` drop on first server login documented
+  (`docs/operations/G4-MIGRATION-REHEARSAL.md`).
+- Live concurrency/crash: 9/9 tests, 15 matrix rows, 75 checks, 0 failed on
+  debug and release binaries (`docs/operations/G4-LIVE-CONCURRENCY.md`);
+  operation-key wire idempotency remains a known limitation.
+- Blueprint DB-mode parity: compatibility matrix and fail-closed UI/read models
+  (`PHASE-III-G4-BLUEPRINT-COMPATIBILITY.md`, `BLUEPRINT-DATABASE-MODE.md`),
+  114 Blueprint tests pass with and without DB env.
+- Real-client preparation: `tools/realclient/**`, readiness 29/29 checks,
+  owner checklist in `docs/operations/G4-REAL-CLIENT-TESTING.md`; manual owner
+  gameplay acceptance remains pending.
+
+G4 is an isolated local engineering milestone only; no push, merge, deployment,
+production migration/cutover, protected save migration or service restart was
+performed.

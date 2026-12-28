@@ -3,8 +3,8 @@ import type { FormEvent } from 'react';
 import { api, toApiError } from '../api';
 import { useAsync } from '../hooks';
 import { normalizeAdmins } from '../normalize';
-import type { AdminSummary, Role } from '../types';
-import { isAdminRole, ROLE_OPTIONS, roleLabel, useSession } from '../session';
+import type { AdminSummary, DatabaseHealth, Role } from '../types';
+import { isAdminRole, ROLE_OPTIONS, roleLabel, useDatabaseMode, useSession } from '../session';
 import { cx, fmtRelative } from '../format';
 import { Icon } from '../components/Icons';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -89,6 +89,7 @@ function roleHint(role: string): string {
 
 export function SettingsPage() {
   const { user, features, capabilitiesLoaded, environment } = useSession();
+  const dbMode = useDatabaseMode();
   const admin = isAdminRole(user.role);
   const implemented = features.filter((f) => f.status === 'implemented').length;
   const partial = features.filter((f) => f.status === 'partial').length;
@@ -166,6 +167,8 @@ export function SettingsPage() {
           </div>
         </section>
 
+        {dbMode ? <DatabaseHealthSection /> : null}
+
         {admin ? (
           <AdminsSection />
         ) : (
@@ -180,6 +183,156 @@ export function SettingsPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/* ================================================================== */
+/* Database health (G4 database mode)                                  */
+/* ================================================================== */
+
+function DatabaseHealthSection() {
+  const state = useAsync<DatabaseHealth>(
+    (signal) => api<DatabaseHealth>('/api/database/health', { signal }),
+    [],
+  );
+  const health = state.data;
+
+  return (
+    <Card
+      title="Database health"
+      className="settings-db-card"
+      actions={
+        <>
+          {health ? (
+            <Pill tone={health.ok ? 'ok' : 'warn'} dot>
+              {health.status}
+            </Pill>
+          ) : null}
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => state.reload(true)} disabled={state.loading}>
+            <Icon name="refresh" size={14} />
+            {state.loading && health ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </>
+      }
+    >
+      {state.error && !health ? (
+        <ErrorState error={state.error} onRetry={() => state.reload(false)} title="Could not load database health" />
+      ) : state.loading && !health ? (
+        <SkeletonRows rows={5} />
+      ) : health ? (
+        <div className="stack">
+          <div className="pill-row">
+            <Pill tone={health.schema_ok ? 'ok' : 'danger'} mono>
+              schema {health.schema_version} / expected {health.expected_schema_version}
+            </Pill>
+            <Pill tone={health.role === 'tinsley_blueprint' ? 'ok' : 'warn'} mono>
+              role {health.role || 'unknown'}
+            </Pill>
+            <Pill tone="muted" mono>
+              latency {health.latency_ms} ms
+            </Pill>
+            <Pill tone="muted" mono>
+              pool {health.pool.size} open · {health.pool.idle} idle
+            </Pill>
+            <Pill tone={health.account_api_configured ? 'ok' : 'warn'} dot>
+              {health.account_api_configured ? 'Account API configured' : 'Account API unavailable'}
+            </Pill>
+            <Pill tone={health.game_write_privilege ? 'danger' : 'ok'} dot>
+              {health.game_write_privilege ? 'Unexpected game write privilege' : 'No game-table write privilege'}
+            </Pill>
+          </div>
+          <p className="muted-text small">
+            Connected to <span className="mono">{health.database || 'database'}</span> on PostgreSQL{' '}
+            <span className="mono">{health.server_version || 'unknown'}</span> · {health.accounts_visible ?? '—'} visible account(s) in{' '}
+            <span className="mono">game.v_account_summary</span>. {health.note}
+          </p>
+
+          <div className="table-wrap">
+            <table className="table table-compact">
+              <thead>
+                <tr>
+                  <th scope="col">Posture check</th>
+                  <th scope="col">Result</th>
+                  <th scope="col">Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {health.checks.map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.label}</td>
+                    <td>
+                      <Pill tone={c.ok ? 'ok' : 'danger'} dot>
+                        {c.ok ? 'Pass' : 'Fail'}
+                      </Pill>
+                    </td>
+                    <td>{c.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <h3 className="subhead-title">Blueprint read relations</h3>
+          <div className="table-wrap">
+            <table className="table table-compact">
+              <thead>
+                <tr>
+                  <th scope="col">Relation</th>
+                  <th scope="col">Purpose</th>
+                  <th scope="col">SELECT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {health.readable.map((r) => (
+                  <tr key={r.id || r.relation}>
+                    <td className="mono">{r.relation}</td>
+                    <td>{r.purpose}</td>
+                    <td>
+                      <Pill tone={r.select ? 'ok' : 'danger'} dot>
+                        {r.select ? 'granted' : 'missing'}
+                      </Pill>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <h3 className="subhead-title">Recommended read grants not yet present</h3>
+          <p className="muted-text small">
+            These relations are intentionally not granted to <span className="mono">tinsley_blueprint</span> today; the matching read models fail closed
+            until a <span className="mono">tinsley_migrator</span> migration adds read-only views. Blueprint never requests elevated privileges at
+            runtime.
+          </p>
+          <div className="table-wrap">
+            <table className="table table-compact">
+              <thead>
+                <tr>
+                  <th scope="col">Relation</th>
+                  <th scope="col">Feature</th>
+                  <th scope="col">Why it is needed</th>
+                  <th scope="col">Granted</th>
+                </tr>
+              </thead>
+              <tbody>
+                {health.recommended_grants.map((r) => (
+                  <tr key={r.relation}>
+                    <td className="mono">{r.relation}</td>
+                    <td>{r.feature || '—'}</td>
+                    <td>{r.purpose}</td>
+                    <td>
+                      <Pill tone={r.granted ? 'ok' : 'muted'} dot>
+                        {r.granted ? 'granted' : 'not granted'}
+                      </Pill>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+    </Card>
   );
 }
 

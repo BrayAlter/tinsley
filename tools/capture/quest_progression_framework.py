@@ -65,11 +65,12 @@ simulation, not real-client verification. Per-request replay reads default to
 80 ms; --replay-wait-ms selects a bounded wait (300-350 ms for isolated retests).
 """
 from __future__ import annotations
-import argparse, collections, json, sys, time, os, uuid
+import argparse, collections, copy, json, sys, time, os, uuid, tempfile
 from pathlib import Path
 HERE=Path(__file__).resolve().parent; ROOT=HERE.parents[1]; sys.path.insert(0,str(HERE))
 import test_integrated_gameplay as base
 from test_server_waits import Replay, cleanup_account
+import g4_db_mode as dbmode
 
 fv,fb=base.fv,base.fb
 DRIVER_TYPES={0,1,2,3,6,7,8,15,17,18,20,26,28,31,34,35,36,41,50,52,54}
@@ -468,7 +469,7 @@ def plan_item_handin_events(tid, seq, side_specs, seed_actions, item_use_types=N
  return plan,True,None
 
 
-def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None, drive_world_time=False, drive_item_handin=False):
+def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None, drive_world_time=False, drive_item_handin=False, write_files=True, state_out=None):
  conflict=None
  rid=base.role_id_for(acct)
  map_id=101001001001
@@ -571,7 +572,7 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
    else: warnings.append(f'action {aid} seed conversion ignored: {e}')
  progress={"role_id":rid,"gender":1,"role_name":"Tester","second_role_name":"Partner","named":True,
    "map_id":map_id,"task":({"task_id":int(task),"task_type":int(task_type),"step_idx":0,"progress":[],"finished":[]} if not main_as_side else None),"items":items}
- (data_dir/progress_file).write_text(json.dumps(progress))
+ if write_files: (data_dir/progress_file).write_text(json.dumps(progress))
  side_map=dict(side_tasks)
  trigger_specs=list(trigger_tasks or [])
  trigger_ids=[]
@@ -607,7 +608,10 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
  if not drive_world_time:
   prog["world_time"]=world_time
  prog["completed_tasks"]=sorted(done)
- (data_dir/prog_file).write_text(json.dumps(prog))
+ if write_files: (data_dir/prog_file).write_text(json.dumps(prog))
+ if state_out is not None:
+  state_out['progress']=progress
+  state_out['prog']=prog
  baseline={
   'role_id':rid,'gender':1,'role_name':'Tester','second_role_name':'Partner','named':True,
   'map_id':map_id,
@@ -635,7 +639,7 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
   # No inventory item is seeded; the authored type1 reward actions grant the
   # exact hand-in cost through the real server reward pipeline.
   baseline['inventory_handin_seed']='absent (items_default []); ordered real type1 grants and type2 hand-in events'
- provenance=_build_provenance(acct,[progress_file,prog_file],baseline,fixture_writes,warnings)
+ provenance=_build_provenance(acct,[progress_file,prog_file] if write_files else [],baseline,fixture_writes,warnings)
  return conflict,provenance
 
 def load_npc_maps(data_dir):
@@ -1055,19 +1059,283 @@ def _read_json(path):
         return None
 
 
-def _state_snapshot(data_dir, acct):
-    prog = _read_json(data_dir / f'prog_{acct}.json') or {}
+def _state_snapshot(data_dir, acct, state=None):
+    if state is not None:
+        return state.snapshot()
+    prog = _read_json(Path(data_dir) / f'prog_{acct}.json') or {}
     stable = {k: v for k, v in prog.items() if k not in ('world_time', 'world_time_anchor_ms')}
     return {
-        'progress': _read_json(data_dir / f'progress_{acct}.json'),
+        'progress': _read_json(Path(data_dir) / f'progress_{acct}.json'),
         'prog_stable': stable,
-        'affinity': _read_json(data_dir / f'affinity_quest_{acct}.json'),
-        'chars': _read_json(data_dir / f'progress_{acct}_chars.json'),
-        'letters': _read_json(data_dir / f'story_letters_{acct}.json'),
+        'affinity': _read_json(Path(data_dir) / f'affinity_quest_{acct}.json'),
+        'chars': _read_json(Path(data_dir) / f'progress_{acct}_chars.json'),
+        'letters': _read_json(Path(data_dir) / f'story_letters_{acct}.json'),
     }
 
 
-def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, npc_maps):
+class FileAccountState:
+    """File-mode account state reader (legacy default; unchanged behavior)."""
+
+    db_enabled = False
+
+    def __init__(self, data_dir, acct):
+        self.data_dir = Path(data_dir)
+        self.acct = acct
+        self.state_rev = None
+        self.marks = {}
+
+    def refresh(self):
+        return None
+
+    def progress(self):
+        return _read_json(self.data_dir / f'progress_{self.acct}.json') or {}
+
+    def prog(self):
+        return _read_json(self.data_dir / f'prog_{self.acct}.json') or {}
+
+    def doc(self, name):
+        fn = {
+            'affinity_quest': f'affinity_quest_{self.acct}.json',
+            'story_letters': f'story_letters_{self.acct}.json',
+        }.get(name)
+        return (_read_json(self.data_dir / fn) or {}) if fn else {}
+
+    def roster(self):
+        return _read_json(self.data_dir / f'progress_{self.acct}_chars.json') or []
+
+    def publish_state(self, progress, prog, provenance):
+        (self.data_dir / f'progress_{self.acct}.json').write_text(json.dumps(progress))
+        (self.data_dir / f'prog_{self.acct}.json').write_text(json.dumps(prog))
+
+    def run(self, rp, reqs, password=None):
+        return rp.run(self.acct, reqs)
+
+    def snapshot(self):
+        return _state_snapshot(self.data_dir, self.acct)
+
+    def wait_finish(self, tid, timeout=None):
+        ok = task_finished(self.progress(), self.prog(), tid)
+        return {'reads': 0, 'waited_ms': 0, 'ok': bool(ok), 'source': 'file'}
+
+    def mark_rev(self, label):
+        return None
+
+    def file_envelope(self):
+        progress = self.progress()
+        prog = self.prog()
+        roster = self.roster()
+        chars = _read_json(self.data_dir / f'chars_{self.acct}.json') or {}
+        ach = _read_json(self.data_dir / f'ach_{self.acct}.json') or {}
+        mail = _read_json(self.data_dir / f'mail_{self.acct}.json') or {}
+        wallet_raw = _read_json(self.data_dir / f'wallet_{self.acct}.json') or {}
+        wallet = wallet_raw.get('money', 0) if isinstance(wallet_raw, dict) else int(wallet_raw or 0)
+        docs = {
+            'unlock_read': _read_json(self.data_dir / f'unlock_read_{self.acct}.json') or [],
+            'collect': _read_json(self.data_dir / f'collect_{self.acct}.json') or {},
+            'interact': _read_json(self.data_dir / f'interact_{self.acct}.json') or {},
+            'npc_interact': _read_json(self.data_dir / f'npc_interact_{self.acct}.json') or {},
+            'guide': _read_json(self.data_dir / f'guide_{self.acct}.json') or {},
+            'world': _read_json(self.data_dir / f'world_{self.acct}.json') or {},
+            'events': _read_json(self.data_dir / f'events_{self.acct}.json') or 0,
+            'newbie': _read_json(self.data_dir / f'newbie_{self.acct}.json') or {},
+            'acttask': _read_json(self.data_dir / f'acttask_{self.acct}.json') or {},
+            'affinity_quest': self.doc('affinity_quest'),
+            'story_letters': self.doc('story_letters'),
+        }
+        return dbmode.build_fixture_envelope(
+            progress, prog,
+            achievements=ach or None,
+            mail_state=mail or None,
+            roster=roster,
+            chars=chars,
+            wallet=wallet,
+            documents=docs,
+        )
+
+    def final_state_summary(self):
+        return dbmode.persisted_state_summary(self.file_envelope())
+
+    def metadata(self):
+        return None
+
+
+class DbAccountState:
+    """PostgreSQL account state reader/writer for explicit DB-mode runs.
+
+    Account creation, fixture seeding (`g3-import-state` envelope import),
+    protocol driving (DB-password replay) and persisted-state reads all go
+    through PostgreSQL. No account save files are read or written.
+    """
+
+    db_enabled = True
+
+    def __init__(self, ctx, acct, account_id, password):
+        self.ctx = ctx
+        self.acct = acct
+        self.account_id = account_id
+        self._password = password  # memory only; never serialized or logged
+        self.tools_exe = Path(ctx['tools_exe'])
+        self.db_exe = Path(ctx['db_exe'])
+        self.env = dict(ctx['env'])
+        self.tmp_dir = Path(ctx['tmp_dir'])
+        self.state_timeout = float(ctx.get('state_timeout', 2.0))
+        self._doc = None
+        self._env = None
+        self.import_info = None
+        self.seed_check = None
+        self.rev_seed = None
+        self.reads_total = 0
+        self.last_wait = None
+        self.marks = {}
+
+    @property
+    def state_rev(self):
+        return self._doc.get('state_rev') if isinstance(self._doc, dict) else None
+
+    def _apply(self, doc):
+        self._doc = doc
+        self._env = doc.get('state') if isinstance(doc.get('state'), dict) else {}
+        self.reads_total += 1
+
+    def refresh(self):
+        doc = dbmode.fetch_account_state(self.tools_exe, self.account_id, env=self.env)
+        self._apply(doc)
+        return doc
+
+    def publish_state(self, progress, prog, provenance):
+        envelope = dbmode.build_fixture_envelope(progress, prog)
+        info = dbmode.import_fixture_state(
+            self.db_exe, self.account_id, envelope,
+            env=self.env, tmp_dir=self.tmp_dir,
+            source_file=f'g4-fixture-{self.acct}.json',
+        )
+        self.import_info = info
+        self.rev_seed = info['revision']
+        provenance['isolation'] = {
+            'files_written': ['postgres:account_state_import'],
+            'merge_behavior': (
+                'account state replaced from imported envelope; PostgreSQL '
+                'authoritative (no account files)'
+            ),
+        }
+        for write in provenance.get('fixture_writes') or []:
+            fname = write.get('file')
+            if isinstance(fname, str):
+                if fname.startswith('progress_'):
+                    write['file'] = 'postgres:game.account_state'
+                elif fname.startswith('prog_'):
+                    write['file'] = 'postgres:game.account_state+documents'
+                else:
+                    write['file'] = 'postgres:account_state_import'
+        provenance['storage'] = {
+            'mode': 'postgres',
+            'seed_path': 'tinsley-db g3-import-state',
+            'target': 'game.account_state+game.account_documents',
+            'account_id': self.account_id,
+            **info,
+        }
+        # Read back the imported authoritative state and verify seed fidelity.
+        self.refresh()
+        got = dbmode.persisted_state_summary(self._env, self.state_rev)
+        exp = dbmode.persisted_state_summary(envelope)
+        keys = [
+            'active_task', 'completed_tasks', 'task_finish_claimed', 'side_tasks',
+            'bag_items', 'world_time', 'team_level', 'team_exp', 'letters_replied',
+            'shop_purchases', 'case', 'progress_present', 'progression_present',
+        ]
+        diffs = []
+        for key in keys:
+            if got.get(key) != exp.get(key):
+                diffs.append({'field': key, 'expected': exp.get(key), 'got': got.get(key)})
+        self.seed_check = {
+            'ok': not diffs,
+            'checked_fields': keys,
+            'diffs': diffs[:10],
+            'state_rev_after_import': self.state_rev,
+        }
+        return self.seed_check
+
+    def progress(self):
+        if self._env is None:
+            self.refresh()
+        return (self._env.get('progress') if isinstance(self._env, dict) else None) or {}
+
+    def prog(self):
+        if self._env is None:
+            self.refresh()
+        return (self._env.get('progression') if isinstance(self._env, dict) else None) or {}
+
+    def doc(self, name):
+        if self._env is None:
+            self.refresh()
+        docs = self._env.get('documents') if isinstance(self._env, dict) else None
+        if not isinstance(docs, dict):
+            return {}
+        return docs.get(name) or {}
+
+    def roster(self):
+        if self._env is None:
+            self.refresh()
+        return list(self._env.get('roster') or []) if isinstance(self._env, dict) else []
+
+    def run(self, rp, reqs, password=None):
+        rows = rp.run(self.acct, reqs, password=self._password)
+        self.refresh()
+        return rows
+
+    def snapshot(self):
+        prog = self.prog()
+        stable = {k: v for k, v in prog.items() if k not in ('world_time', 'world_time_anchor_ms')}
+        return {
+            'progress': self.progress(),
+            'prog_stable': stable,
+            'affinity': self.doc('affinity_quest'),
+            'chars': self.roster(),
+            'letters': self.doc('story_letters'),
+        }
+
+    def wait_finish(self, tid, timeout=None):
+        timeout = self.state_timeout if timeout is None else timeout
+        if self._env is not None and dbmode.envelope_task_finished(self._env, tid):
+            self.last_wait = {
+                'reads': 0, 'waited_ms': 0, 'ok': True,
+                'reused_last_read': True, 'timeout_ms': int(timeout * 1000),
+            }
+            return self.last_wait
+        doc, info = dbmode.wait_for_account_state(
+            self.tools_exe, self.account_id,
+            lambda d: dbmode.envelope_task_finished(d.get('state') or {}, tid),
+            env=self.env, timeout=timeout,
+        )
+        self._apply(doc)
+        info['reused_last_read'] = False
+        self.last_wait = info
+        return info
+
+    def mark_rev(self, label):
+        self.marks[label] = self.state_rev
+
+    def final_state_summary(self):
+        return dbmode.persisted_state_summary(self._env or {}, self.state_rev)
+
+    def metadata(self):
+        return {
+            'storage': 'postgres',
+            'storage_mode': 'postgres',
+            'account_id': self.account_id,
+            'username_norm': self.acct,
+            'import': self.import_info,
+            'seed_readback': self.seed_check,
+            'state_rev_seed': self.rev_seed,
+            'state_rev_marks': dict(self.marks),
+            'state_rev_current': self.state_rev,
+            'reads_total': self.reads_total,
+            'last_wait': self.last_wait,
+            'persisted': self.final_state_summary(),
+        }
+
+
+def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, npc_maps, state=None):
     """Affinity type53/type42 chain for 41012 (11002 -> 11003 -> 41005 -> 41012).
 
     The chain is fixture-assisted, not fixture-free: 11003's authored type18
@@ -1081,6 +1349,8 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     recorded separately, not as a fixture write.
     """
     data_dir = Path(data_dir)
+    if state is None:
+        state = FileAccountState(data_dir, acct)
     errors = []
     detail = {}
     rid = base.role_id_for(acct)
@@ -1107,7 +1377,6 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'task': {'task_id': 11002, 'task_type': 1, 'step_idx': 0, 'progress': [], 'finished': []},
         'items': [],
     }
-    (data_dir / progress_file).write_text(json.dumps(progress))
     case_state = {
         'evidence': {}, 'stages': {}, 'played_videos': [], 'unlocked_cases': [1001, 1002],
         'hidden_cases': [], 'finished_cases': [], 'clue_owned': {}, 'clue_on_slot': {},
@@ -1151,7 +1420,6 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'completed_tasks': [], 'task_finish_claimed': [], 'team_level': 15, 'team_exp': 0,
         'letters_replied': [], 'shop_purchases': {}, 'world_time': 0, 'accepted_tasks': [],
     }
-    (data_dir / prog_file).write_text(json.dumps(prog))
     baseline = {
         'role_id': rid, 'gender': 1, 'role_name': 'Tester', 'second_role_name': 'Partner', 'named': True,
         'map_id': 100001001001,
@@ -1167,6 +1435,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'side_tasks_activated': sorted(side_tasks_seeded),
     }
     provenance = _build_provenance(acct, [progress_file, prog_file], baseline, fixture_writes)
+    state.publish_state(progress, prog, provenance)
     detail['seed'] = {
         'start_task': 11002, 'start_step_idx': 0,
         'completed_tasks': [], 'items': [], 'roster_seeded': False,
@@ -1185,7 +1454,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     # Session A: 11002 with type20 side tasks 91001/91003.
     side_reqs, side_meta = _side_requests(side_specs, rid, npc_maps)
     a_reqs, a_meta = _chain_requests('11002', 1, seqs['11002'], rid, npc_maps)
-    rows = rp.run(acct, base.login(acct) + side_reqs + a_reqs)
+    rows = state.run(rp, base.login(acct) + side_reqs + a_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     bad_reply = []
@@ -1196,13 +1465,13 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     finish_11002 = any(t == 11002 and u == 2 for t, s, u in upds)
     if not finish_11002:
         errors.append('11002 did not emit 10302 FINISH')
-    p_a = _read_json(data_dir / f'progress_{acct}.json') or {}
-    prg_a = _read_json(data_dir / f'prog_{acct}.json') or {}
+    p_a = state.progress()
+    prg_a = state.prog()
     task_a = p_a.get('task') or {}
     traversed_11003 = task_a.get('task_id') == 11003 and task_a.get('step_idx') == 0
     if not traversed_11003:
         errors.append(f'11002 finish did not start 11003 naturally: {task_a}')
-    roster_a = _read_json(data_dir / f'progress_{acct}_chars.json') or []
+    roster_a = state.roster()
     if 1004 not in roster_a:
         errors.append(f'character 1004 was not granted by 11002: {roster_a}')
     for p in side_ids:
@@ -1216,7 +1485,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
 
     # Session B: 11003 natural (real 10402 shop purchase).
     b_reqs, b_meta = _chain_requests('11003', 1, seqs['11003'], rid, npc_maps, shop_goods=SHOP_GOODS_11003)
-    rows = rp.run(acct, base.login(acct) + b_reqs)
+    rows = state.run(rp, base.login(acct) + b_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     bad_reply = []
@@ -1227,8 +1496,8 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     finish_11003 = any(t == 11003 and u == 2 for t, s, u in upds)
     if not finish_11003:
         errors.append('11003 did not emit 10302 FINISH')
-    p_b = _read_json(data_dir / f'progress_{acct}.json') or {}
-    prg_b = _read_json(data_dir / f'prog_{acct}.json') or {}
+    p_b = state.progress()
+    prg_b = state.prog()
     task_b = p_b.get('task') or {}
     started_41005 = task_b.get('task_id') == 41005 and task_b.get('step_idx') == 0
     if not started_41005:
@@ -1237,7 +1506,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     if not shop_ok:
         errors.append(f'shop purchase 10402 did not persist shop_purchases[202]: {prg_b.get("shop_purchases")}')
     letters_seen = _letter_23002_ids(rows)
-    letter_store = _read_json(data_dir / f'story_letters_{acct}.json') or {}
+    letter_store = state.doc('story_letters')
     delivered_ids = list(letter_store.get('delivered') or [])
     letter_delivered = 31150007 in letters_seen or 31150007 in delivered_ids
     if not letter_delivered:
@@ -1249,7 +1518,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     detail['letter_23002_seen'] = letters_seen
 
     # Session C: 41005 letter reply + authored actions.
-    rows = rp.run(acct, base.login(acct))
+    rows = state.run(rp, base.login(acct))
     L = len(base.login(acct))
     all_rows.extend(rows)
     redelivered = _letter_23002_ids(rows)
@@ -1262,7 +1531,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     mreqs, mmeta = _chain_requests('41005', 1, seqs['41005'], rid, npc_maps)
     c_reqs += mreqs
     c_meta += mmeta
-    rows = rp.run(acct, base.login(acct) + c_reqs)
+    rows = state.run(rp, base.login(acct) + c_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     bad_reply = []
@@ -1273,8 +1542,8 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     finish_41005 = any(t == 41005 and u == 2 for t, s, u in upds)
     if not finish_41005:
         errors.append('41005 did not emit 10302 FINISH')
-    p_c = _read_json(data_dir / f'progress_{acct}.json') or {}
-    prg_c = _read_json(data_dir / f'prog_{acct}.json') or {}
+    p_c = state.progress()
+    prg_c = state.prog()
     task_c = p_c.get('task') or {}
     started_41012 = task_c.get('task_id') == 41012 and task_c.get('step_idx') == 0
     if not started_41012:
@@ -1301,7 +1570,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     ]
     d1_meta = [('map', '41012', f'map{i}') for i in range(len(d1_map_reqs))] + [
         ('main', '41012', 4101200100), ('main', '41012', 4101200200)]
-    rows = rp.run(acct, base.login(acct) + d1_reqs)
+    rows = state.run(rp, base.login(acct) + d1_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     bad_reply = []
@@ -1313,8 +1582,8 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         d1_echoes.extend(base.get_var(b, 2) for b in base.replies_of(r, 10304))
     if 4101200300 not in d1_echoes:
         errors.append(f'server did not mark type53 action 4101200300 prepared on step 41012003 entry: {d1_echoes}')
-    p_d1 = _read_json(data_dir / f'progress_{acct}.json') or {}
-    q_d1 = _read_json(data_dir / f'affinity_quest_{acct}.json') or {}
+    p_d1 = state.progress()
+    q_d1 = state.doc('affinity_quest')
     task_d1 = p_d1.get('task') or {}
     qe1 = (q_d1.get('quotas') or {}).get('4101200300') or {}
     quota_prepared = (qe1.get('prepared') is True and qe1.get('remaining') == 1
@@ -1337,7 +1606,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         (10303, fv(1, 4101200301) + fv(2, 1) + fv(3, 1)),
         (10303, fv(1, 4101200300) + fv(2, 1) + fv(3, 1)),
     ]
-    rows = rp.run(acct, base.login(acct) + d2_reqs)
+    rows = state.run(rp, base.login(acct) + d2_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     pre_row = rows[L] if L < len(rows) else None
@@ -1350,8 +1619,8 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     upds_d2 = [u for r in rows for u in base.task_updates(r)]
     if upds_d2:
         errors.append(f'pre-gift reports emitted task updates: {upds_d2}')
-    p_d2 = _read_json(data_dir / f'progress_{acct}.json') or {}
-    q_d2 = _read_json(data_dir / f'affinity_quest_{acct}.json') or {}
+    p_d2 = state.progress()
+    q_d2 = state.doc('affinity_quest')
     pregift_task_unchanged = (p_d2.get('task') or {}) == task_d1
     if not pregift_task_unchanged:
         errors.append(f'pre-gift reports changed task state: {task_d1} -> {p_d2.get("task")}')
@@ -1363,10 +1632,10 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     detail['pregift_task_unchanged'] = pregift_task_unchanged
 
     # Session D3: real 22306 gift consumes quota and clears type42.
-    before_gift = _state_snapshot(data_dir, acct)
+    before_gift = state.snapshot()
     before_bag = {int(i): int(n) for i, n in ((before_gift.get('progress') or {}).get('items') or [])}
     gift_req = (22306, fv(1, OWNED_BASE + 1004) + fb(2, fv(1, 21900006) + fv(2, 1)))
-    rows = rp.run(acct, base.login(acct) + [gift_req])
+    rows = state.run(rp, base.login(acct) + [gift_req])
     L = len(base.login(acct))
     all_rows.extend(rows)
     gift_row = rows[L] if L < len(rows) else None
@@ -1379,9 +1648,9 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     gift_advanced = any(t == 41012 and s == 41012004 for t, s, u in gift_upds)
     if not gift_advanced:
         errors.append(f'gift did not advance 41012 to step 41012004: {gift_upds}')
-    p_d3 = _read_json(data_dir / f'progress_{acct}.json') or {}
-    prg_d3 = _read_json(data_dir / f'prog_{acct}.json') or {}
-    q_d3 = _read_json(data_dir / f'affinity_quest_{acct}.json') or {}
+    p_d3 = state.progress()
+    prg_d3 = state.prog()
+    q_d3 = state.doc('affinity_quest')
     task_d3 = p_d3.get('task') or {}
     if not (task_d3.get('task_id') == 41012 and task_d3.get('step_idx') == step_41012_4):
         errors.append(f'41012 not persisted at step 41012004 after gift: {task_d3}')
@@ -1409,7 +1678,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
            and int(aid) not in (4101200100, 4101200200)]
     rem_reqs = [(10303, fv(1, int(aid)) + fv(2, 1) + fv(3, 1)) for aid, ad in rem]
     rem_meta = [('main', '41012', aid) for aid, ad in rem]
-    rows = rp.run(acct, base.login(acct) + rem_reqs)
+    rows = state.run(rp, base.login(acct) + rem_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     bad_reply = []
@@ -1420,8 +1689,8 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     finish_41012 = any(t == 41012 and u == 2 for t, s, u in upds)
     if not finish_41012:
         errors.append('41012 did not emit 10302 FINISH')
-    p_d4 = _read_json(data_dir / f'progress_{acct}.json') or {}
-    prg_d4 = _read_json(data_dir / f'prog_{acct}.json') or {}
+    p_d4 = state.progress()
+    prg_d4 = state.prog()
     done_state = task_finished(p_d4, prg_d4, 41012)
     if not done_state:
         errors.append('41012 not finished in persisted state')
@@ -1434,8 +1703,8 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     detail['finish_claimed_41012'] = 41012 in (prg_d4.get('task_finish_claimed') or [])
 
     # Session D5: reconnect must not duplicate FINISH or mutate persisted state.
-    snap_before = _state_snapshot(data_dir, acct)
-    rows = rp.run(acct, base.login(acct))
+    snap_before = state.snapshot()
+    rows = state.run(rp, base.login(acct))
     all_rows.extend(rows)
     reconnect_updates = [u for r in rows for u in base.task_updates(r)]
     dup_finish = any(t == 41012 and u == 2 for t, s, u in reconnect_updates)
@@ -1443,7 +1712,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         errors.append(f'reconnect emitted task updates: {reconnect_updates}')
     if dup_finish:
         errors.append('reconnect duplicated 41012 FINISH')
-    snap_after = _state_snapshot(data_dir, acct)
+    snap_after = state.snapshot()
     reconnect_unchanged = snap_after == snap_before
     if not reconnect_unchanged:
         changed = [k for k in snap_before if snap_before.get(k) != snap_after.get(k)]
@@ -1453,20 +1722,20 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     detail['reconnect_state_unchanged'] = reconnect_unchanged
 
     # Session D6: post-finish duplicate events are inert; absent-item gift rejected.
-    snap_before = _state_snapshot(data_dir, acct)
+    snap_before = state.snapshot()
     d6_reqs = [
         (10303, fv(1, 4101200301) + fv(2, 1) + fv(3, 1)),
         (10303, fv(1, 4101200600) + fv(2, 1) + fv(3, 1)),
         (23005, fv(1, 31150007) + fv(2, 5001)),
         (22306, fv(1, OWNED_BASE + 1004) + fb(2, fv(1, 21900001) + fv(2, 1))),
     ]
-    rows = rp.run(acct, base.login(acct) + d6_reqs)
+    rows = state.run(rp, base.login(acct) + d6_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     post_updates = [u for r in rows for u in base.task_updates(r)]
     if post_updates:
         errors.append(f'post-finish duplicate events emitted task updates: {post_updates}')
-    snap_after = _state_snapshot(data_dir, acct)
+    snap_after = state.snapshot()
     post_unchanged = snap_after == snap_before
     if not post_unchanged:
         changed = [k for k in snap_before if snap_before.get(k) != snap_after.get(k)]
@@ -1891,6 +2160,120 @@ def _replay_wait_ms_arg(value):
     return ms
 
 
+DB_MODE_ACCOUNT_POLICY='operator_only'
+DB_MODE_ACCOUNT_ACTOR='operator:g4-sweep'
+
+
+def _default_db_tmp_dir():
+ for key in ('TINSLEY_DB_TMP_DIR','TMPDIR','TEMP','TMP'):
+  value=os.environ.get(key)
+  if value:
+   return Path(value)
+ return Path(tempfile.gettempdir())
+
+
+def db_mode_preflight(args):
+ """Validate explicit DB-mode prerequisites without printing secrets."""
+ db_exe=Path(args.db_exe)
+ tools=Path(args.tools_exe)
+ if not db_exe.is_file():
+  raise dbmode.DbModeError(f'--db-exe not found: {db_exe}')
+ if not tools.is_file():
+  raise dbmode.DbModeError(f'--tools-exe not found: {tools}')
+ env={k:v for k,v in os.environ.items()}
+ # Both URL env vars must be present (values stay in memory/env only).
+ dbmode.db_urls_from_env(env,require_migrator=True)
+ tmp_dir=Path(args.db_tmp_dir) if getattr(args,'db_tmp_dir','') else _default_db_tmp_dir()
+ tmp_dir.mkdir(parents=True,exist_ok=True)
+ schema=dbmode.schema_version_check(db_exe,env=env)
+ policy=dbmode.set_registration_policy(tools,DB_MODE_ACCOUNT_POLICY,env=env,actor=DB_MODE_ACCOUNT_ACTOR)
+ ctx={
+  'db_exe':str(db_exe),'tools_exe':str(tools),'env':env,'tmp_dir':str(tmp_dir),
+  'state_timeout':2.0,'policy':policy.get('policy'),'schema':schema,
+ }
+ summary=dbmode.db_mode_summary(env,require_migrator=True)
+ summary['schema_version']=schema.get('schema_version')
+ summary['expected_schema_version']=schema.get('expected_schema_version')
+ summary['registration_policy']=policy.get('policy')
+ return ctx,summary
+
+
+def create_db_account_state(db_ctx,acct):
+ """Register one disposable DB account with a fresh in-memory password."""
+ password=dbmode.generate_disposable_password(acct)
+ reg=dbmode.register_disposable_account(
+  db_ctx['tools_exe'],acct,password,env=db_ctx['env'],
+  policy=db_ctx.get('policy') or DB_MODE_ACCOUNT_POLICY,
+  actor=DB_MODE_ACCOUNT_ACTOR,
+ )
+ state=DbAccountState(db_ctx,acct,reg['account_id'],password)
+ return state,reg
+
+
+def _file_final_state_summary(data_dir,acct):
+ """Compact persisted-state summary for a file-mode row (--record-final-state)."""
+ env=FileAccountState(data_dir,acct).file_envelope()
+ return dbmode.persisted_state_summary(env)
+
+
+def db_seed_summary(state):
+ meta=state.metadata() if state is not None else {}
+ return {
+  'storage':'postgres','account_id':meta.get('account_id'),
+  'username_norm':meta.get('username_norm'),'import':meta.get('import'),
+  'seed_readback':meta.get('seed_readback'),'state_rev_seed':meta.get('state_rev_seed'),
+ }
+
+
+def attach_row_storage(row,state=None,data_dir=None,acct=None,record_final=False,registered=None):
+ """Attach DB state / final-state evidence to one result row."""
+ if state is not None and getattr(state,'db_enabled',False):
+  meta=state.metadata()
+  if registered is not None:
+   meta['registration']={'policy':DB_MODE_ACCOUNT_POLICY,'existing_account':bool(registered.get('existing_account')),
+    'role_id':registered.get('role_id'),'status':registered.get('status')}
+  row['storage_mode']='postgres'
+  row['db_state']=meta
+  if record_final:
+   row['final_state']=copy.deepcopy(meta.get('persisted') or {})
+ else:
+  row['storage_mode']='file'
+  if record_final and data_dir is not None and acct is not None:
+   try:
+    row['final_state']=_file_final_state_summary(data_dir,acct)
+   except Exception as e:
+    row['final_state_error']=str(e)
+ return row
+
+
+def row_error_text(exc,env=None):
+ if isinstance(exc,SystemExit):
+  text=f'SystemExit({exc.code!r})'
+ else:
+  text=repr(exc)
+ return dbmode.sanitize_text(text,env if env is not None else os.environ)
+
+
+def accumulate_db_summary(summary,state):
+ """Fold one task's DB evidence counters into the run-level DB summary."""
+ if summary is None or state is None or not getattr(state,'db_enabled',False):
+  return
+ meta=state.metadata()
+ summary['state_reads_total']+=int(meta.get('reads_total') or 0)
+ summary['final_state_rows']+=1
+ if meta.get('import'):
+  summary['seed_imports']+=1
+ sc=meta.get('seed_readback') or {}
+ if sc:
+  if sc.get('ok'):
+   summary['seed_checks_ok']+=1
+  else:
+   summary['seed_checks_failed']+=1
+ lw=meta.get('last_wait')
+ if isinstance(lw,dict) and lw and not lw.get('ok',True):
+  summary['state_wait_timeouts']+=1
+
+
 def build_arg_parser():
  ap=argparse.ArgumentParser()
  ap.add_argument('--port',type=int,default=41000)
@@ -1907,11 +2290,28 @@ def build_arg_parser():
  ap.add_argument('--replay-wait-ms',type=_replay_wait_ms_arg,default=DEFAULT_REPLAY_WAIT_MS,metavar='MS',
   help=(f'per-request replay read wait in milliseconds (default {DEFAULT_REPLAY_WAIT_MS}; '
         f'isolated retests use 300-350; allowed {MIN_REPLAY_WAIT_MS}-{MAX_REPLAY_WAIT_MS})'))
+ ap.add_argument('--db-mode',action='store_true',
+  help='explicitly run against a gated PostgreSQL account database (disposable DB accounts; no account state files are read or written)')
+ ap.add_argument('--db-exe',default=str(ROOT/'target/debug/tinsley-db.exe'),
+  help='tinsley-db executable used for schema checks and g3-import-state fixture imports (DB mode only)')
+ ap.add_argument('--db-tmp-dir',default='',
+  help='scratch directory for temporary fixture envelopes + DB child output files (DB mode only; default: scratch dir)')
+ ap.add_argument('--record-final-state',action='store_true',
+  help='record a compact persisted final_state summary on every result row')
  return ap
 
 
 def main():
  a=build_arg_parser().parse_args()
+ db_ctx=None; db_summary=None
+ if a.db_mode:
+  try:
+   db_ctx,db_summary=db_mode_preflight(a)
+  except dbmode.DbModeError as e:
+   print('DB-MODE PREFLIGHT FAILED: '+dbmode.sanitize_text(str(e),os.environ),file=sys.stderr)
+   raise SystemExit(2)
+  db_summary.update({'accounts_registered':0,'seed_imports':0,'seed_checks_ok':0,'seed_checks_failed':0,
+   'import_errors':0,'state_reads_total':0,'state_wait_timeouts':0,'final_state_rows':0})
  data=Path(a.data_dir); d=json.loads((data/'tasks.json').read_text()); tasks=d['tasks']; steps=d['steps']; acts=d['actions']
  report=json.loads((ROOT/'docs/reports/quest-compatibility-report.json').read_text())
  catalog=json.loads((data/'case_catalog.json').read_text()) if (data/'case_catalog.json').exists() else {}
@@ -1936,17 +2336,38 @@ def main():
    counts['not_eligible_for_client_driver']+=1; continue
   if tid=='41012':
    acct=f'qaud{stamp}{os.getpid()%100000}{idx}{uuid.uuid4().hex[:4]}'
-   cleanup_account(data,acct)
+   state=None; reg=None; db_reg_err=None
+   if a.db_mode:
+    try:
+     state,reg=create_db_account_state(db_ctx,acct)
+     db_summary['accounts_registered']+=1
+    except dbmode.DbModeError as e:
+     db_reg_err=dbmode.sanitize_text(str(e),db_ctx['env'])
+   else:
+    cleanup_account(data,acct)
+   if db_reg_err:
+    res={"task_id":tid,"task_type":qtype,"status":"error","actions":0,"chain":list(CHAIN_41012),
+     "verification_category":"seeded_prerequisite","pointer_handoff":False,"fixture_assisted":True,
+     "seeded_prerequisites":[],"fixture_writes":[],
+     "fixture_provenance":{"schema_version":1,"account":acct,"error":"DB account registration failed before provenance emitted"},
+     "fixture_notes":"chain aborted before per-run fixture provenance emission; not classified natural",
+     "provisional_compatibility":_provisional_entries(CHAIN_41012),
+     "errors":[f"db account registration failed: {db_reg_err}"],"storage_mode":"postgres"}
+    results.append(res); counts['error']+=1; continue
    try:
-    res=run_affinity_41012_chain(data,rp,acct,tasks,steps,acts,catalog,npc_maps)
-   except Exception as e:
+    res=run_affinity_41012_chain(data,rp,acct,tasks,steps,acts,catalog,npc_maps,state=state)
+    attach_row_storage(res,state if a.db_mode else None,data_dir=data,acct=acct,record_final=a.record_final_state,registered=reg)
+   except (Exception,SystemExit) as e:
     res={"task_id":tid,"task_type":qtype,"status":"error","actions":0,"chain":list(CHAIN_41012),
      "verification_category":"seeded_prerequisite","pointer_handoff":False,"fixture_assisted":True,
      "seeded_prerequisites":[],"fixture_writes":[],
      "fixture_provenance":{"schema_version":1,"account":acct,"error":"chain raised before provenance emitted"},
      "fixture_notes":"chain aborted before per-run fixture provenance emission; not classified natural",
-     "provisional_compatibility":_provisional_entries(CHAIN_41012),"errors":[repr(e)]}
+     "provisional_compatibility":_provisional_entries(CHAIN_41012),"errors":[row_error_text(e,db_ctx['env'] if db_ctx else None)]}
+    attach_row_storage(res,state if a.db_mode else None,data_dir=data,acct=acct,record_final=a.record_final_state,registered=reg)
    finally:
+    accumulate_db_summary(db_summary,state)
+    state=None
     cleanup_account(data,acct)
    results.append(res); counts[res.get('status','error')]+=1; continue
   seq,problem=chosen_actions(tid,tasks,steps,acts)
@@ -2017,8 +2438,21 @@ def main():
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":letter_problem})
    counts['not_drivable']+=1; continue
   acct=f'qaud{stamp}{os.getpid()%100000}{idx}{uuid.uuid4().hex[:4]}'
-  cleanup_account(data,acct)
-  seed_provenance=None
+  state=None; reg=None; seed_provenance=None
+  db_reg_err=None
+  if a.db_mode:
+   try:
+    state,reg=create_db_account_state(db_ctx,acct)
+    db_summary['accounts_registered']+=1
+   except dbmode.DbModeError as e:
+    db_reg_err=dbmode.sanitize_text(str(e),db_ctx['env'])
+  else:
+   cleanup_account(data,acct)
+  if db_reg_err:
+   results.append({"task_id":tid,"task_type":qtype,"status":"error","actions":0,
+     "provisional_compatibility":_provisional_entries([str(tid)]),
+     "errors":[f"db account registration failed: {db_reg_err}"],"storage_mode":"postgres"})
+   counts['error']+=1; continue
   try:
    alltask=[(str(aid),acts[str(aid)]) for sid in t.get('steps',[]) for aid in steps.get(str(sid),{}).get('actions',[]) if str(aid) in acts]
    side_seed={p:{"task_id":int(p),"task_type":pt,"step_idx":0,"progress":[],"finished":[],"subquest":False} for p,pt,_ in side_specs}
@@ -2032,19 +2466,30 @@ def main():
    trigger_specs=delivery_trigger_specs(letter_plans,tasks)
    # Trigger task actions are deliberately NOT added to seed_actions/alltask/reqs:
    # only its step-0 activation is seeded, as a completion-affecting fixture.
-   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs,drive_world_time=drive_world_time,drive_item_handin=drive_item_handin)
+   seed_state={} if a.db_mode else None
+   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs,drive_world_time=drive_world_time,drive_item_handin=drive_item_handin,write_files=not a.db_mode,state_out=seed_state)
    if conflict:
     conflict_cls=_fixture_classification(seed_provenance)
-    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict,
+    row={"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict,
       "fixture_assisted":conflict_cls['fixture_assisted'],"fixture_writes":seed_provenance['fixture_writes'],
-      "fixture_provenance":seed_provenance})
+      "fixture_provenance":seed_provenance}
+    attach_row_storage(row,state if a.db_mode else None,data_dir=data,acct=acct,record_final=a.record_final_state,registered=reg)
+    results.append(row)
     counts['not_drivable']+=1; cleanup_account(data,acct); continue
+   if a.db_mode:
+    # DB seed envelope import + readback verification (no account state files).
+    state.publish_state(seed_state['progress'],seed_state['prog'],seed_provenance)
+    if not (state.seed_check or {}).get('ok'):
+     raise RuntimeError('DB seed readback verification failed: '+json.dumps((state.seed_check or {}).get('diffs'),sort_keys=True)[:600])
    seeded_items=[]
    if drive_item_handin:
-    try:
-     seeded_items=list((json.loads((data/f'progress_{acct}.json').read_text()).get('items') or []))
-    except Exception:
-     seeded_items=[]
+    if a.db_mode:
+     seeded_items=list(seed_state['progress'].get('items') or [])
+    else:
+     try:
+      seeded_items=list((json.loads((data/f'progress_{acct}.json').read_text()).get('items') or []))
+     except Exception:
+      seeded_items=[]
    reqs=[]; meta=[]
    rid=base.role_id_for(acct)
    for p,pt,pseq in side_specs:
@@ -2115,7 +2560,7 @@ def main():
       reqs.append((10303,fv(1,int(aid))+fv(2,qtype)+fv(3,1))); meta.append((main_kind,tid,aid)); main_req_count+=1
     else:
      reqs.append((10303,fv(1,int(aid))+fv(2,qtype)+fv(3,1))); meta.append((main_kind,tid,aid)); main_req_count+=1
-   rows=rp.run(acct,base.login(acct)+reqs)
+   rows=state.run(rp,base.login(acct)+reqs) if a.db_mode else rp.run(acct,base.login(acct)+reqs)
    L=len(base.login(acct))
    delivered_ids=set(_letter_23002_ids(rows[:L]))
    errs=[]; bad_reply=[]; step_adv=0; finish=False; side_finished=set()
@@ -2195,8 +2640,12 @@ def main():
        res=base.get_var(b,1)
        if res not in (None,0,1203): bad_reply.append((owner,aid,res))
    if bad_reply: errs.append(f'1202/error replies: {bad_reply[:3]}')
-   pr=json.loads((data/f'progress_{acct}.json').read_text())
-   prg=json.loads((data/f'prog_{acct}.json').read_text())
+   if a.db_mode:
+    pr=state.progress()
+    prg=state.prog()
+   else:
+    pr=json.loads((data/f'progress_{acct}.json').read_text())
+    prg=json.loads((data/f'prog_{acct}.json').read_text())
    done_state=(int(tid) in prg.get('completed_tasks',[])) if as_side_main else task_finished(pr,prg,tid)
    for p in dep_ids:
     if int(p) not in prg.get('completed_tasks',[]): errs.append(f'type20 prerequisite {p} did not finish')
@@ -2213,12 +2662,12 @@ def main():
    errs.extend(ih_errors)
    re_ok=True; dup_finish=False; reconnect_checked=False
    ordered_driver=drive_world_time or drive_item_handin
-   snap_before=_state_snapshot(data,acct) if ordered_driver else None
+   snap_before=_state_snapshot(data,acct,state=state if a.db_mode else None) if ordered_driver else None
    pr2=pr; prg2=prg
    ih_reconnect_acks=0; ih_reconnect_spend=0
    if not errs:
     reconnect_checked=True
-    rows2=rp.run(acct,base.login(acct))
+    rows2=state.run(rp,base.login(acct)) if a.db_mode else rp.run(acct,base.login(acct))
     for r in rows2:
      for u in base.task_updates(r):
       if int(u[0])==int(tid) and u[2]==2: dup_finish=True
@@ -2227,12 +2676,16 @@ def main():
        ih_reconnect_acks+=1
       if c==10212 and any(x['reason']==31 for x in _decoded_bag_changes(r)):
        ih_reconnect_spend+=1
-    pr2=json.loads((data/f'progress_{acct}.json').read_text())
-    prg2=json.loads((data/f'prog_{acct}.json').read_text())
+    if a.db_mode:
+     pr2=state.progress()
+     prg2=state.prog()
+    else:
+     pr2=json.loads((data/f'progress_{acct}.json').read_text())
+     prg2=json.loads((data/f'prog_{acct}.json').read_text())
     done2=(int(tid) in prg2.get('completed_tasks',[])) if as_side_main else task_finished(pr2,prg2,tid)
     if done2!=done_state: re_ok=False
     if dup_finish: errs.append('reconnect duplicated FINISH')
-   snap_after=_state_snapshot(data,acct) if (ordered_driver and reconnect_checked) else None
+   snap_after=_state_snapshot(data,acct,state=state if a.db_mode else None) if (ordered_driver and reconnect_checked) else None
    state_reconnect_unchanged=(snap_before is not None and snap_after==snap_before)
    wt_reconnect_state_unchanged=state_reconnect_unchanged
    if reconnect_checked and drive_world_time and not state_reconnect_unchanged:
@@ -2281,7 +2734,7 @@ def main():
      "delivery_trigger_fixture":plan.get('delivery_trigger_fixture'),
      "evidence":letter_evidence.get(str(aid),{}),
    } for aid,plan in sorted(letter_plans.items())]
-   results.append({"task_id":tid,"task_type":qtype,"status":status,"actions":len(main_seq),"side_actions":len(reqs)-main_req_count,
+   row={"task_id":tid,"task_type":qtype,"status":status,"actions":len(main_seq),"side_actions":len(reqs)-main_req_count,
      "type20_deps":dep_ids,"verification_category":cls['verification_category'],"seeded_prerequisites":cls['seeded_prerequisites'],
      "fixture_assisted":cls['fixture_assisted'],"pointer_handoff":False,
      "fixture_writes":seed_provenance['fixture_writes'],"fixture_provenance":seed_provenance,
@@ -2301,27 +2754,46 @@ def main():
      "reward_frames":sum(1 for r in rows for c,_ in r.get('decoded',[]) if c in (10212,10217,10404)),
      "newcomer_chars":sorted({cid for r in rows for c,b in r.get('decoded',[]) if c==10107 for cid in ([next((v for ff,ww,v in base.parse_fields(next((x for f,wv,x in base.parse_fields(b) if f==1 and wv==2), b'')) if ff==2 and ww==0), None)] if True else []) if cid is not None}),
      "newcomer_events":len([1 for r in rows for c,b in r.get('decoded',[]) if c==10107]),
-     "errors":errs})
+     "errors":errs}
+   attach_row_storage(row,state if a.db_mode else None,data_dir=data,acct=acct,record_final=a.record_final_state,registered=reg)
+   results.append(row)
    counts[status]+=1
-  except Exception as e:
+  except BaseException as e:
+   if isinstance(e,KeyboardInterrupt): raise
+   if not a.db_mode and not isinstance(e,Exception): raise
    row={"task_id":tid,"task_type":qtype,"status":"error","actions":len(seq),
-        "provisional_compatibility":_provisional_entries([str(tid)]),"errors":[repr(e)]}
+        "provisional_compatibility":_provisional_entries([str(tid)]),"errors":[row_error_text(e,db_ctx['env'] if db_ctx else None)]}
    if seed_provenance is not None:
     err_cls=_fixture_classification(seed_provenance)
     row.update({"verification_category":err_cls['verification_category'],
       "seeded_prerequisites":err_cls['seeded_prerequisites'],"fixture_assisted":err_cls['fixture_assisted'],
       "pointer_handoff":False,"fixture_writes":seed_provenance['fixture_writes'],
       "fixture_provenance":seed_provenance,"fixture_notes":_fixture_notes(seed_provenance)})
+   attach_row_storage(row,state if a.db_mode else None,data_dir=data,acct=acct,record_final=a.record_final_state,registered=reg)
    results.append(row)
    counts['error']+=1
   finally:
+   accumulate_db_summary(db_summary,state)
    cleanup_account(data,acct)
   if a.shard_count>1 and (idx % 10 == 0):
    try:
-    Path(a.out_json).write_text(json.dumps({"partial":True,"counts":dict(counts),"results":results},indent=1))
+    partial_doc={"partial":True,"counts":dict(counts),"results":results}
+    if a.db_mode: partial_doc["storage"]={"mode":"postgres","db":dict(db_summary)}
+    Path(a.out_json).write_text(json.dumps(partial_doc,indent=1))
    except Exception: pass
  out=Path(a.out_json); out.parent.mkdir(parents=True,exist_ok=True)
- out.write_text(json.dumps({"generated":time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),"counts":dict(counts),"results":results},indent=1))
+ doc={"generated":time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),"counts":dict(counts),"results":results}
+ if a.db_mode:
+  db_summary['rows_with_db_state']=sum(1 for r in results if isinstance(r.get('db_state'),dict))
+  db_summary['rows_with_seed_readback']=sum(1 for r in results if isinstance(r.get('db_state'),dict) and r['db_state'].get('seed_readback'))
+  db_summary['rows_with_seed_readback_ok']=sum(1 for r in results if isinstance(r.get('db_state'),dict) and (r['db_state'].get('seed_readback') or {}).get('ok'))
+  db_summary['rows_final_state']=sum(1 for r in results if isinstance(r.get('final_state'),dict))
+  db_summary['record_final_state']=bool(a.record_final_state)
+  doc['storage']={"mode":"postgres","db":db_summary}
+ else:
+  doc['storage']={"mode":"file","record_final_state":bool(a.record_final_state),
+   "rows_final_state":sum(1 for r in results if isinstance(r.get('final_state'),dict))}
+ out.write_text(json.dumps(doc,indent=1))
  md=Path(a.out_md)
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",

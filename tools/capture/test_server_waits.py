@@ -65,24 +65,36 @@ class Replay:
         self.data_dir = Path(data_dir)
         self.wait_ms = int(wait_ms)
 
-    def run(self, account, reqs):
+    def run(self, account, reqs, password=None):
         req_path = self.data_dir / f"itestwait_{account}.jsonl"
         out_path = self.data_dir / f"itestwait_{account}_out.jsonl"
         with open(req_path, "w") as f:
             for cmd, body in reqs:
                 f.write(json.dumps({"kind": "app", "dir": "c2s", "cmd": cmd, "body": body.hex()}) + "\n")
+        cmd = [
+            str(self.exe), "replay", "--capture", str(req_path),
+            "--out", str(out_path), "--account", account,
+            "--host", "127.0.0.1", "--port", str(self.port),
+            "--wait-ms", str(self.wait_ms),
+        ]
+        env = os.environ.copy()
+        # DB-mode login only: the password is passed via a dedicated child
+        # environment variable and read by tinsley-tools replay itself. It is
+        # never placed in argv, the capture file, output, or logs.
+        if password is not None:
+            env["TINSLEY_REPLAY_PASSWORD"] = password
+            cmd += ["--password-env", "TINSLEY_REPLAY_PASSWORD"]
         proc = subprocess.run(
-            [
-                str(self.exe), "replay", "--capture", str(req_path),
-                "--out", str(out_path), "--account", account,
-                "--host", "127.0.0.1", "--port", str(self.port),
-                "--wait-ms", str(self.wait_ms),
-            ],
-            cwd=str(ROOT), capture_output=True, text=True,
+            cmd,
+            cwd=str(ROOT), env=env, capture_output=True, text=True,
         )
         if proc.returncode != 0:
-            print(proc.stdout)
-            print(proc.stderr, file=sys.stderr)
+            # Sanitise the child environment value so a password can never be
+            # echoed through a failure path.
+            out = (proc.stdout or "").replace(password, "***") if password else (proc.stdout or "")
+            err = (proc.stderr or "").replace(password, "***") if password else (proc.stderr or "")
+            print(out)
+            print(err, file=sys.stderr)
             raise SystemExit(f"replay failed for {account}")
         rows = [json.loads(line) for line in open(out_path)]
         for r in rows:
