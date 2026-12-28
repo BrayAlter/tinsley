@@ -44,8 +44,8 @@ EVIDENCE = DEV / "g4-evidence" / "parity"
 STAGE_DATA_SRC = DEV / "g4-realclient" / "stage" / "data"
 DB_NAME = "tinsley_g4_parity"
 TOOLS_EXE = REPO / "target" / "release" / "tinsley-tools.exe"
-DB_EXE = REPO / "target" / "debug" / "tinsley-db.exe"
-SERVER_EXE = REPO / "target" / "debug" / "tinsley-server.exe"
+DB_EXE = REPO / "target" / "release" / "tinsley-db.exe"
+SERVER_EXE = REPO / "target" / "release" / "tinsley-server.exe"
 WELCOME_SUBJECT = "Welcome to Tinsley (G4 parity)"
 WELCOME_ATTACHMENTS = [{"item_id": "21100008", "count": 1}]
 
