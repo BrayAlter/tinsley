@@ -24,6 +24,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / "data"
 LOGS = DATA / "logs"
+RECORDER_PID_OVERRIDE = None
+PS_PID_OVERRIDE = None
 
 # ANSI color palette (Windows 10+ CMD with VT processing enabled).
 RESET = "\x1b[0m"
@@ -452,8 +454,8 @@ class LiveModel:
 
     def status(self):
         rec = self.rec_state.recording
-        rec_pid = read_pid(DATA / "recorder.pid")
-        ps_pid = read_pid(DATA / "ps_server.pid")
+        rec_pid = RECORDER_PID_OVERRIDE or read_pid(DATA / "recorder.pid")
+        ps_pid = PS_PID_OVERRIDE or read_pid(DATA / "ps_server.pid")
         rec_port = self.rec_state.recorder_port or 40000
         ps_port = 41000
         if rec:
@@ -819,13 +821,24 @@ def run_dashboard(args):
 
 
 def main():
+    global DATA, LOGS, RECORDER_PID_OVERRIDE, PS_PID_OVERRIDE
     ap = argparse.ArgumentParser()
-    ap.add_argument("--recorder-log", default=str(DATA / "recorder.log"))
+    ap.add_argument("--data-dir", default="", help="stage data dir containing logs/ (default repo data/)")
+    ap.add_argument("--recorder-log", default="", help="recorder log path (default <data-dir>/recorder.log)")
+    ap.add_argument("--recorder-pid", type=int, default=0, help="override recorder PID")
+    ap.add_argument("--ps-pid", type=int, default=0, help="override PS server PID")
     ap.add_argument("--refresh", type=float, default=0.35)
     ap.add_argument("--once", action="store_true", help="print one plain snapshot and exit")
     ap.add_argument("--file", default="", help="with --once: read a specific capture file (read-only)")
     ap.add_argument("--feed-lines", type=int, default=14)
     args = ap.parse_args()
+    if args.data_dir:
+        DATA = Path(args.data_dir)
+        LOGS = DATA / "logs"
+    if not args.recorder_log:
+        args.recorder_log = str(DATA / "recorder.log")
+    RECORDER_PID_OVERRIDE = args.recorder_pid or None
+    PS_PID_OVERRIDE = args.ps_pid or None
     if args.once:
         cmd_names = load_cmd_names()
         if args.file:
