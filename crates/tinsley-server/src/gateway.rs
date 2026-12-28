@@ -21,6 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 
+use crate::account_db::{safe_reason, GatewayDb};
 use crate::config::Config;
 use crate::handshake::{self, ServerKey, SessionKeys};
 use crate::proto;
@@ -218,6 +219,55 @@ pub(crate) fn validate_login_account(body: &[u8]) -> Result<String, LoginAccount
         return Err(LoginAccountRejection::UnsafeName { len: name.len() });
     }
     Ok(name.to_string())
+}
+
+/// Maximum accepted `CS_Account_Login` password bytes. The store's password
+/// policy already caps valid passwords at 128 bytes; this is a protocol-level
+/// guard against oversized frames. The value is never logged or formatted.
+pub(crate) const LOGIN_PASSWORD_MAX_BYTES: usize = 256;
+
+/// Why a `CS_Account_Login` field-2 password was rejected. Display contains
+/// only the rejection kind and byte length, never the password bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginPasswordRejection {
+    Missing,
+    NonUtf8 { len: usize },
+    TooLong { len: usize },
+}
+
+impl std::fmt::Display for LoginPasswordRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => write!(f, "password is missing or empty"),
+            Self::NonUtf8 { len } => write!(f, "password is not valid UTF-8 (len={len})"),
+            Self::TooLong { len } => write!(
+                f,
+                "password exceeds {} bytes (len={len})",
+                LOGIN_PASSWORD_MAX_BYTES
+            ),
+        }
+    }
+}
+
+/// Validate the `CS_Account_Login` field-2 password bytes for G2 database
+/// mode: non-empty, valid UTF-8, bounded length. Pure (no I/O) and safe for
+/// logging rejections (never includes the password).
+pub(crate) fn validate_login_password(body: &[u8]) -> Result<String, LoginPasswordRejection> {
+    let fields = proto::parse_fields(body);
+    let raw = proto::field_bytes(&fields, 2).unwrap_or(b"");
+    if raw.is_empty() {
+        return Err(LoginPasswordRejection::Missing);
+    }
+    if raw.len() > LOGIN_PASSWORD_MAX_BYTES {
+        return Err(LoginPasswordRejection::TooLong { len: raw.len() });
+    }
+    let Ok(password) = std::str::from_utf8(raw) else {
+        return Err(LoginPasswordRejection::NonUtf8 { len: raw.len() });
+    };
+    if password.is_empty() {
+        return Err(LoginPasswordRejection::Missing);
+    }
+    Ok(password.to_string())
 }
 
 /// Task/quest reward drops (data/drops.json): drop_id -> fixed items.
@@ -3843,12 +3893,15 @@ fn check_content_generation(saved_dir: &Path, data_dir: &Path) {
     }
 }
 
-pub async fn serve(cfg: Config) -> std::io::Result<()> {
+pub async fn serve(cfg: Config, db: Option<GatewayDb>) -> std::io::Result<()> {
     let log_dir = cfg.data_dir.join("logs");
     fs::create_dir_all(&log_dir)?;
     // Publish an empty Blueprint session registry right at startup; logins
     // fill it in and disconnects remove their entries.
     session_reg_init(&cfg.data_dir);
+    if db.is_some() {
+        info!("G2 database account mode: CS_Account_Login uses tinsley-store password auth + session lease");
+    }
     // Ensure the internal notify token exists at server startup (never logged).
     let _ = crate::http_dir::ensure_internal_notify_token(&cfg.data_dir);
     let _ = PAK_KEYS.set(load_pak_keys(&cfg.data_dir));
@@ -3934,6 +3987,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
         let log_dir = log_dir.clone();
         let cfg = cfg.clone();
         let n = SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+        let session_db = db.clone();
         if let Some(target) = cfg.gate_forward.clone() {
             tokio::spawn(async move {
                 crate::mitm::run(socket, peer, target, log_dir, n).await;
@@ -3941,7 +3995,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<()> {
             continue;
         }
         tokio::spawn(async move {
-            session(socket, peer, cfg, log_dir, n).await;
+            session(socket, peer, cfg, log_dir, n, session_db).await;
         });
     }
 }
@@ -3952,6 +4006,7 @@ async fn session(
     cfg: Arc<Config>,
     log_dir: Arc<std::path::PathBuf>,
     n: u64,
+    db: Option<GatewayDb>,
 ) {
     let path = log_dir.join(format!("gate-{}-{n}.bin", stamp()));
     info!("connection #{n} from {peer} -> {}", path.display());
@@ -4017,7 +4072,10 @@ async fn session(
     let mut pending_awards: Vec<(u32, Vec<u8>)> = Vec::new();
     let (mail_push_tx, mut mail_push_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(u32, Vec<u8>)>>();
     let mut mail_push_account: Option<String> = None;
-    loop {
+    // G2 database-mode session lease (present only after a successful DB login).
+    let mut session_lease: Option<tinsley_store::SessionLease> = None;
+    let mut last_lease_beat = std::time::Instant::now();
+    'conn: loop {
         let nread = tokio::select! {
             r = socket.read(&mut buf) => {
                 match r {
@@ -4254,6 +4312,92 @@ async fn session(
                                                     env.body.len(),
                                                     hex(&env.body[..env.body.len().min(240)])
                                                 );
+                                            }
+                                            // G2 isolated database mode: every app command
+                                            // requires an authenticated DB session lease before
+                                            // any command handler can read or mutate state.
+                                            if let Some(db) = db.as_ref() {
+                                                if env.cmd == proto::CMD_CS_ACCOUNT_LOGIN {
+                                                    // Handled by the login arm below (which does
+                                                    // the password login before any side effects).
+                                                } else if session_lease.is_some() {
+                                                    let current = session_lease
+                                                        .clone()
+                                                        .expect("checked session lease");
+                                                    match db.verify(&current).await {
+                                                        Ok(verified) => {
+                                                            session_lease = Some(verified);
+                                                            let beat_interval = (db.lease_secs / 3)
+                                                                .clamp(1, 60)
+                                                                as u64;
+                                                            if last_lease_beat.elapsed()
+                                                                >= std::time::Duration::from_secs(
+                                                                    beat_interval,
+                                                                )
+                                                            {
+                                                                let cur = session_lease
+                                                                    .clone()
+                                                                    .expect("session lease");
+                                                                match db.heartbeat(&cur).await {
+                                                                    Ok(new_exp) => {
+                                                                        if let Some(lease) =
+                                                                            session_lease.as_mut()
+                                                                        {
+                                                                            lease.lease_expires_at =
+                                                                                new_exp;
+                                                                        }
+                                                                        last_lease_beat =
+                                                                            std::time::Instant::now();
+                                                                    }
+                                                                    Err(e) => {
+                                                                        warn!("#{n} session heartbeat rejected: reason={}", safe_reason(&e));
+                                                                        session_lease = None;
+                                                                        break 'conn;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            // Superseded/expired/stale/inactive or a
+                                                            // database error: fail closed and close
+                                                            // before any command can write.
+                                                            warn!("#{n} session rejected before app cmd={}: reason={}", env.cmd, safe_reason(&e));
+                                                            session_lease = None;
+                                                            break 'conn;
+                                                        }
+                                                    }
+                                                } else {
+                                                    // No authenticated session: never return account
+                                                    // state, never load files and never mutate.
+                                                    // CS_Account_Info_Query_Req gets an explicit
+                                                    // empty SC_Account_Info_Query_Rsp; all other
+                                                    // commands get an empty cmd+1 refusal.
+                                                    warn!("#{n} unauthenticated app cmd={} rejected: no session lease", env.cmd);
+                                                    let rcmd = if env.cmd
+                                                        == proto::CMD_CS_ACCOUNT_INFO_QUERY_REQ
+                                                    {
+                                                        proto::CMD_SC_ACCOUNT_INFO_QUERY_RSP
+                                                    } else {
+                                                        env.cmd.wrapping_add(1)
+                                                    };
+                                                    let envbytes =
+                                                        proto::build_envelope(rcmd, &[]);
+                                                    if let Some(f) = handshake::seal_frame(
+                                                        &sk.s2c_tcp,
+                                                        MT_APP,
+                                                        tx_seq,
+                                                        &envbytes,
+                                                    ) {
+                                                        tx_seq += 1;
+                                                        if let Err(e) =
+                                                            socket.write_all(&f).await
+                                                        {
+                                                            warn!("#{n} unauthenticated refusal write failed: {e}");
+                                                            break 'conn;
+                                                        }
+                                                    }
+                                                    continue 'conn;
+                                                }
                                             }
                                             // Any app traffic refreshes the session registry
                                             // (throttled, so this is at most one write per second).
@@ -5943,6 +6087,15 @@ async fn session(
                                             }
                                             let reply = if prog_reply.is_some() { prog_reply } else { match env.cmd {
                                                 proto::CMD_CS_ACCOUNT_LOGIN => 'login: {
+                                                    // G2 database mode: a connection that already
+                                                    // holds a lease cannot re-authenticate in place.
+                                                    if db.is_some() && session_lease.is_some() {
+                                                        warn!("#{n} account login rejected: connection already authenticated");
+                                                        break 'login Some((
+                                                            proto::CMD_SC_ACCOUNT_LOGIN,
+                                                            proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
+                                                        ));
+                                                    }
                                                     let userid = match validate_login_account(env.body) {
                                                         Ok(name) => name,
                                                         Err(rej) => {
@@ -5957,7 +6110,58 @@ async fn session(
                                                             ));
                                                         }
                                                     };
-                                                    account = userid.clone();
+                                                    // G2 isolated database mode: verify username +
+                                                    // password against tinsley-store BEFORE assigning
+                                                    // account state, mail push, UDP session, progress
+                                                    // load/save, welcome mail or file side effects.
+                                                    // On any refusal only a safe reason code is
+                                                    // logged and SC_Account_Login returns non-zero
+                                                    // (1805 generic; result-code mapping unresolved).
+                                                    // Accounts are never created at login.
+                                                    let mut pending_db_lease: Option<
+                                                        tinsley_store::SessionLease,
+                                                    > = None;
+                                                    if let Some(db) = db.as_ref() {
+                                                        let password = match validate_login_password(env.body) {
+                                                            Ok(pw) => pw,
+                                                            Err(rej) => {
+                                                                warn!("#{n} account login rejected: {rej}");
+                                                                break 'login Some((
+                                                                    proto::CMD_SC_ACCOUNT_LOGIN,
+                                                                    proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
+                                                                ));
+                                                            }
+                                                        };
+                                                        match db.login(&userid, &password, n as i64).await {
+                                                            Ok(outcome) => {
+                                                                info!(
+                                                                    "#{n} database account login accepted: account='{}' role_id={} must_change={}",
+                                                                    outcome.lease.username_norm,
+                                                                    outcome.lease.role_id,
+                                                                    outcome.must_change
+                                                                );
+                                                                pending_db_lease = Some(outcome.lease);
+                                                            }
+                                                            Err(e) => {
+                                                                warn!(
+                                                                    "#{n} database account login refused: reason={}",
+                                                                    safe_reason(&e)
+                                                                );
+                                                                break 'login Some((
+                                                                    proto::CMD_SC_ACCOUNT_LOGIN,
+                                                                    proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
+                                                    // G2 database mode: the store returns the canonical
+                                                    // normalized username; use it for account identity,
+                                                    // file paths and the login reply. The raw field-1
+                                                    // spelling is never used as a storage key.
+                                                    account = match pending_db_lease.as_ref() {
+                                                        Some(lease) => lease.username_norm.clone(),
+                                                        None => userid.clone(),
+                                                    };
                                                     // Register this live session for internal mail notify pushes.
                                                     if mail_push_account.as_deref() != Some(account.as_str()) {
                                                         if let Some(old) = mail_push_account.take() {
@@ -6005,13 +6209,20 @@ async fn session(
                                                             // New-account registration boundary: create the
                                                             // durable Welcome Mail entitlement (if an active,
                                                             // enabled template exists) exactly once.
-                                                            if let Some(mid) =
-                                                                crate::welcome_mail::ensure_entitlement_for_new_account(
-                                                                    &cfg.data_dir,
-                                                                    &account,
-                                                                )
-                                                            {
-                                                                info!("#{n} welcome mail entitlement created: account='{account}' mail_id={mid}");
+                                                            // G2 database mode: registration already created
+                                                            // any DB Welcome entitlement, so the legacy
+                                                            // file-backed welcome mail is skipped.
+                                                            if db.is_none() {
+                                                                if let Some(mid) =
+                                                                    crate::welcome_mail::ensure_entitlement_for_new_account(
+                                                                        &cfg.data_dir,
+                                                                        &account,
+                                                                    )
+                                                                {
+                                                                    info!("#{n} welcome mail entitlement created: account='{account}' mail_id={mid}");
+                                                                }
+                                                            } else {
+                                                                info!("#{n} G2 database mode: skipping legacy file welcome entitlement for '{account}'");
                                                             }
                                                         }
                                                     }
@@ -6445,7 +6656,14 @@ async fn session(
                                                             }
                                                         }
                                                     }
-                                                    role_id = role_id_for(&account);
+                                                    role_id = match pending_db_lease.as_ref() {
+                                                        Some(lease) => lease.role_id as u64,
+                                                        None => role_id_for(&account),
+                                                    };
+                                                    if let Some(lease) = pending_db_lease.take() {
+                                                        session_lease = Some(lease);
+                                                        last_lease_beat = std::time::Instant::now();
+                                                    }
                                                     info!("#{n} account '{account}' role_id={role_id}");
                                                     session_reg_login(
                                                         n as u32,
@@ -8951,6 +9169,12 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                         }
                     }
                 }
+    }
+    if let (Some(db), Some(lease)) = (db.as_ref(), session_lease.take()) {
+        match db.release(&lease).await {
+            Ok(owned) => info!("#{n} database session lease release: owned={owned}"),
+            Err(e) => warn!("#{n} database session lease release failed: reason={}", safe_reason(&e)),
+        }
     }
     if let Some(acct) = mail_push_account.take() {
         unregister_mail_push(&acct, n as u32);
@@ -13890,5 +14114,52 @@ mod account_name_tests {
         let other_pt = proto::build_envelope(proto::CMD_CS_ROLE_LOGIN, &login_body(b"alice"));
         assert!(!is_redacted_app_plaintext(&other_pt));
         assert!(!is_redacted_app_plaintext(b"not-an-envelope"));
+    }
+
+    #[test]
+    fn db_login_password_validation_is_bounded_and_never_echoes_secret() {
+        let mut ok = Vec::new();
+        proto::put_bytes_field(&mut ok, 1, b"alice");
+        proto::put_bytes_field(&mut ok, 2, b"Super-Secret-Pass-123!");
+        assert_eq!(
+            validate_login_password(&ok).unwrap(),
+            "Super-Secret-Pass-123!"
+        );
+
+        let mut only_user = Vec::new();
+        proto::put_bytes_field(&mut only_user, 1, b"alice");
+        assert_eq!(
+            validate_login_password(&only_user),
+            Err(LoginPasswordRejection::Missing)
+        );
+
+        let mut empty = Vec::new();
+        proto::put_bytes_field(&mut empty, 1, b"alice");
+        proto::put_bytes_field(&mut empty, 2, b"");
+        assert_eq!(
+            validate_login_password(&empty),
+            Err(LoginPasswordRejection::Missing)
+        );
+
+        let mut bad = Vec::new();
+        proto::put_bytes_field(&mut bad, 1, b"alice");
+        proto::put_bytes_field(&mut bad, 2, &[0xff, 0xfe]);
+        let rej = validate_login_password(&bad).unwrap_err();
+        assert_eq!(rej, LoginPasswordRejection::NonUtf8 { len: 2 });
+        assert!(!rej.to_string().contains("255"));
+
+        let long = vec![b'x'; LOGIN_PASSWORD_MAX_BYTES + 1];
+        let mut big = Vec::new();
+        proto::put_bytes_field(&mut big, 1, b"alice");
+        proto::put_bytes_field(&mut big, 2, &long);
+        let rej = validate_login_password(&big).unwrap_err();
+        assert_eq!(
+            rej,
+            LoginPasswordRejection::TooLong {
+                len: LOGIN_PASSWORD_MAX_BYTES + 1
+            }
+        );
+        assert!(!rej.to_string().contains("xxxx"));
+        assert!(!rej.to_string().contains("Super-Secret"));
     }
 }

@@ -53,8 +53,21 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
 
 - **Owner/admin destructive state operations are offline-gated.** Developer Mode item/wallet
   edits, archive clone/restore/create, which rewrite account saves, require the game
-  gateway and recorder gateway to be stopped. The backend verifies this itself, not only
-  the UI.
+  gateway and recorder gateway to be stopped. The backend verifies this itself with a
+  loopback TCP port probe before any checkpoint directory/artifact is created (create
+  now runs the same gate as clone/restore), not only the UI.
+- **Checkpoint cross-process lock:** Blueprint archive create/clone/restore and
+  `tools/capture/checkpoint_manager.py` create/clone/restore/delete take a shared
+  advisory lock directory `data/checkpoints/.checkpoint.lock/` (atomic directory
+  creation plus `owner.json` with pid, host, acquired_ms, token, tool). Contention
+  fails closed (HTTP 409 `checkpoint lock busy` in Blueprint, non-zero `SystemExit` in
+  Python) with no artifacts instead of interleaving checkpoint/target writes. Stale
+  locks from a dead same-host PID, unreadable metadata older than 60 s, or locks older
+  than 12 h are reclaimed atomically; live same-host owners are respected. The lock is
+  advisory: it does not block active game-server/recorder writes or flushes, so the
+  offline gate and manual service quiescence remain mandatory. Full guarantees,
+  non-guarantees and manual recovery (pre-restore checkpoint / `_rollback`) are in
+  `docs/operations/CHECKPOINT-SAFETY.md`.
 - **Auto-checkpoint:** destructive state operations create a checkpoint under
   `data/checkpoints/blueprint-auto-*/` before writing, and audit the action.
 - **Atomic writes:** Blueprint state JSON files are written to a temp file in the same
@@ -126,6 +139,12 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
   TLS reverse proxy and enabling `Secure` cookies; this build does not implement TLS.
 - The session map is in-process; restarting Blueprint logs administrators out.
 - File-store auditing is append-only JSONL with no tamper-evidence chain.
+- Checkpoint restore/clone is per-file atomic with a pre-restore checkpoint or
+  `_rollback` backup and best-effort rollback, not crash-atomic across multiple files:
+  a hard kill/power loss mid-write can leave a mixed target state, rollback itself can
+  fail, and an active game server write/flush is only excluded by the offline port gate
+  and manual quiescence. Interruption signatures, guarantees and manual recovery are in
+  `docs/operations/CHECKPOINT-SAFETY.md`.
 - Server persistence outside the core commit path remains as audited in
   `docs/architecture/PHASE-II-AUDIT.md`; Blueprint does not claim multi-file ACID
   transactions across game save files.

@@ -562,6 +562,13 @@ mod tests {
             udp_relay_port: 30048,
             udp_forward: None,
             record_profile: None,
+            storage_mode: crate::config::StorageMode::File,
+            enable_g2_account_db: false,
+            database_url: None,
+            second_login_policy: tinsley_store::SecondLoginPolicy::Takeover,
+            lease_secs: crate::config::DEFAULT_LEASE_SECS,
+            account_api_host: "127.0.0.1".into(),
+            account_api_port: None,
         }
     }
 

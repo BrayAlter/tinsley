@@ -12,7 +12,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
@@ -24,6 +26,26 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import checkpoint_manager as cm  # noqa: E402
+
+
+def _unused_port(avoid: set[int] | None = None) -> int:
+    """Return a currently closed loopback TCP port (bound then released)."""
+    avoid = avoid or set()
+    for _ in range(20):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in avoid:
+            return port
+    return port
+
+
+def _dead_pid() -> int:
+    """Return a PID that pid_alive() reports as not running."""
+    candidate = 0x7FFFFFF0
+    while cm.pid_alive(candidate) is not False:
+        candidate -= 1
+    return candidate
 
 
 PROG_TEMPLATE = {
@@ -48,6 +70,10 @@ class CheckpointManagerTestCase(unittest.TestCase):
         self.data = self.root / "data"
         self.cps = self.data / "checkpoints"
         self.data.mkdir()
+        # Closed loopback ports so the offline gate never depends on whether a
+        # real game server happens to be listening on the default ports.
+        self.game_gate_port = _unused_port()
+        self.recorder_gate_port = _unused_port({self.game_gate_port})
         (self.data / "tasks.json").write_text(
             json.dumps({"tasks": {"11002": {"steps": ["11002001", "11002002"]}}}),
             encoding="utf-8",
@@ -88,7 +114,13 @@ class CheckpointManagerTestCase(unittest.TestCase):
         return exc, out.getvalue()
 
     def cli(self, *argv):
-        return self.run_main("--data-dir", self.data, "--checkpoints-dir", self.cps, *argv)
+        return self.run_main(
+            "--data-dir", self.data,
+            "--checkpoints-dir", self.cps,
+            "--game-gate-port", self.game_gate_port,
+            "--recorder-gate-port", self.recorder_gate_port,
+            *argv,
+        )
 
     def expect_refusal(self, *argv, contains: str | None = None) -> str:
         exc, out = self.cli(*argv)
@@ -769,6 +801,259 @@ class CheckpointManagerTestCase(unittest.TestCase):
         exc, out = self.cli("delete", "cp1", "--yes")
         self.assertIsNone(exc, f"{exc} {out}")
         self.assertFalse((self.cps / "cp1").exists())
+
+    # ---- 8. offline/quiescence gate (G2) ---------------------------------
+    def test_offline_gate_refuses_when_gateway_or_recorder_listening(self):
+        self.seed_account("stage_a")
+        self.seed_account("stage_b", step_idx=0)
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(64)
+        open_port = listener.getsockname()[1]
+        try:
+            # Open game gateway port blocks create before any checkpoint dir.
+            self.game_gate_port = open_port
+            self.expect_refusal(
+                "create", "--account", "stage_a", "--name", "cp_open",
+                contains="game gateway must not be listening",
+            )
+            self.assertFalse((self.cps / "cp_open").exists())
+            self.assertFalse(self.cps.exists(), "port refusal must not create the checkpoints directory")
+        finally:
+            listener.close()
+            self.game_gate_port = _unused_port({self.recorder_gate_port})
+
+        self.create_ok("stage_a", "cp1")
+        before_b = self.snapshot_bytes("stage_b")
+
+        # Open recorder gateway port blocks clone and restore before artifacts.
+        rec_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        rec_listener.bind(("127.0.0.1", 0))
+        rec_listener.listen(64)
+        try:
+            self.recorder_gate_port = rec_listener.getsockname()[1]
+            self.expect_refusal(
+                "clone", "cp1", "--to-account", "cp_offline", "--replace",
+                contains="game gateway must not be listening",
+            )
+            self.assertFalse((self.data / "progress_cp_offline.json").exists())
+            self.assertFalse((self.cps / "_rollback").exists())
+            self.expect_refusal(
+                "restore", "cp1", "--account", "stage_b",
+                contains="game gateway must not be listening",
+            )
+            self.assertEqual(self.snapshot_bytes("stage_b"), before_b)
+            self.assertFalse((self.cps / "_rollback").exists())
+
+            # Explicit operator override warns on stderr and proceeds.
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.restore_ok("cp1", "stage_b", "--allow-online")
+            self.assertIn("WARNING: --allow-online", err.getvalue())
+            self.assertEqual(
+                json.loads((self.data / "progress_stage_b.json").read_text(encoding="utf-8"))["task"]["step_idx"], 1
+            )
+            err2 = io.StringIO()
+            with contextlib.redirect_stderr(err2):
+                exc, out = self.cli("create", "--account", "stage_a", "--name", "cp_online_override", "--allow-online")
+            self.assertIsNone(exc, f"{exc} {out}")
+            self.assertIn("WARNING: --allow-online", err2.getvalue())
+            self.assertTrue((self.cps / "cp_online_override" / "manifest.json").is_file())
+        finally:
+            rec_listener.close()
+            self.recorder_gate_port = _unused_port({self.game_gate_port})
+        # Closed ports afterwards allow normal operations again.
+        self.clone_ok("cp1", "cp_offline_ok", "--replace")
+        self.assertEqual(cm.probe_port_open(0), False)
+
+    # ---- 9. cross-process lock (G2) --------------------------------------
+    def test_cross_process_lock_blocks_interleaving_and_releases(self):
+        self.seed_account("stage_a")
+        self.seed_account("stage_b", step_idx=0)
+        self.create_ok("stage_a", "cp1")
+        before_b = self.snapshot_bytes("stage_b")
+        lock_dir = self.cps / cm.LOCK_DIR_NAME
+        with cm.checkpoint_lock(self.cps):
+            self.assertTrue(lock_dir.is_dir())
+            owner = cm.read_lock_owner(lock_dir)
+            self.assertEqual(owner["pid"], os.getpid())
+            self.assertEqual(owner["host"], cm.local_hostname())
+            self.assertEqual(owner["tool"], "checkpoint_manager")
+
+            # Nested acquisition (as another process would see it) is refused
+            # as busy and must not remove the held lock.
+            with self.assertRaises(SystemExit) as nested:
+                with cm.checkpoint_lock(self.cps):
+                    pass
+            self.assertIn("checkpoint lock busy", str(nested.exception))
+            self.assertTrue((lock_dir / cm.LOCK_OWNER_FILE).is_file())
+
+            self.expect_refusal("create", "--account", "stage_a", "--name", "cp_locked", contains="checkpoint lock busy")
+            self.assertFalse((self.cps / "cp_locked").exists())
+            self.expect_refusal("clone", "cp1", "--to-account", "cp_locked_target", "--replace", contains="checkpoint lock busy")
+            self.assertFalse((self.data / "progress_cp_locked_target.json").exists())
+            self.assertFalse((self.cps / "_rollback").exists())
+            self.expect_refusal("restore", "cp1", "--account", "stage_b", contains="checkpoint lock busy")
+            self.assertEqual(self.snapshot_bytes("stage_b"), before_b)
+            self.expect_refusal("delete", "cp1", "--yes", contains="checkpoint lock busy")
+            self.assertTrue((self.cps / "cp1").is_dir())
+            self.assertTrue(lock_dir.is_dir(), "busy refusals must leave the holder's lock intact")
+        self.assertFalse(lock_dir.exists(), "lock released on context exit")
+        # Operations proceed once the lock is released.
+        self.create_ok("stage_a", "cp_after")
+        self.clone_ok("cp1", "cp_after_target", "--replace")
+        self.restore_ok("cp1", "stage_b")
+        exc, out = self.cli("delete", "cp_after", "--yes")
+        self.assertIsNone(exc, f"{exc} {out}")
+        self.assertFalse((self.cps / "cp_after").exists())
+
+    def test_lock_released_on_exception_stale_reclaimed_and_unreadable_respected(self):
+        self.seed_account("stage_a")
+        lock_dir = self.cps / cm.LOCK_DIR_NAME
+        with self.assertRaises(RuntimeError):
+            with cm.checkpoint_lock(self.cps):
+                raise RuntimeError("abort")
+        self.assertFalse(lock_dir.exists(), "lock released on exception")
+
+        # Live same-host owner (this test process) is respected, not stolen.
+        lock_dir.mkdir(parents=True)
+        (lock_dir / cm.LOCK_OWNER_FILE).write_text(
+            json.dumps({
+                "pid": os.getpid(), "host": cm.local_hostname(), "acquired_ms": cm.now_ms(),
+                "token": "live-other", "tool": "test",
+            }),
+            encoding="utf-8",
+        )
+        self.assertIsNone(cm.stale_lock_reason(lock_dir))
+        self.expect_refusal("create", "--account", "stage_a", "--name", "cp_live", contains="checkpoint lock busy")
+        self.assertFalse((self.cps / "cp_live").exists())
+        self.assertTrue((lock_dir / cm.LOCK_OWNER_FILE).is_file())
+
+        # Dead same-host PID is stale and reclaimed atomically.
+        dead_pid = _dead_pid()
+        self.assertIs(cm.pid_alive(dead_pid), False)
+        (lock_dir / cm.LOCK_OWNER_FILE).write_text(
+            json.dumps({
+                "pid": dead_pid, "host": cm.local_hostname(), "acquired_ms": cm.now_ms(),
+                "token": "dead-owner", "tool": "test",
+            }),
+            encoding="utf-8",
+        )
+        self.assertIn("not running", cm.stale_lock_reason(lock_dir) or "")
+        self.create_ok("stage_a", "cp_reclaimed")
+        self.assertFalse(lock_dir.exists(), "stale lock reclaimed then released")
+
+        # Unreadable owner metadata is not stolen during the grace period.
+        lock_dir.mkdir(parents=True)
+        (lock_dir / cm.LOCK_OWNER_FILE).write_text("{broken", encoding="utf-8")
+        self.assertIsNone(cm.stale_lock_reason(lock_dir))
+        self.expect_refusal("create", "--account", "stage_a", "--name", "cp_garbled", contains="checkpoint lock busy")
+        self.assertFalse((self.cps / "cp_garbled").exists())
+        shutil.rmtree(lock_dir)
+
+    # ---- 10. interruption / recovery limits (G2) -------------------------
+    def test_restore_abort_between_writes_rolls_back_and_releases_lock(self):
+        self.seed_account("stage_a")
+        self.create_ok("stage_a", "cp1")
+        self.seed_account("stage_b", step_idx=0)
+        before_b = self.snapshot_bytes("stage_b")
+        original = cm.atomic_write_bytes
+        calls = {"n": 0}
+
+        def aborting(target, raw):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise KeyboardInterrupt("simulated operator abort between writes")
+            return original(target, raw)
+
+        out = io.StringIO()
+        with mock.patch.object(cm, "atomic_write_bytes", side_effect=aborting):
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(KeyboardInterrupt):
+                    cm.main([
+                        "--data-dir", str(self.data), "--checkpoints-dir", str(self.cps),
+                        "--game-gate-port", str(self.game_gate_port),
+                        "--recorder-gate-port", str(self.recorder_gate_port),
+                        "restore", "cp1", "--account", "stage_b",
+                    ])
+        # Abort between writes rolls back to the prior target bytes.
+        self.assertEqual(self.snapshot_bytes("stage_b"), before_b)
+        self.assertEqual(list(self.data.glob("*.tmp")), [], "no temp files left behind")
+        self.assertFalse((self.cps / cm.LOCK_DIR_NAME).exists(), "lock must be released on KeyboardInterrupt")
+
+    def test_hard_kill_partial_restore_recovery_procedure(self):
+        """Simulates a hard kill mid-restore (no rollback ran) and recovery.
+
+        Interruption signature: backup exists under data/checkpoints/_rollback,
+        one target file has new snapshot bytes, remaining targets are old, and a
+        stale lock directory may remain. Guarantees are per-file only, so the
+        operator recovers manually from _rollback or by re-running restore
+        after validating the source checkpoint.
+        """
+        self.seed_account("stage_a", step_idx=1)
+        self.create_ok("stage_a", "cp1")
+        self.seed_account("stage_b", step_idx=0)
+        before_b = self.snapshot_bytes("stage_b")
+        # Backup written before target mutation (as install_files does).
+        backup_dir = self.cps / "_rollback" / "stage_b_20260101-000000"
+        backup_dir.mkdir(parents=True)
+        for name, raw in before_b.items():
+            (backup_dir / name).write_bytes(raw)
+        # First target write happened, then the process was killed: no rollback.
+        first_snapshot = (self.cps / "cp1" / "files" / "progress_stage_a.json").read_bytes()
+        (self.data / "progress_stage_b.json").write_bytes(first_snapshot)
+        self.assertNotEqual(self.snapshot_bytes("stage_b"), before_b, "state is partially updated")
+        # _rollback is ignored by listing and validation; cp1 still validates.
+        self.assertEqual(cm.validate_checkpoint(self.cps, "cp1"), [])
+        exc, out = self.cli("list")
+        self.assertIsNone(exc, f"{exc} {out}")
+        self.assertIn("cp1", out)
+        self.assertNotIn("_rollback", out)
+
+        # Recovery A: restore every backed-up file manually from _rollback.
+        for name, raw in before_b.items():
+            (self.data / name).write_bytes((backup_dir / name).read_bytes())
+        self.assertEqual(self.snapshot_bytes("stage_b"), before_b)
+
+        # Recovery B: validate the source checkpoint, then re-run restore
+        # (idempotent convergence to the checkpoint state).
+        exc, out = self.cli("validate", "cp1")
+        self.assertIsNone(exc, f"{exc} {out}")
+        self.assertIn("OK cp1", out)
+        self.restore_ok("cp1", "stage_b")
+        prog_b = json.loads((self.data / "progress_stage_b.json").read_text(encoding="utf-8"))
+        self.assertEqual(prog_b["task"]["step_idx"], 1)
+        self.assertTrue((self.data / "progress_stage_b_chars.json").is_file())
+        self.assertEqual(list(self.data.glob("*.tmp")), [])
+
+    def test_rollback_failure_leaves_partial_state_and_releases_lock(self):
+        """Documented limit: if rollback itself fails, targets stay partial and
+        the error names ROLLBACK FAILED; the lock is still released."""
+        self.seed_account("stage_a")
+        self.create_ok("stage_a", "cp1")
+        self.seed_account("stage_b", step_idx=0)
+        before_b = self.snapshot_bytes("stage_b")
+        original = cm.atomic_write_bytes
+        calls = {"n": 0}
+
+        def dead(target, raw):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise OSError("simulated disk failure")
+            return original(target, raw)
+
+        with mock.patch.object(cm, "atomic_write_bytes", side_effect=dead):
+            exc, out = self.cli("restore", "cp1", "--account", "stage_b")
+        self.assertIsNotNone(exc, f"expected failure, out={out}")
+        msg = str(exc)
+        self.assertIn("ROLLBACK FAILED", msg)
+        self.assertIn("failed to restore backup", msg)
+        self.assertFalse((self.cps / cm.LOCK_DIR_NAME).exists(), "lock released even when rollback fails")
+        # Partial state is a documented non-guarantee: targets differ from the
+        # prior bytes, so manual recovery from _rollback is required.
+        self.assertNotEqual(self.snapshot_bytes("stage_b"), before_b)
+        backup_root = self.cps / "_rollback"
+        self.assertTrue(backup_root.is_dir(), "pre-restore backup bytes remain for manual recovery")
 
 
 if __name__ == "__main__":

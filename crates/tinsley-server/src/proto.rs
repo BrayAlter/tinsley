@@ -300,7 +300,20 @@ pub fn sc_account_login(userid: &[u8], world_id: u32, timestamp: i64, role_id: u
 /// `OnLoginDone` disconnects and aborts the login instead of entering the
 /// game (official gates also answer 1805 when a probe lacks a valid SDK
 /// token). Used as the generic refusal for an unsafe account name.
+///
+/// G2 unresolved result-code mapping: the observed client/capture evidence
+/// only verifies that any non-zero result aborts login, not which specific
+/// codes the official gate uses for invalid credentials, inactive accounts or
+/// an active second session. G2 database-mode login refusals therefore all
+/// reuse this single generic 1805 value (no oracle distinguishing unknown
+/// user, wrong password, suspended account or rejected second login). Update
+/// this mapping only if captures/verification establish distinct codes.
 pub const LOGIN_RESULT_REFUSED: u64 = 1805;
+
+/// G2 database-mode login refusal alias: every refusal uses the generic
+/// non-zero code until result-code mapping is verified (see
+/// [`LOGIN_RESULT_REFUSED`]).
+pub const LOGIN_RESULT_DB_REFUSAL_GENERIC: u64 = LOGIN_RESULT_REFUSED;
 
 /// SC_Account_Login (10002) refusal: a non-zero result in field 1 and no
 /// success fields (no connect id, world id, brief_role or userid echo).

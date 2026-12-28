@@ -217,7 +217,18 @@ in `docs/architecture/PHASE-III-HANDOVER.md`/`docs/blueprint/PHASE-II-CLOSURE.md
   staged migration/reconciliation/rollback, workloads, verification suites and gates.
 - `docs/architecture/PHASE-III-G1-SAFETY-FIXES.md`: G1 implementation record, regression
   and protected-integrity verification, remaining limitations and next sequence.
+- `docs/architecture/PHASE-III-G2-STORE-CONTRACT.md`: G2 `tinsley-store` schema,
+  privilege matrix, API and CLI contract (implemented and verified against local
+  PostgreSQL 17.12).
+- `docs/architecture/PHASE-III-G2-FOUNDATION.md`: G2 acceptance record (database,
+  accounts/auth, sessions, Track A safety gaps, migration/snapshot tooling and
+  protected-integrity evidence).
+- `docs/operations/{LOCAL-POSTGRESQL-DEV,CHECKPOINT-SAFETY,LEGACY-MIGRATION-FOUNDATION,SNAPSHOT-V2-AND-RECOVERY,SERVER-DATABASE-AUTH-MODE}.md`:
+  G2 local operator and limitation records.
 
-No production architecture, PostgreSQL installation, schema creation, save migration,
-service restart, deployment change or Phase III implementation beyond the authorized G1
-safety fixes has been performed.
+G2 is complete as a local isolated development foundation only: PostgreSQL is installed
+outside the repository on loopback, schema version 3 is applied to `tinsley_dev`, and
+PostgreSQL account/session mode is gated behind explicit environment flags. Gameplay
+persistence, player saves, Blueprint production use, deployment and public exposure are
+unchanged; no protected save migration, service restart, deployment change, push or merge
+has been performed.

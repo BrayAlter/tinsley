@@ -21,6 +21,7 @@ use md5::{Digest, Md5};
 use serde_json::{json, Map, Value};
 use xxhash_rust::xxh3::Xxh3;
 
+mod account;
 mod probe;
 mod tables;
 
@@ -251,6 +252,11 @@ enum Cmd {
         account: String,
         /// Command text, e.g. "grant 11201003 5" or "addequip 71201011 1"
         command: String,
+    },
+    /// G2 account database operator/service commands and gate auth-smoke
+    Account {
+        #[command(subcommand)]
+        cmd: account::AccountCmd,
     },
 }
 
@@ -815,6 +821,7 @@ fn main() {
             account,
             command,
         }),
+        Cmd::Account { cmd } => account::run(cmd),
     };
     if let Err(e) = res {
         eprintln!("error: {e}");

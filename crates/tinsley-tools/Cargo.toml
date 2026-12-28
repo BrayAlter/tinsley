@@ -16,3 +16,6 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 x25519-dalek = { version = "2", features = ["static_secrets", "getrandom"] }
 blake2 = "0.10"
 aes-gcm = "0.10"
+tinsley-store = { path = "../tinsley-store" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

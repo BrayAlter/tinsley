@@ -315,17 +315,40 @@ file at startup (Vitality cap/regen if integrated); everything else is reported 
   `tester10`).
 - `POST /api/archive/checkpoints/{name}/verify` -> `{ok:boolean,mismatches:[...]}`
 - `POST /api/archive/checkpoints` `{name,account,kind?}` -> creates snapshot under
-  `data/checkpoints/<name>/` with manifest + SHA256SUMS.
+  `data/checkpoints/<name>/` with manifest + SHA256SUMS. Requires both the game gateway
+  and recorder gateway to be stopped: the backend probes the configured gateway ports
+  and returns HTTP 409 `CONFLICT` (`game gateway must not be listening ...`) before any
+  checkpoint directory or artifact is created. Pending finalize journals and invalid
+  JSON are refused before artifacts as well. Same offline gate and ordering apply to
+  clone/restore.
 - `POST /api/archive/clone` `{checkpoint,target_account,confirm:"CLONE"}` -> only
   disposable target prefix `qa_`/`cp_`/`auto_`, gateway must be stopped. Protected
   checkpoints are valid read-only clone sources. The source manifest, SHA256SUMS and
-  files are verified before clone and must be unchanged after; only renamed target
+  files are verified before clone, re-verified under the cross-process lock before the
+  pre-clone checkpoint/writes, and must be unchanged after; only renamed target
   account saves are written, never the source directory. Response adds
   `protected`, `source_immutable:true`, `source_verified:true` alongside existing
   fields (`ok,checkpoint,source_account,target_account,files_cloned,files,
   pre_checkpoint`). Unsafe paths are refused.
 - `POST /api/archive/restore` `{checkpoint,account,confirm:"RESTORE"}` -> gateway must be
   stopped, creates automatic pre-restore checkpoint first, audit entry.
+- **Concurrency (create/clone/restore)**: all three mutating archive endpoints acquire
+  the cross-process advisory lock `data/checkpoints/.checkpoint.lock/` (atomic lock
+  directory with `owner.json`: pid, host, acquired_ms, token, tool) shared with
+  `tools/capture/checkpoint_manager.py`. A concurrent Blueprint or Python checkpoint
+  operation fails with HTTP 409 `CONFLICT` (`checkpoint lock busy: ...`) and creates no
+  checkpoint/target artifacts instead of interleaving writes. Stale locks from a dead
+  same-host PID, unreadable metadata older than 60 s, or locks older than 12 h are
+  reclaimed; locks held by a live same-host PID are never stolen early. The lock is
+  advisory and does not block active game-server writes/flushes — offline quiescence is
+  still required. `tools/capture/checkpoint_manager.py` mirrors the gates for
+  create/clone/restore (loopback gateway port probe, `--game-gate-port` /
+  `--recorder-gate-port`, explicit warned `--allow-online` override) and takes the same
+  lock for create/clone/restore/delete.
+- Restore/clone interruption signatures, guarantees, non-guarantees, and manual recovery
+  using `pre_restore_*` / `_rollback` artifacts are documented in
+  `docs/operations/CHECKPOINT-SAFETY.md`. Restores are per-file atomic with best-effort
+  rollback, not crash-atomic multi-file transactions.
 Protected checkpoints (names containing `pre_blueprint`, `tester5`, `protected`, or a
 `tester1` to `tester4` token, or manifest `protected: true`) cannot be restored (and
 protected accounts cannot be overwritten) and are never deleted or modified by Blueprint;

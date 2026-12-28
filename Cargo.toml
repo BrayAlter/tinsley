@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tinsley-server", "crates/tinsley-tools", "crates/tinsley-blueprint", "crates/tinsley-policy"]
+members = ["crates/tinsley-server", "crates/tinsley-tools", "crates/tinsley-blueprint", "crates/tinsley-policy", "crates/tinsley-store"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,3 +10,11 @@ license = "AGPL-3.0-only"
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# Keep Argon2id/Blake2 fast in dev/test builds: tests exercise real credential hashing
+# (m=65536 KiB, t=3) and unoptimized hashing is ~10x slower.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

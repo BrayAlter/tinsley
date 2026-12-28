@@ -4,8 +4,14 @@ use axum::http::StatusCode;
 use common::{Fixture, Resp, Session, TestCtx};
 use serde_json::{json, Value};
 use std::fs;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use tinsley_blueprint::api_archive::verify_checkpoint_dir;
+use std::sync::{Arc as StdArc, Barrier};
+use std::time::{Duration, SystemTime};
+use tinsley_blueprint::api_archive::{
+    acquire_checkpoint_lock, checkpoint_lock_hostname, verify_checkpoint_dir,
+    CHECKPOINT_LOCK_DIR_NAME,
+};
 use tinsley_blueprint::sha256::sha256_hex;
 
 async fn create_cp(ctx: &TestCtx, sess: &Session, name: &str, account: &str) -> Resp {
@@ -711,4 +717,376 @@ async fn existing_repo_fixture_checkpoint_still_verifies_ok() {
         assert_eq!(result["ok"], true, "{}", result);
         assert_eq!(result["mismatches"], json!([]));
     }
+}
+
+fn lock_dir(ctx: &TestCtx) -> PathBuf {
+    ctx.fixture
+        .data
+        .join("checkpoints")
+        .join(CHECKPOINT_LOCK_DIR_NAME)
+}
+
+#[tokio::test]
+async fn create_refuses_when_game_or_recorder_gateway_listening_without_artifacts() {
+    let ctx = Fixture::new().start().await;
+    let owner = ctx.owner().await;
+    let checkpoints_root = ctx.fixture.data.join("checkpoints");
+
+    // Open game gateway port: create is refused before any checkpoint artifact.
+    let game_port = ctx.state.cfg.game_gate_port;
+    let listener = TcpListener::bind(("127.0.0.1", game_port)).expect("bind game gate port");
+    let r = create_cp(&ctx, &owner, "cp_gate_open", "alice").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.raw);
+    assert!(
+        r.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("game gateway must not be listening"),
+        "{}",
+        r.raw
+    );
+    assert!(!cp_dir(&ctx, "cp_gate_open").exists());
+    assert!(
+        !checkpoints_root.exists(),
+        "port refusal must not create the checkpoints directory"
+    );
+    drop(listener);
+
+    // Open recorder gateway port also blocks create without artifacts.
+    let rec_port = ctx.state.cfg.recorder_gate_port;
+    let listener = TcpListener::bind(("127.0.0.1", rec_port)).expect("bind recorder gate port");
+    let r = create_cp(&ctx, &owner, "cp_rec_open", "alice").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.raw);
+    assert!(
+        r.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("game gateway must not be listening"),
+        "{}",
+        r.raw
+    );
+    assert!(!cp_dir(&ctx, "cp_rec_open").exists());
+    assert!(!checkpoints_root.exists());
+    drop(listener);
+
+    // Closed ports allow creation and leave no lock behind.
+    let ok = create_cp(&ctx, &owner, "cp_gate_closed", "alice").await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.raw);
+    assert!(!lock_dir(&ctx).exists(), "lock released after create");
+
+    // Pending journal refusal precedes the port probe (no artifact either way).
+    fs::write(
+        ctx.fixture.data.join("txn_alice_finalize.json"),
+        br#"{"pending":true}"#,
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", game_port)).expect("rebind game gate port");
+    let pending = create_cp(&ctx, &owner, "cp_pending_and_open", "alice").await;
+    assert_eq!(pending.status, StatusCode::CONFLICT, "{}", pending.raw);
+    assert!(
+        pending.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pending transaction journal"),
+        "{}",
+        pending.raw
+    );
+    assert!(!cp_dir(&ctx, "cp_pending_and_open").exists());
+    drop(listener);
+}
+
+#[tokio::test]
+async fn clone_and_restore_refuse_when_gateway_listening_without_artifacts() {
+    let ctx = Fixture::new().start().await;
+    let owner = ctx.owner().await;
+    assert_eq!(
+        create_cp(&ctx, &owner, "cp1", "alice").await.status,
+        StatusCode::OK
+    );
+    // qa_tester already has save files, so a clone would normally create a
+    // pre-clone checkpoint; the gateway gate must refuse before that.
+    assert!(ctx.fixture.data.join("progress_qa_tester.json").is_file());
+    let before_names = checkpoint_names(&ctx);
+    let alice_target = ctx.fixture.data.join("progress_alice.json");
+    let before_alice = fs::read(&alice_target).unwrap();
+
+    let game_port = ctx.state.cfg.game_gate_port;
+    let listener = TcpListener::bind(("127.0.0.1", game_port)).expect("bind game gate port");
+
+    let clone = clone_cp(&ctx, &owner, "cp1", "qa_tester").await;
+    assert_eq!(clone.status, StatusCode::CONFLICT, "{}", clone.raw);
+    assert!(
+        clone.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("game gateway must not be listening"),
+        "{}",
+        clone.raw
+    );
+    assert_eq!(checkpoint_names(&ctx), before_names, "no pre-clone checkpoint");
+
+    let restore = restore_cp(&ctx, &owner, "cp1", "alice").await;
+    assert_eq!(restore.status, StatusCode::CONFLICT, "{}", restore.raw);
+    assert!(
+        restore.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("game gateway must not be listening"),
+        "{}",
+        restore.raw
+    );
+    assert_eq!(fs::read(&alice_target).unwrap(), before_alice);
+    assert_eq!(
+        checkpoint_names(&ctx),
+        before_names,
+        "no pre-restore checkpoint"
+    );
+    drop(listener);
+
+    let restore_ok = restore_cp(&ctx, &owner, "cp1", "alice").await;
+    assert_eq!(restore_ok.status, StatusCode::OK, "{}", restore_ok.raw);
+    assert!(!lock_dir(&ctx).exists(), "lock released after restore");
+}
+
+#[tokio::test]
+async fn checkpoint_lock_busy_refuses_archive_mutations_and_releases() {
+    let ctx = Fixture::new().start().await;
+    let owner = ctx.owner().await;
+    assert_eq!(
+        create_cp(&ctx, &owner, "cp1", "alice").await.status,
+        StatusCode::OK
+    );
+    let cp_root = ctx.fixture.data.join("checkpoints");
+    let lock_path = lock_dir(&ctx);
+    let guard = acquire_checkpoint_lock(&cp_root).expect("first lock acquisition");
+    assert!(lock_path.is_dir(), "lock directory created");
+    assert!(lock_path.join("owner.json").is_file());
+
+    // A second acquisition (another Blueprint request/process or Python) is
+    // refused as busy instead of interleaving; the holder's lock stays intact.
+    let busy = acquire_checkpoint_lock(&cp_root)
+        .err()
+        .expect("second lock must be refused");
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    assert!(busy.message.contains("checkpoint lock busy"), "{}", busy.message);
+
+    let before_names = checkpoint_names(&ctx);
+    let alice_target = ctx.fixture.data.join("progress_alice.json");
+    let before_alice = fs::read(&alice_target).unwrap();
+
+    let create = create_cp(&ctx, &owner, "cp_locked", "alice").await;
+    assert_eq!(create.status, StatusCode::CONFLICT, "{}", create.raw);
+    assert!(create.body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("checkpoint lock busy"));
+    assert!(!cp_dir(&ctx, "cp_locked").exists());
+
+    let clone = clone_cp(&ctx, &owner, "cp1", "qa_locked").await;
+    assert_eq!(clone.status, StatusCode::CONFLICT, "{}", clone.raw);
+    assert!(clone.body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("checkpoint lock busy"));
+    assert!(!ctx.fixture.data.join("progress_qa_locked.json").exists());
+
+    let restore = restore_cp(&ctx, &owner, "cp1", "alice").await;
+    assert_eq!(restore.status, StatusCode::CONFLICT, "{}", restore.raw);
+    assert!(restore.body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("checkpoint lock busy"));
+    assert_eq!(fs::read(&alice_target).unwrap(), before_alice);
+    assert_eq!(
+        checkpoint_names(&ctx),
+        before_names,
+        "no checkpoint artifacts created while the lock is held"
+    );
+    assert!(lock_path.is_dir(), "busy refusals must not remove the holder's lock");
+
+    drop(guard);
+    assert!(!lock_path.exists(), "lock released when the guard drops");
+
+    let after = create_cp(&ctx, &owner, "cp_after_lock", "alice").await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.raw);
+    assert!(!lock_path.exists(), "lock released after successful create");
+}
+
+#[tokio::test]
+async fn stale_lock_reclaimed_and_live_owner_metadata_respected() {
+    let ctx = Fixture::new().start().await;
+    let owner = ctx.owner().await;
+    let cp_root = ctx.fixture.data.join("checkpoints");
+    let lock_path = cp_root.join(CHECKPOINT_LOCK_DIR_NAME);
+    fs::create_dir_all(&lock_path).unwrap();
+    let owner_path = lock_path.join("owner.json");
+
+    // Live same-host owner (current process) is respected, never stolen.
+    fs::write(
+        &owner_path,
+        serde_json::to_vec(&json!({
+            "pid": std::process::id(),
+            "host": checkpoint_lock_hostname(),
+            "acquired_ms": tinsley_blueprint::util::now_ms(),
+            "token": "live-other-holder",
+            "tool": "python-checkpoint-manager-sim",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let err = acquire_checkpoint_lock(&cp_root)
+        .err()
+        .expect("live lock must be busy");
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert!(err.message.contains("checkpoint lock busy"), "{}", err.message);
+    let create = create_cp(&ctx, &owner, "cp_live_lock", "alice").await;
+    assert_eq!(create.status, StatusCode::CONFLICT, "{}", create.raw);
+    assert!(owner_path.is_file(), "live owner lock must not be removed");
+
+    // Missing/unreadable metadata is not stolen during the grace period.
+    fs::write(&owner_path, b"{broken").unwrap();
+    let err = acquire_checkpoint_lock(&cp_root)
+        .err()
+        .expect("unreadable fresh lock must be busy");
+    assert_eq!(err.status, StatusCode::CONFLICT);
+
+    // ...but is reclaimed once the metadata is past the grace period (mtime).
+    let f = fs::File::options().write(true).open(&owner_path).unwrap();
+    f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    drop(f);
+    let reclaimed = acquire_checkpoint_lock(&cp_root).expect("aged unreadable lock reclaimed");
+    assert!(lock_path.is_dir());
+    drop(reclaimed);
+    assert!(!lock_path.exists());
+
+    // Dead same-host PID is stale and reclaimed; create then succeeds.
+    fs::create_dir_all(&lock_path).unwrap();
+    fs::write(
+        &owner_path,
+        serde_json::to_vec(&json!({
+            "pid": 4_000_000_000u32,
+            "host": checkpoint_lock_hostname(),
+            "acquired_ms": tinsley_blueprint::util::now_ms(),
+            "token": "dead-owner",
+            "tool": "python-checkpoint-manager-sim",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let create = create_cp(&ctx, &owner, "cp_reclaimed", "alice").await;
+    assert_eq!(create.status, StatusCode::OK, "{}", create.raw);
+    assert!(!lock_path.exists(), "stale lock reclaimed and released");
+}
+
+#[test]
+fn checkpoint_lock_race_has_one_holder_and_releases_on_panic() {
+    let root = std::env::temp_dir().join(format!(
+        "tinsley_bp_lock_race_{}_{}",
+        std::process::id(),
+        tinsley_blueprint::util::now_ms()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let barrier = StdArc::new(Barrier::new(8));
+    let mut winners: Vec<PathBuf> = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let b = StdArc::clone(&barrier);
+            let r = root.clone();
+            handles.push(scope.spawn(move || {
+                b.wait();
+                acquire_checkpoint_lock(&r)
+                    .ok()
+                    .map(|g| g.path().to_path_buf())
+            }));
+        }
+        for h in handles {
+            if let Some(p) = h.join().unwrap() {
+                winners.push(p);
+            }
+        }
+    });
+    assert_eq!(winners.len(), 1, "exactly one racing contender may acquire the lock");
+    assert!(
+        !root.join(CHECKPOINT_LOCK_DIR_NAME).exists(),
+        "lock released when the winning guard dropped"
+    );
+
+    // Panic/unwind while holding the lock still releases it (RAII Drop).
+    let panic_root = root.join("panic");
+    let pr = panic_root.clone();
+    let result = std::panic::catch_unwind(move || {
+        let _g = acquire_checkpoint_lock(&pr).expect("lock");
+        panic!("simulated panic while holding checkpoint lock");
+    });
+    assert!(result.is_err(), "closure should have panicked");
+    assert!(
+        !panic_root.join(CHECKPOINT_LOCK_DIR_NAME).exists(),
+        "lock released during unwinding"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn recovery_procedure_restores_pre_restore_checkpoint_bytes() {
+    let ctx = Fixture::new().start().await;
+    let owner = ctx.owner().await;
+    assert_eq!(
+        create_cp(&ctx, &owner, "cp1", "alice").await.status,
+        StatusCode::OK
+    );
+    // Change alice's save so the pre-restore checkpoint captures distinct state.
+    let prior = json!({"role_id": 424242, "items": [[7777, 1]]});
+    let prior_bytes = serde_json::to_vec(&prior).unwrap();
+    let alice_target = ctx.fixture.data.join("progress_alice.json");
+    fs::write(&alice_target, &prior_bytes).unwrap();
+
+    let restored = restore_cp(&ctx, &owner, "cp1", "alice").await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.raw);
+    let pre = restored.body["pre_restore_checkpoint"]
+        .as_str()
+        .expect("restore response names the pre-restore checkpoint")
+        .to_string();
+    assert!(pre.starts_with("pre_restore_alice_"), "{pre}");
+    let pre_dir = cp_dir(&ctx, &pre);
+    assert_eq!(
+        verify_checkpoint_dir(&pre_dir)["ok"],
+        true,
+        "pre-restore checkpoint verifies clean"
+    );
+    assert_eq!(
+        fs::read(pre_dir.join("files").join("progress_alice.json")).unwrap(),
+        prior_bytes,
+        "pre-restore checkpoint holds the pre-restore bytes"
+    );
+    assert_eq!(
+        fs::read(&alice_target).unwrap(),
+        fs::read(cp_dir(&ctx, "cp1").join("files").join("progress_alice.json")).unwrap(),
+        "restore applied the checkpoint state"
+    );
+
+    // Manual recovery procedure: verify the recovery source, then restore the
+    // pre_restore checkpoint back onto alice.
+    let pre_verify = ctx
+        .send(
+            "POST",
+            &format!("/api/archive/checkpoints/{pre}/verify"),
+            json!({}),
+            &owner,
+        )
+        .await;
+    assert_eq!(pre_verify.body["ok"], true, "{}", pre_verify.raw);
+    let recovered = restore_cp(&ctx, &owner, &pre, "alice").await;
+    assert_eq!(recovered.status, StatusCode::OK, "{}", recovered.raw);
+    assert_eq!(
+        fs::read(&alice_target).unwrap(),
+        prior_bytes,
+        "recovery restored the pre-restore bytes"
+    );
+    assert_eq!(
+        verify_checkpoint_dir(&pre_dir)["ok"],
+        true,
+        "pre-restore checkpoint remains immutable after recovery"
+    );
 }

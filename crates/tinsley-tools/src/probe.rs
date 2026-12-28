@@ -355,7 +355,7 @@ impl Conn {
     }
 }
 
-fn handshake(s: TcpStream) -> Result<Conn, String> {
+fn handshake(s: TcpStream, verbose: bool) -> Result<Conn, String> {
     let mut conn = Conn {
         s,
         c2s: [0u8; 32],
@@ -386,7 +386,9 @@ fn handshake(s: TcpStream) -> Result<Conn, String> {
     let connid = u64::from_be_bytes(sh[6..14].try_into().unwrap());
     let udp_port = u16::from_be_bytes(sh[14..16].try_into().unwrap());
     let spk: [u8; 32] = sh[16..48].try_into().unwrap();
-    println!("server hello: connid={connid} udpPort={udp_port} server_pk={}", hex(&spk));
+    if verbose {
+        println!("server hello: connid={connid} udpPort={udp_port} server_pk={}", hex(&spk));
+    }
 
     let shared = sk.diffie_hellman(&PublicKey::from(spk)).to_bytes();
     let mut h = Blake2b512::new();
@@ -431,7 +433,11 @@ fn handshake(s: TcpStream) -> Result<Conn, String> {
         return Err(format!("expected server finished, got msgType {mt}"));
     }
     match open_frame(&conn.s2c, &hdr, &payload) {
-        Some((seq, pt)) => println!("server finished: seq={seq} pt={}", hex(&pt)),
+        Some((seq, pt)) => {
+            if verbose {
+                println!("server finished: seq={seq} pt={}", hex(&pt));
+            }
+        }
         None => return Err("server finished decrypt failed".into()),
     }
     Ok(conn)
@@ -535,7 +541,7 @@ pub fn run(args: Args) -> Result<(), String> {
         .map_err(|e| format!("connect: {e}"))?;
     s.set_read_timeout(Some(Duration::from_secs(8))).ok();
     s.set_write_timeout(Some(Duration::from_secs(8))).ok();
-    let mut conn = handshake(s)?;
+    let mut conn = handshake(s, true)?;
     if let Err(e) = udp_register(&args.host, &conn) {
         println!("udp register: {e}");
     }
@@ -829,7 +835,7 @@ pub fn replay(args: ReplayArgs) -> Result<(), String> {
     let sock = TcpStream::connect(&addr).map_err(|e| format!("connect {addr}: {e}"))?;
     sock.set_nodelay(true).ok();
     sock.set_read_timeout(Some(Duration::from_millis(3000))).ok();
-    let mut conn = handshake(sock)?;
+    let mut conn = handshake(sock, true)?;
     let mut out = String::new();
     let mut total_replies = 0usize;
     let mut closed = false;
@@ -908,7 +914,7 @@ pub fn gm(args: GmArgs) -> Result<(), String> {
     let sock = TcpStream::connect(&addr).map_err(|e| format!("connect {addr}: {e}"))?;
     sock.set_nodelay(true).ok();
     sock.set_read_timeout(Some(Duration::from_millis(800))).ok();
-    let mut conn = handshake(sock)?;
+    let mut conn = handshake(sock, true)?;
     let mut login = Vec::new();
     put_bytes_field(&mut login, 1, args.account.as_bytes());
     conn.send_app(CMD_CS_ACCOUNT_LOGIN, &login)?;
@@ -926,6 +932,80 @@ pub fn gm(args: GmArgs) -> Result<(), String> {
             // collect any late reply frames briefly
             println!("no GM reply (command may still have executed)");
         }
+    }
+    Ok(())
+}
+
+/// Protocol-level authentication smoke test arguments.
+pub struct AuthSmokeArgs {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    /// Keep the TCP connection (and therefore the DB session lease) open for
+    /// this many milliseconds after the SC_Account_Login reply.
+    pub hold_ms: u64,
+}
+
+/// Perform the stock gate handshake/envelope and send CS_Account_Login (10001)
+/// with field 1 = username and field 2 = password, then print a single JSON
+/// summary of the SC_Account_Login (10002) reply. The password is never
+/// printed, stored or included in the output; only command/result/byte counts
+/// and the echoed username match flag are reported.
+pub fn auth_smoke(args: AuthSmokeArgs) -> Result<(), String> {
+    let addr = format!("{}:{}", args.host, args.port);
+    let sock = TcpStream::connect(&addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    sock.set_nodelay(true).ok();
+    sock.set_read_timeout(Some(Duration::from_secs(8))).ok();
+    sock.set_write_timeout(Some(Duration::from_secs(8))).ok();
+    let mut conn = handshake(sock, false)?;
+
+    let mut body = Vec::new();
+    put_bytes_field(&mut body, 1, args.username.as_bytes());
+    put_bytes_field(&mut body, 2, args.password.as_bytes());
+    conn.send_app(CMD_CS_ACCOUNT_LOGIN, &body)?;
+
+    let outcome = match conn.wait_for(CMD_SC_ACCOUNT_LOGIN) {
+        Ok(Some((_, reply))) => {
+            let f = parse_fields(&reply);
+            let result = fv(&f, 1).unwrap_or(0);
+            let world_id = fv(&f, 3).unwrap_or(0);
+            let role_id = fb(&f, 6)
+                .and_then(|b| fv(&parse_fields(&b), 1))
+                .unwrap_or(0);
+            let echoed = fb(&f, 8).map(|b| String::from_utf8_lossy(&b).to_string());
+            let echo_matches = echoed.as_deref() == Some(args.username.as_str());
+            json!({
+                "ok": true,
+                "command": CMD_SC_ACCOUNT_LOGIN,
+                "accepted": result == 0,
+                "result": result,
+                "world_id": world_id,
+                "role_id": role_id,
+                "username_echo_matches": echo_matches,
+                "response_bytes": reply.len(),
+            })
+        }
+        Ok(None) => json!({
+            "ok": false,
+            "command": CMD_SC_ACCOUNT_LOGIN,
+            "accepted": false,
+            "result": null,
+            "error": "no_sc_account_login_reply_within_timeout",
+            "response_bytes": 0,
+        }),
+        Err(e) => json!({
+            "ok": false,
+            "command": CMD_SC_ACCOUNT_LOGIN,
+            "accepted": false,
+            "result": null,
+            "error": e,
+            "response_bytes": 0,
+        }),
+    };
+    println!("{outcome}");
+    if args.hold_ms > 0 {
+        std::thread::sleep(Duration::from_millis(args.hold_ms));
     }
     Ok(())
 }

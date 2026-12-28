@@ -1,5 +1,13 @@
 //! Archive (checkpoints): list, inspect, verify, create, clone and restore.
 //! Protected snapshots/accounts are never overwritten or restored by Blueprint.
+//!
+//! Mutating archive operations (create/clone/restore) require both the game
+//! gateway and recorder gateway to be stopped (offline/quiescence gate) and
+//! additionally take a cross-process advisory lock under
+//! `<data>/checkpoints/.checkpoint.lock` shared with
+//! `tools/capture/checkpoint_manager.py`, so Blueprint and Python checkpoint
+//! tooling cannot interleave checkpoint/target writes. See
+//! `docs/operations/CHECKPOINT-SAFETY.md` for guarantees and limits.
 
 use crate::auth::AuthUser;
 use crate::data;
@@ -14,6 +22,223 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
+
+/// Cross-process advisory lock directory under `data/checkpoints`. Shared with
+/// `tools/capture/checkpoint_manager.py`: same directory name and `owner.json`
+/// schema (`pid`, `host`, `acquired_ms`, `token`, `tool`).
+pub const CHECKPOINT_LOCK_DIR_NAME: &str = ".checkpoint.lock";
+const LOCK_OWNER_FILE: &str = "owner.json";
+/// A lock directory whose owner metadata is missing/unreadable is only
+/// reclaimed after this grace period (a holder may have created the directory
+/// but not yet written `owner.json`).
+const LOCK_UNREADABLE_STALE_MS: i64 = 60_000;
+/// Absolute last-resort staleness fallback for a readable owner that is not a
+/// dead same-host PID (covers PID reuse/reboot cases). Normal operations are
+/// expected to finish far sooner.
+const LOCK_MAX_AGE_MS: i64 = 12 * 60 * 60 * 1000;
+const LOCK_ACQUIRE_ATTEMPTS: usize = 3;
+
+/// Hostname used for same-host PID liveness checks in lock metadata. Mirrors
+/// Python's `local_hostname()` (`COMPUTERNAME`/`HOSTNAME`, lowercased).
+pub fn checkpoint_lock_hostname() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "unknown".to_string())
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn lock_pid_alive(pid: u32) -> Option<bool> {
+    if pid == 0 {
+        return Some(false);
+    }
+    #[cfg(windows)]
+    {
+        Some(crate::winprobe::alive(pid, None))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Some(FsPath::new(&format!("/proc/{pid}")).exists())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+fn read_lock_owner(lock_dir: &FsPath) -> Option<Value> {
+    let raw = fs::read(lock_dir.join(LOCK_OWNER_FILE)).ok()?;
+    let v: Value = serde_json::from_slice(&raw).ok()?;
+    v.is_object().then_some(v)
+}
+
+/// Returns `Some(reason)` only when the existing lock is provably stale:
+/// the owner is a dead process on this host, the owner metadata is
+/// missing/unreadable past the grace period, or the lock age exceeds the
+/// absolute maximum. A lock owned by a live same-host PID is never reclaimed
+/// early, so two active processes fail with "busy" instead of interleaving.
+fn stale_lock_reason(lock_dir: &FsPath) -> Option<String> {
+    let now = now_ms();
+    if let Some(owner) = read_lock_owner(lock_dir) {
+        let pid = owner
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .map(|p| p.min(u32::MAX as u64) as u32);
+        let host = owner
+            .get("host")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let age = owner.get("acquired_ms").and_then(|v| v.as_i64()).map(|a| now - a);
+        if let Some(age) = age {
+            let same_host = !host.is_empty() && host == checkpoint_lock_hostname();
+            if same_host {
+                if let Some(pid) = pid {
+                    if lock_pid_alive(pid) == Some(false) {
+                        return Some(format!("owner pid {pid} is not running"));
+                    }
+                }
+            }
+            if age > LOCK_MAX_AGE_MS {
+                return Some(format!(
+                    "lock age {age}ms exceeds maximum {LOCK_MAX_AGE_MS}ms"
+                ));
+            }
+            return None;
+        }
+    }
+    // Missing/unreadable/incomplete owner metadata: only reclaim after grace,
+    // measured from the owner file mtime when present, else the lock dir mtime.
+    let mtime = crate::util::modified_ms(&lock_dir.join(LOCK_OWNER_FILE))
+        .or_else(|| crate::util::modified_ms(lock_dir));
+    match mtime {
+        Some(m) if now - m > LOCK_UNREADABLE_STALE_MS => {
+            Some("lock owner metadata missing or unreadable".to_string())
+        }
+        _ => None,
+    }
+}
+
+fn lock_busy_error(lock_dir: &FsPath) -> ApiError {
+    let detail = match read_lock_owner(lock_dir) {
+        Some(owner) => format!(
+            "pid {} on host {} since {}",
+            owner.get("pid").map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+            owner.get("host").and_then(|v| v.as_str()).unwrap_or("?"),
+            owner.get("acquired_ms").map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+        ),
+        None => "owner metadata unavailable".to_string(),
+    };
+    ApiError::conflict(format!(
+        "checkpoint lock busy: another checkpoint operation is in progress ({detail}); retry after it finishes, or remove the stale lock directory data/checkpoints/{CHECKPOINT_LOCK_DIR_NAME} manually if no such process exists"
+    ))
+}
+
+/// Held cross-process advisory lock. Released on drop (including error and
+/// panic/unwind paths).
+pub struct CheckpointLock {
+    dir: PathBuf,
+    token: String,
+    released: bool,
+}
+
+impl CheckpointLock {
+    pub fn path(&self) -> &FsPath {
+        &self.dir
+    }
+
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        // Only remove the lock if it is still ours (we may have been reclaimed
+        // as stale by another process after an unexpectedly long operation).
+        let ours = read_lock_owner(&self.dir)
+            .and_then(|o| o.get("token").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .map(|t| t == self.token)
+            .unwrap_or(false);
+        if !ours {
+            return;
+        }
+        let _ = fs::remove_file(self.dir.join(LOCK_OWNER_FILE));
+        if fs::remove_dir(&self.dir).is_err() {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+impl Drop for CheckpointLock {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Acquire the cross-process checkpoint lock (non-blocking). Fails with
+/// `ApiError::conflict` (409 "checkpoint lock busy") instead of waiting, so
+/// concurrent Blueprint/Python checkpoint operations cannot interleave
+/// checkpoint or target writes. A stale lock (dead same-host owner, or
+/// unreadable/metadata-expired lock) is atomically renamed aside and removed.
+pub fn acquire_checkpoint_lock(checkpoints_root: &FsPath) -> ApiResult<CheckpointLock> {
+    fs::create_dir_all(checkpoints_root)?;
+    let dir = checkpoints_root.join(CHECKPOINT_LOCK_DIR_NAME);
+    let token = crate::util::random_hex(16);
+    let owner = json!({
+        "pid": std::process::id(),
+        "host": checkpoint_lock_hostname(),
+        "acquired_ms": now_ms(),
+        "token": token,
+        "tool": "tinsley-blueprint",
+    });
+    let owner_bytes = serde_json::to_vec(&owner)
+        .map_err(|e| ApiError::internal(format!("failed to encode checkpoint lock metadata: {e}")))?;
+    for _ in 0..LOCK_ACQUIRE_ATTEMPTS {
+        match fs::create_dir(&dir) {
+            Ok(()) => {
+                if let Err(e) = fs::write(dir.join(LOCK_OWNER_FILE), &owner_bytes) {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Err(ApiError::internal(format!(
+                        "failed to write checkpoint lock metadata: {e}"
+                    )));
+                }
+                return Ok(CheckpointLock {
+                    dir,
+                    token,
+                    released: false,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let Some(reason) = stale_lock_reason(&dir) else {
+                    return Err(lock_busy_error(&dir));
+                };
+                let stale = checkpoints_root.join(format!(
+                    "{CHECKPOINT_LOCK_DIR_NAME}.stale.{}.{}",
+                    std::process::id(),
+                    crate::util::random_hex(4)
+                ));
+                // Atomic rename: only one contender can move the stale lock
+                // aside; losers re-inspect/retry instead of deleting a fresh lock.
+                if fs::rename(&dir, &stale).is_ok() {
+                    tracing::warn!(
+                        reason = %reason,
+                        "reclaimed stale checkpoint lock"
+                    );
+                    let _ = fs::remove_dir_all(&stale);
+                }
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(ApiError::internal(format!(
+                    "failed to create checkpoint lock: {e}"
+                )))
+            }
+        }
+    }
+    Err(lock_busy_error(&dir))
+}
 
 fn contains_protected_token(lower: &str, token: &str) -> bool {
     for (idx, _) in lower.match_indices(token) {
@@ -230,6 +455,11 @@ pub async fn list(
                 continue;
             }
             let name = e.file_name().to_string_lossy().into_owned();
+            // Hidden entries include the cross-process lock directory
+            // (`.checkpoint.lock`) and transient stale-lock renames.
+            if name.starts_with('.') {
+                continue;
+            }
             if let Some(s) = summary_of(&st.cfg, &name, &e.path()) {
                 items.push(s);
             }
@@ -795,64 +1025,74 @@ pub(crate) fn create_checkpoint_at(
     }
     let files_dir = dir.join("files");
     fs::create_dir_all(&files_dir)?;
-    let mut manifest_files = Vec::new();
-    let mut sums = String::new();
-    let mut total_size = 0u64;
-    for (fname, bytes, sha) in captured {
-        let dest = files_dir.join(&fname);
-        atomic_write_bytes(&dest, &bytes, None)?;
-        total_size += bytes.len() as u64;
-        sums.push_str(&format!("{sha} *{fname}\n"));
-        manifest_files.push(json!({
-            "name": fname,
-            "size": bytes.len(),
-            "sha256": sha,
-        }));
-    }
-    let progress = data::load_progress(&cfg.data_dir, account);
-    let mut state_summary = json!({});
-    if let Some(p) = &progress {
-        let task = p.get("task");
-        let task_id = task.and_then(|t| t.get("task_id")).and_then(|v| v.as_u64());
-        let step_idx = task.and_then(|t| t.get("step_idx")).and_then(|v| v.as_u64());
-        state_summary = json!({
-            "task_id": task_id,
-            "step_idx": step_idx,
-            "map_id": p.get("map_id").and_then(|v| v.as_u64()),
-            "role_id": p.get("role_id").and_then(|v| v.as_u64()),
-            "role_name": p.get("role_name").and_then(|v| v.as_str()),
+    // From here the checkpoint directory is new and owned by this call. On any
+    // failure remove the partial directory so no unverifiable checkpoint
+    // artifact is left behind (callers hold the checkpoint locks throughout).
+    let cleanup_dir = dir.clone();
+    let result: ApiResult<Value> = (move || {
+        let mut manifest_files = Vec::new();
+        let mut sums = String::new();
+        let mut total_size = 0u64;
+        for (fname, bytes, sha) in captured {
+            let dest = files_dir.join(&fname);
+            atomic_write_bytes(&dest, &bytes, None)?;
+            total_size += bytes.len() as u64;
+            sums.push_str(&format!("{sha} *{fname}\n"));
+            manifest_files.push(json!({
+                "name": fname,
+                "size": bytes.len(),
+                "sha256": sha,
+            }));
+        }
+        let progress = data::load_progress(&cfg.data_dir, account);
+        let mut state_summary = json!({});
+        if let Some(p) = &progress {
+            let task = p.get("task");
+            let task_id = task.and_then(|t| t.get("task_id")).and_then(|v| v.as_u64());
+            let step_idx = task.and_then(|t| t.get("step_idx")).and_then(|v| v.as_u64());
+            state_summary = json!({
+                "task_id": task_id,
+                "step_idx": step_idx,
+                "map_id": p.get("map_id").and_then(|v| v.as_u64()),
+                "role_id": p.get("role_id").and_then(|v| v.as_u64()),
+                "role_name": p.get("role_name").and_then(|v| v.as_str()),
+            });
+        }
+        let created_ms = now_ms();
+        let protected = protected_name(name);
+        let manifest = json!({
+            "snapshot_version": 1,
+            "name": name,
+            "account": account,
+            "kind": kind,
+            "source": "blueprint",
+            "created_at_ms": created_ms,
+            "synthetic": data::is_synthetic(account),
+            "protected": protected,
+            "files": manifest_files,
+            "state_summary": state_summary,
+            "tools": {"format": "tinsley-account-checkpoint", "version": 1},
         });
+        let mbytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        atomic_write_bytes(&dir.join("manifest.json"), &mbytes, None)?;
+        atomic_write_bytes(&dir.join("SHA256SUMS.txt"), sums.as_bytes(), None)?;
+        Ok(json!({
+            "name": name,
+            "kind": kind,
+            "protected": checkpoint_protected(name, Some(&manifest)),
+            "files": manifest_files.len(),
+            "size_bytes": total_size,
+            "created_ms": created_ms,
+            "task_id": state_summary.get("task_id").cloned().unwrap_or(Value::Null),
+            "step_idx": state_summary.get("step_idx").cloned().unwrap_or(Value::Null),
+            "account": account,
+        }))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&cleanup_dir);
     }
-    let created_ms = now_ms();
-    let protected = protected_name(name);
-    let manifest = json!({
-        "snapshot_version": 1,
-        "name": name,
-        "account": account,
-        "kind": kind,
-        "source": "blueprint",
-        "created_at_ms": created_ms,
-        "synthetic": data::is_synthetic(account),
-        "protected": protected,
-        "files": manifest_files,
-        "state_summary": state_summary,
-        "tools": {"format": "tinsley-account-checkpoint", "version": 1},
-    });
-    let mbytes = serde_json::to_vec_pretty(&manifest)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    atomic_write_bytes(&dir.join("manifest.json"), &mbytes, None)?;
-    atomic_write_bytes(&dir.join("SHA256SUMS.txt"), sums.as_bytes(), None)?;
-    Ok(json!({
-        "name": name,
-        "kind": kind,
-        "protected": checkpoint_protected(name, Some(&manifest)),
-        "files": manifest_files.len(),
-        "size_bytes": total_size,
-        "created_ms": created_ms,
-        "task_id": state_summary.get("task_id").cloned().unwrap_or(Value::Null),
-        "step_idx": state_summary.get("step_idx").cloned().unwrap_or(Value::Null),
-        "account": account,
-    }))
+    result
 }
 
 #[derive(Deserialize)]
@@ -875,10 +1115,30 @@ pub async fn create(
     if !data::account_exists(&st.cfg.data_dir, &req.account) {
         return Err(ApiError::not_found("account not found"));
     }
+    if !is_safe_name(&req.name) || req.name.contains('/') || req.name.contains('\\') {
+        return Err(ApiError::bad_request("invalid checkpoint name"));
+    }
     let kind = req.kind.unwrap_or_else(|| "manual".to_string());
+    // Deterministic local checks precede the gateway probe so a pending journal
+    // or an existing checkpoint refuses before any network probe/artifact.
+    ensure_no_pending_txn(&st.cfg.data_dir, &req.account)?;
+    if st.cfg.checkpoints_dir().join(&req.name).exists() {
+        return Err(ApiError::conflict(format!(
+            "checkpoint '{}' already exists and is never overwritten",
+            req.name
+        )));
+    }
+    // Checkpoint creation is an offline-only operation: an active game server
+    // or recorder can still write/flush save files while they are captured.
+    gateways_off(&st).await?;
+    let _cl = acquire_checkpoint_lock(&st.cfg.checkpoints_dir())?;
     let _g = st.store.lock();
+    // create_checkpoint_at re-checks the pending journal, validates every
+    // captured file's JSON and refuses an existing directory before any
+    // checkpoint directory/artifact is created.
     let summary = create_checkpoint_at(&st.cfg, &req.name, &req.account, &kind)?;
     drop(_g);
+    drop(_cl);
     st.store.append_audit(
         &auth.username,
         &auth.role_str,
@@ -1020,7 +1280,18 @@ pub async fn clone_checkpoint(
     }
 
     gateways_off(&st).await?;
+    let _cl = acquire_checkpoint_lock(&st.cfg.checkpoints_dir())?;
     let _g = st.store.lock();
+    // The source checkpoint could have been deleted or modified by another
+    // Blueprint/Python process while this request planned its writes; re-verify
+    // it under the cross-process lock before any pre-clone checkpoint/artifact.
+    let locked_verify = verify_checkpoint_dir(&dir);
+    if locked_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ApiError::conflict(format!(
+            "checkpoint '{}' failed integrity verification under checkpoint lock; refusing to clone",
+            req.checkpoint
+        )));
+    }
     let mut pre_checkpoint: Option<String> = None;
     if !data::account_checkpoint_files(&st.cfg.data_dir, target).is_empty() {
         let name = format!("auto_pre_clone_{}_{}", target, now_ms());
@@ -1068,6 +1339,7 @@ pub async fn clone_checkpoint(
         },
     )?;
     drop(_g);
+    drop(_cl);
     let pre_checkpoint = pre_name_owned;
 
     st.store.append_audit(
@@ -1221,7 +1493,18 @@ pub async fn restore(
     }
 
     gateways_off(&st).await?;
+    let _cl = acquire_checkpoint_lock(&st.cfg.checkpoints_dir())?;
     let _g = st.store.lock();
+    // Re-verify the source checkpoint under the cross-process lock: another
+    // Blueprint/Python process may have deleted or modified it while this
+    // request planned the restore. Refuse before any pre-restore checkpoint.
+    let locked_verify = verify_checkpoint_dir(&dir);
+    if locked_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ApiError::conflict(format!(
+            "checkpoint '{}' failed integrity verification under checkpoint lock; refusing to restore",
+            req.checkpoint
+        )));
+    }
     let mut pre_checkpoint: Option<String> = None;
     if !data::account_checkpoint_files(&st.cfg.data_dir, account).is_empty() {
         let name = format!("pre_restore_{}_{}", account, now_ms());
@@ -1269,6 +1552,7 @@ pub async fn restore(
         },
     )?;
     drop(_g);
+    drop(_cl);
     let pre_checkpoint = pre_name_owned;
     st.store.append_audit(
         &auth.username,
