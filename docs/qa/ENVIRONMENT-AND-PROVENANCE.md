@@ -31,7 +31,8 @@ Decoded by `tools/capture/analyze_capture.py` with local proto/msgid tables into
 
 Raw logs remain in `data/logs/` (gitignored, includes login material; do not copy
 into the repo). Other diagnostic files in `data/logs/`: `app.log`, `data.log`,
-`udp-1798307089.log`, `gate-*.bin`, `hs-*.txt` (handshake key material — not to be
+`udp-1798307089.log`, `gate-*.bin`, `hs-*.txt` (handshake metadata; secret key material
+is omitted since the Phase III G1 redaction fix; historical pre-G1 files are not to be
 quoted in reports).
 
 ## Protected checkpoint (created before any fix)

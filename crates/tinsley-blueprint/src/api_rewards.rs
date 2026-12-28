@@ -8,7 +8,7 @@ use crate::auth::AuthUser;
 use crate::catalog::{category_ids, load_catalog, Catalog};
 use crate::error::{ApiError, ApiResult};
 use crate::store::Store;
-use crate::util::{now_ms, read_json};
+use crate::util::{now_ms, read_json_checked};
 use crate::AppState;
 use axum::extract::State;
 use axum::Json;
@@ -25,27 +25,46 @@ pub use tinsley_policy::{
 };
 
 fn policy_path(store: &Store) -> std::path::PathBuf {
-    store.bp_path("reward_policy.json")
+    store.cfg.shared_path("reward_policy.json")
 }
 
 pub fn ensure_policy_file(store: &Store) {
     let path = policy_path(store);
-    if path.is_file() {
+    if path.exists() {
         return;
     }
     let file = PolicyStore::identity(1, now_ms());
     let _ = store.write_json(&path, &file);
 }
 
-pub fn protected_item_ids(store: &Store) -> std::collections::HashSet<String> {
-    let file = load_policy_store(store);
-    file.current
+pub fn protected_item_ids(store: &Store) -> Result<std::collections::HashSet<String>, String> {
+    let file = load_policy_store(store)?;
+    Ok(file
+        .current
         .map(|v| v.policy.protected_item_ids.into_iter().collect())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
-fn load_policy_store(store: &Store) -> PolicyStore {
-    let mut file: PolicyStore = read_json(&policy_path(store)).unwrap_or_default();
+fn load_policy_store(store: &Store) -> Result<PolicyStore, String> {
+    let path = policy_path(store);
+    let mut file: PolicyStore = match read_json_checked::<PolicyStore>(&path)
+        .map_err(|e| format!("reward_policy.json could not be read: {e}"))?
+    {
+        Some(f) => {
+            if f.schema != 1 {
+                return Err(format!(
+                    "reward_policy.json has unsupported schema {}",
+                    f.schema
+                ));
+            }
+            f
+        }
+        None => {
+            let mut f = PolicyStore::default();
+            f.schema = 1;
+            f
+        }
+    };
     if file.current.is_none() {
         let mut policy = RewardPolicy::default();
         policy.normalize();
@@ -61,7 +80,11 @@ fn load_policy_store(store: &Store) -> PolicyStore {
     if let Some(cur) = file.current.as_mut() {
         cur.policy.normalize();
     }
-    file
+    Ok(file)
+}
+
+fn load_policy_or_err(store: &Store) -> ApiResult<PolicyStore> {
+    load_policy_store(store).map_err(ApiError::internal)
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -123,8 +146,10 @@ pub async fn get_policy(
     auth: AuthUser,
 ) -> ApiResult<Json<PolicyView>> {
     let _ = auth;
-    let file = load_policy_store(&st.store);
-    let cur = file.current.unwrap();
+    let file = load_policy_or_err(&st.store)?;
+    let cur = file
+        .current
+        .ok_or_else(|| ApiError::internal("reward_policy.json has no active policy"))?;
     Ok(Json(PolicyView::from(&cur)))
 }
 
@@ -154,8 +179,11 @@ pub async fn put_policy(
     // Run the same evaluation path on an empty base to surface structural issues.
     let _ = evaluate_policy(&policy, 0, &catalog, "", "", &[]);
     let _g = st.store.lock();
-    let mut file = load_policy_store(&st.store);
-    let prev = file.current.clone().unwrap();
+    let mut file = load_policy_or_err(&st.store)?;
+    let prev = file
+        .current
+        .clone()
+        .ok_or_else(|| ApiError::internal("reward_policy.json has no active policy"))?;
     let v = PolicyVersion {
         version: prev.version + 1,
         updated_at_ms: now_ms(),
@@ -197,8 +225,11 @@ pub async fn reset_policy(
         return Err(ApiError::bad_request("confirm must be \"RESET POLICY\""));
     }
     let _g = st.store.lock();
-    let mut file = load_policy_store(&st.store);
-    let prev = file.current.clone().unwrap();
+    let mut file = load_policy_or_err(&st.store)?;
+    let prev = file
+        .current
+        .clone()
+        .ok_or_else(|| ApiError::internal("reward_policy.json has no active policy"))?;
     let mut policy = RewardPolicy::default();
     policy.normalize();
     let v = PolicyVersion {
@@ -253,8 +284,10 @@ pub async fn preview(
         }
     }
     let catalog = load_catalog(&st.cfg);
-    let file = load_policy_store(&st.store);
-    let cur = file.current.unwrap();
+    let file = load_policy_or_err(&st.store)?;
+    let cur = file
+        .current
+        .ok_or_else(|| ApiError::internal("reward_policy.json has no active policy"))?;
     let saved_policy_version = cur.version;
     let (eval_policy, eval_version, evaluated_policy) = match req.policy {
         Some(mut draft) => {

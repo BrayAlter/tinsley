@@ -230,34 +230,78 @@ pub fn open_frame(key: &[u8; 32], header: &[u8], payload: &[u8]) -> Option<(u64,
 }
 
 /// Persist handshake material (used for offline checks / debugging).
+/// Authentication and session secrets (server_sk, rx/tx, transcript, derived
+/// channel keys) are deliberately omitted; only public metadata is written.
 pub fn save_handshake(
     log_dir: &Path,
     n: u64,
     client_pk: &[u8; 32],
     key: &ServerKey,
     conn_id: u64,
-    keys: &SessionKeys,
+    _keys: &SessionKeys,
 ) -> std::io::Result<()> {
     let path = log_dir.join(format!("hs-{n}.txt"));
     let body = format!(
-        "client_pk={}\nserver_sk={}\nserver_pk={}\nconnid={}\nrx={}\ntx={}\ntranscript={}\nk_c2s_tcp={}\nk_s2c_tcp={}\nk_c2s_udp={}\nk_s2c_udp={}\n",
+        "client_pk={}\nserver_pk={}\nconnid={}\nnote=authentication/session key material omitted\n",
         hex(client_pk),
-        hex(&key.secret.to_bytes()),
         hex(key.public.as_bytes()),
         conn_id,
-        hex(&keys.rx),
-        hex(&keys.tx),
-        hex(&keys.transcript),
-        hex(&keys.c2s_tcp),
-        hex(&keys.s2c_tcp),
-        hex(&keys.c2s_udp),
-        hex(&keys.s2c_udp),
     );
     fs::write(&path, body)?;
-    info!("#{n} handshake material -> {}", path.display());
+    info!("#{n} handshake metadata (secrets omitted) -> {}", path.display());
     Ok(())
 }
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod handshake_log_tests {
+    use super::*;
+
+    #[test]
+    fn saved_handshake_metadata_omits_secret_key_material() {
+        let root = std::env::temp_dir().join(format!(
+            "tinsley-handshake-redaction-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let key = ServerKey::generate();
+        let sk = SessionKeys {
+            c2s_tcp: [0x11; 32],
+            s2c_tcp: [0x22; 32],
+            c2s_udp: [0x33; 32],
+            s2c_udp: [0x44; 32],
+            rx: [0x55; 32],
+            tx: [0x66; 32],
+            transcript: [0x77; 32],
+        };
+        let client_pk = [0x88u8; 32];
+        save_handshake(&root, 9, &client_pk, &key, 0x1234, &sk).unwrap();
+        let saved = std::fs::read_to_string(root.join("hs-9.txt")).unwrap();
+        assert!(saved.contains(&format!("client_pk={}", hex(&client_pk))));
+        assert!(saved.contains(&format!("server_pk={}", hex(key.public.as_bytes()))));
+        assert!(saved.contains("connid=4660"));
+        let forbidden = [
+            hex(&key.secret.to_bytes()),
+            hex(&sk.rx),
+            hex(&sk.tx),
+            hex(&sk.transcript),
+            hex(&sk.c2s_tcp),
+            hex(&sk.s2c_tcp),
+            hex(&sk.c2s_udp),
+            hex(&sk.s2c_udp),
+            "server_sk=".to_string(),
+            "transcript=".to_string(),
+        ];
+        for needle in forbidden {
+            assert!(!saved.contains(&needle), "secret material leaked: {needle}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

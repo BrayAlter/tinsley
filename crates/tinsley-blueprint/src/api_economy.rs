@@ -3,7 +3,7 @@
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::store::Store;
-use crate::util::{now_ms, random_hex, read_json};
+use crate::util::{now_ms, random_hex, read_json_checked};
 use crate::AppState;
 use axum::extract::{Path, State};
 use axum::Json;
@@ -39,7 +39,7 @@ fn schema_one() -> u32 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EconomyActiveFile {
-    #[serde(default)]
+    #[serde(default = "schema_one")]
     pub schema: u32,
     pub active_profile_id: String,
     #[serde(default)]
@@ -52,11 +52,11 @@ pub struct EconomyActiveFile {
 }
 
 fn profiles_path(store: &Store) -> std::path::PathBuf {
-    store.bp_path("economy_profiles.json")
+    store.cfg.shared_path("economy_profiles.json")
 }
 
 fn active_path(store: &Store) -> std::path::PathBuf {
-    store.bp_path("economy_active.json")
+    store.cfg.shared_path("economy_active.json")
 }
 
 fn default_profile() -> EconomyProfile {
@@ -75,14 +75,14 @@ fn default_profile() -> EconomyProfile {
 pub fn ensure_economy_file(store: &Store) {
     let pp = profiles_path(store);
     let ap = active_path(store);
-    if !pp.is_file() {
+    if !pp.exists() {
         let file = EconomyProfilesFile {
             schema: 1,
             profiles: vec![default_profile()],
         };
         let _ = store.write_json(&pp, &file);
     }
-    if !ap.is_file() {
+    if !ap.exists() {
         let active = EconomyActiveFile {
             schema: 1,
             active_profile_id: "default".into(),
@@ -93,19 +93,55 @@ pub fn ensure_economy_file(store: &Store) {
     }
 }
 
-fn load_profiles(store: &Store) -> EconomyProfilesFile {
-    let mut f: EconomyProfilesFile = read_json(&profiles_path(store)).unwrap_or_default();
+fn load_profiles(store: &Store) -> Result<EconomyProfilesFile, String> {
+    let path = profiles_path(store);
+    let mut f = match read_json_checked::<EconomyProfilesFile>(&path)
+        .map_err(|e| format!("economy_profiles.json could not be read: {e}"))?
+    {
+        Some(f) => {
+            if f.schema != 1 {
+                return Err(format!(
+                    "economy_profiles.json has unsupported schema {}",
+                    f.schema
+                ));
+            }
+            f
+        }
+        None => {
+            let mut f = EconomyProfilesFile::default();
+            f.schema = 1;
+            f
+        }
+    };
     if f.profiles.is_empty() {
         f.profiles.push(default_profile());
     }
-    f
+    Ok(f)
 }
 
-fn load_active(store: &Store) -> String {
-    read_json::<EconomyActiveFile>(&active_path(store))
+fn load_active_file(store: &Store) -> Result<Option<EconomyActiveFile>, String> {
+    let path = active_path(store);
+    match read_json_checked::<EconomyActiveFile>(&path)
+        .map_err(|e| format!("economy_active.json could not be read: {e}"))?
+    {
+        Some(a) => {
+            if a.schema != 1 {
+                return Err(format!(
+                    "economy_active.json has unsupported schema {} (expected 1)",
+                    a.schema
+                ));
+            }
+            Ok(Some(a))
+        }
+        None => Ok(None),
+    }
+}
+
+fn load_active(store: &Store) -> Result<String, String> {
+    Ok(load_active_file(store)?
         .map(|a| a.active_profile_id)
         .filter(|id| !id.is_empty())
-        .unwrap_or_else(|| "default".to_string())
+        .unwrap_or_else(|| "default".to_string()))
 }
 
 fn view(p: &EconomyProfile) -> Value {
@@ -152,8 +188,8 @@ pub async fn list(
     auth: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
-    let file = load_profiles(&st.store);
-    let active = load_active(&st.store);
+    let file = load_profiles(&st.store).map_err(ApiError::internal)?;
+    let active = load_active(&st.store).map_err(ApiError::internal)?;
     let profiles: Vec<Value> = file.profiles.iter().map(view).collect();
     Ok(Json(json!({
         "active_profile_id": active,
@@ -181,7 +217,8 @@ pub async fn create(
         return Err(ApiError::bad_request("name must be 1..=64 characters"));
     }
     let _g = st.store.lock();
-    let mut file = load_profiles(&st.store);
+    let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
+    let _ = load_active_file(&st.store).map_err(ApiError::internal)?;
     if file.profiles.iter().any(|p| p.name == name) {
         return Err(ApiError::conflict("a profile with that name already exists"));
     }
@@ -228,7 +265,7 @@ pub async fn update(
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
     let _g = st.store.lock();
-    let mut file = load_profiles(&st.store);
+    let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
     if let Some(n) = &req.name {
         let n = n.trim();
         if n.is_empty() || n.chars().count() > 64 {
@@ -250,7 +287,7 @@ pub async fn update(
     p.fields = req.fields;
     p.version += 1;
     let out = view(&p);
-    let is_active = load_active(&st.store) == id;
+    let is_active = load_active(&st.store).map_err(ApiError::internal)? == id;
     let active_fields = p.fields.clone();
     st.store.write_json(&profiles_path(&st.store), &file)?;
     if is_active {
@@ -291,7 +328,8 @@ pub async fn activate(
         return Err(ApiError::bad_request("confirm must be \"ACTIVATE PROFILE\""));
     }
     let _g = st.store.lock();
-    let mut file = load_profiles(&st.store);
+    let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
+    let _ = load_active_file(&st.store).map_err(ApiError::internal)?;
     let Some(p) = file.profiles.iter_mut().find(|p| p.id == id) else {
         return Err(ApiError::not_found("profile not found"));
     };
@@ -325,7 +363,8 @@ pub async fn deactivate(
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
     let _g = st.store.lock();
-    let mut file = load_profiles(&st.store);
+    let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
+    let _ = load_active_file(&st.store).map_err(ApiError::internal)?;
     let now = now_ms();
     for p in file.profiles.iter_mut() {
         if p.is_default {

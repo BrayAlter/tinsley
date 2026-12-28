@@ -1,8 +1,8 @@
 //! Auth, session, developer-mode and admin CRUD endpoints.
 
 use crate::auth::{
-    clear_cookie, create_session, hash_password, verify_password, AdminRecord, AdminSummary,
-    AuthUser, Role, UserView,
+    clear_cookie, create_session, hash_password, verify_password, AdminFile, AdminRecord,
+    AdminSummary, AuthUser, Role, UserView,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::util::{now_ms, random_hex};
@@ -52,14 +52,20 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientAddr {
     }
 }
 
-pub async fn status(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let admins = st.store.load_admins();
-    Json(json!({
+fn load_admins_or_err(st: &AppState) -> ApiResult<AdminFile> {
+    st.store
+        .try_load_admins()
+        .map_err(|e| ApiError::internal(format!("admins.json could not be read: {e}")))
+}
+
+pub async fn status(State(st): State<Arc<AppState>>) -> ApiResult<Json<serde_json::Value>> {
+    let admins = load_admins_or_err(&st)?;
+    Ok(Json(json!({
         "initialized": !admins.admins.is_empty(),
         "product": "BLUEPRINT",
         "tagline": "Engineer your own world.",
         "environment": st.cfg.environment.to_json(),
-    }))
+    })))
 }
 
 pub async fn login(
@@ -87,7 +93,7 @@ pub async fn login(
             }
         }
     }
-    let file = st.store.load_admins();
+    let file = load_admins_or_err(&st)?;
     let admin_opt = file
         .admins
         .iter()
@@ -124,7 +130,7 @@ pub async fn login(
     // Persist last login.
     {
         let _g = st.store.lock();
-        let mut file = st.store.load_admins();
+        let mut file = load_admins_or_err(&st)?;
         if let Some(a) = file.admins.iter_mut().find(|a| a.username == admin.username) {
             a.last_login_ms = Some(now_ms());
             st.store.save_admins(&file)?;
@@ -195,7 +201,7 @@ pub async fn change_password(
         return Err(ApiError::bad_request("new password must be at least 8 characters"));
     }
     let _g = st.store.lock();
-    let mut file = st.store.load_admins();
+    let mut file = load_admins_or_err(&st)?;
     let Some(rec) = file.admins.iter_mut().find(|a| a.username == auth.username) else {
         return Err(ApiError::unauthorized("account no longer exists"));
     };
@@ -239,7 +245,7 @@ pub async fn developer_mode(
     Json(body): Json<DevModeReq>,
 ) -> ApiResult<Json<serde_json::Value>> {
     auth.require_admin()?;
-    let file = st.store.load_admins();
+    let file = load_admins_or_err(&st)?;
     let Some(rec) = file.admins.iter().find(|a| a.username == auth.username) else {
         return Err(ApiError::unauthorized("account no longer exists"));
     };
@@ -282,7 +288,7 @@ pub async fn list_admins(
     auth: AuthUser,
 ) -> ApiResult<Json<serde_json::Value>> {
     auth.require_admin()?;
-    let file = st.store.load_admins();
+    let file = load_admins_or_err(&st)?;
     let admins: Vec<AdminSummary> = file.admins.iter().map(AdminSummary::from).collect();
     Ok(Json(json!({"admins": admins})))
 }
@@ -321,7 +327,7 @@ pub async fn create_admin(
         return Err(ApiError::bad_request("password must be at least 8 characters"));
     }
     let _g = st.store.lock();
-    let mut file = st.store.load_admins();
+    let mut file = load_admins_or_err(&st)?;
     if file.admins.iter().any(|a| a.username == body.username) {
         return Err(ApiError::conflict("username already exists"));
     }
@@ -377,7 +383,7 @@ pub async fn patch_admin(
         None => None,
     };
     let _g = st.store.lock();
-    let mut file = st.store.load_admins();
+    let mut file = load_admins_or_err(&st)?;
     let owners = file.admins.iter().filter(|a| a.role == "owner").count();
     let target_is_owner = file
         .admins
@@ -428,7 +434,7 @@ pub async fn delete_admin(
         return Err(ApiError::conflict("cannot delete your own account"));
     }
     let _g = st.store.lock();
-    let mut file = st.store.load_admins();
+    let mut file = load_admins_or_err(&st)?;
     let Some(pos) = file.admins.iter().position(|a| a.username == username) else {
         return Err(ApiError::not_found("admin not found"));
     };

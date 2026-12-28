@@ -15,21 +15,50 @@ use std::fs;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-pub fn protected_name(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    l.contains("pre_blueprint") || l.contains("tester5") || l.contains("protected")
+fn contains_protected_token(lower: &str, token: &str) -> bool {
+    for (idx, _) in lower.match_indices(token) {
+        let before_ok = lower[..idx]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        let after = &lower[idx + token.len()..];
+        let after_ok = after
+            .chars()
+            .next()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
 }
 
-/// Protection flag comes from an explicit manifest `protected` boolean when
-/// present, otherwise from the established checkpoint naming convention.
+/// Protected names/accounts: case-insensitive substring matches for
+/// pre_blueprint/tester5/protected, plus tester1..tester4 as delimited tokens
+/// (exact, tester1_snap, qa_tester1; not tester10).
+pub fn protected_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    if l.contains("pre_blueprint") || l.contains("tester5") || l.contains("protected") {
+        return true;
+    }
+    ["tester1", "tester2", "tester3", "tester4"]
+        .iter()
+        .any(|token| contains_protected_token(&l, token))
+}
+
+/// Protection is the union of the naming rule and an explicit manifest
+/// `protected: true`. A manifest `protected: false` never clears name
+/// protection.
 fn checkpoint_protected(name: &str, manifest: Option<&Value>) -> bool {
-    if let Some(v) = manifest
+    if protected_name(name) {
+        return true;
+    }
+    manifest
         .and_then(|m| m.get("protected"))
         .and_then(|v| v.as_bool())
-    {
-        return v;
-    }
-    protected_name(name)
+        .unwrap_or(false)
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -259,66 +288,463 @@ pub async fn verify(
     Ok(Json(verify_checkpoint_dir(&dir)))
 }
 
-/// Verify a checkpoint directory's files against its manifest (name, size,
-/// SHA256). Shared by the verify endpoint and clone source checks.
-pub fn verify_checkpoint_dir(dir: &FsPath) -> Value {
-    let Some(manifest) = checkpoint_manifest(dir) else {
-        return json!({
-            "ok": false,
-            "mismatches": [{
-                "name": "manifest.json",
-                "expected_sha256": null,
-                "actual_sha256": null,
-                "reason": "manifest missing",
-            }],
-        });
-    };
-    let listed = manifest_files(&manifest);
-    if listed.is_empty() {
-        return json!({
-            "ok": false,
-            "mismatches": [{
-                "name": "manifest.json",
-                "expected_sha256": null,
-                "actual_sha256": null,
-                "reason": "manifest lists no files",
-            }],
-        });
-    }
-    let mut mismatches = Vec::new();
-    for (fname, size, expected) in listed {
-        match actual_file_path(dir, &fname) {
-            None => mismatches.push(json!({
-                "name": fname,
-                "expected_sha256": expected,
-                "actual_sha256": null,
-                "reason": "missing",
-            })),
-            Some(p) => {
-                let meta_len = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                let actual = sha256_file(&p).unwrap_or_default();
-                if actual.to_ascii_lowercase() != expected.to_ascii_lowercase() {
-                    mismatches.push(json!({
-                        "name": fname,
-                        "expected_sha256": expected,
-                        "actual_sha256": actual,
-                        "reason": "sha256_mismatch",
-                    }));
-                } else if size != 0 && meta_len != size {
-                    mismatches.push(json!({
-                        "name": fname,
-                        "expected_sha256": expected,
-                        "actual_sha256": actual,
-                        "reason": "size_mismatch",
-                    }));
-                }
-            }
-        }
-    }
+fn mismatch_entry(
+    name: &str,
+    expected: Option<&str>,
+    actual: Option<&str>,
+    reason: &str,
+) -> Value {
+    json!({
+        "name": name,
+        "expected_sha256": expected,
+        "actual_sha256": actual,
+        "reason": reason,
+    })
+}
+
+fn is_safe_manifest_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        && name != "manifest.json"
+        && name != "SHA256SUMS.txt"
+}
+
+fn verify_result(mismatches: Vec<Value>) -> Value {
     json!({
         "ok": mismatches.is_empty(),
         "mismatches": mismatches,
     })
+}
+
+fn ensure_json_valid_if_save(file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    if file_name.ends_with(".json") || file_name.ends_with(".json.bak") {
+        serde_json::from_slice::<Value>(bytes)
+            .map(|_| ())
+            .map_err(|e| format!("{file_name} is not valid JSON: {e}"))
+    } else {
+        Ok(())
+    }
+}
+
+fn ensure_no_pending_txn(data_dir: &FsPath, account: &str) -> ApiResult<()> {
+    let journal = data_dir.join(format!("txn_{account}_finalize.json"));
+    if journal.exists() {
+        return Err(ApiError::conflict(format!(
+            "pending transaction journal txn_{account}_finalize.json exists; refusing archive operation"
+        )));
+    }
+    Ok(())
+}
+
+/// Verify a checkpoint directory's files against its manifest (name, size,
+/// SHA256, JSON validity), SHA256SUMS.txt when present, and reject unlisted
+/// `files/` entries or ambiguous files/ + root duplicates. Shared by the
+/// verify endpoint and clone/restore source checks.
+pub fn verify_checkpoint_dir(dir: &FsPath) -> Value {
+    let manifest_path = dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return verify_result(vec![mismatch_entry(
+            "manifest.json",
+            None,
+            None,
+            "manifest missing",
+        )]);
+    }
+    let manifest: Value = match fs::read(&manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+    {
+        Some(v) if v.is_object() => v,
+        _ => {
+            return verify_result(vec![mismatch_entry(
+                "manifest.json",
+                None,
+                None,
+                "manifest invalid",
+            )]);
+        }
+    };
+    let Some(arr) = manifest.get("files").and_then(|f| f.as_array()) else {
+        return verify_result(vec![mismatch_entry(
+            "manifest.json",
+            None,
+            None,
+            "manifest invalid",
+        )]);
+    };
+    if arr.is_empty() {
+        return verify_result(vec![mismatch_entry(
+            "manifest.json",
+            None,
+            None,
+            "manifest lists no files",
+        )]);
+    }
+
+    let mut mismatches: Vec<Value> = Vec::new();
+    let mut listed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for entry in arr {
+        if !entry.is_object() {
+            mismatches.push(mismatch_entry(
+                "manifest.json",
+                None,
+                None,
+                "invalid_manifest_entry",
+            ));
+            continue;
+        }
+        let expected = entry
+            .get("sha256")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let size = entry
+            .get("size")
+            .or_else(|| entry.get("size_bytes"))
+            .and_then(|v| v.as_u64());
+        let Some(name) = entry.get("name").and_then(|v| v.as_str()) else {
+            mismatches.push(mismatch_entry(
+                "",
+                Some(expected.as_str()),
+                None,
+                "invalid_manifest_entry",
+            ));
+            continue;
+        };
+        if !is_safe_manifest_file_name(name) {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                None,
+                "unsafe_name",
+            ));
+            continue;
+        }
+        if listed.contains_key(name) {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                None,
+                "duplicate_name",
+            ));
+            continue;
+        }
+        listed.insert(name.to_string(), expected.clone());
+
+        let in_files = dir.join("files").join(name);
+        let in_root = dir.join(name);
+        let has_files = in_files.is_file();
+        let has_root = in_root.is_file();
+        if has_files && has_root {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                None,
+                "duplicate_location",
+            ));
+            continue;
+        }
+        let path = if has_files {
+            in_files
+        } else if has_root {
+            in_root
+        } else {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                None,
+                "missing",
+            ));
+            continue;
+        };
+        let Ok(bytes) = fs::read(&path) else {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                None,
+                "unreadable",
+            ));
+            continue;
+        };
+        let actual = crate::sha256::sha256_hex(&bytes);
+        let actual_len = bytes.len() as u64;
+        if actual.to_ascii_lowercase() != expected.to_ascii_lowercase() {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                Some(actual.as_str()),
+                "sha256_mismatch",
+            ));
+        } else if size.unwrap_or(0) != actual_len {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                Some(actual.as_str()),
+                "size_mismatch",
+            ));
+        }
+        if ensure_json_valid_if_save(name, &bytes).is_err() {
+            mismatches.push(mismatch_entry(
+                name,
+                Some(expected.as_str()),
+                Some(actual.as_str()),
+                "invalid_json",
+            ));
+        }
+    }
+
+    // Reject unlisted entries in files/ (manifest.json/SHA256SUMS.txt are not
+    // valid there either).
+    let files_dir = dir.join("files");
+    if files_dir.is_dir() {
+        let mut unlisted: Vec<String> = Vec::new();
+        if let Ok(rd) = fs::read_dir(&files_dir) {
+            for e in rd.flatten() {
+                let fname = e.file_name().to_string_lossy().into_owned();
+                if !listed.contains_key(&fname) {
+                    unlisted.push(fname);
+                }
+            }
+        }
+        unlisted.sort();
+        for fname in unlisted {
+            let p = files_dir.join(&fname);
+            let actual = if p.is_file() {
+                sha256_file(&p).ok()
+            } else {
+                None
+            };
+            mismatches.push(mismatch_entry(
+                &fname,
+                None,
+                actual.as_deref(),
+                "unlisted",
+            ));
+        }
+    }
+
+    // Validate SHA256SUMS.txt when present: entries must match manifest names
+    // and hashes exactly, with no extra or missing entries.
+    let sums_path = dir.join("SHA256SUMS.txt");
+    if sums_path.is_file() {
+        let mut invalid = false;
+        let mut sums: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        match fs::read_to_string(&sums_path) {
+            Err(_) => invalid = true,
+            Ok(text) => {
+                for line in text.lines() {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let Some((hash, rest)) = line.split_once(char::is_whitespace) else {
+                        invalid = true;
+                        break;
+                    };
+                    let hash = hash.trim();
+                    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                        invalid = true;
+                        break;
+                    }
+                    let rest = rest.trim_start();
+                    let fname = rest.strip_prefix('*').unwrap_or(rest).trim();
+                    if !is_safe_manifest_file_name(fname) || sums.contains_key(fname) {
+                        invalid = true;
+                        break;
+                    }
+                    sums.insert(fname.to_string(), hash.to_ascii_lowercase());
+                }
+            }
+        }
+        if invalid {
+            mismatches.push(mismatch_entry(
+                "SHA256SUMS.txt",
+                None,
+                None,
+                "sha256sums_invalid",
+            ));
+        } else {
+            for (fname, expected) in &listed {
+                match sums.get(fname) {
+                    None => mismatches.push(mismatch_entry(
+                        fname,
+                        Some(expected.as_str()),
+                        None,
+                        "sha256sums_missing",
+                    )),
+                    Some(actual) => {
+                        if actual != &expected.to_ascii_lowercase() {
+                            mismatches.push(mismatch_entry(
+                                fname,
+                                Some(expected.as_str()),
+                                Some(actual.as_str()),
+                                "sha256sums_mismatch",
+                            ));
+                        }
+                    }
+                }
+            }
+            for (fname, actual) in &sums {
+                if !listed.contains_key(fname) {
+                    mismatches.push(mismatch_entry(
+                        fname,
+                        None,
+                        Some(actual.as_str()),
+                        "sha256sums_extra",
+                    ));
+                }
+            }
+        }
+    }
+
+    verify_result(mismatches)
+}
+
+/// Captured pre-write state of a target path for rollback.
+enum PrevState {
+    Absent,
+    File(Vec<u8>),
+    Other,
+}
+
+fn capture_targets(writes: &[(PathBuf, Vec<u8>)]) -> ApiResult<Vec<PrevState>> {
+    let mut prev = Vec::with_capacity(writes.len());
+    for (dest, _) in writes {
+        if dest.exists() {
+            match fs::metadata(dest) {
+                Ok(meta) if meta.is_file() => {
+                    let bytes = fs::read(dest).map_err(|e| {
+                        ApiError::internal(format!(
+                            "failed to read existing target {}: {e}",
+                            dest.display()
+                        ))
+                    })?;
+                    prev.push(PrevState::File(bytes));
+                }
+                Ok(_) => prev.push(PrevState::Other),
+                Err(e) => {
+                    return Err(ApiError::internal(format!(
+                        "failed to inspect existing target {}: {e}",
+                        dest.display()
+                    )));
+                }
+            }
+        } else {
+            prev.push(PrevState::Absent);
+        }
+    }
+    Ok(prev)
+}
+
+fn rollback_targets(
+    writes: &[(PathBuf, Vec<u8>)],
+    prev: &[PrevState],
+    count: usize,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for i in (0..count).rev() {
+        let dest = &writes[i].0;
+        let res = match &prev[i] {
+            PrevState::Absent => {
+                if dest.exists() {
+                    if dest.is_dir() {
+                        Err("destination became a directory".to_string())
+                    } else {
+                        fs::remove_file(dest)
+                            .map_err(|e| format!("remove new target {}: {e}", dest.display()))
+                    }
+                } else {
+                    Ok(())
+                }
+            }
+            PrevState::File(bytes) => atomic_write_bytes(dest, bytes, None)
+                .map_err(|e| format!("restore target {}: {e}", dest.display())),
+            PrevState::Other => Ok(()),
+        };
+        if let Err(e) = res {
+            errors.push(e);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// Write all planned target files, capturing previous bytes/existence first.
+/// Any write error, post-write byte verification failure, or `post_check`
+/// failure rolls back all already-written destinations and returns an error.
+fn write_targets_with_rollback<F>(
+    st: &AppState,
+    writes: &[(PathBuf, Vec<u8>)],
+    op: &str,
+    pre_checkpoint: Option<&str>,
+    post_check: F,
+) -> ApiResult<()>
+where
+    F: FnOnce() -> ApiResult<()>,
+{
+    let prev = capture_targets(writes)?;
+    let mut written = 0usize;
+    for (dest, bytes) in writes.iter() {
+        match st.store.write_bytes(dest, bytes) {
+            Ok(()) => written += 1,
+            Err(e) => {
+                let rollback = rollback_targets(writes, &prev, written);
+                return Err(match rollback {
+                    Ok(()) => ApiError::internal(format!(
+                        "{op} write failed for {}: {e}; all prior target writes were rolled back",
+                        dest.display()
+                    )),
+                    Err(re) => ApiError::internal(format!(
+                        "{op} write failed for {}: {e}; rollback failed: {re}; manual recovery from the pre-{op} checkpoint is required (pre_checkpoint {})",
+                        dest.display(),
+                        pre_checkpoint.unwrap_or("none")
+                    )),
+                });
+            }
+        }
+    }
+    for (dest, bytes) in writes.iter() {
+        let ok = fs::read(dest).map(|actual| actual == *bytes).unwrap_or(false);
+        if !ok {
+            let rollback = rollback_targets(writes, &prev, written);
+            return Err(match rollback {
+                Ok(()) => ApiError::internal(format!(
+                    "{op} post-write verification failed for {}; target writes were rolled back",
+                    dest.display()
+                )),
+                Err(re) => ApiError::internal(format!(
+                    "{op} post-write verification failed for {}; rollback failed: {re}; manual recovery from the pre-{op} checkpoint is required (pre_checkpoint {})",
+                    dest.display(),
+                    pre_checkpoint.unwrap_or("none")
+                )),
+            });
+        }
+    }
+    if let Err(e) = post_check() {
+        let rollback = rollback_targets(writes, &prev, written);
+        return Err(match rollback {
+            Ok(()) => ApiError::new(
+                e.status,
+                &e.code,
+                format!("{}; target writes were rolled back", e.message),
+            ),
+            Err(re) => ApiError::internal(format!(
+                "{}; rollback failed: {re}; manual recovery from the pre-{op} checkpoint is required (pre_checkpoint {})",
+                e.message,
+                pre_checkpoint.unwrap_or("none")
+            )),
+        });
+    }
+    Ok(())
 }
 
 /// Create a checkpoint without taking the store lock (callers hold it).
@@ -334,6 +760,7 @@ pub(crate) fn create_checkpoint_at(
     if !is_safe_account(account) {
         return Err(ApiError::bad_request("invalid account name"));
     }
+    ensure_no_pending_txn(&cfg.data_dir, account)?;
     let base = cfg.checkpoints_dir();
     let dir = base.join(name);
     if dir.exists() {
@@ -347,14 +774,31 @@ pub(crate) fn create_checkpoint_at(
             "no save files found for account '{account}'"
         )));
     }
+    // Fail closed: read and validate every captured file before creating any
+    // checkpoint directory or file.
+    let mut captured: Vec<(String, Vec<u8>, String)> = Vec::with_capacity(files.len());
+    for (fname, path, _size, _mtime) in files {
+        if !is_safe_manifest_file_name(&fname) || !data::file_belongs_to_account(&fname, account)
+        {
+            return Err(ApiError::conflict(format!(
+                "refusing to capture unsafe save file name '{fname}'"
+            )));
+        }
+        let bytes = fs::read(&path)?;
+        if let Err(e) = ensure_json_valid_if_save(&fname, &bytes) {
+            return Err(ApiError::conflict(format!(
+                "refusing to create checkpoint '{name}': {e}"
+            )));
+        }
+        let sha = crate::sha256::sha256_hex(&bytes);
+        captured.push((fname, bytes, sha));
+    }
     let files_dir = dir.join("files");
     fs::create_dir_all(&files_dir)?;
     let mut manifest_files = Vec::new();
     let mut sums = String::new();
     let mut total_size = 0u64;
-    for (fname, path, _size, _mtime) in files {
-        let bytes = fs::read(&path)?;
-        let sha = crate::sha256::sha256_hex(&bytes);
+    for (fname, bytes, sha) in captured {
         let dest = files_dir.join(&fname);
         atomic_write_bytes(&dest, &bytes, None)?;
         total_size += bytes.len() as u64;
@@ -380,6 +824,7 @@ pub(crate) fn create_checkpoint_at(
         });
     }
     let created_ms = now_ms();
+    let protected = protected_name(name);
     let manifest = json!({
         "snapshot_version": 1,
         "name": name,
@@ -388,6 +833,7 @@ pub(crate) fn create_checkpoint_at(
         "source": "blueprint",
         "created_at_ms": created_ms,
         "synthetic": data::is_synthetic(account),
+        "protected": protected,
         "files": manifest_files,
         "state_summary": state_summary,
         "tools": {"format": "tinsley-account-checkpoint", "version": 1},
@@ -399,7 +845,7 @@ pub(crate) fn create_checkpoint_at(
     Ok(json!({
         "name": name,
         "kind": kind,
-        "protected": protected_name(name),
+        "protected": checkpoint_protected(name, Some(&manifest)),
         "files": manifest_files.len(),
         "size_bytes": total_size,
         "created_ms": created_ms,
@@ -484,9 +930,10 @@ pub async fn clone_checkpoint(
     }
     if protected_name(target) {
         return Err(ApiError::forbidden(
-            "protected account names cannot be clone targets",
+            "protected account names (including tester1..tester4) cannot be clone targets",
         ));
     }
+    ensure_no_pending_txn(&st.cfg.data_dir, target)?;
     let dir = checkpoint_dir(&st.cfg, &req.checkpoint)?;
     if !dir.is_dir() {
         return Err(ApiError::not_found("checkpoint not found"));
@@ -506,6 +953,7 @@ pub async fn clone_checkpoint(
         return Err(ApiError::bad_request("checkpoint manifest lists no files"));
     }
     let protected_source = checkpoint_protected(&req.checkpoint, Some(&manifest));
+    ensure_no_pending_txn(&st.cfg.data_dir, &source_account)?;
 
     // Checkpoints (including protected ones) are read-only clone sources: the
     // source manifest/SHA256SUMS and every listed file must verify before any
@@ -524,13 +972,51 @@ pub async fn clone_checkpoint(
         .is_file()
         .then(|| sha256_file(&sums_path).unwrap_or_default());
     let mut source_file_hashes: Vec<(String, String)> = Vec::with_capacity(listed.len());
-    for (fname, _, _) in &listed {
+    let mut planned: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(listed.len());
+    let mut new_names: Vec<String> = Vec::with_capacity(listed.len());
+    let mut seen_dest: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (fname, _, expected_sha) in &listed {
         let Some(src_path) = actual_file_path(&dir, fname) else {
             return Err(ApiError::internal(format!(
                 "checkpoint file {fname} is missing from checkpoint directory"
             )));
         };
-        source_file_hashes.push((fname.clone(), sha256_file(&src_path).unwrap_or_default()));
+        let bytes = fs::read(&src_path)?;
+        let actual_sha = crate::sha256::sha256_hex(&bytes);
+        source_file_hashes.push((fname.clone(), actual_sha.clone()));
+        if expected_sha.is_empty()
+            || actual_sha.to_ascii_lowercase() != expected_sha.to_ascii_lowercase()
+        {
+            return Err(ApiError::conflict(format!(
+                "checkpoint file {fname} changed after source verification; refusing to clone"
+            )));
+        }
+        if let Err(e) = ensure_json_valid_if_save(fname, &bytes) {
+            return Err(ApiError::conflict(format!(
+                "checkpoint file {e}; refusing to clone"
+            )));
+        }
+        // Only write renamed target-account save files. A file that does not
+        // belong to the exact source account is refused rather than copied
+        // verbatim (which could overwrite live/source account data).
+        let Some(new_name) = data::rename_file_for_account(fname, &source_account, target) else {
+            return Err(ApiError::internal(format!(
+                "checkpoint file {fname} is not owned by source account {source_account}; refusing unsafe clone path"
+            )));
+        };
+        if new_name == *fname
+            || !is_safe_manifest_file_name(&new_name)
+            || !data::file_belongs_to_account(&new_name, target)
+        {
+            return Err(ApiError::internal("unsafe checkpoint file name"));
+        }
+        if !seen_dest.insert(new_name.clone()) {
+            return Err(ApiError::internal(format!(
+                "duplicate clone destination {new_name}; refusing ambiguous clone"
+            )));
+        }
+        planned.push((st.cfg.data_dir.join(&new_name), bytes));
+        new_names.push(new_name);
     }
 
     gateways_off(&st).await?;
@@ -541,80 +1027,48 @@ pub async fn clone_checkpoint(
         create_checkpoint_at(&st.cfg, &name, target, "auto_pre_clone")?;
         pre_checkpoint = Some(name);
     }
-    let mut cloned = 0usize;
-    let mut new_names = Vec::new();
-    let source_marker = format!("_{source_account}");
-    let target_marker = format!("_{target}");
-    for (fname, _, expected_sha) in &listed {
-        let Some(src_path) = actual_file_path(&dir, fname) else {
-            return Err(ApiError::internal(format!(
-                "checkpoint file {fname} is missing from checkpoint directory"
-            )));
-        };
-        let bytes = fs::read(&src_path)?;
-        if !expected_sha.is_empty()
-            && crate::sha256::sha256_hex(&bytes).to_ascii_lowercase()
-                != expected_sha.to_ascii_lowercase()
-        {
-            return Err(ApiError::internal(format!(
-                "checkpoint file {fname} changed after source verification; refusing to clone"
-            )));
-        }
-        // Only write renamed target-account save files. A file that does not
-        // reference the source account is refused rather than copied verbatim
-        // (which could overwrite live/source account data).
-        if !fname.contains(&source_marker) {
-            return Err(ApiError::internal(format!(
-                "checkpoint file {fname} does not reference source account {source_account}; refusing unsafe clone path"
-            )));
-        }
-        let new_name = fname.replacen(&source_marker, &target_marker, 1);
-        if new_name == *fname
-            || new_name.is_empty()
-            || new_name.contains('/')
-            || new_name.contains('\\')
-            || new_name.contains("..")
-            || !new_name.contains(&target_marker)
-        {
-            return Err(ApiError::internal("unsafe checkpoint file name"));
-        }
-        let dest = st.cfg.data_dir.join(&new_name);
-        st.store.write_bytes(&dest, &bytes)?;
-        new_names.push(new_name);
-        cloned += 1;
-    }
-    drop(_g);
-
-    let post_verify = verify_checkpoint_dir(&dir);
-    if post_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(ApiError::internal(format!(
-            "checkpoint '{}' source failed integrity verification after clone",
-            req.checkpoint
-        )));
-    }
-    let manifest_sha_after = sha256_file(&manifest_path).unwrap_or_default();
-    let sums_sha_after = sums_path
-        .is_file()
-        .then(|| sha256_file(&sums_path).unwrap_or_default());
-    let mut source_unchanged =
-        manifest_sha_after == manifest_sha_before && sums_sha_after == sums_sha_before;
-    if source_unchanged {
-        for (fname, before) in &source_file_hashes {
-            match actual_file_path(&dir, fname) {
-                Some(p) if sha256_file(&p).unwrap_or_default() == *before => {}
-                _ => {
-                    source_unchanged = false;
-                    break;
+    let cloned = planned.len();
+    let pre_name_owned = pre_checkpoint.clone();
+    let checkpoint_name = req.checkpoint.clone();
+    write_targets_with_rollback(
+        &st,
+        &planned,
+        "clone",
+        pre_checkpoint.as_deref(),
+        || {
+            let post_verify = verify_checkpoint_dir(&dir);
+            if post_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                return Err(ApiError::internal(format!(
+                    "checkpoint '{checkpoint_name}' source failed integrity verification after clone"
+                )));
+            }
+            let manifest_sha_after = sha256_file(&manifest_path).unwrap_or_default();
+            let sums_sha_after = sums_path
+                .is_file()
+                .then(|| sha256_file(&sums_path).unwrap_or_default());
+            let mut source_unchanged =
+                manifest_sha_after == manifest_sha_before && sums_sha_after == sums_sha_before;
+            if source_unchanged {
+                for (fname, before) in &source_file_hashes {
+                    match actual_file_path(&dir, fname) {
+                        Some(p) if sha256_file(&p).unwrap_or_default() == *before => {}
+                        _ => {
+                            source_unchanged = false;
+                            break;
+                        }
+                    }
                 }
             }
-        }
-    }
-    if !source_unchanged {
-        return Err(ApiError::internal(format!(
-            "checkpoint '{}' source changed during clone",
-            req.checkpoint
-        )));
-    }
+            if !source_unchanged {
+                return Err(ApiError::internal(format!(
+                    "checkpoint '{checkpoint_name}' source changed during clone"
+                )));
+            }
+            Ok(())
+        },
+    )?;
+    drop(_g);
+    let pre_checkpoint = pre_name_owned;
 
     st.store.append_audit(
         &auth.username,
@@ -664,7 +1118,7 @@ pub async fn restore(
     }
     if protected_name(&req.checkpoint) {
         return Err(ApiError::forbidden(
-            "protected checkpoints (pre_blueprint, tester5, protected) cannot be restored by Blueprint",
+            "protected checkpoints (pre_blueprint, tester5, tester1..tester4, protected) cannot be restored by Blueprint",
         ));
     }
     let account = req.account.trim();
@@ -673,9 +1127,10 @@ pub async fn restore(
     }
     if protected_name(account) {
         return Err(ApiError::forbidden(
-            "protected account state cannot be overwritten by Blueprint",
+            "protected account state (pre_blueprint, tester5, tester1..tester4, protected) cannot be overwritten by Blueprint",
         ));
     }
+    ensure_no_pending_txn(&st.cfg.data_dir, account)?;
     let dir = checkpoint_dir(&st.cfg, &req.checkpoint)?;
     if !dir.is_dir() {
         return Err(ApiError::not_found("checkpoint not found"));
@@ -684,7 +1139,7 @@ pub async fn restore(
         .ok_or_else(|| ApiError::bad_request("checkpoint has no manifest; cannot restore"))?;
     if checkpoint_protected(&req.checkpoint, Some(&manifest)) {
         return Err(ApiError::forbidden(
-            "protected checkpoints (pre_blueprint, tester5, protected) cannot be restored by Blueprint",
+            "protected checkpoints (pre_blueprint, tester5, tester1..tester4, protected) cannot be restored by Blueprint",
         ));
     }
     let source_account = manifest
@@ -692,10 +1147,79 @@ pub async fn restore(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if source_account.is_empty() || !is_safe_account(&source_account) {
+        return Err(ApiError::bad_request("checkpoint manifest has no valid source account"));
+    }
     let listed = manifest_files(&manifest);
     if listed.is_empty() {
         return Err(ApiError::bad_request("checkpoint manifest lists no files"));
     }
+
+    // Verify the source checkpoint before any checkpoint or target write.
+    let pre_verify = verify_checkpoint_dir(&dir);
+    if pre_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ApiError::conflict(format!(
+            "checkpoint '{}' failed integrity verification; refusing to restore",
+            req.checkpoint
+        )));
+    }
+    let manifest_path = dir.join("manifest.json");
+    let sums_path = dir.join("SHA256SUMS.txt");
+    let manifest_sha_before = sha256_file(&manifest_path).unwrap_or_default();
+    let sums_sha_before = sums_path
+        .is_file()
+        .then(|| sha256_file(&sums_path).unwrap_or_default());
+    let mut source_file_hashes: Vec<(String, String)> = Vec::with_capacity(listed.len());
+    let mut planned: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(listed.len());
+    let mut seen_dest: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (fname, _, expected_sha) in &listed {
+        let Some(src_path) = actual_file_path(&dir, fname) else {
+            return Err(ApiError::internal(format!(
+                "checkpoint file {fname} is missing from checkpoint directory"
+            )));
+        };
+        let bytes = fs::read(&src_path)?;
+        let actual_sha = crate::sha256::sha256_hex(&bytes);
+        source_file_hashes.push((fname.clone(), actual_sha.clone()));
+        if expected_sha.is_empty()
+            || actual_sha.to_ascii_lowercase() != expected_sha.to_ascii_lowercase()
+        {
+            return Err(ApiError::conflict(format!(
+                "checkpoint file {fname} changed after source verification; refusing to restore"
+            )));
+        }
+        if let Err(e) = ensure_json_valid_if_save(fname, &bytes) {
+            return Err(ApiError::conflict(format!(
+                "checkpoint file {e}; refusing to restore"
+            )));
+        }
+        if !data::file_belongs_to_account(fname, &source_account) {
+            return Err(ApiError::conflict(format!(
+                "checkpoint file {fname} is not owned by source account {source_account}; refusing unsafe restore path"
+            )));
+        }
+        let Some(new_name) = data::rename_file_for_account(fname, &source_account, account) else {
+            return Err(ApiError::internal(format!(
+                "cannot rename checkpoint file {fname} from source account {source_account} to target account {account}"
+            )));
+        };
+        if new_name.is_empty()
+            || new_name.contains('/')
+            || new_name.contains('\\')
+            || new_name.contains("..")
+            || !is_safe_manifest_file_name(&new_name)
+            || !data::file_belongs_to_account(&new_name, account)
+        {
+            return Err(ApiError::internal("unsafe checkpoint file name"));
+        }
+        if !seen_dest.insert(new_name.clone()) {
+            return Err(ApiError::internal(format!(
+                "duplicate restore destination {new_name}; refusing ambiguous restore"
+            )));
+        }
+        planned.push((st.cfg.data_dir.join(&new_name), bytes));
+    }
+
     gateways_off(&st).await?;
     let _g = st.store.lock();
     let mut pre_checkpoint: Option<String> = None;
@@ -704,27 +1228,48 @@ pub async fn restore(
         create_checkpoint_at(&st.cfg, &name, account, "auto_pre_restore")?;
         pre_checkpoint = Some(name);
     }
-    let mut restored = 0usize;
-    for (fname, _, _) in &listed {
-        let Some(src_path) = actual_file_path(&dir, fname) else {
-            return Err(ApiError::internal(format!(
-                "checkpoint file {fname} is missing from checkpoint directory"
-            )));
-        };
-        let bytes = fs::read(&src_path)?;
-        let new_name = if source_account.is_empty() || source_account == account {
-            fname.clone()
-        } else {
-            fname.replacen(&format!("_{source_account}"), &format!("_{account}"), 1)
-        };
-        if new_name.contains('/') || new_name.contains('\\') || new_name.contains("..") {
-            return Err(ApiError::internal("unsafe checkpoint file name"));
-        }
-        let dest = st.cfg.data_dir.join(&new_name);
-        st.store.write_bytes(&dest, &bytes)?;
-        restored += 1;
-    }
+    let restored = planned.len();
+    let pre_name_owned = pre_checkpoint.clone();
+    let checkpoint_name = req.checkpoint.clone();
+    write_targets_with_rollback(
+        &st,
+        &planned,
+        "restore",
+        pre_checkpoint.as_deref(),
+        || {
+            let post_verify = verify_checkpoint_dir(&dir);
+            if post_verify.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                return Err(ApiError::internal(format!(
+                    "checkpoint '{checkpoint_name}' source failed integrity verification after restore"
+                )));
+            }
+            let manifest_sha_after = sha256_file(&manifest_path).unwrap_or_default();
+            let sums_sha_after = sums_path
+                .is_file()
+                .then(|| sha256_file(&sums_path).unwrap_or_default());
+            let mut source_unchanged =
+                manifest_sha_after == manifest_sha_before && sums_sha_after == sums_sha_before;
+            if source_unchanged {
+                for (fname, before) in &source_file_hashes {
+                    match actual_file_path(&dir, fname) {
+                        Some(p) if sha256_file(&p).unwrap_or_default() == *before => {}
+                        _ => {
+                            source_unchanged = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !source_unchanged {
+                return Err(ApiError::internal(format!(
+                    "checkpoint '{checkpoint_name}' source changed during restore"
+                )));
+            }
+            Ok(())
+        },
+    )?;
     drop(_g);
+    let pre_checkpoint = pre_name_owned;
     st.store.append_audit(
         &auth.username,
         &auth.role_str,

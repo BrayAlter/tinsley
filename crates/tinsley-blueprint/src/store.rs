@@ -5,7 +5,7 @@ use crate::auth::{hash_password, AdminFile, AdminRecord};
 use crate::config::Config;
 use crate::util::{
     append_line_sync, atomic_write_bytes, atomic_write_json, now_ms, random_hex,
-    random_password, read_json, redact,
+    random_password, read_json_checked, redact,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -36,6 +36,9 @@ impl Store {
     pub fn new(cfg: Config) -> io::Result<Self> {
         fs::create_dir_all(&cfg.bp_dir)?;
         fs::create_dir_all(cfg.bp_dir.join("backups"))?;
+        // Fail closed at startup when the admin file exists but is corrupt or
+        // uses an unsupported schema; never silently re-bootstrap over it.
+        parse_admin_file(&cfg.bp_dir.join("admins.json"))?;
         let audit = read_audit_lines(&cfg.bp_dir.join("audit.jsonl"));
         let last_id = audit.iter().map(|e| e.id).max().unwrap_or(0);
         Ok(Self {
@@ -62,11 +65,23 @@ impl Store {
         self.bp_path("audit.jsonl")
     }
 
+    /// Legacy convenience accessor retained for existing callers/tests.
+    /// Authentication, bootstrap and admin mutations use `try_load_admins` so
+    /// corrupt admins.json is surfaced instead of treated as empty.
     pub fn load_admins(&self) -> AdminFile {
-        read_json::<AdminFile>(&self.admin_path()).unwrap_or_default()
+        self.try_load_admins().unwrap_or_default()
+    }
+
+    /// Read admins.json, distinguishing a missing file (empty bootstrap file)
+    /// from corrupt JSON or an unsupported schema.
+    pub fn try_load_admins(&self) -> io::Result<AdminFile> {
+        Ok(parse_admin_file(&self.admin_path())?.unwrap_or_default())
     }
 
     pub fn save_admins(&self, admins: &AdminFile) -> io::Result<()> {
+        // Defense in depth: never overwrite an existing admins.json that cannot
+        // be parsed, even if a caller skipped the checked load.
+        parse_admin_file(&self.admin_path())?;
         atomic_write_json(&self.admin_path(), admins, Some(&self.cfg.bp_dir))
     }
 
@@ -75,7 +90,7 @@ impl Store {
     /// password file path when a random password was written.
     pub fn ensure_bootstrap_admin(&self) -> io::Result<Option<PathBuf>> {
         let _g = self.lock();
-        let mut file = self.load_admins();
+        let mut file = self.try_load_admins()?;
         if !file.admins.is_empty() {
             return Ok(None);
         }
@@ -171,6 +186,22 @@ impl Store {
             }
         }
         best.map(|(ts, name)| (name, ts))
+    }
+}
+
+fn parse_admin_file(path: &Path) -> io::Result<Option<AdminFile>> {
+    match read_json_checked::<AdminFile>(path) {
+        Ok(None) => Ok(None),
+        Ok(Some(file)) => {
+            if file.schema != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("admins.json has unsupported schema {}", file.schema),
+                ));
+            }
+            Ok(Some(file))
+        }
+        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e)),
     }
 }
 

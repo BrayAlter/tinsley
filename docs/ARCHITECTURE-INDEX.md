@@ -215,6 +215,9 @@ in `docs/architecture/PHASE-III-HANDOVER.md`/`docs/blueprint/PHASE-II-CLOSURE.md
   credentials, registration API, session lease/takeover, Welcome Mail and migration.
 - `docs/architecture/PHASE-III-MIGRATION-AND-VERIFICATION.md`: legacy format inventory,
   staged migration/reconciliation/rollback, workloads, verification suites and gates.
+- `docs/architecture/PHASE-III-G1-SAFETY-FIXES.md`: G1 implementation record, regression
+  and protected-integrity verification, remaining limitations and next sequence.
 
 No production architecture, PostgreSQL installation, schema creation, save migration,
-service restart, deployment change or Phase III implementation has been performed.
+service restart, deployment change or Phase III implementation beyond the authorized G1
+safety fixes has been performed.

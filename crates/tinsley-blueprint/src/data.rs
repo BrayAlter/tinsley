@@ -165,21 +165,145 @@ pub fn load_mail_state(data_dir: &Path, account: &str) -> MailState {
     st
 }
 
-fn file_belongs_to_account(name: &str, account: &str) -> bool {
-    let suffix = format!("_{account}");
-    if let Some(idx) = name.find(".json") {
-        let stem = &name[..idx];
-        if stem.ends_with(&suffix) {
+/// Known per-account save families written by the game server. Matching is
+/// exact against the account name (never substring/suffix) so accounts such as
+/// `bob` and `qa_bob` cannot collide.
+const ACCOUNT_FILE_PREFIXES: [&str; 17] = [
+    "prog",
+    "progress",
+    "mail",
+    "ach",
+    "collect",
+    "interact",
+    "npc_interact",
+    "guide",
+    "world",
+    "events",
+    "newbie",
+    "acttask",
+    "unlock_read",
+    "story_letters",
+    "affinity_quest",
+    "wallet",
+    "chars",
+];
+
+/// Sub-files of `progress_<account>.json` kept in separate files.
+const PROGRESS_SUB_FILES: [&str; 3] = ["chars", "team", "mails"];
+
+/// A checkpointable/current save file must be a visible `.json` or `.json.bak`
+/// file. Temp files (`.json.tmp`, `.tmp`), hidden dot files and arbitrary
+/// backup suffixes (`.json.pre_*`, `.bak_123`, ...) are excluded.
+fn checkpoint_file_stem(name: &str) -> Option<&str> {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return None;
+    }
+    if let Some(stem) = name.strip_suffix(".json.bak") {
+        if !stem.is_empty() {
+            return Some(stem);
+        }
+        return None;
+    }
+    if let Some(stem) = name.strip_suffix(".json") {
+        if !stem.is_empty() {
+            return Some(stem);
+        }
+    }
+    None
+}
+
+/// True when `name` is a visible `.json`/`.json.bak` save file (not a temp or
+/// hidden file).
+pub fn is_checkpoint_file_name(name: &str) -> bool {
+    checkpoint_file_stem(name).is_some()
+}
+
+/// Exact account ownership for a save filename. Only known save families for
+/// the exact account are accepted: `prog_<acct>.json`, `progress_<acct>.json`,
+/// `mail_<acct>.json`, `ach_<acct>.json`, `collect_<acct>.json`,
+/// `interact_<acct>.json`, `npc_interact_<acct>.json`, `guide_<acct>.json`,
+/// `world_<acct>.json`, `events_<acct>.json`, `newbie_<acct>.json`,
+/// `acttask_<acct>.json`, `unlock_read_<acct>.json`,
+/// `story_letters_<acct>.json`, `affinity_quest_<acct>.json`,
+/// `wallet_<acct>.json`, `chars_<acct>.json` and the
+/// `progress_<acct>_{chars,team,mails}.json` sub-files, each optionally with a
+/// `.bak` suffix.
+pub fn file_belongs_to_account(name: &str, account: &str) -> bool {
+    if account.is_empty() || !crate::util::is_safe_account(account) {
+        return false;
+    }
+    let Some(stem) = checkpoint_file_stem(name) else {
+        return false;
+    };
+    for prefix in ACCOUNT_FILE_PREFIXES {
+        if stem == format!("{prefix}_{account}") {
             return true;
         }
-        if stem.starts_with(&format!("progress_{account}_")) {
+    }
+    for sub in PROGRESS_SUB_FILES {
+        if stem == format!("progress_{account}_{sub}") {
             return true;
         }
     }
     false
 }
 
-/// Current state files belonging to an account (top-level `.json` only).
+/// Compute the target-account filename for a save file owned by exactly
+/// `source_account`. Returns `None` if the source name is not owned by the
+/// source account or the renamed result is not owned by `target_account`.
+pub fn rename_file_for_account(
+    name: &str,
+    source_account: &str,
+    target_account: &str,
+) -> Option<String> {
+    if !crate::util::is_safe_account(source_account)
+        || !crate::util::is_safe_account(target_account)
+    {
+        return None;
+    }
+    if !file_belongs_to_account(name, source_account) {
+        return None;
+    }
+    let suffix = if name.ends_with(".json.bak") {
+        ".json.bak"
+    } else if name.ends_with(".json") {
+        ".json"
+    } else {
+        return None;
+    };
+    let stem = name.strip_suffix(suffix)?;
+    let mut new_stem: Option<String> = None;
+    for prefix in ACCOUNT_FILE_PREFIXES {
+        if stem == format!("{prefix}_{source_account}") {
+            new_stem = Some(format!("{prefix}_{target_account}"));
+            break;
+        }
+    }
+    if new_stem.is_none() {
+        for sub in PROGRESS_SUB_FILES {
+            if stem == format!("progress_{source_account}_{sub}") {
+                new_stem = Some(format!("progress_{target_account}_{sub}"));
+                break;
+            }
+        }
+    }
+    let out = format!("{}{}", new_stem?, suffix);
+    if out.contains('/') || out.contains('\\') || out.contains("..") {
+        return None;
+    }
+    if !file_belongs_to_account(&out, target_account) {
+        return None;
+    }
+    Some(out)
+}
+
+/// Current state files belonging to an account (top-level visible `.json`
+/// only; `.json.bak` is checkpoint-only). Ownership is exact per save family.
 pub fn account_files(data_dir: &Path, account: &str) -> Vec<(String, PathBuf, u64, i64)> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(data_dir) else {
@@ -191,7 +315,7 @@ pub fn account_files(data_dir: &Path, account: &str) -> Vec<(String, PathBuf, u6
             continue;
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        if !name.ends_with(".json") || name.contains(".json.") {
+        if name.starts_with('.') || !name.ends_with(".json") {
             continue;
         }
         if !file_belongs_to_account(&name, account) {
@@ -209,7 +333,9 @@ pub fn account_files(data_dir: &Path, account: &str) -> Vec<(String, PathBuf, u6
     out
 }
 
-/// Files captured in checkpoints: current files plus `.bak` / `.pre_*` backups.
+/// Files captured in checkpoints: current visible `.json` files plus
+/// `.json.bak` backups. Temp files (`.json.tmp`, `.tmp`), hidden dot files,
+/// `.json.pre_*` and other backup suffixes are excluded. Ownership is exact.
 pub fn account_checkpoint_files(data_dir: &Path, account: &str) -> Vec<(String, PathBuf, u64, i64)> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(data_dir) else {
@@ -221,7 +347,7 @@ pub fn account_checkpoint_files(data_dir: &Path, account: &str) -> Vec<(String, 
             continue;
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        if !file_belongs_to_account(&name, account) {
+        if !is_checkpoint_file_name(&name) || !file_belongs_to_account(&name, account) {
             continue;
         }
         let mtime = meta
@@ -345,7 +471,7 @@ fn one() -> u32 {
 }
 
 pub fn load_sessions(cfg: &Config) -> Result<Option<SessionsFile>, String> {
-    let path = cfg.bp_dir.join("sessions.json");
+    let path = cfg.shared_path("sessions.json");
     if !path.is_file() {
         return Ok(None);
     }
@@ -372,5 +498,5 @@ pub fn fresh_session_count(file: &SessionsFile, now: i64) -> usize {
 
 /// Read local enrichment or other shared blueprint dir safely.
 pub fn blueprint_data_dir(cfg: &Config) -> PathBuf {
-    cfg.data_dir.join("blueprint")
+    cfg.shared_dir()
 }

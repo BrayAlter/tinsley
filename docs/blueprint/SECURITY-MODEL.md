@@ -21,14 +21,14 @@ and the server-side integration points. It describes actual behavior, not aspira
   24-character password written to `<bp_dir>/bootstrap-owner-password.txt`. The operator
   must change it and remove the bootstrap file.
 
-Authorization matrix (summary):
+Authorization matrix (summary, as enforced by `AuthUser::require_*` in handlers):
 
 | Capability | Minimum role |
 |---|---|
-| Overview, catalog, players read, quest inspect, archive list/inspect/verify, monitoring read, foundry read | `readonly` |
-| Audit log, Sparrow Post preview/send/history, Developer Mode | `gm` (Developer Mode also owner/admin per API checks) |
-| Reward policy edit, economy profiles, admins list, services status | `admin` |
-| Admin management, archive clone/restore/create, services start/stop/restart, reward reset, economy activation | `admin` / `owner` as enforced by handler |
+| Overview, catalog, players read, quest inspect, archive list/inspect/verify, monitoring read, foundry read, metadata/capabilities/builds | `readonly` (any authenticated role) |
+| Sparrow Post options/preview/send/history, Welcome Mail state/draft/activate/disable/enable/test | `gm` (`owner`, `admin`, `gm`) |
+| Audit log (`GET /api/audit`), reward policy edit/reset, economy profile create/update/activate/deactivate, admins list/create/update/delete, archive create/clone/restore | `owner` or `admin` (least privilege; `gm` and `readonly` are denied) |
+| Developer Mode toggle (`POST /api/auth/developer-mode`), services start/stop/restart | `owner` or `admin` (services mutations also require Developer Mode enabled) |
 | Dev item/wallet edits | `owner` or `admin` (and Developer Mode enabled) |
 
 Unavailable moderation capabilities (account creation, password reset, kick, ban, unban)
@@ -65,8 +65,14 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
   (`EDIT PLAYER`, `SEND`, `APPLY POLICY`, `RESET POLICY`, `ACTIVATE PROFILE`, `CLONE`,
   `RESTORE`, `START`/`STOP`/`RESTART`). Rejected requests do not mutate state.
 - **Archive restore** always snapshots current state before overwriting and verifies
-  checkpoint manifest/SHA-256 hashes before restore. Clone targets are validated account
-  names without path separators.
+  checkpoint manifest/SHA-256 hashes, SHA256SUMS (when present), complete file coverage and
+  JSON validity before restore; failures roll back partial target writes. Protected
+  checkpoints/accounts use the unified naming+manifest rule (`pre_blueprint`, `tester5`,
+  `protected`, `tester1..tester4` tokens, or manifest `protected: true`; manifest
+  `protected: false` cannot clear name protection). Clone targets are validated account
+  names without path separators; pending finalize journals refuse create/clone/restore.
+- **Checkpoint selectors** are exact per known save family and exclude hidden, temp
+  (`.json.tmp`/`.tmp`) and `.pre_*` files; only `.json`/`.json.bak` are captured.
 - **Developer Mode** is a per-admin persisted flag, off by default, toggled through an
   authenticated, CSRF-protected, audited endpoint.
 
@@ -89,10 +95,24 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
   (`game_gateway`, `recorder_gateway`); `game_directory`/`recorder_http` are observed
   endpoints. Blueprint remains accessible while supervised services are stopped.
 
-## Secrets, paths, and logs
+## Secrets, paths, logs, and fail-closed state
 
-- Log tails and diagnostic exports redact likely secret values (password/token/secret keys)
-  before returning; audit entries exclude secrets and password material.
+- Log tails and diagnostic exports redact likely secret values (password/passwd/pwd/token/auth/secret keys)
+  before returning; audit entries exclude secrets and password material, and audit detail redaction
+  covers `passwd`, `password`, `token`, `auth`, `authorization`/`Bearer`, CSRF/cookie/session and
+  internal-token patterns. `GET /api/audit` requires `owner` or `admin` (least privilege).
+- Shared Blueprint files read or written by the game server resolve from one canonical directory,
+  `<data_dir>/blueprint` (`mail.json`, `mail_deliveries.json`, `welcome_mail.json`,
+  `welcome_deliveries.json`, `welcome_test_history.json`, `reward_policy.json`,
+  `economy_profiles.json`, `economy_active.json`, `sessions.json`, and shared enrichment/metadata/assets).
+  Blueprint private state (`admins.json`, `audit.jsonl`, `backups/`, `service_lifecycle.json`, logs)
+  stays under `bp_dir`. At startup `bp_dir` defaults to `<data_dir>/blueprint`; an explicit
+  `TINSLEY_BLUEPRINT_DATA_DIR` pointing elsewhere is rejected so shared and private paths cannot diverge.
+- Blueprint-mutated shared/admin state fails closed: missing files retain first-run bootstrap defaults,
+  but present files with invalid JSON, unsupported schema, or structurally corrupt target saves are
+  rejected without overwriting or re-bootstrapping them. This covers welcome template/ledger/history,
+  reward policy, economy profiles/active file, mail delivery history, `admins.json`, and Developer Mode
+  player-save edits.
 - The API does not return absolute local filesystem paths in overview/catalog responses;
   dataset/catalog sources are reported as relative labels (`data`, `data/progression.json`,
   etc.). Foundry/archive views report checkpoint names and repository-relative artifacts.
@@ -139,7 +159,7 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
 - Canonical catalog endpoints and raw record inspection are authenticated read-only; no player-save writes occur during metadata enrichment.
 - Mail and Welcome Mail treat all frontend IDs, entity/rarity/level selections and quantities as untrusted: preview, send and test delivery independently resolve the exact variant, reject unresolved/non-grantable records, enforce quantity/hold limits, lock character acquisition quantity to 1 and refuse all-recipient duplicate character ownership. Send/test re-run validation without trusting prior preview.
 - Welcome Mail state changes require GM-or-higher and exact typed confirmations (`ACTIVATE WELCOME MAIL`, `DISABLE WELCOME MAIL`, `ENABLE WELCOME MAIL`, `SEND TEST WELCOME MAIL`); every change is audit-logged as `mail.welcome_*`.
-- Welcome Mail template lives under `<data_dir>/blueprint/welcome_mail.json`; the server-owned entitlement ledger is `<data_dir>/blueprint/welcome_deliveries.json`. Delivery snapshots are immutable, once per account, and never auto-granted to existing save-bearing accounts.
+- Welcome Mail template lives under `<data_dir>/blueprint/welcome_mail.json`; the server-owned entitlement ledger is `<data_dir>/blueprint/welcome_deliveries.json`; Blueprint's test-delivery history is `<data_dir>/blueprint/welcome_test_history.json`. Delivery snapshots are immutable, once per account, and never auto-granted to existing save-bearing accounts.
 - File persistence is atomic per file, not a multi-file database transaction. Phase III must wrap registration+entitlement, delivery+mailbox and claim+grant progression in shared transactions. See FINAL-OWNER-ACCEPTANCE-CORRECTIONS.md §12 and §17.
 - Service lifecycle intent is persisted in `bp/service_lifecycle.json`; a missing listener alone is never classified as an intentional stop or a failure.
 - Build provenance is embedded at compile time by `crates/tinsley-blueprint/build.rs`; runtime repository HEAD is exposed only as comparison data.

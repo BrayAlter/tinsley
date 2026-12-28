@@ -23,6 +23,37 @@ use tracing::{error, info, warn};
 
 use crate::config::Config;
 
+/// Redact authentication-bearing query values before writing directory query
+/// maps to server logs. Never log channel/hei tokens, signatures or passwords.
+fn redact_query(q: &HashMap<String, String>) -> HashMap<String, String> {
+    q.iter()
+        .map(|(k, v)| {
+            let lk = k.to_ascii_lowercase();
+            let sensitive = [
+                "passwd",
+                "password",
+                "pwd",
+                "token",
+                "secret",
+                "auth",
+                "cookie",
+                "session",
+                "sign",
+                "api_key",
+                "apikey",
+                "access_key",
+            ]
+            .iter()
+            .any(|needle| lk.contains(needle));
+            if sensitive {
+                (k.clone(), "<redacted>".to_string())
+            } else {
+                (k.clone(), v.clone())
+            }
+        })
+        .collect()
+}
+
 pub struct AppState {
     pub cfg: Config,
     pub manifest_path: std::path::PathBuf,
@@ -201,7 +232,7 @@ async fn query_client_url(
     State(st): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
-    info!("query_client_url {:?}", q);
+    info!("query_client_url {:?}", redact_query(&q));
     let cfg = &st.cfg;
     let base = cfg.base_url();
     let urls = json!({
@@ -263,7 +294,7 @@ async fn server_info(
     State(st): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
-    info!("server_info {:?}", q);
+    info!("server_info {:?}", redact_query(&q));
     let cfg = &st.cfg;
     let local = local_gate_addr(cfg);
     // Recording mode serves the directory answer captured from the live
@@ -397,7 +428,7 @@ async fn query_version_res(
     State(st): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    info!("queryversionres {:?}", q);
+    info!("queryversionres {:?}", redact_query(&q));
     // The C++ startup-update stage sends no account hints and only looks for
     // StartUp urgent patches; it is happy with an empty Data array. Every
     // account-scoped stage needs the full manifest: the password flow sends
@@ -475,12 +506,13 @@ async fn query_version_res(
 }
 
 async fn notices(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
-    info!("notice {:?}", q);
+    info!("notice {:?}", redact_query(&q));
     Json(json!({ "code": 20000, "ret": { "data": [] } }))
 }
 
 async fn catch_all(uri: axum::http::Uri) -> Response {
-    warn!("unhandled HTTP {uri}");
+    // Never log the raw URI query: directory/SDK clients may put tokens there.
+    warn!("unhandled HTTP path={}", uri.path());
     // Do not pretend unknown paths (including patch archive downloads and
     // unrelated quality-device queries) succeeded with a fabricated JSON
     // body. A real 404 makes the client fall back or report the missing
@@ -638,5 +670,27 @@ mod tests {
         let cfg = test_cfg(40000, 40000);
         let addr = local_gate_addr(&cfg);
         assert_eq!(addr["port"], 40000);
+    }
+
+    #[test]
+    fn directory_query_logs_redact_tokens_passwords_and_auth_values() {
+        let mut q = HashMap::new();
+        q.insert("uuid".to_string(), "HotUpdate_User".to_string());
+        q.insert("app_id".to_string(), "public-app".to_string());
+        q.insert("hei_token".to_string(), "secret-hei-token".to_string());
+        q.insert("channel_token".to_string(), "secret-channel-token".to_string());
+        q.insert("access_token".to_string(), "secret-access".to_string());
+        q.insert("passwd".to_string(), "hunter2".to_string());
+        q.insert("sign".to_string(), "sig-abcdef".to_string());
+        let redacted = redact_query(&q);
+        assert_eq!(redacted["uuid"], "HotUpdate_User");
+        assert_eq!(redacted["app_id"], "public-app");
+        for key in ["hei_token", "channel_token", "access_token", "passwd", "sign"] {
+            assert_eq!(redacted[key], "<redacted>", "key {key} must be redacted");
+        }
+        let all_values: String = redacted.values().cloned().collect::<Vec<_>>().join(" ");
+        for secret in ["secret-hei-token", "secret-channel-token", "secret-access", "hunter2", "sig-abcdef"] {
+            assert!(!all_values.contains(secret), "secret leaked: {secret}");
+        }
     }
 }

@@ -5,7 +5,7 @@ use crate::catalog::load_catalog;
 use crate::semantic;
 use crate::data;
 use crate::error::{ApiError, ApiResult};
-use crate::util::{now_ms, read_json};
+use crate::util::{now_ms, read_json, read_json_checked};
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::Json;
@@ -624,7 +624,8 @@ pub async fn dev_items(
         )));
     }
     // Validate item against authored progression tables.
-    let prog_table = read_json::<Value>(&st.cfg.data_dir.join("progression.json"))
+    let prog_table = read_json_checked::<Value>(&st.cfg.data_dir.join("progression.json"))
+        .map_err(|e| ApiError::internal(format!("data/progression.json unreadable: {e}")))?
         .ok_or_else(|| ApiError::internal("data/progression.json unavailable"))?;
     if prog_table
         .get("items")
@@ -638,20 +639,46 @@ pub async fn dev_items(
     }
     let item_num: u64 = body.item_id.parse().unwrap();
     let _g = st.store.lock();
-    let mut progress: Value = read_json(&progress_path)
+    // Fail closed on an unreadable or structurally corrupt target save; never
+    // default `items` and overwrite the player's file.
+    let mut progress: Value = read_json_checked::<Value>(&progress_path)
+        .map_err(|e| ApiError::internal(format!("progress_{account}.json is corrupt: {e}")))?
         .ok_or_else(|| ApiError::internal("player progress file unreadable"))?;
-    let mut items: Vec<(u64, u64)> = progress
-        .get("items")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|e| {
-                    let arr = e.as_array()?;
-                    Some((arr.first()?.as_u64()?, arr.get(1)?.as_u64()?))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    if !progress.is_object() {
+        return Err(ApiError::internal(format!(
+            "progress_{account}.json root is not a JSON object; refusing to edit corrupt save"
+        )));
+    }
+    let mut items: Vec<(u64, u64)> = match progress.get("items") {
+        None => Vec::new(),
+        Some(Value::Array(a)) => {
+            let mut parsed = Vec::with_capacity(a.len());
+            for entry in a {
+                let arr = entry.as_array().ok_or_else(|| {
+                    ApiError::internal(format!(
+                        "progress_{account}.json items contains a non-array entry; refusing to edit corrupt save"
+                    ))
+                })?;
+                let id = arr.first().and_then(|v| v.as_u64()).ok_or_else(|| {
+                    ApiError::internal(format!(
+                        "progress_{account}.json items entry has no numeric item id; refusing to edit corrupt save"
+                    ))
+                })?;
+                let count = arr.get(1).and_then(|v| v.as_u64()).ok_or_else(|| {
+                    ApiError::internal(format!(
+                        "progress_{account}.json items entry has no numeric count; refusing to edit corrupt save"
+                    ))
+                })?;
+                parsed.push((id, count));
+            }
+            parsed
+        }
+        Some(_) => {
+            return Err(ApiError::internal(format!(
+                "progress_{account}.json items field is not an array; refusing to edit corrupt save"
+            )))
+        }
+    };
     let pos = items.iter().position(|(id, _)| *id == item_num);
     let old_count = pos.map(|p| items[p].1).unwrap_or(0);
     let new_count = if body.op == "add" {
@@ -744,7 +771,8 @@ pub async fn dev_wallet(
     if !prog_path.is_file() {
         return Err(ApiError::not_found(format!("prog_{account}.json not found")));
     }
-    let prog_table = read_json::<Value>(&st.cfg.data_dir.join("progression.json"))
+    let prog_table = read_json_checked::<Value>(&st.cfg.data_dir.join("progression.json"))
+        .map_err(|e| ApiError::internal(format!("data/progression.json unreadable: {e}")))?
         .ok_or_else(|| ApiError::internal("data/progression.json unavailable"))?;
     let money = prog_table
         .get("money")
@@ -765,13 +793,35 @@ pub async fn dev_wallet(
     }
     let currency_name = st.metadata.currency_display(&body.money_type);
     let _g = st.store.lock();
-    let mut prog: Value = read_json(&prog_path)
+    // Fail closed on an unreadable or structurally corrupt target save; never
+    // default `wallet` and overwrite the player's file.
+    let mut prog: Value = read_json_checked::<Value>(&prog_path)
+        .map_err(|e| ApiError::internal(format!("prog_{account}.json is corrupt: {e}")))?
         .ok_or_else(|| ApiError::internal("player prog file unreadable"))?;
-    let old = prog
-        .get("wallet")
-        .and_then(|w| w.get(&body.money_type))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
+    if !prog.is_object() {
+        return Err(ApiError::internal(format!(
+            "prog_{account}.json root is not a JSON object; refusing to edit corrupt save"
+        )));
+    }
+    let old = match prog.get("wallet") {
+        None => 0,
+        Some(w) => {
+            let wallet = w.as_object().ok_or_else(|| {
+                ApiError::internal(format!(
+                    "prog_{account}.json wallet field is not an object; refusing to edit corrupt save"
+                ))
+            })?;
+            match wallet.get(&body.money_type) {
+                None => 0,
+                Some(v) => v.as_i64().ok_or_else(|| {
+                    ApiError::internal(format!(
+                        "prog_{account}.json wallet[{}] is not an integer; refusing to edit corrupt save",
+                        body.money_type
+                    ))
+                })?,
+            }
+        }
+    };
     let new_amount = old
         .checked_add(body.delta)
         .ok_or_else(|| ApiError::bad_request("amount overflow"))?;

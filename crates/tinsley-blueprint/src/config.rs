@@ -110,14 +110,49 @@ fn var_opt(name: &str) -> Option<String> {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
+    /// Single canonical directory for files shared with the game server
+    /// (`mail.json`, `mail_deliveries.json`, `welcome_mail.json`,
+    /// `welcome_deliveries.json`, `welcome_test_history.json`,
+    /// `reward_policy.json`, `economy_profiles.json`, `economy_active.json`,
+    /// `sessions.json` and shared catalog/enrichment/metadata/assets). This is
+    /// always `<data_dir>/blueprint`, the directory the game server reads.
+    pub fn shared_dir(&self) -> PathBuf {
+        self.data_dir.join("blueprint")
+    }
+
+    /// Resolve a shared Blueprint file under the canonical shared directory.
+    pub fn shared_path(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.shared_dir().join(name)
+    }
+
+    /// Resolve `bp_dir` for runtime startup. Shared state must live in
+    /// `<data_dir>/blueprint`; an explicit `TINSLEY_BLUEPRINT_DATA_DIR` that
+    /// points anywhere else is rejected so the Blueprint private-state paths
+    /// and shared game-server paths cannot silently diverge.
+    pub fn resolve_bp_dir(data_dir: &Path, configured: Option<&str>) -> Result<PathBuf, String> {
+        let canonical = data_dir.join("blueprint");
+        if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+            let configured_path = PathBuf::from(raw);
+            if !paths_refer_to_same_dir(&configured_path, &canonical) {
+                return Err(format!(
+                    "TINSLEY_BLUEPRINT_DATA_DIR ({}) must resolve to the shared Blueprint directory {}; refusing to start with mismatched shared/private paths",
+                    configured_path.display(),
+                    canonical.display()
+                ));
+            }
+        }
+        Ok(canonical)
+    }
+
+    /// Fallible runtime configuration loader used by startup so a mismatched
+    /// shared path configuration fails closed with a clear message.
+    pub fn try_from_env() -> Result<Self, String> {
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let data_dir = env::var("TINSLEY_DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| cwd.join("data"));
-        let bp_dir = env::var("TINSLEY_BLUEPRINT_DATA_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| data_dir.join("blueprint"));
+        let bp_raw = env::var("TINSLEY_BLUEPRINT_DATA_DIR").ok();
+        let bp_dir = Self::resolve_bp_dir(&data_dir, bp_raw.as_deref())?;
 
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo_root = env::var("TINSLEY_BLUEPRINT_REPO_ROOT")
@@ -162,7 +197,7 @@ impl Config {
             );
         }
 
-        Self {
+        Ok(Self {
             environment,
             host: var("TINSLEY_BLUEPRINT_HOST", "127.0.0.1"),
             port: var("TINSLEY_BLUEPRINT_PORT", "8787")
@@ -188,7 +223,11 @@ impl Config {
             recorder_bin,
             probe_system: var_opt("TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE").is_none(),
             bootstrap_password: var_opt("TINSLEY_BLUEPRINT_OWNER_PASSWORD"),
-        }
+        })
+    }
+
+    pub fn from_env() -> Self {
+        Self::try_from_env().unwrap_or_else(|e| panic!("blueprint configuration error: {e}"))
     }
 
     /// Configuration for tests and embedding: explicit paths, no PowerShell
@@ -218,28 +257,58 @@ impl Config {
     }
 
     pub fn mail_file(&self) -> PathBuf {
-        self.data_dir.join("blueprint").join("mail.json")
+        self.shared_path("mail.json")
     }
 
     pub fn enrichment_file(&self) -> PathBuf {
-        self.data_dir.join("blueprint").join("catalog_enrichment.json")
+        self.shared_path("catalog_enrichment.json")
     }
 
     pub fn metadata_file(&self) -> PathBuf {
-        self.data_dir.join("blueprint").join("metadata.json")
+        self.shared_path("metadata.json")
     }
 
     pub fn assets_dir(&self) -> PathBuf {
-        self.data_dir.join("blueprint").join("assets")
+        self.shared_path("assets")
     }
 
     pub fn brand_dir(&self) -> PathBuf {
-        self.data_dir.join("blueprint").join("brand")
+        self.shared_path("brand")
     }
 
     pub fn checkpoints_dir(&self) -> PathBuf {
         self.data_dir.join("checkpoints")
     }
+}
+
+fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) {
+        return ca == cb;
+    }
+    let norm = |p: &Path| -> PathBuf {
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(p)
+        };
+        let mut out = PathBuf::new();
+        for c in abs.components() {
+            use std::path::Component;
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !out.pop() {
+                        out.push("..");
+                    }
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    };
+    norm(a) == norm(b)
 }
 
 #[cfg(test)]
@@ -284,5 +353,44 @@ mod tests {
         assert_eq!(live.label(), "Live Tinsley");
         assert!(live.is_live());
         assert_eq!(live.to_json()["is_live"], true);
+    }
+
+    #[test]
+    fn shared_path_and_bp_dir_resolution_are_canonical_and_fail_closed() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "bp_config_path_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let cfg = Config::test(
+            &data,
+            &root.join("private_bp"),
+            &root.join("web"),
+            &root,
+        );
+        assert_eq!(cfg.shared_dir(), data.join("blueprint"));
+        assert_eq!(cfg.shared_path("mail_deliveries.json"), data.join("blueprint").join("mail_deliveries.json"));
+        assert_eq!(cfg.mail_file(), data.join("blueprint").join("mail.json"));
+
+        let canonical = data.join("blueprint");
+        assert_eq!(
+            Config::resolve_bp_dir(&data, None).unwrap(),
+            canonical
+        );
+        let same = canonical.to_string_lossy().to_string();
+        assert_eq!(
+            Config::resolve_bp_dir(&data, Some(&same)).unwrap(),
+            canonical
+        );
+        let other = root.join("other_bp").to_string_lossy().to_string();
+        let err = Config::resolve_bp_dir(&data, Some(&other)).unwrap_err();
+        assert!(err.contains("TINSLEY_BLUEPRINT_DATA_DIR"), "error: {err}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

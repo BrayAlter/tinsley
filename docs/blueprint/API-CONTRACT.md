@@ -38,11 +38,19 @@ Labels: `isolated` -> `"Isolated development"`, `staging` -> `"Staging"`,
 Roles: `owner`, `admin`, `gm`, `readonly`. Developer Mode is a per-session flag
 enabled by `owner`/`admin` with password re-entry. Capabilities:
 - read: any authenticated role.
-- send mail / moderation / checkpoints read: `owner`, `admin`, `gm`.
-- policies / economy edits / archive restore / services control / admins / audit:
-  `owner`, `admin`; Developer Mode required where noted.
+- Sparrow Post options/preview/send/history, Welcome Mail state/draft/test: `owner`, `admin`, `gm`.
+- policies / economy edits / archive create/clone/restore / services control / admins / audit log:
+  `owner`, `admin`; `gm` and `readonly` are denied. Developer Mode required where noted.
 - Direct player state mutations (Developer Mode): `owner`, `admin` + Developer Mode
   + Confirm token + target offline (game gateway not listening), automatic checkpoint.
+
+Shared Blueprint files (including `mail.json`, `mail_deliveries.json`, `welcome_mail.json`,
+`welcome_deliveries.json`, `welcome_test_history.json`, `reward_policy.json`,
+`economy_profiles.json`, `economy_active.json`, and `sessions.json`) resolve from the single
+canonical directory `<data_dir>/blueprint`. Private Blueprint state (admins, audit, backups,
+service lifecycle, logs) lives under `bp_dir`, which defaults to `<data_dir>/blueprint`; startup
+rejects a `TINSLEY_BLUEPRINT_DATA_DIR` override that points elsewhere. Present-but-corrupt
+Blueprint/admin state files fail closed and are never silently reset or overwritten.
 
 ## Auth and admins
 
@@ -62,8 +70,10 @@ enabled by `owner`/`admin` with password re-entry. Capabilities:
 - `DELETE /api/admins/{username}` -> `{ok:true}` (cannot delete self or last owner).
 
 First run: when no admins exist, backend creates `owner` with a random password and
-writes it to `<blueprint_data>/bootstrap-owner-password.txt` (gitignored under `data/`);
+writes it to `<data_dir>/blueprint/bootstrap-owner-password.txt` (gitignored under `data/`);
 `TINSLEY_BLUEPRINT_OWNER_PASSWORD` overrides for tests. Never return passwords/hashes.
+A present but corrupt `admins.json` fails startup and authentication/admin mutations closed
+instead of re-bootstrapping or overwriting it.
 
 ## Capabilities and overview
 
@@ -185,7 +195,8 @@ rules are documented there and in `PROTOCOL.md`. The game server reads it for
 `20600/20601` lists and claims (claim-once per account via authoritative
 `mail_<account>.json` state; static mailbox ids 1..7 stay unchanged; admin ids
 start at 1000). Delivery history is persisted by Blueprint in
-`<blueprint_data>/mail_deliveries.json`.
+`<data_dir>/blueprint/mail_deliveries.json`; a corrupt delivery file refuses sends/listing
+instead of being reset to empty.
 
 The `8a7bf93` claim-state correction changed no Blueprint endpoint or payload.
 Blueprint `claims` fields still derive from per-account server state on each
@@ -243,7 +254,7 @@ retroactively pay claimed rewards.
 - `POST /api/economy/profiles` `{name,description,fields}` -> profile
 - `PUT /api/economy/profiles/{id}` `{name?,description?,fields}` -> profile
 - `POST /api/economy/profiles/{id}/activate` `{confirm:"ACTIVATE PROFILE"}` ->
-  `{active_profile_id}` (owner/admin; persisted to `<blueprint_data>/economy_active.json`)
+  `{active_profile_id}` (owner/admin; persisted to `<data_dir>/blueprint/economy_active.json`)
 - `POST /api/economy/profiles/{id}/deactivate` -> default profile active.
 Supported v1 fields are limited to values the server can apply from the active profile
 file at startup (Vitality cap/regen if integrated); everything else is reported in
@@ -297,8 +308,11 @@ file at startup (Vitality cap/regen if integrated); everything else is reported 
     source_immutable:true,files,size_bytes,created_ms,task_id,step_idx}]}`
 - `GET /api/archive/checkpoints/{name}` -> `{name,protected,source_immutable:true,
     manifest,files:[{name,size_bytes,sha256}]}`
-  `protected` uses an explicit manifest boolean when present, otherwise the existing
-  name convention (`pre_blueprint`, `tester5`, `protected`).
+  `protected` is the union of an explicit manifest `protected: true` and the naming rule;
+  a manifest `protected: false` never clears name protection. The naming rule protects
+  case-insensitive substrings `pre_blueprint`, `tester5`, `protected`, and `tester1` to
+  `tester4` as delimiter-bounded tokens (`tester1`, `tester1_snap`, `qa_tester1`; not
+  `tester10`).
 - `POST /api/archive/checkpoints/{name}/verify` -> `{ok:boolean,mismatches:[...]}`
 - `POST /api/archive/checkpoints` `{name,account,kind?}` -> creates snapshot under
   `data/checkpoints/<name>/` with manifest + SHA256SUMS.
@@ -312,9 +326,12 @@ file at startup (Vitality cap/regen if integrated); everything else is reported 
   pre_checkpoint`). Unsafe paths are refused.
 - `POST /api/archive/restore` `{checkpoint,account,confirm:"RESTORE"}` -> gateway must be
   stopped, creates automatic pre-restore checkpoint first, audit entry.
-Protected checkpoints (names containing `pre_blueprint`, `tester5`, `protected`) cannot
-be restored (and protected accounts cannot be overwritten) and are never deleted or
-modified by Blueprint; they remain readable clone sources.
+Protected checkpoints (names containing `pre_blueprint`, `tester5`, `protected`, or a
+`tester1` to `tester4` token, or manifest `protected: true`) cannot be restored (and
+protected accounts cannot be overwritten) and are never deleted or modified by Blueprint;
+they remain readable clone sources. Checkpoint selectors are exact per save family and
+exclude hidden/temp/`.pre_*` files; verify checks manifest coverage, SHA256SUMS, sizes,
+SHA-256 and JSON parsing, and restore/clone roll back partial writes on failure.
 
 ## Foundry
 
@@ -343,7 +360,8 @@ modified by Blueprint; they remain readable clone sources.
 ## Audit
 
 - `GET /api/audit?limit=&actor=&action=&q=` -> `{entries:[{id,ts_ms,actor,role,action,
-    target,result,detail,correlation_id}]}` (newest first; secrets excluded).
+    target,result,detail,correlation_id}]}` (owner/admin only; `gm` and `readonly` return 403;
+    newest first; secrets/passwd/password/token/auth values redacted from details).
 
 
 ## Final acceptance correction endpoints (Phase II closure)
@@ -359,7 +377,7 @@ Canonical catalog (authenticated read-only):
 Sparrow Post reward validation:
 - `POST /api/mail/preview` and `POST /api/mail/send` accept optional attachment metadata `entity_id`, `rarity`, `equipment_level`, `variant_label` in addition to `item_id` and `count`. The backend validates exact variant match, catalog existence, grantability, hold limit, character acquisition quantity/mapping, duplicate character ownership across recipients (all owners → 400, partial → warning) and protected-item warnings. Preview returns `warnings` and enriched `attachments_resolved` (entity, rarity, level, reward class, icon, character id, special acquisition). Send re-runs the same validation.
 
-Welcome Mail (GM+ for reads/draft/test; typed confirmation required for state changes):
+Welcome Mail (GM+ for reads/draft/test/state changes; typed confirmation required for state changes). Files live under `<data_dir>/blueprint/`: template `welcome_mail.json`, server-owned entitlement ledger `welcome_deliveries.json`, and Blueprint test history `welcome_test_history.json`:
 - `GET /api/mail/welcome` — template state, active revision, draft, revision history, automatic ledger entries and test history statistics, audit entries, persistence boundary note.
 - `PUT /api/mail/welcome/draft` — `{sender, subject, body, attachments}` validates and saves draft only; never mutates active.
 - `POST /api/mail/welcome/activate` — `{confirm:"ACTIVATE WELCOME MAIL"}` creates immutable revision and enables automatic delivery.

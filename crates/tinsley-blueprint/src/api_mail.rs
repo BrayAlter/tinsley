@@ -7,7 +7,7 @@ use crate::data;
 use crate::entities::{load_entities, owned_roster, validate_reward_item, SelectionExpectation};
 use crate::error::{ApiError, ApiResult};
 use crate::store::Store;
-use crate::util::{now_ms, random_hex, read_json};
+use crate::util::{now_ms, random_hex, read_json_checked};
 use crate::AppState;
 use axum::extract::State;
 use axum::Json;
@@ -151,6 +151,24 @@ pub struct DeliveryFile {
     pub deliveries: Vec<Delivery>,
 }
 
+/// Read Blueprint's shared delivery history. Missing file => empty bootstrap
+/// file; corrupt JSON or an unsupported schema is an error so callers never
+/// reset existing history to empty.
+fn load_delivery_file_checked(path: &Path) -> Result<DeliveryFile, String> {
+    match read_json_checked::<DeliveryFile>(path)? {
+        None => Ok(DeliveryFile::default()),
+        Some(f) => {
+            if f.schema != 0 && f.schema != 1 {
+                return Err(format!(
+                    "mail_deliveries.json has unsupported schema {}",
+                    f.schema
+                ));
+            }
+            Ok(f)
+        }
+    }
+}
+
 /// Capture the All Accounts audience from filesystem discovery at
 /// `resolved_at_ms`. Offline accounts with save files are included; accounts
 /// with no save files yet are excluded. The returned list is the linearization
@@ -246,8 +264,15 @@ pub(crate) fn migrate_mail_file_locked(store: &Store, actor: &str, role: &str) -
         return report;
     }
 
-    let deliv_file: DeliveryFile =
-        read_json(&store.bp_path("mail_deliveries.json")).unwrap_or_default();
+    let deliv_path = store.cfg.shared_path("mail_deliveries.json");
+    let deliv_file = match load_delivery_file_checked(&deliv_path) {
+        Ok(f) => f,
+        Err(e) => {
+            report.warnings.push(format!("mail.json migration skipped: {e}"));
+            report.error = Some(format!("mail_deliveries.json unreadable: {e}"));
+            return report;
+        }
+    };
 
     for row in file.mails.iter_mut() {
         if row.account != "*" {
@@ -424,11 +449,7 @@ pub fn notify_game_server_mail(st: &AppState, accounts: &[String]) -> bool {
     if list.is_empty() {
         return false;
     }
-    let token_path = st
-        .cfg
-        .data_dir
-        .join("blueprint")
-        .join(".internal_notify_token");
+    let token_path = st.cfg.shared_path(".internal_notify_token");
     let token = match fs::read_to_string(&token_path) {
         Ok(s) => s.trim().to_string(),
         Err(e) => {
@@ -698,7 +719,9 @@ fn build_preview(st: &AppState, req: &PreviewReq) -> ApiResult<PreviewOutcome> {
         }
     }
     let entities = load_entities(&st.cfg);
-    let protected = crate::api_rewards::protected_item_ids(&st.store);
+    let protected = crate::api_rewards::protected_item_ids(&st.store).map_err(|e| {
+        ApiError::internal(format!("reward_policy.json could not be read: {e}"))
+    })?;
     let mut attachments_resolved = Vec::new();
     let mut resolved_names = Vec::new();
     for a in &req.attachments {
@@ -863,6 +886,9 @@ pub async fn send(
     let mail_path = st.cfg.mail_file();
     let mut file = load_mail_file_for_write(&mail_path)
         .map_err(|e| ApiError::internal(format!("mail.json could not be read for send: {e}")))?;
+    let deliv_path = st.cfg.shared_path("mail_deliveries.json");
+    let mut deliv_file = load_delivery_file_checked(&deliv_path)
+        .map_err(|e| ApiError::internal(format!("mail_deliveries.json could not be read for send: {e}")))?;
     file.schema = MAIL_SCHEMA_V2;
     let max_id = file.mails.iter().map(|m| m.mail_id).max().unwrap_or(999);
     let mut next_id = file.next_id.max(1000).max(max_id + 1);
@@ -913,8 +939,6 @@ pub async fn send(
     file.next_id = next_id;
     st.store.write_json(&mail_path, &file)?;
 
-    let deliv_path = st.store.bp_path("mail_deliveries.json");
-    let mut deliv_file: DeliveryFile = read_json(&deliv_path).unwrap_or_default();
     deliv_file.schema = 1;
     let delivery = Delivery {
         batch_id: batch_id.clone(),
@@ -1016,8 +1040,9 @@ fn delivery_mail_id(d: &Delivery, idx: usize) -> Option<u64> {
 
 pub async fn list(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
-    let deliv_file: DeliveryFile =
-        read_json(&st.store.bp_path("mail_deliveries.json")).unwrap_or_default();
+    let deliv_path = st.cfg.shared_path("mail_deliveries.json");
+    let deliv_file = load_delivery_file_checked(&deliv_path)
+        .map_err(|e| ApiError::internal(format!("mail_deliveries.json could not be read: {e}")))?;
     let mail_path = st.cfg.mail_file();
     let mut migration_warnings: Vec<String> = Vec::new();
     let mail_file = match read_mail_file_raw(&mail_path) {
@@ -1050,8 +1075,9 @@ pub async fn list(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<
         }
         Ok(None) => None,
         Err(e) => {
-            migration_warnings.push(format!("mail.json warning: {e}"));
-            None
+            return Err(ApiError::internal(format!(
+                "mail.json could not be read: {e}"
+            )));
         }
     };
     let mut out = Vec::new();

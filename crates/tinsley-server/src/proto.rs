@@ -294,6 +294,25 @@ pub fn sc_account_login(userid: &[u8], world_id: u32, timestamp: i64, role_id: u
     b
 }
 
+/// SC_Account_Login result code `ENM_TEXT_SDK_LOGIN_TOKEN_WRONG` (1805) from
+/// `comm_macro.proto`. The stock client treats any non-zero result as a login
+/// failure: `s_Login_Login_SystemV1:LoginRet` logs the failure, then
+/// `OnLoginDone` disconnects and aborts the login instead of entering the
+/// game (official gates also answer 1805 when a probe lacks a valid SDK
+/// token). Used as the generic refusal for an unsafe account name.
+pub const LOGIN_RESULT_REFUSED: u64 = 1805;
+
+/// SC_Account_Login (10002) refusal: a non-zero result in field 1 and no
+/// success fields (no connect id, world id, brief_role or userid echo).
+/// `result == 0` is coerced to `LOGIN_RESULT_REFUSED` so a refusal can never
+/// encode as success.
+pub fn sc_account_login_refusal(result: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    let code = if result == 0 { LOGIN_RESULT_REFUSED } else { result };
+    put_varint_field(&mut b, 1, code);
+    b
+}
+
 /// SC_Pak_Key_Ntf (10032): one packet of key entries, is_finished, result 0.
 pub fn sc_pak_key_ntf(entries: &[(i64, &[u8])], is_finished: bool) -> Vec<u8> {
     let mut b = Vec::new();
@@ -3659,5 +3678,31 @@ mod mail_wire_tests {
         assert!(!del_all.is_empty(), "20609 must not send an empty body");
         let df = parse_fields(&del_all);
         assert!(matches!(df.first(), Some(Field::Varint(1, 0))), "explicit result 0");
+    }
+}
+
+#[cfg(test)]
+mod sc_account_login_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn refusal_parses_as_nonzero_result_only() {
+        let body = sc_account_login_refusal(LOGIN_RESULT_REFUSED);
+        let fields = parse_fields(&body);
+        assert_eq!(fields.len(), 1, "refusal must carry only field 1 result");
+        assert_eq!(field_varint(&fields, 1), Some(1805));
+        assert_eq!(field_varint(&fields, 2), None, "no connect_identify_id");
+        assert_eq!(field_varint(&fields, 3), None, "no world_id");
+        assert_eq!(field_varint(&fields, 5), None, "no timestamp");
+        assert!(field_bytes(&fields, 6).is_none(), "no brief_role");
+        assert!(field_bytes(&fields, 8).is_none(), "no userid echo");
+    }
+
+    #[test]
+    fn refusal_never_encodes_zero_result() {
+        let body = sc_account_login_refusal(0);
+        let fields = parse_fields(&body);
+        assert_eq!(field_varint(&fields, 1), Some(LOGIN_RESULT_REFUSED));
+        assert_ne!(field_varint(&fields, 1), Some(0));
     }
 }

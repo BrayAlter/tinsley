@@ -11,7 +11,7 @@ use crate::auth::AuthUser;
 use crate::data;
 use crate::entities::{load_entities, owned_roster, validate_reward_item, SelectionExpectation};
 use crate::error::{ApiError, ApiResult};
-use crate::util::{now_ms, random_hex, read_json};
+use crate::util::{now_ms, random_hex, read_json_checked};
 use crate::AppState;
 use axum::extract::State;
 use axum::Json;
@@ -84,18 +84,23 @@ impl Default for WelcomeDoc {
 }
 
 fn template_path(st: &AppState) -> std::path::PathBuf {
-    st.cfg.data_dir.join("blueprint").join("welcome_mail.json")
+    st.cfg.shared_path("welcome_mail.json")
 }
 
-fn load_doc(st: &AppState) -> WelcomeDoc {
-    let mut doc: WelcomeDoc = read_json(&template_path(st)).unwrap_or_default();
+fn load_doc(st: &AppState) -> ApiResult<WelcomeDoc> {
+    let mut doc: WelcomeDoc = read_json_checked(&template_path(st))
+        .map_err(|e| ApiError::internal(format!("welcome_mail.json could not be read: {e}")))?
+        .unwrap_or_default();
     if doc.schema != SCHEMA {
-        doc = WelcomeDoc::default();
+        return Err(ApiError::internal(format!(
+            "welcome_mail.json has unsupported schema {} (expected {})",
+            doc.schema, SCHEMA
+        )));
     }
     if doc.next_revision == 0 {
         doc.next_revision = doc.revisions.iter().map(|r| r.revision).max().unwrap_or(0) + 1;
     }
-    doc
+    Ok(doc)
 }
 
 fn save_doc(st: &AppState, doc: &WelcomeDoc) -> ApiResult<()> {
@@ -128,16 +133,18 @@ fn validate_attachments(
     st: &AppState,
     attachments: &[MailAttachment],
     account_for_ownership: Option<&str>,
-) -> (Vec<Value>, Vec<String>, Vec<String>) {
+) -> ApiResult<(Vec<Value>, Vec<String>, Vec<String>)> {
     let mut resolved = Vec::new();
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     if attachments.len() > 20 {
         errors.push("at most 20 attachments are supported".into());
-        return (resolved, warnings, errors);
+        return Ok((resolved, warnings, errors));
     }
     let cat = load_entities(&st.cfg);
-    let protected = crate::api_rewards::protected_item_ids(&st.store);
+    let protected = crate::api_rewards::protected_item_ids(&st.store).map_err(|e| {
+        ApiError::internal(format!("reward_policy.json could not be read: {e}"))
+    })?;
     let mut seen = std::collections::HashSet::new();
     for a in attachments {
         if !seen.insert(a.item_id.clone()) {
@@ -188,7 +195,7 @@ fn validate_attachments(
             "errors": check.errors,
         }));
     }
-    (resolved, warnings, errors)
+    Ok((resolved, warnings, errors))
 }
 
 fn audit_recent(st: &AppState, limit: usize) -> Vec<Value> {
@@ -215,35 +222,89 @@ fn audit_recent(st: &AppState, limit: usize) -> Vec<Value> {
     entries
 }
 
-fn load_test_history(st: &AppState) -> Vec<Value> {
-    let path = st.store.bp_path("welcome_test_history.json");
-    let v: Value = read_json(&path).unwrap_or_else(|| json!({"deliveries": []}));
-    v.get("deliveries")
-        .and_then(|x| x.as_array())
-        .cloned()
-        .unwrap_or_default()
+fn load_delivery_doc(path: &std::path::Path, label: &str) -> ApiResult<Option<Value>> {
+    let Some(v) = read_json_checked::<Value>(path)
+        .map_err(|e| ApiError::internal(format!("{label} could not be read: {e}")))?
+    else {
+        return Ok(None);
+    };
+    let Some(obj) = v.as_object() else {
+        return Err(ApiError::internal(format!(
+            "{label} root must be a JSON object"
+        )));
+    };
+    if let Some(schema) = obj.get("schema") {
+        if schema.as_u64() != Some(1) {
+            return Err(ApiError::internal(format!(
+                "{label} has unsupported schema {schema} (expected 1)"
+            )));
+        }
+    }
+    match obj.get("deliveries") {
+        None => Ok(Some(json!({"schema": obj.get("schema").cloned().unwrap_or(json!(1)), "deliveries": []}))),
+        Some(Value::Array(_)) => Ok(Some(v)),
+        Some(_) => Err(ApiError::internal(format!(
+            "{label} deliveries field must be an array"
+        ))),
+    }
 }
 
-fn load_automatic_deliveries(st: &AppState) -> Vec<Value> {
-    let path = st
-        .cfg
-        .data_dir
-        .join("blueprint")
-        .join("welcome_deliveries.json");
-    let v: Value = read_json(&path).unwrap_or_else(|| json!({"deliveries": []}));
-    v.get("deliveries")
+fn load_test_history(st: &AppState) -> ApiResult<Vec<Value>> {
+    let path = st.cfg.shared_path("welcome_test_history.json");
+    let Some(v) = load_delivery_doc(&path, "welcome_test_history.json")? else {
+        return Ok(Vec::new());
+    };
+    Ok(v.get("deliveries")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn load_test_history_doc(st: &AppState) -> ApiResult<Value> {
+    let path = st.cfg.shared_path("welcome_test_history.json");
+    Ok(match load_delivery_doc(&path, "welcome_test_history.json")? {
+        Some(v) => v,
+        None => json!({"schema": 1, "deliveries": []}),
+    })
+}
+
+fn load_automatic_deliveries(st: &AppState) -> ApiResult<Vec<Value>> {
+    let path = st.cfg.shared_path("welcome_deliveries.json");
+    let Some(v) = load_delivery_doc(&path, "welcome_deliveries.json")? else {
+        return Ok(Vec::new());
+    };
+    Ok(v.get("deliveries")
         .and_then(|x| x.as_array())
         .cloned()
         .unwrap_or_default()
         .into_iter()
         .filter(|d| d.get("mode").and_then(|x| x.as_str()) == Some("automatic"))
-        .collect()
+        .collect())
 }
 
-fn state_view(st: &AppState) -> Value {
-    let doc = load_doc(st);
-    let automatic = load_automatic_deliveries(st);
-    let tests = load_test_history(st);
+fn state_view(st: &AppState) -> ApiResult<Value> {
+    let doc = load_doc(st)?;
+    let automatic = load_automatic_deliveries(st)?;
+    let tests = load_test_history(st)?;
+    state_value(st, doc, automatic, tests)
+}
+
+/// Validate all shared Welcome Mail state files before any mutation so a
+/// corrupt template, ledger or test history refuses writes instead of being
+/// overwritten or followed by a failing state view.
+fn validate_state_files(st: &AppState) -> ApiResult<()> {
+    let _ = load_doc(st)?;
+    let _ = load_automatic_deliveries(st)?;
+    let _ = load_test_history(st)?;
+    Ok(())
+}
+
+fn state_value(
+    st: &AppState,
+    doc: WelcomeDoc,
+    automatic: Vec<Value>,
+    tests: Vec<Value>,
+) -> ApiResult<Value> {
     let auto_delivered = automatic.len();
     let auto_claimed = automatic
         .iter()
@@ -261,7 +322,7 @@ fn state_view(st: &AppState) -> Value {
         "automatic": automatic,
         "tests": tests,
     });
-    json!({
+    Ok(json!({
         "schema": doc.schema,
         "enabled": doc.enabled,
         "active": doc.active,
@@ -277,12 +338,12 @@ fn state_view(st: &AppState) -> Value {
             "ledger_file": "blueprint/welcome_deliveries.json",
             "atomicity": "single-process file boundary; see FINAL-OWNER-ACCEPTANCE-CORRECTIONS.md for Phase III transaction boundary",
         },
-    })
+    }))
 }
 
 pub async fn get_state(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
-    Ok(Json(state_view(&st)))
+    Ok(Json(state_view(&st)?))
 }
 
 #[derive(Deserialize)]
@@ -304,7 +365,7 @@ pub async fn save_draft(
 ) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
     let mut errors = validate_subject_body(&req.sender, &req.subject, &req.body);
-    let (resolved, warnings, aerrors) = validate_attachments(&st, &req.attachments, None);
+    let (resolved, warnings, aerrors) = validate_attachments(&st, &req.attachments, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -313,7 +374,8 @@ pub async fn save_draft(
         )));
     }
     let _g = st.store.lock();
-    let mut doc = load_doc(&st);
+    validate_state_files(&st)?;
+    let mut doc = load_doc(&st)?;
     let tpl = WelcomeTemplateBody {
         sender: req.sender.trim().to_string(),
         subject: req.subject.trim().to_string(),
@@ -335,7 +397,7 @@ pub async fn save_draft(
     );
     Ok(Json(json!({
         "ok": true,
-        "state": state_view(&st),
+        "state": state_view(&st)?,
         "preview": {"attachments_resolved": resolved, "warnings": warnings},
     })))
 }
@@ -357,12 +419,13 @@ pub async fn activate(
         ));
     }
     let _g = st.store.lock();
-    let mut doc = load_doc(&st);
+    validate_state_files(&st)?;
+    let mut doc = load_doc(&st)?;
     let Some(draft) = doc.draft.clone() else {
         return Err(ApiError::bad_request("no welcome mail draft to activate"));
     };
     let mut errors = validate_subject_body(&draft.sender, &draft.subject, &draft.body);
-    let (_resolved, _warnings, aerrors) = validate_attachments(&st, &draft.attachments, None);
+    let (_resolved, _warnings, aerrors) = validate_attachments(&st, &draft.attachments, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -392,7 +455,7 @@ pub async fn activate(
         "ok",
         &format!("revision activated and enabled"),
     );
-    Ok(Json(json!({"ok": true, "state": state_view(&st)})))
+    Ok(Json(json!({"ok": true, "state": state_view(&st)?})))
 }
 
 pub async fn disable(
@@ -407,7 +470,8 @@ pub async fn disable(
         ));
     }
     let _g = st.store.lock();
-    let mut doc = load_doc(&st);
+    validate_state_files(&st)?;
+    let mut doc = load_doc(&st)?;
     if !doc.enabled {
         return Err(ApiError::bad_request("welcome mail is already disabled"));
     }
@@ -424,7 +488,7 @@ pub async fn disable(
         "ok",
         "automatic welcome mail disabled; previously delivered mail preserved",
     );
-    Ok(Json(json!({"ok": true, "state": state_view(&st)})))
+    Ok(Json(json!({"ok": true, "state": state_view(&st)?})))
 }
 
 pub async fn enable(
@@ -439,7 +503,8 @@ pub async fn enable(
         ));
     }
     let _g = st.store.lock();
-    let mut doc = load_doc(&st);
+    validate_state_files(&st)?;
+    let mut doc = load_doc(&st)?;
     let Some(active) = doc.active.clone() else {
         return Err(ApiError::bad_request(
             "activate a welcome mail revision before enabling",
@@ -451,7 +516,7 @@ pub async fn enable(
         &active.template.body,
     );
     let (_resolved, _warnings, aerrors) =
-        validate_attachments(&st, &active.template.attachments, None);
+        validate_attachments(&st, &active.template.attachments, None)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -472,7 +537,7 @@ pub async fn enable(
         "ok",
         "automatic welcome mail enabled for active revision",
     );
-    Ok(Json(json!({"ok": true, "state": state_view(&st)})))
+    Ok(Json(json!({"ok": true, "state": state_view(&st)?})))
 }
 
 #[derive(Deserialize)]
@@ -508,7 +573,7 @@ pub async fn test_send(
             req.account
         )));
     }
-    let doc = load_doc(&st);
+    let doc = load_doc(&st)?;
     let source = req.source.as_deref().unwrap_or("");
     let (source_label, tpl) = if source == "active" {
         let Some(active) = doc.active.clone() else {
@@ -526,7 +591,7 @@ pub async fn test_send(
     };
     let mut errors = validate_subject_body(&tpl.sender, &tpl.subject, &tpl.body);
     let (resolved, warnings, aerrors) =
-        validate_attachments(&st, &tpl.attachments, Some(&req.account));
+        validate_attachments(&st, &tpl.attachments, Some(&req.account))?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -543,6 +608,11 @@ pub async fn test_send(
         tpl.sender.trim().to_string()
     };
     let _g = st.store.lock();
+    validate_state_files(&st)?;
+    let hist_path = st.cfg.shared_path("welcome_test_history.json");
+    // Load/validate the shared test history before any mail write so a corrupt
+    // history file is never silently reset to empty and blocks the test send.
+    let mut hist = load_test_history_doc(&st)?;
     let mail_path = st.cfg.mail_file();
     let migration = crate::api_mail::migrate_mail_file_locked(&st.store, &auth.username, &auth.role_str);
     if let Some(err) = &migration.error {
@@ -571,9 +641,6 @@ pub async fn test_send(
         recipient_snapshot: None,
     });
     st.store.write_json(&mail_path, &file)?;
-    let hist_path = st.store.bp_path("welcome_test_history.json");
-    let mut hist: Value =
-        read_json(&hist_path).unwrap_or_else(|| json!({"schema": 1, "deliveries": []}));
     if let Some(obj) = hist.as_object_mut() {
         obj.insert("schema".into(), json!(1));
         let arr = obj

@@ -64,14 +64,40 @@ pub fn account_slug(s: &str) -> String {
         .collect()
 }
 
+/// Read and parse JSON while distinguishing a missing file from corrupt state.
+///
+/// Returns `Ok(None)` only when the file does not exist. Any other read error
+/// or malformed JSON returns `Err(...)` so callers can fail closed instead of
+/// silently replacing unreadable Blueprint state with defaults.
+pub fn read_json_checked<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, String> {
+    let label = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    match fs::read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{label} unreadable: {e}")),
+        Ok(raw) => serde_json::from_slice::<T>(&raw)
+            .map(Some)
+            .map_err(|e| format!("{label} is not valid JSON or has an unsupported shape: {e}")),
+    }
+}
+
 /// Redact common secret patterns from a log line or audit detail.
 pub fn redact(input: &str) -> String {
-    const KEYS: [&str; 15] = [
+    const KEYS: [&str; 26] = [
         "password",
+        "password_hash",
         "passwd",
+        "passphrase",
         "pwd",
         "secret",
         "token",
+        "auth_token",
+        "auth_key",
+        "auth",
         "csrf_token",
         "csrf",
         "authorization",
@@ -81,7 +107,13 @@ pub fn redact(input: &str) -> String {
         "api_key",
         "apikey",
         "access_key",
+        "access_token",
         "refresh_token",
+        "id_token",
+        "internal_token",
+        "x-tinsley-internal-token",
+        "credential",
+        "credentials",
     ];
     let lower = input.to_ascii_lowercase();
     let bytes = input.as_bytes();
@@ -325,7 +357,35 @@ mod tests {
             redact("GET /?bp_session=deadbeef&x=1"),
             "GET /?bp_session=[REDACTED]&x=1"
         );
+        assert_eq!(
+            redact("passwd: hunter2 auth=abc123 auth_token: zzz"),
+            "passwd: [REDACTED] auth=[REDACTED] auth_token: [REDACTED]"
+        );
         assert_eq!(redact("no secrets here"), "no secrets here");
+    }
+
+    #[test]
+    fn read_json_checked_separates_missing_from_invalid() {
+        let root = std::env::temp_dir().join(format!(
+            "bp_util_json_test_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let missing = root.join("missing.json");
+        let missing_value: Option<serde_json::Value> = read_json_checked(&missing).unwrap();
+        assert!(missing_value.is_none());
+
+        let corrupt = root.join("corrupt.json");
+        fs::write(&corrupt, b"{not json").unwrap();
+        let err = read_json_checked::<serde_json::Value>(&corrupt).unwrap_err();
+        assert!(err.contains("corrupt.json"), "error was: {err}");
+
+        let valid = root.join("valid.json");
+        fs::write(&valid, b"{\"ok\":true}").unwrap();
+        let parsed: Option<serde_json::Value> = read_json_checked(&valid).unwrap();
+        assert_eq!(parsed.unwrap()["ok"], true);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

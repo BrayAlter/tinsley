@@ -197,7 +197,9 @@ impl FromRequestParts<Arc<crate::AppState>> for AuthUser {
             s.clone()
         };
         let admin = {
-            let file = state.store.load_admins();
+            let file = state.store.try_load_admins().map_err(|e| {
+                ApiError::internal(format!("admins.json could not be read: {e}"))
+            })?;
             file.admins
                 .into_iter()
                 .find(|a| a.username == session.username)

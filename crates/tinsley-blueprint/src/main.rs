@@ -34,7 +34,13 @@ async fn main() {
         .with_target(false)
         .init();
 
-    let cfg = Config::from_env();
+    let cfg = match Config::try_from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("blueprint: configuration error: {e}");
+            std::process::exit(1);
+        }
+    };
     let addr = format!("{}:{}", cfg.host, cfg.port);
     let state = match AppState::new(cfg).await {
         Ok(s) => s,

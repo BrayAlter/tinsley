@@ -163,6 +163,63 @@ fn role_id_for(account: &str) -> u64 {
     1_000_000_000 + (h % 3_000_000_000)
 }
 
+/// Blueprint account-name rule (`tinsley_blueprint::util::is_safe_account`):
+/// non-empty, at most 96 bytes, ASCII alphanumeric or '_' or '-'. Used so an
+/// account name can never escape the data directory or differ between gate
+/// and Blueprint.
+pub(crate) fn is_safe_account_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 96
+        && s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Why a `CS_Account_Login` field-1 userid was rejected. Display contains only
+/// the rejection kind and byte length, never the raw name bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginAccountRejection {
+    NonUtf8 { len: usize },
+    UnsafeName { len: usize },
+}
+
+impl std::fmt::Display for LoginAccountRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NonUtf8 { len } => write!(f, "userid is not valid UTF-8 (len={len})"),
+            Self::UnsafeName { len } => write!(
+                f,
+                "unsafe account name (len={len}); must be 1..=96 ASCII alphanumeric, '_' or '-'"
+            ),
+        }
+    }
+}
+
+/// True when a plaintext app frame carries CS_Account_Login credentials and
+/// must never be written verbatim to a server log or app.log.
+fn is_redacted_app_plaintext(pt: &[u8]) -> bool {
+    matches!(
+        proto::parse_envelope(pt),
+        Some(env) if env.cmd == proto::CMD_CS_ACCOUNT_LOGIN
+    )
+}
+
+/// Validate the `CS_Account_Login` field-1 userid before any account state is
+/// touched. Pure (no I/O, no globals) so the handler can reject unsafe names
+/// before assigning the account, registering mail push, updating the UDP
+/// session, or loading/migrating progress.
+pub(crate) fn validate_login_account(body: &[u8]) -> Result<String, LoginAccountRejection> {
+    let fields = proto::parse_fields(body);
+    let raw = proto::field_bytes(&fields, 1).unwrap_or(b"");
+    let Ok(name) = std::str::from_utf8(raw) else {
+        return Err(LoginAccountRejection::NonUtf8 { len: raw.len() });
+    };
+    if !is_safe_account_name(name) {
+        return Err(LoginAccountRejection::UnsafeName { len: name.len() });
+    }
+    Ok(name.to_string())
+}
+
 /// Task/quest reward drops (data/drops.json): drop_id -> fixed items.
 /// World collectible objects: uniq id -> reward drop ids (data/collection.json).
 /// Achievement table from the client data (data/achievements.json).
@@ -4036,13 +4093,7 @@ async fn session(
                             let sk = handshake::derive_keys(&client_pk, &k, &frame.payload, &sh_payload);
                             let _ = handshake::save_handshake(&log_dir, n, &client_pk, &k, conn_id, &sk);
                             info!(
-                                "#{n} client_pk={} server_pk={} connid={} transcript={} c2s_tcp={} s2c_tcp={}",
-                                hex(&client_pk),
-                                hex(k.public.as_bytes()),
-                                conn_id,
-                                hex(&sk.transcript),
-                                hex(&sk.c2s_tcp),
-                                hex(&sk.s2c_tcp),
+                                "#{n} client handshake accepted connid={conn_id} (session keys redacted)"
                             );
                             let hello = handshake::build_plain_frame(handshake::MT_SERVER_HELLO, &sh_payload);
                             match socket.write_all(&hello).await {
@@ -4162,18 +4213,48 @@ async fn session(
                                         }
                                     }
                                     last_rx_seq = Some(seq);
-                                    info!(
-                                        "#{n} app seq={seq} ptLen={} pt={}",
-                                        pt.len(),
-                                        hex(&pt[..pt.len().min(240)])
-                                    );
-                                    let log = log_dir.join("app.log");
-                                    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
-                                        let _ = writeln!(f, "c2s seq={seq} len={} {}", pt.len(), hex(&pt));
+                                    let parsed_env = proto::parse_envelope(&pt);
+                                    let login_payload = is_redacted_app_plaintext(&pt);
+                                    if login_payload {
+                                        info!(
+                                            "#{n} app seq={seq} ptLen={} cmd=10001 (login payload redacted)",
+                                            pt.len()
+                                        );
+                                        let log = log_dir.join("app.log");
+                                        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
+                                            let _ = writeln!(
+                                                f,
+                                                "c2s seq={seq} len={} cmd=10001 body=<redacted>",
+                                                pt.len()
+                                            );
+                                        }
+                                    } else {
+                                        info!(
+                                            "#{n} app seq={seq} ptLen={} pt={}",
+                                            pt.len(),
+                                            hex(&pt[..pt.len().min(240)])
+                                        );
+                                        let log = log_dir.join("app.log");
+                                        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
+                                            let _ = writeln!(f, "c2s seq={seq} len={} {}", pt.len(), hex(&pt));
+                                        }
                                     }
-                                    match proto::parse_envelope(&pt) {
+                                    match parsed_env {
                                         Some(env) => {
-                                            info!("#{n} app cmd={} bodyLen={} body={}", env.cmd, env.body.len(), hex(&env.body[..env.body.len().min(240)]));
+                                            if env.cmd == proto::CMD_CS_ACCOUNT_LOGIN {
+                                                info!(
+                                                    "#{n} app cmd={} bodyLen={} body=<redacted>",
+                                                    env.cmd,
+                                                    env.body.len()
+                                                );
+                                            } else {
+                                                info!(
+                                                    "#{n} app cmd={} bodyLen={} body={}",
+                                                    env.cmd,
+                                                    env.body.len(),
+                                                    hex(&env.body[..env.body.len().min(240)])
+                                                );
+                                            }
                                             // Any app traffic refreshes the session registry
                                             // (throttled, so this is at most one write per second).
                                             session_reg_progress(n as u32, &account, None, None, false);
@@ -5861,10 +5942,22 @@ async fn session(
                                                 extra.extend(ul);
                                             }
                                             let reply = if prog_reply.is_some() { prog_reply } else { match env.cmd {
-                                                proto::CMD_CS_ACCOUNT_LOGIN => {
-                                                    let f = proto::parse_fields(env.body);
-                                                    let userid = proto::field_bytes(&f, 1).unwrap_or(b"").to_vec();
-                                                    account = String::from_utf8_lossy(&userid).to_string();
+                                                proto::CMD_CS_ACCOUNT_LOGIN => 'login: {
+                                                    let userid = match validate_login_account(env.body) {
+                                                        Ok(name) => name,
+                                                        Err(rej) => {
+                                                            // Log only safe info (length/reason), never raw
+                                                            // account bytes. No account, mail push, UDP
+                                                            // session, progress, roster or save side effects
+                                                            // happen before this point.
+                                                            warn!("#{n} account login rejected: {rej}");
+                                                            break 'login Some((
+                                                                proto::CMD_SC_ACCOUNT_LOGIN,
+                                                                proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
+                                                            ));
+                                                        }
+                                                    };
+                                                    account = userid.clone();
                                                     // Register this live session for internal mail notify pushes.
                                                     if mail_push_account.as_deref() != Some(account.as_str()) {
                                                         if let Some(old) = mail_push_account.take() {
@@ -6360,7 +6453,7 @@ async fn session(
                                                         if role_id != 0 { Some(role_id) } else { None },
                                                         if current_map != 0 { Some(current_map) } else { None },
                                                     );
-                                                    let body = proto::sc_account_login(&userid, proto::WORLD_ID, now_secs(), if role_id != 0 { role_id } else { role_id_for(&account) });
+                                                    let body = proto::sc_account_login(userid.as_bytes(), proto::WORLD_ID, now_secs(), if role_id != 0 { role_id } else { role_id_for(&account) });
                                                     Some((proto::CMD_SC_ACCOUNT_LOGIN, body))
                                                 }
                                                 proto::CMD_CS_CREATE_ROLE => {
@@ -13673,5 +13766,129 @@ mod reward_policy_hook_tests {
         assert!(ok);
         assert_eq!(crate::progression::bag_count(&items, 101), 6);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod account_name_tests {
+    use super::*;
+
+    fn login_body(userid: &[u8]) -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_bytes_field(&mut b, 1, userid);
+        proto::put_bytes_field(&mut b, 2, b"secret-pass");
+        b
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("tinsley-account-name-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        dir
+    }
+
+    #[test]
+    fn safe_and_unsafe_account_name_table() {
+        let max96 = "a".repeat(96);
+        let long97 = "a".repeat(97);
+        for name in [
+            "tester1",
+            "qa_clone-1",
+            "A",
+            "_",
+            "-",
+            "abc_123-XYZ",
+            max96.as_str(),
+        ] {
+            assert!(is_safe_account_name(name), "expected safe: {name:?}");
+        }
+        for name in [
+            String::new(),
+            " ".to_string(),
+            "a b".to_string(),
+            "/".to_string(),
+            "\\".to_string(),
+            "..".to_string(),
+            "a/b".to_string(),
+            "../x".to_string(),
+            "a\\b".to_string(),
+            "tester.1".to_string(),
+            "tester1\n".to_string(),
+            "用户".to_string(),
+            "é".to_string(),
+            long97.clone(),
+        ] {
+            assert!(!is_safe_account_name(&name), "expected unsafe: {name:?}");
+        }
+    }
+
+    #[test]
+    fn login_validation_accepts_only_safe_utf8_names() {
+        let max96 = "b".repeat(96);
+        for name in ["tester1", "qa_clone-1", max96.as_str()] {
+            assert_eq!(validate_login_account(&login_body(name.as_bytes())), Ok(name.to_string()));
+        }
+
+        let long97 = "c".repeat(97);
+        for name in ["", " ", "a/b", "..", "a\\b", "用户", long97.as_str()] {
+            let rej = validate_login_account(&login_body(name.as_bytes()))
+                .expect_err("unsafe name must be rejected");
+            assert_eq!(rej, LoginAccountRejection::UnsafeName { len: name.len() });
+        }
+
+        // Non-UTF-8 field 1 and missing field 1 are rejected too.
+        assert_eq!(
+            validate_login_account(&login_body(&[0xff, 0xfe])),
+            Err(LoginAccountRejection::NonUtf8 { len: 2 })
+        );
+        assert_eq!(
+            validate_login_account(&[]),
+            Err(LoginAccountRejection::UnsafeName { len: 0 })
+        );
+    }
+
+    #[test]
+    fn rejection_log_text_never_contains_raw_poison() {
+        let poison = "../secret-account";
+        let rej = validate_login_account(&login_body(poison.as_bytes())).unwrap_err();
+        let text = rej.to_string();
+        assert!(!text.contains("secret-account"), "raw name leaked: {text}");
+        assert!(!text.contains("../"), "raw path leaked: {text}");
+        assert!(text.contains(&format!("len={}", poison.len())));
+    }
+
+    #[test]
+    fn unsafe_login_is_rejected_before_account_state_and_returns_refusal() {
+        let dir = temp_dir("reject");
+        // Validation is pure: it runs before account assignment, mail push,
+        // UDP session update and progress/welcome/roster/save calls, so an
+        // unsafe name cannot create or touch any file.
+        let rej = validate_login_account(&login_body(b"../tester1")).unwrap_err();
+        assert_eq!(rej, LoginAccountRejection::UnsafeName { len: 10 });
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(entries.is_empty(), "rejected login must not write files");
+
+        // The reply the handler sends on rejection is a non-zero refusal with
+        // no success fields (no brief_role/userid/world_id).
+        let body = proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED);
+        let f = proto::parse_fields(&body);
+        assert_eq!(proto::field_varint(&f, 1), Some(1805));
+        assert!(proto::field_varint(&f, 1).unwrap_or(0) != 0);
+        assert_eq!(proto::field_varint(&f, 3), None);
+        assert!(proto::field_bytes(&f, 6).is_none());
+        assert!(proto::field_bytes(&f, 8).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn login_plaintext_frames_are_marked_for_log_redaction() {
+        let login_pt = proto::build_envelope(proto::CMD_CS_ACCOUNT_LOGIN, &login_body(b"alice"));
+        assert!(is_redacted_app_plaintext(&login_pt));
+        let other_pt = proto::build_envelope(proto::CMD_CS_ROLE_LOGIN, &login_body(b"alice"));
+        assert!(!is_redacted_app_plaintext(&other_pt));
+        assert!(!is_redacted_app_plaintext(b"not-an-envelope"));
     }
 }

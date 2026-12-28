@@ -313,7 +313,110 @@ fn status(dir: &str, cmd: u32, len: usize) {
     }
 }
 
+/// `CS_Account_Login` fields that carry authentication secrets:
+/// 2 `passwd`, 8 `channel_token`, 9 `hei_token`, 10 `channel_uid`.
+const LOGIN_SECRET_FIELDS: [u32; 4] = [2, 8, 9, 10];
+
+/// Return the body that is safe to write to the capture log.
+///
+/// c2s `CS_Account_Login` (10001) bodies have the payload bytes of sensitive
+/// fields replaced with `'*'` (same length) while tags, exact length-varint
+/// bytes, field order and all non-secret fields are preserved verbatim. That
+/// keeps the captured protobuf valid and the JSONL `len`/body byte length
+/// consistent with the original frame. All other frames are unchanged.
+fn redact_capture_body<'a>(dir: &str, cmd: u32, body: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    if dir == "c2s" && cmd == proto::CMD_CS_ACCOUNT_LOGIN {
+        std::borrow::Cow::Owned(redact_account_login_body(body))
+    } else {
+        std::borrow::Cow::Borrowed(body)
+    }
+}
+
+/// Mask password/token fields in a `CS_Account_Login` body while preserving
+/// valid protobuf framing and the exact byte length. Malformed input fails
+/// closed by masking every byte with `'*'` so secret bytes can never be
+/// written to a capture file.
+fn redact_account_login_body(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut i = 0usize;
+    while i < body.len() {
+        let key_start = i;
+        let Some(key) = proto::get_varint(body, &mut i) else {
+            return vec![b'*'; body.len()];
+        };
+        let field = (key >> 3) as u32;
+        let wire = (key & 7) as u8;
+        let secret = LOGIN_SECRET_FIELDS.contains(&field);
+        match wire {
+            0 => {
+                let value_start = i;
+                if proto::get_varint(body, &mut i).is_none() {
+                    return vec![b'*'; body.len()];
+                }
+                if secret {
+                    // Sensitive fields are `bytes` in CS_Account_Login; if a
+                    // client ever sent one as varint, do not copy raw value
+                    // bytes: replace the value with 0 (still valid wire).
+                    out.extend_from_slice(&body[key_start..value_start]);
+                    out.push(0);
+                } else {
+                    out.extend_from_slice(&body[key_start..i]);
+                }
+            }
+            1 => {
+                if i + 8 > body.len() {
+                    return vec![b'*'; body.len()];
+                }
+                let end = i + 8;
+                out.extend_from_slice(&body[key_start..i]);
+                if secret {
+                    out.extend(std::iter::repeat(b'*').take(8));
+                } else {
+                    out.extend_from_slice(&body[i..end]);
+                }
+                i = end;
+            }
+            2 => {
+                let Some(len) = proto::get_varint(body, &mut i) else {
+                    return vec![b'*'; body.len()];
+                };
+                let len = len as usize;
+                let Some(end) = i.checked_add(len) else {
+                    return vec![b'*'; body.len()];
+                };
+                if end > body.len() {
+                    return vec![b'*'; body.len()];
+                }
+                // Copy tag + exact length-varint bytes, then payload.
+                out.extend_from_slice(&body[key_start..i]);
+                if secret {
+                    out.extend(std::iter::repeat(b'*').take(len));
+                } else {
+                    out.extend_from_slice(&body[i..end]);
+                }
+                i = end;
+            }
+            5 => {
+                if i + 4 > body.len() {
+                    return vec![b'*'; body.len()];
+                }
+                let end = i + 4;
+                out.extend_from_slice(&body[key_start..i]);
+                if secret {
+                    out.extend(std::iter::repeat(b'*').take(4));
+                } else {
+                    out.extend_from_slice(&body[i..end]);
+                }
+                i = end;
+            }
+            _ => return vec![b'*'; body.len()],
+        }
+    }
+    out
+}
+
 /// One recorded event as a JSON line. `body` is hex, so nothing needs quoting.
+/// Login credentials are redacted here for every capture path.
 fn rec(
     file: &Arc<std::sync::Mutex<File>>,
     t0: &std::time::Instant,
@@ -322,13 +425,14 @@ fn rec(
     cmd: u32,
     body: &[u8],
 ) {
+    let body = redact_capture_body(dir, cmd, body);
     let t_ms = t0.elapsed().as_millis() as u64;
     log_msg(
         file,
         format!(
             "{{\"t_ms\":{t_ms},\"dir\":\"{dir}\",\"kind\":\"{kind}\",\"cmd\":{cmd},\"len\":{},\"body\":\"{}\"}}",
             body.len(),
-            hex(body)
+            hex(body.as_ref())
         ),
     );
 }
@@ -586,7 +690,10 @@ pub async fn run(
                                 status("c2s", env.cmd, env.body.len());
                                 rec(&f1, &t0_a, "c2s", "app", env.cmd, &env.body)
                             }
-                            None => rec(&f1, &t0_a, "c2s", "app_unparsed", 0, &pt[..pt.len().min(120)]),
+                            // An unparseable envelope cannot be attributed to a
+                            // command, so fail closed and do not persist raw
+                            // plaintext that might hold login credentials.
+                            None => rec(&f1, &t0_a, "c2s", "app_unparsed", 0, &[]),
                         }
                     } else {
                         rec(&f1, &t0_a, "c2s", "data", 0, &pt[..pt.len().min(64)]);
@@ -629,7 +736,9 @@ pub async fn run(
                                 status("s2c", env.cmd, env.body.len());
                                 rec(&f2, &t0_b, "s2c", "app", env.cmd, &env.body)
                             }
-                            None => rec(&f2, &t0_b, "s2c", "app_unparsed", 0, &pt[..pt.len().min(120)]),
+                            // Fail closed here too: raw s2c plaintext whose
+                            // command cannot be parsed is not persisted.
+                            None => rec(&f2, &t0_b, "s2c", "app_unparsed", 0, &[]),
                         }
                     } else {
                         rec(&f2, &t0_b, "s2c", "data", 0, &pt[..pt.len().min(64)]);
@@ -658,4 +767,127 @@ pub async fn run(
         let _ = f.flush();
     }
     info!("#{n} mitm closed");
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    const SECRETS: [&[u8]; 4] = [
+        b"p@ssw0rd-SECRET",
+        b"channel-token-SECRET",
+        b"hei-token-SECRET",
+        b"channel-uid-SECRET",
+    ];
+
+    fn login_body() -> Vec<u8> {
+        let mut b = Vec::new();
+        proto::put_bytes_field(&mut b, 1, b"tester1");
+        proto::put_bytes_field(&mut b, 2, SECRETS[0]);
+        proto::put_bytes_field(&mut b, 4, b"1.0.1.16");
+        proto::put_bytes_field(&mut b, 8, SECRETS[1]);
+        proto::put_bytes_field(&mut b, 9, SECRETS[2]);
+        proto::put_bytes_field(&mut b, 10, SECRETS[3]);
+        proto::put_varint_field(&mut b, 18, 3);
+        b
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("tinsley-mitm-redact-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        dir
+    }
+
+    #[test]
+    fn c2s_login_body_redacts_secret_fields_and_preserves_framing() {
+        let body = login_body();
+        let red = redact_capture_body("c2s", proto::CMD_CS_ACCOUNT_LOGIN, &body);
+        let bytes = red.as_ref();
+        assert_eq!(bytes.len(), body.len(), "capture len stays consistent");
+
+        // Username and non-secret fields survive; field order is unchanged.
+        assert!(bytes.windows(b"tester1".len()).any(|w| w == b"tester1"));
+        let fields = proto::parse_fields(bytes);
+        assert_eq!(proto::field_bytes(&fields, 1), Some(&b"tester1"[..]));
+        assert_eq!(proto::field_bytes(&fields, 4), Some(&b"1.0.1.16"[..]));
+        assert_eq!(proto::field_varint(&fields, 18), Some(3));
+
+        // Sensitive fields remain present with the same length, all '*'.
+        for (num, secret) in [(2u32, SECRETS[0]), (8, SECRETS[1]), (9, SECRETS[2]), (10, SECRETS[3])] {
+            let masked = proto::field_bytes(&fields, num)
+                .unwrap_or_else(|| panic!("field {num} missing after redaction"));
+            assert_eq!(masked.len(), secret.len(), "field {num} length preserved");
+            assert!(masked.iter().all(|&b| b == b'*'), "field {num} not masked");
+        }
+        let sensitive_count = fields
+            .iter()
+            .filter(|f| matches!(f, proto::Field::Bytes(n, _) if LOGIN_SECRET_FIELDS.contains(n)))
+            .count();
+        assert_eq!(sensitive_count, 4, "all sensitive fields kept in place");
+
+        // No password or token byte sequence appears in the captured bytes.
+        for secret in SECRETS {
+            assert!(
+                !bytes.windows(secret.len()).any(|w| w == secret),
+                "secret leaked into capture bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn non_login_and_s2c_frames_are_unchanged() {
+        let body = login_body();
+        let other_cmd = redact_capture_body("c2s", proto::CMD_CS_ROLE_LOGIN, &body);
+        assert_eq!(other_cmd.as_ref(), body.as_slice());
+        let s2c = redact_capture_body("s2c", proto::CMD_CS_ACCOUNT_LOGIN, &body);
+        assert_eq!(s2c.as_ref(), body.as_slice());
+    }
+
+    #[test]
+    fn malformed_login_body_fails_closed_with_no_secret_bytes() {
+        // Field 2 claims 40 bytes but only carries 12: parse fails closed.
+        let mut bad = Vec::new();
+        proto::put_tag(&mut bad, 2, 2);
+        proto::put_varint(&mut bad, 40);
+        bad.extend_from_slice(b"short-secret");
+        let red = redact_account_login_body(&bad);
+        assert_eq!(red.len(), bad.len());
+        assert!(red.iter().all(|&b| b == b'*'));
+        assert!(!red.windows(b"short-secret".len()).any(|w| w == b"short-secret"));
+    }
+
+    #[test]
+    fn recorder_jsonl_contains_no_login_secrets() {
+        let dir = temp_dir("rec");
+        let path = dir.join("mitm-test.log");
+        let file = Arc::new(std::sync::Mutex::new(File::create(&path).expect("log file")));
+        let t0 = std::time::Instant::now();
+        let body = login_body();
+        let envelope = proto::build_envelope(proto::CMD_CS_ACCOUNT_LOGIN, &body);
+        let env = proto::parse_envelope(&envelope).expect("login envelope parses");
+        assert_eq!(env.cmd, proto::CMD_CS_ACCOUNT_LOGIN);
+        assert_eq!(env.body, body.as_slice());
+        rec(&file, &t0, "c2s", "app", env.cmd, env.body);
+        drop(file);
+
+        let line = std::fs::read_to_string(&path).expect("line");
+        assert!(line.contains("\"cmd\":10001"), "capture line: {line}");
+        assert!(line.contains(&format!("\"len\":{}", body.len())));
+        assert!(line.contains(&hex(b"tester1")), "username kept in capture");
+        for secret in SECRETS {
+            assert!(
+                !line.contains(&hex(secret)),
+                "secret hex leaked into JSONL: {line}"
+            );
+            assert!(
+                !line.contains(std::str::from_utf8(secret).unwrap()),
+                "secret text leaked into JSONL: {line}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
