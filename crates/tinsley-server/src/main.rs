@@ -8,6 +8,7 @@ mod attributes;
 mod battle_codec;
 mod cases;
 mod config;
+mod encounter_rewards;
 mod gateway;
 mod g3;
 mod handshake;

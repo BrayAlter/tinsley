@@ -36,6 +36,21 @@ export interface AuthStatus {
   product: string;
   tagline: string;
   environment?: EnvironmentInfo;
+  phase?: string;
+  stage?: string;
+  version?: string;
+  release?: {
+    phase?: string;
+    stage?: string;
+    version?: string;
+    mode?: string;
+    commit_short?: string;
+    commit_source?: string;
+    branch?: string;
+    working_tree_dirty?: boolean | null;
+    build_time_ms?: number | null;
+    verified_tag?: string;
+  } | null;
 }
 
 export interface LoginResponse {
@@ -50,14 +65,41 @@ export interface MeResponse {
 
 export type FeatureStatus = 'implemented' | 'partial' | 'unavailable' | 'evidence_blocked';
 
+export interface FeatureTechnical {
+  mode?: string;
+  endpoints?: string[];
+  storage?: string[];
+  migrations?: string[];
+  implementation?: string;
+}
+
+export interface FeatureDiagnostics {
+  blockers?: string[];
+  failure_mode?: string;
+}
+
 export interface Feature {
   id: string;
   label: string;
   status: FeatureStatus;
+  /** Short operator-facing explanation (no implementation internals). */
   note: string;
+  /** Implementation details (endpoints, storage, migrations, notes). */
+  technical?: FeatureTechnical;
+  /** Failure blockers and failure-mode notes. */
+  diagnostics?: FeatureDiagnostics;
 }
 
-export interface CapabilitiesResponse {
+export interface CapabilitiesMeta {
+  mode?: string;
+  database_mode?: boolean;
+  account_api_configured?: boolean;
+  phase?: string;
+  stage?: string;
+  capability_schema?: number;
+}
+
+export interface CapabilitiesResponse extends CapabilitiesMeta {
   features: Feature[];
 }
 
@@ -966,6 +1008,8 @@ export interface DbAccountSummary {
   online_sessions: number;
   account_class?: string | null;
   account_class_basis?: string | null;
+  protected?: boolean;
+  mutation_gate?: string | null;
   source?: string | null;
 }
 
@@ -977,6 +1021,7 @@ export interface DbAccountListResponse {
   database_mode: boolean;
   source: string;
   account_api_configured: boolean;
+  protected_accounts?: string[];
 }
 
 export interface DbOnlineSession {
@@ -1020,6 +1065,8 @@ export interface DbAccountDetail {
   recent_admin_audit: DbAuditRow[];
   account_class?: string | null;
   account_class_basis?: string | null;
+  protected?: boolean;
+  mutation_gate?: string | null;
   database_mode: boolean;
   persistence: Record<string, unknown>;
 }

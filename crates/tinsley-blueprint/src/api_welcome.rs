@@ -319,12 +319,67 @@ fn validate_state_files(st: &AppState) -> ApiResult<()> {
     Ok(())
 }
 
+/// Stable admin-facing explanation of Welcome Mail delivery/claim semantics.
+/// Included in every Welcome state response (file and database mode) so the
+/// immutable registration-time snapshot behavior is explicit to operators.
+fn delivery_semantics() -> Value {
+    json!({
+        "summary": "Welcome Mail is delivered once when an account is registered, as an immutable snapshot of the template revision active at that moment.",
+        "registration_snapshot": "Registration copies the active revision's sender, subject, body and attachments into game.welcome_deliveries (mode='automatic'). That row is the entitlement; later template edits never rewrite it.",
+        "active_changes_scope": "Publishing, activating, enabling or disabling a template revision affects only accounts registered after the change. It never edits, re-sends or supplements an existing account's Welcome mail.",
+        "empty_snapshot_no_backfill": "A delivery snapshot with zero attachments stays empty forever. If an account registered while the active revision had no attachments, activating a later revision with attachments does NOT backfill that existing entitlement; only newly registered accounts receive the new revision's attachments.",
+        "claim_semantics": "The game server owns mailbox state. Claiming a Welcome mail grants its snapshotted attachments exactly once; repeat claims are idempotent no-ops and never grant extra items, wallet or characters. game.welcome_deliveries.claimed_at is stamped once for statistics.",
+        "test_delivery": "Test sends create distinguishable [Test] mail rows and never create or modify an automatic registration entitlement.",
+        "authority_boundary": "Blueprint configures template revisions and exposes read-only statistics; automatic entitlement creation, attachment grants and mailbox claim/read/delete are server-owned.",
+        "immutable_delivery_fields": ["mail_id", "account_id", "entitlement_key", "mode", "template_revision", "sender", "subject", "body", "attachments"],
+        "mutable_delivery_fields": ["delivered_at", "claimed_at"],
+    })
+}
+
+fn revision_with_count(rev: &WelcomeRevision) -> Value {
+    json!({
+        "revision": rev.revision,
+        "template": rev.template,
+        "attachment_count": rev.template.attachments.len(),
+        "activated_at_ms": rev.activated_at_ms,
+        "activated_by": rev.activated_by,
+    })
+}
+
+/// Attach computed snapshot metadata to a file-ledger delivery entry without
+/// altering the stored ledger row.
+fn enrich_delivery_entry(d: &Value) -> Value {
+    let mut out = d.clone();
+    if let Some(obj) = out.as_object_mut() {
+        if !obj.contains_key("template_revision") {
+            obj.insert("template_revision".into(), Value::Null);
+        }
+        let count = obj
+            .get("attachments")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .or_else(|| {
+                obj.get("attachments_resolved")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+            });
+        if let Some(c) = count {
+            obj.insert("attachment_count".into(), json!(c));
+        } else if !obj.contains_key("attachment_count") {
+            obj.insert("attachment_count".into(), Value::Null);
+        }
+    }
+    out
+}
+
 fn state_value(
     st: &AppState,
     doc: WelcomeDoc,
     automatic: Vec<Value>,
     tests: Vec<Value>,
 ) -> ApiResult<Value> {
+    let automatic: Vec<Value> = automatic.iter().map(enrich_delivery_entry).collect();
+    let tests: Vec<Value> = tests.iter().map(enrich_delivery_entry).collect();
     let auto_delivered = automatic.len();
     let auto_claimed = automatic
         .iter()
@@ -334,24 +389,36 @@ fn state_value(
                 .unwrap_or(false)
         })
         .count();
+    let active_revision = doc.active.as_ref().map(|r| r.revision);
+    let active_attachment_count = doc
+        .active
+        .as_ref()
+        .map(|r| r.template.attachments.len())
+        .unwrap_or(0);
+    let revisions: Vec<Value> = doc.revisions.iter().map(revision_with_count).collect();
+    let active = doc.active.as_ref().map(revision_with_count);
     let stats = json!({
         "automatic_delivered": auto_delivered,
         "automatic_claimed": auto_claimed,
         "automatic_unclaimed": auto_delivered.saturating_sub(auto_claimed),
         "test_delivered": tests.len(),
+        "active_template_revision": active_revision,
+        "active_attachment_count": active_attachment_count,
+        "snapshot_metadata_available": true,
         "automatic": automatic,
         "tests": tests,
     });
     Ok(json!({
         "schema": doc.schema,
         "enabled": doc.enabled,
-        "active": doc.active,
+        "active": active,
         "draft": doc.draft,
-        "revisions": doc.revisions,
+        "revisions": revisions,
         "next_revision": doc.next_revision,
         "updated_at_ms": doc.updated_at_ms,
         "updated_by": doc.updated_by,
         "stats": stats,
+        "delivery_semantics": delivery_semantics(),
         "audit": audit_recent(st, 30),
         "persistence": {
             "template_file": "blueprint/welcome_mail.json",
@@ -696,7 +763,11 @@ async fn db_revisions(rt: &crate::db::DbRuntime) -> ApiResult<Vec<WelcomeRevisio
     Ok(out)
 }
 
-async fn db_welcome_stats(rt: &crate::db::DbRuntime) -> ApiResult<Value> {
+async fn db_welcome_stats(
+    rt: &crate::db::DbRuntime,
+    active_revision: Option<i64>,
+    active_attachment_count: usize,
+) -> ApiResult<Value> {
     use sqlx::Row;
     let automatic_total: i64 = sqlx::query_scalar(
         "SELECT count(d.mail_id) FROM game.welcome_deliveries d WHERE d.mode = 'automatic'",
@@ -747,6 +818,9 @@ async fn db_welcome_stats(rt: &crate::db::DbRuntime) -> ApiResult<Value> {
             "account": row.try_get::<Option<String>, _>("username_display").ok().flatten(),
             "entitlement_key": row.try_get::<String, _>("entitlement_key").unwrap_or_default(),
             "mode": mode,
+            "template_revision": Value::Null,
+            "attachment_count": Value::Null,
+            "snapshot_metadata_available": false,
             "delivered_at_ms": delivered_at.map(crate::db::ts_ms),
             "claimed_at_ms": claimed_at.map(crate::db::ts_ms),
             "expires_at_ms": expires_at.map(crate::db::ts_ms),
@@ -762,6 +836,10 @@ async fn db_welcome_stats(rt: &crate::db::DbRuntime) -> ApiResult<Value> {
         "automatic_claimed": automatic_claimed,
         "automatic_unclaimed": automatic_total.saturating_sub(automatic_claimed),
         "test_delivered": test_total,
+        "active_template_revision": active_revision,
+        "active_attachment_count": active_attachment_count,
+        "snapshot_metadata_available": false,
+        "snapshot_metadata_note": "Blueprint's read-only column grant on game.welcome_deliveries exposes entitlement_key/mode/expires_at and mailbox timestamps only, so per-delivery template_revision/attachment_count are not readable in database mode without a least-privilege view/grant migration (out of scope here); they are returned as null. The immutable values remain authoritative in game.welcome_deliveries, and active revision/attachment_count are shown from admin.welcome_template_revisions.",
         "automatic": automatic,
         "tests": tests,
         "ledger_source": "game.welcome_deliveries LEFT JOIN game.account_mail (latest 500 per list)",
@@ -779,7 +857,17 @@ async fn db_welcome_state(st: &Arc<AppState>) -> ApiResult<Value> {
     let active_rev = active_state
         .active_revision
         .and_then(|r| revisions.iter().find(|x| x.revision == r as u64).cloned());
-    let max_rev = revisions.iter().map(|r| r.revision).max().unwrap_or(0);
+    let active_attachment_count = active_rev
+        .as_ref()
+        .map(|r| r.template.attachments.len())
+        .unwrap_or(0);
+    let revisions: Vec<Value> = revisions.iter().map(revision_with_count).collect();
+    let active = active_rev.as_ref().map(revision_with_count);
+    let max_rev = revisions
+        .iter()
+        .filter_map(|r| r.get("revision").and_then(|v| v.as_u64()))
+        .max()
+        .unwrap_or(0);
     let next_revision = max_rev + 1;
     let draft = rt.get_welcome_draft();
     let draft_value = draft
@@ -796,12 +884,17 @@ async fn db_welcome_state(st: &Arc<AppState>) -> ApiResult<Value> {
         .clone()
         .or_else(|| draft.as_ref().map(|d| d.updated_by.clone()))
         .unwrap_or_default();
-    let stats = db_welcome_stats(rt).await?;
+    let stats = db_welcome_stats(
+        rt,
+        active_state.active_revision,
+        active_attachment_count,
+    )
+    .await?;
     let audit = audit_recent(st, 30);
     Ok(json!({
         "schema": 1,
         "enabled": active_state.enabled,
-        "active": active_rev,
+        "active": active,
         "active_revision": active_state.active_revision,
         "draft": draft_value,
         "revisions": revisions,
@@ -809,6 +902,7 @@ async fn db_welcome_state(st: &Arc<AppState>) -> ApiResult<Value> {
         "updated_at_ms": updated_at_ms,
         "updated_by": updated_by,
         "stats": stats,
+        "delivery_semantics": delivery_semantics(),
         "audit": audit,
         "database_mode": true,
         "persistence": {

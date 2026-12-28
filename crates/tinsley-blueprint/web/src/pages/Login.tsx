@@ -39,6 +39,11 @@ export function LoginPage({
   const tagline = authStatus?.tagline || TAGLINE;
   const initialized = authStatus ? authStatus.initialized : null;
   const environment = normalizeEnvironment(authStatus?.environment);
+  const phase = authStatus?.phase || authStatus?.release?.phase || '';
+  const stage = authStatus?.stage || authStatus?.release?.stage || '';
+  const releaseMode = authStatus?.release?.mode || '';
+  const phaseLine = [phase, stage].filter(Boolean).join(' · ');
+  const modeLine = releaseMode === 'database' ? 'Database mode' : 'Local control plane';
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -110,7 +115,10 @@ export function LoginPage({
         </div>
 
         <div className="login-stage-foot">
-          <span>Local control plane</span>
+          <span>
+            {phaseLine ? `${phaseLine} · ` : ''}
+            {modeLine}
+          </span>
           <span className="dot-sep" aria-hidden="true">
             ·
           </span>

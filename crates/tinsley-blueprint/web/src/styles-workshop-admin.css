@@ -1537,3 +1537,58 @@
     transition: none;
   }
 }
+
+/* ------------------------------------------------------------------
+   Capabilities — metadata & technical details
+   ------------------------------------------------------------------ */
+
+.cap-notice-details {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.cap-notice-details summary {
+  cursor: pointer;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--gold-bright);
+}
+
+.cap-notice-blockers {
+  margin: 5px 0 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.settings-page .cap-meta-row {
+  margin-top: 2px;
+}
+
+.settings-page .cap-row-tech {
+  margin-top: 7px;
+  font-size: 11.5px;
+}
+
+.settings-page .cap-row-tech summary {
+  cursor: pointer;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--slate);
+}
+
+.settings-page .cap-row-tech .kv {
+  margin-top: 6px;
+}
+
+.settings-page .cap-blockers {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}

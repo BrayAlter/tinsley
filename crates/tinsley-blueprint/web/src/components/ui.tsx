@@ -363,6 +363,7 @@ export function CapabilityNotice({ id, compact = true }: { id: string; compact?:
   const feature = findCapability(features, id);
   if (!feature || feature.status === 'implemented') return null;
   const blocked = featureBlocks(feature);
+  const blockers = feature.diagnostics?.blockers ?? [];
   return (
     <InlineAlert
       tone={blocked ? 'warn' : 'gold'}
@@ -371,6 +372,16 @@ export function CapabilityNotice({ id, compact = true }: { id: string; compact?:
       title={`${feature.label || feature.id} — ${feature.status.replace('_', ' ')}`}
     >
       {feature.note || (blocked ? 'This capability is unavailable in this build.' : 'This capability is partially implemented.')}
+      {blockers.length > 0 ? (
+        <details className="cap-notice-details">
+          <summary>Why this is limited</summary>
+          <ul className="cap-notice-blockers">
+            {blockers.map((b, i) => (
+              <li key={i}>{b}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </InlineAlert>
   );
 }

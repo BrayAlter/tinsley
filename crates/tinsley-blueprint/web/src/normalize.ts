@@ -8,6 +8,7 @@ import type {
   AdminsResponse,
   AuditEntry,
   BuildsInfo,
+  CapabilitiesMeta,
   CapabilitiesResponse,
   CatalogItem,
   CatalogItemDetail,
@@ -85,18 +86,54 @@ export function normalizeCapabilities(raw: unknown): Feature[] {
     .map((f) => {
       const r = rec(f);
       const status = str(r.status, 'unavailable');
-      return {
+      const techRaw = r.technical && typeof r.technical === 'object' && !Array.isArray(r.technical) ? rec(r.technical) : null;
+      const diagRaw = r.diagnostics && typeof r.diagnostics === 'object' && !Array.isArray(r.diagnostics) ? rec(r.diagnostics) : null;
+      const list = (value: unknown): string[] | undefined =>
+        Array.isArray(value) ? value.map((v) => text(v)).filter(Boolean) : undefined;
+      const feature: Feature = {
         id: str(r.id),
         label: str(r.label, str(r.id)),
         status: (['implemented', 'partial', 'unavailable', 'evidence_blocked'].includes(status) ? status : 'unavailable') as Feature['status'],
         note: str(r.note),
       };
+      if (techRaw) {
+        feature.technical = {
+          mode: nullableStr(techRaw.mode) ?? undefined,
+          endpoints: list(techRaw.endpoints),
+          storage: list(techRaw.storage),
+          migrations: list(techRaw.migrations),
+          implementation: nullableStr(techRaw.implementation) ?? undefined,
+        };
+      }
+      if (diagRaw) {
+        feature.diagnostics = {
+          blockers: list(diagRaw.blockers),
+          failure_mode: nullableStr(diagRaw.failure_mode) ?? undefined,
+        };
+      }
+      return feature;
     })
     .filter((f) => f.id !== '' || f.label !== '');
 }
 
+export function normalizeCapabilitiesMeta(raw: unknown): CapabilitiesMeta {
+  const obj = rec(raw);
+  const out: CapabilitiesMeta = {};
+  const mode = nullableStr(obj.mode);
+  if (mode) out.mode = mode;
+  if (typeof obj.database_mode === 'boolean') out.database_mode = obj.database_mode;
+  if (typeof obj.account_api_configured === 'boolean') out.account_api_configured = obj.account_api_configured;
+  const phase = nullableStr(obj.phase);
+  if (phase) out.phase = phase;
+  const stage = nullableStr(obj.stage);
+  if (stage) out.stage = stage;
+  const schema = toNum(obj.capability_schema);
+  if (schema !== null) out.capability_schema = schema;
+  return out;
+}
+
 export function normalizeCapabilitiesResponse(raw: unknown): CapabilitiesResponse {
-  return { features: normalizeCapabilities(raw) };
+  return { ...normalizeCapabilitiesMeta(raw), features: normalizeCapabilities(raw) };
 }
 
 /* Services */
@@ -151,11 +188,30 @@ export function normalizeEnvironment(raw: unknown): EnvironmentInfo {
 
 export function normalizeAuthStatus(raw: unknown): import('./types').AuthStatus {
   const o = rec(raw);
+  const relRaw = o.release && typeof o.release === 'object' && !Array.isArray(o.release) ? rec(o.release) : null;
+  const release = relRaw
+    ? {
+        phase: nullableStr(relRaw.phase) ?? undefined,
+        stage: nullableStr(relRaw.stage) ?? undefined,
+        version: nullableStr(relRaw.version) ?? undefined,
+        mode: nullableStr(relRaw.mode) ?? undefined,
+        commit_short: nullableStr(relRaw.commit_short) ?? undefined,
+        commit_source: nullableStr(relRaw.commit_source) ?? undefined,
+        branch: nullableStr(relRaw.branch) ?? undefined,
+        working_tree_dirty: typeof relRaw.working_tree_dirty === 'boolean' ? relRaw.working_tree_dirty : null,
+        build_time_ms: toNum(relRaw.build_time_ms),
+        verified_tag: nullableStr(relRaw.verified_tag) ?? undefined,
+      }
+    : null;
   return {
     initialized: Boolean(o.initialized),
     product: str(o.product),
     tagline: str(o.tagline),
     environment: normalizeEnvironment(o.environment),
+    phase: nullableStr(o.phase) ?? undefined,
+    stage: nullableStr(o.stage) ?? undefined,
+    version: nullableStr(o.version) ?? undefined,
+    release,
   };
 }
 

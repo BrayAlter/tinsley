@@ -266,6 +266,27 @@ pub struct Config {
     pub bootstrap_password: Option<String>,
     /// Explicit database-mode gate (disabled by default; default file mode unchanged).
     pub db: DbModeConfig,
+    /// Account UUIDs that database-mode account mutations must never target.
+    /// Always includes the protected owner account; extra UUIDs can be added
+    /// through `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` (comma-separated).
+    pub protected_account_ids: Vec<String>,
+}
+
+/// Owner account UUID that database-mode account mutations must never modify.
+pub const DEFAULT_PROTECTED_ACCOUNT_ID: &str = "<SESSION01_ACCOUNT_UUID>";
+
+fn parse_protected_account_ids(raw: Option<&str>) -> Vec<String> {
+    let mut ids = vec![DEFAULT_PROTECTED_ACCOUNT_ID.to_string()];
+    for part in raw.unwrap_or("").split(',') {
+        let v = part.trim().to_ascii_lowercase();
+        if v.is_empty() || v.len() > 64 || v.chars().any(|c| !c.is_ascii_hexdigit() && c != '-') {
+            continue;
+        }
+        if !ids.contains(&v) {
+            ids.push(v);
+        }
+    }
+    ids
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -410,7 +431,16 @@ impl Config {
             probe_system: var_opt("TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE").is_none(),
             bootstrap_password: var_opt("TINSLEY_BLUEPRINT_OWNER_PASSWORD"),
             db,
+            protected_account_ids: parse_protected_account_ids(
+                var_opt("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS").as_deref(),
+            ),
         })
+    }
+
+    /// True when database-mode account mutations must refuse this account id.
+    pub fn is_protected_account(&self, account_id: &str) -> bool {
+        let id = account_id.trim().to_ascii_lowercase();
+        !id.is_empty() && self.protected_account_ids.iter().any(|p| p == &id)
     }
 
     pub fn from_env() -> Self {
@@ -441,6 +471,7 @@ impl Config {
             probe_system: false,
             bootstrap_password: var_opt("TINSLEY_BLUEPRINT_OWNER_PASSWORD"),
             db: DbModeConfig::default(),
+            protected_account_ids: vec![DEFAULT_PROTECTED_ACCOUNT_ID.to_string()],
         }
     }
 

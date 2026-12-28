@@ -46,6 +46,40 @@ fn require_account_api<'a>(rt: &'a db::DbRuntime) -> ApiResult<&'a db::AccountAp
     Ok(api)
 }
 
+/// Fail closed when a mutation targets a protected account (the owner account
+/// is always protected; extra UUIDs can be configured). This check runs before
+/// any server API request, audit write or state change.
+fn require_mutable_account(st: &AppState, account_id: &str) -> ApiResult<()> {
+    if st.cfg.is_protected_account(account_id) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            "PROTECTED_ACCOUNT",
+            format!(
+                "account '{account_id}' is protected and cannot be modified by Blueprint; no state change was attempted"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn annotate_protected(st: &AppState, value: &mut Value) {
+    if let Some(obj) = value.as_object_mut() {
+        let id = obj
+            .get("account_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let protected = st.cfg.is_protected_account(&id);
+        obj.insert("protected".into(), json!(protected));
+        if protected {
+            obj.insert(
+                "mutation_gate".into(),
+                json!("protected_account: Blueprint refuses status/session/credential mutations"),
+            );
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct AccountListQuery {
     pub q: Option<String>,
@@ -75,8 +109,11 @@ pub async fn list(
     }
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
-    let (total, accounts) =
+    let (total, mut accounts) =
         db::list_accounts_view(rt.pool(), q.q.as_deref(), status, limit, offset).await?;
+    for account in accounts.iter_mut() {
+        annotate_protected(&st, account);
+    }
     Ok(Json(json!({
         "total": total,
         "limit": limit,
@@ -85,6 +122,7 @@ pub async fn list(
         "database_mode": true,
         "source": "game.v_account_summary",
         "account_api_configured": rt.account_api_configured(),
+        "protected_accounts": st.cfg.protected_account_ids,
     })))
 }
 
@@ -98,7 +136,8 @@ pub async fn detail(
     let Some((account_id, base)) = db::find_account(rt.pool(), &id).await? else {
         return Err(ApiError::not_found(format!("account '{id}' not found")));
     };
-    let out = db::account_detail_json(rt.pool(), account_id, base).await?;
+    let mut out = db::account_detail_json(rt.pool(), account_id, base).await?;
+    annotate_protected(&st, &mut out);
     Ok(Json(out))
 }
 
@@ -125,6 +164,7 @@ pub async fn set_status(
             "action must be one of suspend, restore, disable, delete",
         ));
     }
+    require_mutable_account(&st, &account_id)?;
     if req.confirm.trim().to_ascii_lowercase() != account_id.to_ascii_lowercase() {
         return Err(ApiError::bad_request(format!(
             "confirm must echo the account id '{account_id}'"
@@ -176,6 +216,7 @@ pub async fn revoke_sessions(
     auth.require_admin()?;
     let rt = require_db(&st)?;
     let account_id = parse_account_id(&id)?;
+    require_mutable_account(&st, &account_id)?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
     if req.confirm.as_deref() != Some("REVOKE SESSIONS") {
         return Err(ApiError::bad_request(
@@ -219,6 +260,7 @@ pub async fn credential_reset(
     auth.require_admin()?;
     let rt = require_db(&st)?;
     let account_id = parse_account_id(&id)?;
+    require_mutable_account(&st, &account_id)?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
     if req.confirm.as_deref() != Some("RESET CREDENTIAL") {
         return Err(ApiError::bad_request(
@@ -255,6 +297,115 @@ pub async fn credential_reset(
         "ok",
         &format!(
             "server account API credential reset via database mode ticket_id={ticket_id} sessions_revoked={sessions_revoked}; ticket shown once"
+        ),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "database_mode": true,
+        "via": "server_account_api",
+        "result": resp,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateAccountReq {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub invite_code: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    pub confirm: String,
+}
+
+/// Account creation proxy (`POST /api/accounts`). The password is forwarded to
+/// the server account API and never logged or written to audit rows.
+pub async fn create_account(
+    State(st): State<Arc<AppState>>,
+    auth: AuthUser,
+    Json(req): Json<CreateAccountReq>,
+) -> ApiResult<Json<Value>> {
+    auth.require_admin()?;
+    let rt = require_db(&st)?;
+    if req.confirm != "CREATE ACCOUNT" {
+        return Err(ApiError::bad_request("confirm must be \"CREATE ACCOUNT\""));
+    }
+    let username = req.username.trim();
+    if username.is_empty() || username.len() > 128 {
+        return Err(ApiError::bad_request("username must be 1..=128 characters"));
+    }
+    if req.password.is_empty() || req.password.len() > 512 {
+        return Err(ApiError::bad_request(
+            "password must be 1..=512 characters",
+        ));
+    }
+    if req
+        .display_name
+        .as_deref()
+        .map(|d| d.len() > 128)
+        .unwrap_or(false)
+    {
+        return Err(ApiError::bad_request(
+            "display_name must be at most 128 characters",
+        ));
+    }
+    if req
+        .invite_code
+        .as_deref()
+        .map(|c| c.len() > 512)
+        .unwrap_or(false)
+    {
+        return Err(ApiError::bad_request(
+            "invite_code must be at most 512 characters",
+        ));
+    }
+    if req
+        .idempotency_key
+        .as_deref()
+        .map(|k| k.trim().len() > 128)
+        .unwrap_or(false)
+    {
+        return Err(ApiError::bad_request(
+            "idempotency_key must be at most 128 characters",
+        ));
+    }
+    let api = require_account_api(rt)?;
+    let display_name = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let invite_code = req
+        .invite_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let idem = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let resp = api
+        .create_account(username, &req.password, display_name, invite_code, idem)
+        .await?;
+    let account_id = resp
+        .get("account_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "accounts.create",
+        &account_id,
+        "ok",
+        &format!(
+            "server account API account creation via database mode username={username} idempotent_replay={}",
+            resp.get("idempotent_replay")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
         ),
     );
     Ok(Json(json!({

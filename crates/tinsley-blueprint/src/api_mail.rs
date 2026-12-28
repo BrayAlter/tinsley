@@ -23,6 +23,24 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Admin-facing mail delivery/claim semantics. Kept concise and included in
+/// Sparrow Post read/send responses so claim-once behavior is unambiguous.
+fn mail_claim_semantics(db_mode: bool) -> Value {
+    let boundary = if db_mode {
+        "Blueprint writes admin.mail_batches/mail_messages/mail_recipients rows only. Mailbox claim/read/delete state (game.account_mail) and all attachment grants to inventory, wallet or characters are server-owned during the game session commit."
+    } else {
+        "Blueprint writes mail.json/mail_deliveries.json. The game server owns per-account MailState claim flags, attachment grants to inventory/wallet/characters, and Welcome ledger claim timestamps."
+    };
+    json!({
+        "delivery_snapshot": "Recipients are snapshotted at dispatch time. Accounts created after the send are excluded, and an existing delivery's recipient list never expands.",
+        "delivery_projection": "The server stamps delivery time once when the mail is pushed to a live session or listed in the mailbox.",
+        "claim_once": "Claiming a mail grants its attachments exactly once. Repeat claims are idempotent no-ops: no additional items, wallet or characters are granted and no new claim timestamp is written.",
+        "read_delete": "Reading or deleting mail only changes mailbox flags. Deleted mail is not claimable, and neither read nor delete ever grants attachments.",
+        "blueprint_boundary": boundary,
+        "welcome_mail": "Automatic Welcome Mail is a separate immutable registration-time entitlement; see /api/mail/welcome delivery_semantics.",
+    })
+}
+
 /// Admin mail schema version written by this Blueprint build. Schema 2 rows
 /// carry a durable recipient snapshot for All Accounts broadcasts.
 pub const MAIL_SCHEMA_V2: u32 = 2;
@@ -51,13 +69,13 @@ pub struct MailAttachment {
     /// Optional canonical selector metadata. Validated independently on the
     /// backend; a mismatch between selected entity/rarity/level and the exact
     /// variant item id is rejected.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rarity: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equipment_level: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant_label: Option<String>,
 }
 
@@ -1214,6 +1232,7 @@ pub async fn send(
         "sent_to": out.resolved.accounts.len(),
         "mail_ids": mail_ids,
         "sent_at_ms": sent_at_ms,
+        "claim_semantics": mail_claim_semantics(false),
     })))
 }
 
@@ -1445,6 +1464,7 @@ async fn db_send(
         "via": "admin_mail_tables",
         "live_notify": live_notify,
         "note": "Mail rows were written transactionally to admin.mail_batches/mail_messages/mail_recipients; the server reads them on login/session and owns mailbox claim state.",
+        "claim_semantics": mail_claim_semantics(true),
     })))
 }
 
@@ -1468,6 +1488,7 @@ async fn db_list_mail(st: &Arc<AppState>) -> ApiResult<Json<Value>> {
             "migration_warnings": [],
             "database_mode": true,
             "source": "admin.mail_batches/admin.mail_messages/admin.mail_recipients",
+            "claim_semantics": mail_claim_semantics(true),
         })));
     }
     let msg_rows = sqlx::query(
@@ -1672,6 +1693,7 @@ async fn db_list_mail(st: &Arc<AppState>) -> ApiResult<Json<Value>> {
         "database_mode": true,
         "source": "admin.mail_batches/admin.mail_messages/admin.mail_recipients",
         "note": "Sparrow Post history is read from admin.mail_* in database mode; local mail.json/mail_deliveries.json are never read.",
+        "claim_semantics": mail_claim_semantics(true),
     })))
 }
 
@@ -1805,5 +1827,6 @@ pub async fn list(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<
     Ok(Json(json!({
         "deliveries": out,
         "migration_warnings": migration_warnings,
+        "claim_semantics": mail_claim_semantics(false),
     })))
 }

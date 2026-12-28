@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { EnvironmentInfo, Feature, User } from './types';
+import type { CapabilitiesMeta, EnvironmentInfo, Feature, User } from './types';
 import type { Tone } from './format';
 
 export interface SessionValue {
@@ -8,6 +8,8 @@ export interface SessionValue {
   environment: EnvironmentInfo;
   features: Feature[];
   capabilitiesLoaded: boolean;
+  /** Top-level capability report metadata (mode, phase, account API readiness). */
+  capabilityMeta?: CapabilitiesMeta;
   reloadCapabilities: () => void;
   openDevMode: (enable: boolean) => void;
   logout: () => void;

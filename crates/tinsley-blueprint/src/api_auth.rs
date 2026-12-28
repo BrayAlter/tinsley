@@ -64,7 +64,22 @@ pub async fn status(State(st): State<Arc<AppState>>) -> ApiResult<Json<serde_jso
         "initialized": !admins.admins.is_empty(),
         "product": "BLUEPRINT",
         "tagline": "Engineer your own world.",
+        "phase": "Phase III",
+        "stage": "G4",
+        "version": env!("CARGO_PKG_VERSION"),
         "environment": st.cfg.environment.to_json(),
+        "release": {
+            "phase": "Phase III",
+            "stage": "G4",
+            "version": env!("CARGO_PKG_VERSION"),
+            "mode": if st.db.is_some() { "database" } else { "file" },
+            "commit_short": st.build.commit_short,
+            "commit_source": st.build.commit_source,
+            "branch": st.build.branch,
+            "working_tree_dirty": st.build.working_tree_dirty,
+            "build_time_ms": st.build.build_time_ms,
+            "verified_tag": st.build.verified_tag,
+        },
     })))
 }
 

@@ -1129,7 +1129,7 @@ pub async fn create(
     auth.require_admin()?;
     if st.db.is_some() {
         return Err(ApiError::unavailable(
-            "local file checkpoint creation is unavailable in database mode; database-mode snapshots are not implemented in Blueprint",
+            "local file checkpoint creation is unavailable in database mode; exact blockers: server/store snapshot create command API is not exposed and tinsley_blueprint has no write grant on game.account_snapshots; no local or database write was attempted",
         ));
     }
     if !is_safe_account(&req.account) {
@@ -1200,7 +1200,7 @@ pub async fn clone_checkpoint(
     auth.require_admin()?;
     if st.db.is_some() {
         return Err(ApiError::unavailable(
-            "local file checkpoint cloning is unavailable in database mode; database-mode snapshots are not implemented in Blueprint",
+            "local file checkpoint cloning is unavailable in database mode; exact blockers: server/store snapshot clone command API is not exposed and tinsley_blueprint has no write grant on game.account_snapshots; no local or database write was attempted",
         ));
     }
     if req.confirm != "CLONE" {
@@ -1415,7 +1415,7 @@ pub async fn restore(
     auth.require_admin()?;
     if st.db.is_some() {
         return Err(ApiError::unavailable(
-            "local file checkpoint restore is unavailable in database mode; database-mode snapshots are not implemented in Blueprint",
+            "local file checkpoint restore is unavailable in database mode; exact blockers: server/store snapshot restore command API is not exposed and tinsley_blueprint has no write grant on game.account_snapshots; no local or database write was attempted",
         ));
     }
     if req.confirm != "RESTORE" {

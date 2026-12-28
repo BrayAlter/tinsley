@@ -206,9 +206,11 @@ class Prep:
         if sec is not None and db_state and db_state.get("usable"):
             self._ensure_migrations(sec, self.report.get("_bin_dir"))
             self._prepare_accounts(sec, tools_exe)
+            self._prepare_blueprint_service_token(sec, tools_exe)
         elif sec is not None and self.mode == "dry-run":
             self.skip("schema_migrations", "--prepare would apply migrations after creating the database")
             self._prepare_accounts(sec, tools_exe)
+            self._prepare_blueprint_service_token(sec, tools_exe)
 
         rt = self._read_or_expected_runtime(bins, ports)
         if self.mode == "prepare" and sec is not None and rt and not a.skip_probe:
@@ -865,6 +867,161 @@ class Prep:
                     self.report["artifacts"]["credentials_file"] = str(cred_path)
                     self.warn("disposable credentials written to the restricted file under the runtime root (values not printed)")
 
+    def _prepare_blueprint_service_token(self, sec, tools_exe) -> None:
+        """Provision the least-privilege service client token Blueprint uses for
+        account mutations through the loopback server account API.
+
+        The raw token is written only to the restricted runtime secrets file
+        outside the repository; it is never printed, logged or included in the
+        readiness report. Re-running --prepare reuses the token when the
+        database hash and scopes still match.
+        """
+        db = gc.G4_DATABASE
+        required = set(gc.BLUEPRINT_SERVICE_SCOPES)
+        tok_path = gc.blueprint_service_token_path(self.root)
+        issues = gc.protected_path_issues(tok_path)
+        if issues:
+            self.check("blueprint_account_api_token", False, "; ".join(issues))
+            return
+        if self.mode != "prepare":
+            self.check(
+                "blueprint_account_api_token",
+                True,
+                f"--prepare would provision least-privilege service client {gc.BLUEPRINT_SERVICE_CLIENT_ID} "
+                f"scopes={sorted(required)} and write a restricted token file outside the repository",
+            )
+            return
+        if tools_exe is None or not Path(tools_exe).is_file():
+            tools_exe = gc.REPO / "target" / "debug" / "tinsley-tools.exe"
+        if not Path(tools_exe).is_file():
+            self.check("blueprint_account_api_token", False, "tinsley-tools.exe not available to create service client")
+            return
+
+        def sql_lit(v: str) -> str:
+            return "'" + v.replace("'", "''") + "'"
+
+        def db_client(cid: str):
+            if not cid or len(cid) > 64 or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-" for c in cid):
+                return None
+            try:
+                return gc.psql_json(
+                    sec, "superuser", db,
+                    "SELECT json_build_object('client_id', client_id, 'token_hash', token_hash, "
+                    "'scopes', scopes, 'disabled_at', disabled_at) "
+                    f"FROM access.service_clients WHERE client_id = {sql_lit(cid)}",
+                )
+            except Exception:
+                return None
+
+        # 1) Reuse a valid restricted token file when it matches the DB row.
+        existing = None
+        if tok_path.is_file():
+            try:
+                existing = gc.load_blueprint_service_token(self.root)
+            except gc.SafetyError as e:
+                self.warn("existing Blueprint service token file ignored: " + self.scrub(e))
+        if existing:
+            cid = str(existing.get("client_id") or "")
+            token = str(existing.get("token") or "")
+            row = db_client(cid)
+            tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            scopes = set(row.get("scopes") or []) if isinstance(row, dict) else set()
+            if (
+                isinstance(row, dict)
+                and row.get("disabled_at") is None
+                and row.get("token_hash") == tok_hash
+                and scopes == required
+            ):
+                restricted = gc.restrict_file(tok_path)
+                self.report["blueprint_account_api"] = {
+                    "configured": True,
+                    "service_client_id": cid,
+                    "scopes": sorted(scopes),
+                    "token_file": str(tok_path),
+                    "token_restricted": bool(restricted),
+                }
+                self.check(
+                    "blueprint_account_api_token",
+                    bool(restricted),
+                    f"reusing least-privilege service client {cid} scopes={sorted(scopes)} (token value not shown)",
+                )
+                return
+
+        # 2) Create a new service client; disable any unusable client with the
+        # base id first so scopes never accumulate beyond least privilege.
+        cid = gc.BLUEPRINT_SERVICE_CLIENT_ID
+        if db_client(cid) is not None:
+            try:
+                gc.psql_value(
+                    sec, "superuser", db,
+                    f"UPDATE access.service_clients SET disabled_at = now() "
+                    f"WHERE client_id = {sql_lit(cid)} AND disabled_at IS NULL RETURNING client_id",
+                )
+            except Exception:
+                pass
+            cid = f"{gc.BLUEPRINT_SERVICE_CLIENT_ID}-{gc.stamp_utc().replace('T', '-').replace('Z', '').lower()}"[:64]
+        rc, doc, out, err = self._tools_run(
+            tools_exe, sec,
+            [
+                "account", "service-client-create",
+                "--client-id", cid,
+                "--name", "G4 Blueprint admin UI (least privilege)",
+                "--scopes", ",".join(gc.BLUEPRINT_SERVICE_SCOPES),
+            ],
+        )
+        token = (doc or {}).get("token") if isinstance(doc, dict) else None
+        if rc != 0 or not isinstance(token, str) or not token.startswith("tsvc_"):
+            # Never echo tool output here: it could contain a token on success paths.
+            self.check("blueprint_account_api_token", False, f"service-client-create failed rc={rc} (output redacted)")
+            return
+        self._extra_secrets = (token,)
+        try:
+            try:
+                tok_path.parent.mkdir(parents=True, exist_ok=True)
+                doc_out = {
+                    "_note": (
+                        "RESTRICTED: least-privilege loopback account-API service token for the Blueprint "
+                        f"admin UI against isolated {db}. Outside the repository. Do not commit, paste or share."
+                    ),
+                    "created_utc": gc.iso_utc(),
+                    "database": db,
+                    "client_id": cid,
+                    "name": "G4 Blueprint admin UI (least privilege)",
+                    "scopes": sorted(required),
+                    "token": token,
+                    "token_used_for": "TINSLEY_SERVER_SERVICE_TOKEN (Blueprint -> server account API)",
+                }
+                tok_path.write_text(json.dumps(doc_out, indent=1) + "\n", encoding="utf-8")
+            except OSError as e:
+                self.check("blueprint_account_api_token", False, f"cannot write restricted token file: {e}")
+                return
+            restricted = gc.restrict_file(tok_path)
+            row = db_client(cid)
+            scopes_db = set((row or {}).get("scopes") or []) if isinstance(row, dict) else set()
+            ok = (
+                isinstance(row, dict)
+                and row.get("disabled_at") is None
+                and row.get("token_hash") == hashlib.sha256(token.encode("utf-8")).hexdigest()
+                and scopes_db == required
+                and bool(restricted)
+            )
+            if ok:
+                self.report["blueprint_account_api"] = {
+                    "configured": True,
+                    "service_client_id": cid,
+                    "scopes": sorted(scopes_db),
+                    "token_file": str(tok_path),
+                    "token_restricted": True,
+                }
+            self.check(
+                "blueprint_account_api_token",
+                ok,
+                f"provisioned least-privilege service client {cid} scopes={sorted(required)} "
+                f"token_file={tok_path} restricted={restricted} (token value not shown)",
+            )
+        finally:
+            self._extra_secrets = ()
+
     # -- runtime / probe ---------------------------------------------------
     def _read_or_expected_runtime(self, bins, ports):
         rt_path = self.root / "runtime.json"
@@ -913,10 +1070,22 @@ class Prep:
                 "evidence_dir": str(self.evidence),
                 "secrets_file": str(Path(self.args.secrets_file).expanduser()),
             })
+            acct = self.report.get("blueprint_account_api")
+            if isinstance(acct, dict) and acct.get("configured"):
+                rt["account_api"] = {
+                    "configured": True,
+                    "service_client_id": acct.get("service_client_id"),
+                    "scopes": acct.get("scopes"),
+                    "token_file": acct.get("token_file"),
+                    "url_template": "http://127.0.0.1:{account_api}",
+                    "note": "Blueprint starts with TINSLEY_SERVER_ACCOUNT_API_URL and TINSLEY_SERVER_SERVICE_TOKEN loaded from the restricted token_file; the token value is never printed.",
+                }
             gc.write_json(rt_path, rt)
             self.report["artifacts"]["runtime_json"] = str(rt_path)
             self.report["artifacts"]["stage"] = str(self.root / "stage")
             self.report["artifacts"]["credentials_file"] = str(self.root / "secrets" / "g4-accounts.json")
+            if isinstance(acct, dict) and acct.get("token_file"):
+                self.report["artifacts"]["blueprint_service_token_file"] = acct.get("token_file")
             return rt
         return rt
 

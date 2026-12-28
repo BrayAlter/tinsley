@@ -1067,10 +1067,20 @@ fn save_guide_store(data_dir: &std::path::Path, account: &str, st: &GuideStore) 
 struct WorldState {
     savepoints: Vec<u64>,
     current_savepoint: u64,
+    /// Last host (non-instance) current savepoint. Instance-zone savepoints
+    /// (e.g. 17020017) may become `current_savepoint` while the player is in
+    /// a scripted instance, but must not erase the host savepoint restored on
+    /// exit (official 1797997335: 213001001001 -> 100001001001 restores
+    /// 12020016).
+    host_current_savepoint: u64,
     teleports: Vec<u64>,
     /// Last valid host (non-instance) map/sub-region seen over UDP 20002.
     host_map_id: u64,
     host_pos: [i32; 3],
+    /// Instance map the session is currently inside (0 outside instances).
+    /// While non-zero, UDP location syncs must not overwrite the host position
+    /// with instance-local coordinates.
+    active_instance_map: u64,
     /// Discovered sub-regions, in first-visit order (from UDP CS_LocationSync).
     discovered_subregions: Vec<u64>,
 }
@@ -1098,6 +1108,20 @@ fn load_world_state(data_dir: &std::path::Path, account: &str) -> WorldState {
                 .get("current_savepoint")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(0);
+            out.host_current_savepoint = v
+                .get("host_current_savepoint")
+                .and_then(|x| x.as_u64())
+                .unwrap_or_else(|| {
+                    if is_instance_savepoint_id(out.current_savepoint) {
+                        0
+                    } else {
+                        out.current_savepoint
+                    }
+                });
+            out.active_instance_map = v
+                .get("active_instance_map")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
             out.host_map_id = v
                 .get("host_map_id")
                 .and_then(|x| x.as_u64())
@@ -1122,9 +1146,11 @@ fn save_world_state(data_dir: &std::path::Path, account: &str, w: &WorldState) {
     let v = serde_json::json!({
         "savepoints": w.savepoints,
         "current_savepoint": w.current_savepoint,
+        "host_current_savepoint": w.host_current_savepoint,
         "teleports": w.teleports,
         "host_map_id": w.host_map_id,
         "host_pos": w.host_pos,
+        "active_instance_map": w.active_instance_map,
         "discovered_subregions": w.discovered_subregions,
     });
     if crate::g3::db_mode_active() {
@@ -1146,7 +1172,49 @@ fn region_for_subregion(sub: u64) -> Option<u32> {
 }
 
 fn is_instance_map(map_id: u64, map_type: u32) -> bool {
-    map_type == 2 || map_id == 212_001_001_001
+    // 212 (Mind Palace) and 213 (Crime quest) are scripted instanced maps;
+    // their saved current_map loses map_type on login, so recognize the ids
+    // explicitly for world-context restoration and login repair.
+    map_type == 2 || matches!(map_id, 212_001_001_001 | 213_001_001_001)
+}
+
+/// Instance-zone savepoint namespace (e.g. 17020017 for Crime map 213).
+/// These may become the displayed `current_savepoint` inside a scripted
+/// instance, but must not replace the host savepoint restored on exit.
+fn is_instance_savepoint_id(id: u64) -> bool {
+    id / 1_000_000 == 17
+}
+
+/// Update persisted world context for a map transition (10013/10015).
+/// Entering an instance preserves the host savepoint/position; exiting to a
+/// host map restores the saved host savepoint. Returns true when persisted
+/// fields changed.
+fn apply_map_transition_world(ws: &mut WorldState, map_id: u64, map_type: u32) -> bool {
+    let instance = is_instance_map(map_id, map_type);
+    let mut changed = false;
+    if instance {
+        if ws.active_instance_map != map_id {
+            ws.active_instance_map = map_id;
+            changed = true;
+        }
+        if ws.host_current_savepoint == 0
+            && ws.current_savepoint != 0
+            && !is_instance_savepoint_id(ws.current_savepoint)
+        {
+            ws.host_current_savepoint = ws.current_savepoint;
+            changed = true;
+        }
+    } else {
+        if ws.active_instance_map != 0 {
+            ws.active_instance_map = 0;
+            changed = true;
+        }
+        if ws.host_current_savepoint != 0 && ws.current_savepoint != ws.host_current_savepoint {
+            ws.current_savepoint = ws.host_current_savepoint;
+            changed = true;
+        }
+    }
+    changed
 }
 
 static PENDING_SUBREGION_FRAMES: std::sync::OnceLock<
@@ -1231,7 +1299,7 @@ fn drain_pending_udp_world(
         return Vec::new();
     };
     let mut ws = load_world_state(data_dir, account);
-    if upd.host_map_id != 0 {
+    if upd.host_map_id != 0 && ws.active_instance_map == 0 {
         ws.host_map_id = upd.host_map_id;
         ws.host_pos = upd.host_pos;
     }
@@ -4094,6 +4162,186 @@ fn collection_operate(
     ))
 }
 
+/// G4-GAME-006: 20902 victory hook. For a won EXPOSE battle whose
+/// battle_field_id is explicitly mapped (tracked embedded config or runtime
+/// data), parse `battle_end_info` (block_id field 2, vector3 field 1), allocate
+/// a uniq, persist the spawned status=1 from_type=3 reward object and return
+/// the 20104 frame to push after the 20903 reply. Unmapped/unknown configs or
+/// missing battle_end_info fail closed with None (no spawn, no grant).
+fn expose_encounter_spawn(
+    data_dir: &std::path::Path,
+    account: &str,
+    f: &[proto::Field<'_>],
+    battle_type: u64,
+    result: u64,
+    battle_field_id: u64,
+    n: u64,
+) -> Option<(u32, Vec<u8>)> {
+    use crate::encounter_rewards as er;
+    if !er::battle_spawns_reward(battle_type as u32, result as u32) || battle_field_id == 0 {
+        return None;
+    }
+    let be = proto::field_bytes(f, 7)?;
+    let bf = proto::parse_fields(be);
+    let block_id = proto::field_varint(&bf, 2).unwrap_or(0);
+    if block_id == 0 {
+        return None;
+    }
+    let loc = proto::field_bytes(&bf, 1)
+        .map(|v| {
+            let vf = proto::parse_fields(v);
+            [
+                proto::field_varint(&vf, 1).unwrap_or(0) as i64,
+                proto::field_varint(&vf, 2).unwrap_or(0) as i64,
+                proto::field_varint(&vf, 3).unwrap_or(0) as i64,
+            ]
+        })
+        .unwrap_or([0, 0, 0]);
+    let map = er::BattleRewardMap::load(data_dir);
+    let er_cfg = map.reward_cfg(battle_field_id)?;
+    let table = er::RewardTable::load(data_dir);
+    let mut store = er::load_store(data_dir, account);
+    let uniq = store.allocate_uniq();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let obj = er::spawn_battle_reward(
+        &mut store,
+        &table,
+        uniq,
+        er_cfg,
+        battle_field_id,
+        block_id,
+        loc,
+        now,
+    )?;
+    er::save_store(data_dir, account, &store);
+    info!(
+        "#{n} expose reward spawned uniq={} cfg={er_cfg} field={battle_field_id} block={block_id}",
+        obj.uniq
+    );
+    Some((
+        proto::CMD_SC_COLLECTION_DATA_NTF,
+        er::collection_data_ntf_bytes(&obj),
+    ))
+}
+
+/// G4-GAME-006: 20102 operation on a battle reward object owned by
+/// `encounter_rewards` (dynamic from_type=3 object, not in CollectState).
+/// Returns None when `uniq` is not an encounter reward object so the caller
+/// falls back to the existing world-collection handler.
+#[allow(clippy::too_many_arguments)]
+fn encounter_reward_operate(
+    data_dir: &std::path::Path,
+    account: &str,
+    uniq: u64,
+    op: u32,
+    now: u64,
+    items: &mut Vec<(u32, u32)>,
+    pstate: &mut crate::progression::State,
+    roster: &mut Vec<u32>,
+    extra: &mut Vec<(u32, Vec<u8>)>,
+    post_reply: &mut Vec<(u32, Vec<u8>)>,
+    role_gender: u64,
+    n: u64,
+) -> Option<(u32, Vec<u8>)> {
+    use crate::encounter_rewards as er;
+    let mut store = er::load_store(data_dir, account);
+    if !store.objects.iter().any(|o| o.uniq == uniq) {
+        return None;
+    }
+    let table = er::RewardTable::load(data_dir);
+    let risk_cfg = er::IntelRiskConfig::load(data_dir);
+    let wallet_before = pstate.wallet(er::MONEY_TYPE_INTEL_COIN);
+    let total_before = pstate.intel.total_coin_earned;
+    let mut vitality = pstate.stamina_persisted_or_default();
+    let out = er::claim_reward(
+        &table,
+        &risk_cfg,
+        Some(&mut vitality),
+        wallet_before,
+        total_before,
+        &mut store,
+        uniq,
+        op,
+        now,
+    );
+    match out {
+        er::ClaimOutcome::Applied(fx) => {
+            if matches!(fx.cost, Some(c) if c.stamina_type == er::STAMINA_COMMON) {
+                pstate.stamina = Some(vitality);
+            }
+            for &(iid, cnt) in &fx.items {
+                if iid == er::ITEM_INTEL_COIN {
+                    pstate.add_money(er::MONEY_TYPE_INTEL_COIN, u64::from(cnt));
+                } else if let Some(mt) = crate::progression::tables()
+                    .and_then(|tb| tb.money_type_for_item(iid))
+                {
+                    pstate.add_money(mt, u64::from(cnt));
+                } else if let Some(slot) = items.iter_mut().find(|(i, _)| *i == iid) {
+                    slot.1 = slot.1.saturating_add(cnt);
+                } else {
+                    items.push((iid, cnt));
+                }
+            }
+            if let Some(total) = fx.intel_coin_total {
+                pstate.intel.total_coin_earned = total;
+            }
+            if let Err(e) = pstate.save(data_dir, account) {
+                warn!("collection reward: progression save failed: {e}");
+            }
+            let _ = crate::progression::save_bag(data_dir, account, items);
+            let _ = crate::progression::save_roster_file(data_dir, account, roster);
+            er::save_store(data_dir, account, &store);
+            // Official t=1433153 order: 23402, 10404(type 17), 10217,
+            // 20802, 20103 reply, 23409. Pre-reply frames ride `extra`.
+            for e in &fx.pre_reply {
+                let (cmd, body) = er::encode_effect(e);
+                extra.push((cmd, body));
+            }
+            // 20802 attribute refresh between 10217 and the 20103 reply; only
+            // when the operation actually charged or granted something.
+            if fx.cost.is_some() || !fx.items.is_empty() {
+                let inst = proto::owned_inst_id(proto::main_character_id(role_gender));
+                extra.extend(crate::progression_net::attrib_ntf_for_state(pstate, &[inst]));
+            }
+            for e in &fx.post_reply {
+                let (cmd, body) = er::encode_effect(e);
+                post_reply.push((cmd, body));
+            }
+            info!(
+                "#{n} encounter reward collected uniq={uniq} cfg={} cost={:?} items={:?}",
+                fx.object.cfg, fx.cost, fx.items
+            );
+            Some((
+                proto::CMD_SC_COLLECTION_OPERATE,
+                er::collection_operate_reply_bytes(&fx.object),
+            ))
+        }
+        er::ClaimOutcome::Rejected(er::ClaimRejection::AlreadyCompleted(obj)) => {
+            // Idempotent repeat: echo the completed object, no cost/reward.
+            Some((
+                proto::CMD_SC_COLLECTION_OPERATE,
+                er::collection_operate_reply_bytes(&obj),
+            ))
+        }
+        er::ClaimOutcome::Rejected(rej) => {
+            warn!("#{n} encounter reward rejected uniq={uniq} op={op}: {rej:?}");
+            let status = store
+                .objects
+                .iter()
+                .find(|o| o.uniq == uniq)
+                .map(|o| o.status)
+                .unwrap_or(er::STATUS_LOCK);
+            Some((
+                proto::CMD_SC_COLLECTION_OPERATE,
+                proto::sc_collection_operate(uniq, status),
+            ))
+        }
+    }
+}
+
 fn load_pak_keys(data_dir: &std::path::Path) -> Vec<(i64, Vec<u8>)> {
     use std::collections::HashMap;
     let mut out = Vec::new();
@@ -5077,7 +5325,11 @@ async fn session(
                                                 let rid = if role_id != 0 { role_id } else if req_role != 0 { req_role } else { ROLE_ID };
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let map_type = proto::field_varint(&f, 3).unwrap_or(0) as u32;
-                                                let ws = load_world_state(&cfg.data_dir, &account);
+                                                let mut ws = load_world_state(&cfg.data_dir, &account);
+                                                let ws_changed = apply_map_transition_world(&mut ws, map_id, map_type);
+                                                if ws_changed {
+                                                    save_world_state(&cfg.data_dir, &account, &ws);
+                                                }
                                                 let last_loc = if !is_instance_map(map_id, map_type)
                                                     && ws.host_map_id != 0
                                                     && ws.host_map_id / 1000 == map_id / 1000
@@ -5171,19 +5423,17 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         let mut frames = engine.on_enter_map(st, map_id);
-                                                        if !frames.is_empty() {
-                                                            // Entering a map can advance onto a server-wait step
-                                                            // (e.g. 11009 step 11009010 type20). Sweep pending
-                                                            // server waits immediately so the next client action is
-                                                            // accepted on the new step.
-                                                            let mut wf = Vec::new();
-                                                            progress_main_with_finalize(
-                                                                engine, st, &mut pstate, &mut items, &mut roster,
-                                                                &mut ach, &cfg.data_dir, &account, map_id,
-                                                                &mut wf, &mut pending_awards, n,
-                                                            );
-                                                            frames.extend(wf);
-                                                        }
+                                                        // Map entry can land (or already sit) on a
+                                                        // server-wait step (e.g. 11009 step 11009010
+                                                        // type20). Always sweep waits so the next client
+                                                        // action is accepted on the new step.
+                                                        let mut wf = Vec::new();
+                                                        progress_main_with_finalize(
+                                                            engine, st, &mut pstate, &mut items, &mut roster,
+                                                            &mut ach, &cfg.data_dir, &account, map_id,
+                                                            &mut wf, &mut pending_awards, n,
+                                                        );
+                                                        frames.extend(wf);
 
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
@@ -5347,7 +5597,7 @@ async fn session(
                                                             let prev_step = ts.step_idx;
                                                             let prev_prog = ts.progress.get(&action_id).copied().unwrap_or(0);
                                                             let eff_type = if task_type == 0 { ts.task_type } else { task_type };
-                                                            let mut sframes = engine.on_action_update(&mut ts, action_id, eff_type, progress);
+                                                            let mut sframes = engine.on_action_update_side(&mut ts, action_id, eff_type, progress);
                                                             // on_action_update clears progress when a step advances;
                                                             // record the validated positive transition before clearing.
                                                             let progressed = progress > 0
@@ -6021,7 +6271,11 @@ async fn session(
                                                 let rid = if role_id != 0 { role_id } else if req_role != 0 { req_role } else { ROLE_ID };
                                                 let map_id = proto::field_varint(&f, 2).unwrap_or(proto::WORLD_MAP_ID);
                                                 let map_type = proto::field_varint(&f, 3).unwrap_or(0) as u32;
-                                                let ws = load_world_state(&cfg.data_dir, &account);
+                                                let mut ws = load_world_state(&cfg.data_dir, &account);
+                                                let ws_changed = apply_map_transition_world(&mut ws, map_id, map_type);
+                                                if ws_changed {
+                                                    save_world_state(&cfg.data_dir, &account, &ws);
+                                                }
                                                 let last_loc = if !is_instance_map(map_id, map_type)
                                                     && ws.host_map_id != 0
                                                     && ws.host_map_id / 1000 == map_id / 1000
@@ -6049,6 +6303,48 @@ async fn session(
                                                     map_id
                                                 };
                                                 let mut early_frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                // Temp-team teardown when the client skips 10013 and
+                                                // finishes map entry directly with 10015: map-entry
+                                                // sync expires the departed map source with 23303
+                                                // before the 10016 snapshot (idempotent when 10013
+                                                // already ran it).
+                                                if task_state.is_none() {
+                                                    if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                        task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
+                                                    }
+                                                }
+                                                if team.is_empty() {
+                                                    if roster.is_empty() {
+                                                        roster = load_roster(&cfg.data_dir, &account, proto::main_character_id(role_gender));
+                                                    }
+                                                    refresh_team(&mut team, &mut team_slot, &mut team_gems, &roster, &cfg.data_dir, &account, role_gender);
+                                                }
+                                                let effective_context = map_entry_effective_context(
+                                                    map_id,
+                                                    MAP_TEAMS.get().and_then(|o| o.as_ref()),
+                                                    TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                    task_state.as_ref(),
+                                                );
+                                                let map_team_res = MAP_TEAMS
+                                                    .get()
+                                                    .and_then(|o| o.as_ref())
+                                                    .and_then(|t| t.resolve(map_id, effective_context, role_gender));
+                                                let role_id_eff = if role_id != 0 { role_id } else { role_id_for(&account) };
+                                                let (tmp_frames, temp_changed) = tts::sync_map_entry_ctx(
+                                                    &mut pstate,
+                                                    role_id_eff,
+                                                    map_id,
+                                                    effective_context,
+                                                    map_team_res.as_ref(),
+                                                    &team,
+                                                    team_slot,
+                                                );
+                                                if temp_changed {
+                                                    if let Err(e) = pstate.save(&cfg.data_dir, &account) {
+                                                        warn!("#{n} temp team 10015 save failed: {e}");
+                                                    }
+                                                }
+                                                early_frames.extend(tmp_frames);
                                                 // Official 10015 flow: active side tasks receive
                                                 // their server map-entry advancement before the
                                                 // 10016 snapshot (1797940676 #590-595). For Mind
@@ -6077,7 +6373,7 @@ async fn session(
                                                                 engine.tables.action(*aid).map(|d| d.server_target_type == 46 && d.server_param1.trim() == mid_s).unwrap_or(false)
                                                             });
                                                             if opens_target {
-                                                                sframes = engine.on_exit_instance_map(&mut ts);
+                                                                sframes = engine.on_exit_instance_map_side(&mut ts);
                                                             }
                                                         }
                                                         if sframes.is_empty() {
@@ -6134,29 +6430,35 @@ async fn session(
                                                         );
                                                         early_frames.extend(sframes);
                                                     }
-                                                    if side_changed {
-                                                        // A side task advanced by map entry may land on a
-                                                        // server-wait step; run the shared fixed-point sweep
-                                                        // immediately so dependent side tasks cascade.
-                                                        let before_me = pstate.completed_tasks.len();
-                                                        progress_side_waits(
-                                                            engine, &mut pstate, &mut items, &mut roster,
-                                                            &mut ach, task_state.as_ref(), &cfg.data_dir,
-                                                            &account, current_map as u64,
-                                                            &mut early_frames, &mut pending_awards, n,
-                                                        );
-                                                        if pstate.completed_tasks.len() > before_me {
-                                                            if let Some(st) = task_state.as_mut() {
-                                                                let mut mwf = Vec::new();
-                                                                progress_main_with_finalize(
-                                                                    engine, st, &mut pstate, &mut items,
-                                                                    &mut roster, &mut ach, &cfg.data_dir,
-                                                                    &account, current_map as u64,
-                                                                    &mut mwf, &mut pending_awards, n,
-                                                                );
-                                                                early_frames.extend(mwf);
-                                                            }
+                                                    // Always run the server-wait sweep after map entry.
+                                                    // A side task can sit on a host-map server wait
+                                                    // (e.g. 11004072 type31 NPC 12020016, 11004073
+                                                    // type46 return) without on_enter_map_side/type46
+                                                    // emitting a frame; skipping the sweep left those
+                                                    // waits pending until the next client action.
+                                                    let before_me = pstate.completed_tasks.len();
+                                                    if progress_side_waits(
+                                                        engine, &mut pstate, &mut items, &mut roster,
+                                                        &mut ach, task_state.as_ref(), &cfg.data_dir,
+                                                        &account, current_map as u64,
+                                                        &mut early_frames, &mut pending_awards, n,
+                                                    ) {
+                                                        side_changed = true;
+                                                    }
+                                                    if pstate.completed_tasks.len() > before_me {
+                                                        side_changed = true;
+                                                        if let Some(st) = task_state.as_mut() {
+                                                            let mut mwf = Vec::new();
+                                                            progress_main_with_finalize(
+                                                                engine, st, &mut pstate, &mut items,
+                                                                &mut roster, &mut ach, &cfg.data_dir,
+                                                                &account, current_map as u64,
+                                                                &mut mwf, &mut pending_awards, n,
+                                                            );
+                                                            early_frames.extend(mwf);
                                                         }
+                                                    }
+                                                    if side_changed {
                                                         if let Err(e) = pstate.save(&cfg.data_dir, &account) {
                                                             warn!("#{n} side map-enter save failed: {e}");
                                                         }
@@ -6192,7 +6494,7 @@ async fn session(
                                                             };
                                                             let mut ts = saved.to_state();
                                                             let prev_fin = ts.finished.len();
-                                                            let mut ef = engine.on_exit_instance_map(&mut ts);
+                                                            let mut ef = engine.on_exit_instance_map_side(&mut ts);
                                                             if ts.finished.len() == prev_fin {
                                                                 if let Some(rb) = engine.rollback_on_abandon(&mut ts) {
                                                                     ef.push((tasks::CMD_SC_TASK_PROGRESS_NTF, rb));
@@ -6398,6 +6700,14 @@ async fn session(
                                                     if let Some(st) = task_state.as_mut() {
                                                         let prev_finished = st.finished.len();
                                                         let mut frames = engine.on_enter_map(st, map_id);
+                                                        let mut wf = Vec::new();
+                                                        progress_main_with_finalize(
+                                                            engine, st, &mut pstate, &mut items,
+                                                            &mut roster, &mut ach, &cfg.data_dir,
+                                                            &account, map_id,
+                                                            &mut wf, &mut pending_awards, n,
+                                                        );
+                                                        frames.extend(wf);
 
                                                         let passed: Vec<String> = st.steps_passed.drain(..).collect();
                                                         ach_on_steps(&mut ach, &passed, &cfg.data_dir, &account, &mut pending_awards);
@@ -6469,6 +6779,8 @@ async fn session(
                                             let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
                                             let mut prog_reply: Option<(u32, Vec<u8>)> = None;
+                                            let mut progression_frames: Vec<(u32, Vec<u8>)> = Vec::new();
+                                            let mut progression_changed = false;
                                             // Selected GES_DungeonCount newbie metric before a
                                             // dungeon finish; only an actual pre/post committed
                                             // change may emit 10852 (20205 result 0 is not proof
@@ -6500,6 +6812,21 @@ async fn session(
                                             } else {
                                                 None
                                             };
+                                            // Capture progression-relevant state before the
+                                            // command runs; after it, any real mutation triggers the
+                                            // general wait/finalize sweep (no per-command allowlist).
+                                            let prog_before = if !account.is_empty() {
+                                                Some(progression_change_digest(
+                                                    &pstate,
+                                                    &items,
+                                                    &roster,
+                                                    wallet,
+                                                    &char_state,
+                                                    task_state.as_ref(),
+                                                ))
+                                            } else {
+                                                None
+                                            };
                                             if !account.is_empty() {
                                                 let mut pctx = crate::progression_net::Ctx {
                                                     data_dir: &cfg.data_dir,
@@ -6517,252 +6844,94 @@ async fn session(
                                                 };
                                                 prog_reply = crate::progression_net::handle(env.cmd, env.body, &mut pctx);
                                             }
-                                            if prog_reply.is_some() {
-                                                if env.cmd == crate::progression_net::CMD_CS_SHOP_BUY {
-                                                    let rf = proto::parse_fields(&env.body);
-                                                    let shop_id = proto::field_varint(&rf, 1).unwrap_or(0);
-                                                    let ok = prog_reply
-                                                        .as_ref()
-                                                        .and_then(|(_, b)| {
-                                                            let pf = proto::parse_fields(b);
-                                                            proto::field_varint(&pf, 1)
-                                                        })
-                                                        .unwrap_or(0)
-                                                        == 0;
-                                                    if ok && shop_id != 0 {
-                                                        let key = shop_id.to_string();
-                                                        *pstate.shop_purchases.entry(key).or_insert(0) += 1;
-                                                        let _ = pstate.save(&cfg.data_dir, &account);
-                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                            if let Some(st) = task_state.as_mut() {
-                                                                let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
-                                                                    extra.extend(wf);
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                                if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut extra, &mut pending_awards, n) {
-                                                                    let _ = pstate.save(&cfg.data_dir, &account);
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                // Gacha/revelation pulls grant characters/items and
-                                                // can satisfy server-owned waits (type 3 ownership
-                                                // such as tutorial action 1100206101). Evaluate all
-                                                // waits in the same reply burst as the pull result.
-                                                if matches!(env.cmd, 10720 | 10724 | 10726) {
-                                                    let reply_ok = prog_reply
-                                                        .as_ref()
-                                                        .and_then(|(_, b)| {
-                                                            let pf = proto::parse_fields(b);
-                                                            proto::field_varint(&pf, 1)
-                                                        })
-                                                        .unwrap_or(0)
-                                                        == 0;
-                                                    if reply_ok {
-                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                            if let Some(st) = task_state.as_mut() {
-                                                                let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
-                                                                    extra.extend(wf);
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                                if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut extra, &mut pending_awards, n) {
-                                                                    let _ = pstate.save(&cfg.data_dir, &account);
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                // Story letter reads/replies (23003/23005) and affinity gifts (22306)
-                                                // are server-state events too: evaluate pending server waits
-                                                // immediately so the reply and 10302/10304 share a burst.
-                                                if matches!(env.cmd, 23003 | 23005 | 22306 | 10702 | 10712 | 10772 | 21152 | 21154 | 20204 | 22600) {
-                                                    let reply_ok = prog_reply
-                                                        .as_ref()
-                                                        .and_then(|(_, b)| {
-                                                            let pf = proto::parse_fields(b);
-                                                            proto::field_varint(&pf, 1)
-                                                        })
-                                                        .unwrap_or(0)
-                                                        == 0;
-                                                    if reply_ok {
-                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
-                                                            if env.cmd == 10712 {
-                                                                if let Some((cid, fresh)) = prog_reply
-                                                                    .as_ref()
-                                                                    .and_then(|(_, rb)| case_publish_reply_info(&env.body, rb))
-                                                                {
-                                                                    if fresh {
-                                                                        let mut cf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                        start_case_tasks(
-                                                                            engine,
-                                                                            cid,
-                                                                            task_state.as_ref(),
-                                                                            &mut pstate,
-                                                                            &cfg.data_dir,
-                                                                            &account,
-                                                                            &mut cf,
-                                                                        );
-                                                                        extra.extend(cf);
-                                                                    }
-                                                                }
-                                                            }
-                                                            if let Some(st) = task_state.as_mut() {
-                                                                let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if progress_main_with_finalize(engine, st, &mut pstate, &mut items, &mut roster, &mut ach, &cfg.data_dir, &account, current_map as u64, &mut wf, &mut pending_awards, n) {
-                                                                    extra.extend(wf);
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                                if progress_side_waits(engine, &mut pstate, &mut items, &mut roster, &mut ach, Some(&*st), &cfg.data_dir, &account, current_map as u64, &mut extra, &mut pending_awards, n) {
-                                                                    let _ = pstate.save(&cfg.data_dir, &account);
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                                let mut aframes: Vec<(u32, Vec<u8>)> = Vec::new();
-                                                                if prepare_affinity_step(&cfg.data_dir, &account, engine, st, current_map as u64, &mut aframes) {
-                                                                    extra.extend(aframes);
-                                                                    save_progress(
-                                                                        &cfg.data_dir,
-                                                                        &account,
-                                                                        role_id,
-                                                                        role_gender,
-                                                                        &role_name,
-                                                                        &second_role_name,
-                                                                        role_named,
-                                                                        current_map,
-                                                                        &Some(st.clone()),
-                                                                        &items,
-                                                                    );
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                wallet = pstate.wallet(1);
-                                                char_state = pstate
-                                                    .chars
-                                                    .iter()
-                                                    .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
-                                                    .collect();
-                                                if let (Some(pre), Some(tables)) = (
-                                                    pre_dungeon_metric.as_ref(),
-                                                    NEWBIE_TABLES.get().and_then(|o| o.as_ref()),
-                                                ) {
-                                                    let post = newbie_dungeon_metric(
-                                                        tables,
-                                                        &pstate.dungeon.finish_counts,
-                                                    );
-                                                    if &post != pre {
-                                                        let ws_now = load_world_state(&cfg.data_dir, &account);
-                                                        let days_now = load_login_days(&cfg.data_dir, &account);
-                                                        let ctx = EventCtx {
-                                                            char_state: &char_state,
-                                                            items: items.as_slice(),
-                                                            task_state: &task_state,
-                                                            world: &ws_now,
-                                                            login_days: days_now,
-                                                            house_count: pstate.house.owned.len() as u32,
-                                                            dungeon_finishes: &pstate.dungeon.finish_counts,
-                                                        };
-                                                        if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
-                                                            extra.push(fr);
-                                                        }
-                                                    }
-                                                }
-                                                let done = ach_reconcile(&mut ach, &char_state, &task_state, &pstate);
-                                                if !done.is_empty() {
-                                                    let now_ms = std::time::SystemTime::now()
-                                                        .duration_since(std::time::UNIX_EPOCH)
-                                                        .map(|d| d.as_millis() as u64)
-                                                        .unwrap_or(0);
-                                                    for aid in done {
-                                                        if !ach.claimed.contains(&aid) {
-                                                            extra.push((
-                                                                proto::CMD_SC_ACHIEVEMENT_COMPLETE,
-                                                                proto::sc_achievement_complete(aid, 1, now_ms),
-                                                            ));
-                                                        }
-                                                    }
-                                                    ach.save(&cfg.data_dir, &account);
+                                            if prog_reply.is_some() && env.cmd == crate::progression_net::CMD_CS_SHOP_BUY {
+                                                let rf = proto::parse_fields(&env.body);
+                                                let shop_id = proto::field_varint(&rf, 1).unwrap_or(0);
+                                                let ok = prog_reply
+                                                    .as_ref()
+                                                    .and_then(|(_, b)| {
+                                                        let pf = proto::parse_fields(b);
+                                                        proto::field_varint(&pf, 1)
+                                                    })
+                                                    .unwrap_or(0)
+                                                    == 0;
+                                                if ok && shop_id != 0 {
+                                                    let key = shop_id.to_string();
+                                                    *pstate.shop_purchases.entry(key).or_insert(0) += 1;
+                                                    let _ = pstate.save(&cfg.data_dir, &account);
                                                 }
                                             }
-                                            if prog_reply.is_some() {
-                                                let ul = unlock_diff_frames(
-                                                    &mut known_conditions,
-                                                    &mut known_features,
-                                                    &task_state,
-                                                    &pstate,
+                                            // Case publish (10712) can start authored case tasks; the
+                                            // general state-change sweep below handles every wait,
+                                            // reward, successor and affinity step for all commands.
+                                            if prog_reply.is_some() && env.cmd == 10712 {
+                                                if let Some((cid, fresh)) = prog_reply
+                                                    .as_ref()
+                                                    .and_then(|(_, rb)| case_publish_reply_info(&env.body, rb))
+                                                {
+                                                    if fresh {
+                                                        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+                                                            let mut cf: Vec<(u32, Vec<u8>)> = Vec::new();
+                                                            start_case_tasks(
+                                                                engine,
+                                                                cid,
+                                                                task_state.as_ref(),
+                                                                &mut pstate,
+                                                                &cfg.data_dir,
+                                                                &account,
+                                                                &mut cf,
+                                                            );
+                                                            extra.extend(cf);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            wallet = pstate.wallet(1);
+                                            char_state = pstate
+                                                .chars
+                                                .iter()
+                                                .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
+                                                .collect();
+                                            if let (Some(pre), Some(tables)) = (
+                                                pre_dungeon_metric.as_ref(),
+                                                NEWBIE_TABLES.get().and_then(|o| o.as_ref()),
+                                            ) {
+                                                let post = newbie_dungeon_metric(
+                                                    tables,
+                                                    &pstate.dungeon.finish_counts,
                                                 );
-                                                extra.extend(ul);
+                                                if &post != pre {
+                                                    let ws_now = load_world_state(&cfg.data_dir, &account);
+                                                    let days_now = load_login_days(&cfg.data_dir, &account);
+                                                    let ctx = EventCtx {
+                                                        char_state: &char_state,
+                                                        items: items.as_slice(),
+                                                        task_state: &task_state,
+                                                        world: &ws_now,
+                                                        login_days: days_now,
+                                                        house_count: pstate.house.owned.len() as u32,
+                                                        dungeon_finishes: &pstate.dungeon.finish_counts,
+                                                    };
+                                                    if let Some(fr) = newbie_sync_frame(&cfg.data_dir, &account, &ctx) {
+                                                        extra.push(fr);
+                                                    }
+                                                }
+                                            }
+                                            let done = ach_reconcile(&mut ach, &char_state, &task_state, &pstate);
+                                            if !done.is_empty() {
+                                                let now_ms = std::time::SystemTime::now()
+                                                    .duration_since(std::time::UNIX_EPOCH)
+                                                    .map(|d| d.as_millis() as u64)
+                                                    .unwrap_or(0);
+                                                for aid in done {
+                                                    if !ach.claimed.contains(&aid) {
+                                                        extra.push((
+                                                            proto::CMD_SC_ACHIEVEMENT_COMPLETE,
+                                                            proto::sc_achievement_complete(aid, 1, now_ms),
+                                                        ));
+                                                    }
+                                                }
+                                                ach.save(&cfg.data_dir, &account);
                                             }
                                             let reply = if prog_reply.is_some() { prog_reply } else { match env.cmd {
                                                 proto::CMD_CS_ACCOUNT_LOGIN => 'login: {
@@ -7245,7 +7414,7 @@ async fn session(
                                                             let cur_wt_login = pstate.world_time;
                                                             let prev_wt_login = login_prev_wt;
                                                             let sf = if clock_advance_allowed(prev_wt_login, cur_wt_login) {
-                                                                engine.on_world_time_advance(&mut ts, prev_wt_login, cur_wt_login)
+                                                                engine.on_world_time_advance_side(&mut ts, prev_wt_login, cur_wt_login)
                                                             } else {
                                                                 Vec::new()
                                                             };
@@ -7698,6 +7867,21 @@ async fn session(
                                                             }
                                                         }
                                                     }
+                                                    // G4-GAME-006: won EXPOSE battles spawn the
+                                                    // disguised-enemy battle reward collection object
+                                                    // (official 20903 reply then 20104 from_type=3).
+                                                    if let Some(frame) = expose_encounter_spawn(
+                                                        &cfg.data_dir,
+                                                        &account,
+                                                        &f,
+                                                        battle_type,
+                                                        result,
+                                                        battle_field_id,
+                                                        n,
+                                                    ) {
+                                                        // Official order: 20903 reply then 20104.
+                                                        post_reply.push(frame);
+                                                    }
                                                     Some((proto::CMD_SC_LEAVE_BATTLE, proto::sc_leave_battle(uid, battle_type, battle_field_id, result)))
                                                 }
                                                 proto::CMD_CS_GET_BATTLE_DATA_REQ => {
@@ -7864,7 +8048,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut cextra: Vec<(u32, Vec<u8>)> = Vec::new();
-    let r = collection_operate(
+    // G4-GAME-006: battle reward objects live in encounter_rewards state and
+    // must be handled before the generic world-collection paths.
+    let r = encounter_reward_operate(
         &cfg.data_dir,
         &account,
         uniq,
@@ -7873,11 +8059,27 @@ proto::CMD_CS_COLLECTION_OPERATE => {
         &mut items,
         &mut pstate,
         &mut roster,
-        &mut wallet,
-        &mut ach,
-        &mut cextra,
+        &mut extra,
+        &mut post_reply,
+        role_gender,
         n,
-    );
+    )
+    .or_else(|| {
+        collection_operate(
+            &cfg.data_dir,
+            &account,
+            uniq,
+            op,
+            now,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut wallet,
+            &mut ach,
+            &mut cextra,
+            n,
+        )
+    });
     // Official container spawn order: 20104 child placements arrive before
     // the 20103 parent answer. Official child/direct claim order: the 20103
     // full item arrives first, then the reward frames (10212 bag change,
@@ -8026,10 +8228,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     }
                                                     Some((proto::CMD_SC_READ_GUIDE, proto::sc_read_guide(&ids)))
                                                 }
-                                                proto::CMD_CS_INTEL_RISK => Some((
-                                                    proto::CMD_SC_INTEL_RISK,
-                                                    proto::sc_intel_risk(300, 300),
-                                                )),
+                                                proto::CMD_CS_INTEL_RISK => {
+                                                    let now = std::time::SystemTime::now()
+                                                        .duration_since(std::time::UNIX_EPOCH)
+                                                        .map(|d| d.as_secs())
+                                                        .unwrap_or(0);
+                                                    let store = crate::encounter_rewards::load_store(&cfg.data_dir, &account);
+                                                    let risk_cfg = crate::encounter_rewards::IntelRiskConfig::load(&cfg.data_dir);
+                                                    let snap = store.risk.snapshot(&risk_cfg, now);
+                                                    Some((
+                                                        proto::CMD_SC_INTEL_RISK,
+                                                        crate::encounter_rewards::intel_risk_rsp_bytes(&snap),
+                                                    ))
+                                                }
                                                 proto::CMD_CS_LOCK_PICKING_DATA => Some((
                                                     proto::CMD_SC_LOCK_PICKING_DATA,
                                                     proto::sc_lock_picking_data(1),
@@ -8425,7 +8636,18 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                         rows.len(),
                                                         requested_blocks
                                                     );
-                                                    Some((proto::CMD_SC_20101, proto::sc_collection_get_list(&rows)))
+                                                    let mut list_body = proto::sc_collection_get_list(&rows);
+                                                    // G4-GAME-006: merge unclaimed battle reward objects
+                                                    // (from_type=3 full items) into the same 20101 list.
+                                                    let er_store = crate::encounter_rewards::load_store(&cfg.data_dir, &account);
+                                                    for it in crate::encounter_rewards::active_list_item_bytes(
+                                                        &er_store,
+                                                        &requested_blocks,
+                                                        skip_dynamic,
+                                                    ) {
+                                                        proto::put_bytes_field_always(&mut list_body, 2, &it);
+                                                    }
+                                                    Some((proto::CMD_SC_20101, list_body))
                                                 }
                                                 proto::CMD_CS_20310 => {
                                                     let b: Vec<u8> = Vec::new();
@@ -8723,6 +8945,9 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                             ws.savepoints.push(v);
                                                         }
                                                         ws.current_savepoint = v;
+                                                        if !is_instance_savepoint_id(v) {
+                                                            ws.host_current_savepoint = v;
+                                                        }
                                                         save_world_state(&cfg.data_dir, &account, &ws);
                                                     }
                                                     let mut b = Vec::new();
@@ -8773,7 +8998,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                     );
                                                                 }
                                                                 let mut pf = Vec::new();
-                                                                progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut pf, false);
+                                                                progress_server_waits(engine, st, &pstate, &mut items, &roster, current_map as u64, &cfg.data_dir, &account, &mut pf, false, false);
                                                                 tframes.extend(pf);
                                                             }
                                                             let keys: Vec<String> = pstate.side_tasks.keys().cloned().collect();
@@ -8781,7 +9006,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
                                                                 let mut ts = saved.to_state();
                                                                 let prev_fin = ts.finished.len();
-                                                                let sf = if clock_advance_allowed(prev_t, cur_t) { engine.on_world_time_advance(&mut ts, prev_t, cur_t) } else { Vec::new() };
+                                                                let sf = if clock_advance_allowed(prev_t, cur_t) { engine.on_world_time_advance_side(&mut ts, prev_t, cur_t) } else { Vec::new() };
                                                                 if sf.is_empty() {
                                                                     continue;
                                                                 }
@@ -8925,7 +9150,7 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                                 let Some(saved) = pstate.side_tasks.get(&key).cloned() else { continue };
                                                                 let mut ts = saved.to_state();
                                                                 let prev_fin = ts.finished.len();
-                                                                let sf = engine.on_world_time_advance(&mut ts, prev_t, wt);
+                                                                let sf = engine.on_world_time_advance_side(&mut ts, prev_t, wt);
                                                                 if sf.is_empty() {
                                                                     continue;
                                                                 }
@@ -9249,9 +9474,12 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((proto::CMD_SC_23201, b))
                                                 }
                                                 proto::CMD_CS_23407 => {
-                                                    let mut b = Vec::new();
-                                                    proto::put_varint_field(&mut b, 2, 1);
-                                                    Some((proto::CMD_SC_23408, b))
+                                                    let level = pstate.intel.level.max(1);
+                                                    let total = pstate.intel.total_coin_earned;
+                                                    Some((
+                                                        proto::CMD_SC_23408,
+                                                        crate::encounter_rewards::intel_center_info_bytes(level, total),
+                                                    ))
                                                 }
                                                 proto::CMD_CS_23802 => {
                                                     let mut b = Vec::new();
@@ -9797,6 +10025,58 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     Some((env.cmd + 1, Vec::new()))
                                                 }
                                             } };
+                                            // General post-command progression evaluation: any
+                                            // state-changing authenticated command runs the same
+                                            // main/side wait + finalize + affinity sweep. This MUST
+                                            // run after the reply match so mutations made inside
+                                            // command arms (e.g. 10855 newbie claim crossing the
+                                            // Lv16 reputation gate) are visible. Read-only/no-op
+                                            // commands keep the digest unchanged and emit nothing;
+                                            // frames stay in post_reply so the G3 commit still
+                                            // precedes every push in the same burst (official
+                                            // 1797997335: 99988 FINISH then NEW 11004/11009).
+                                            wallet = pstate.wallet(1);
+                                            char_state = pstate
+                                                .chars
+                                                .iter()
+                                                .filter_map(|(k, v)| k.parse::<u64>().ok().map(|inst| (inst, (v.level.max(1), v.exp))))
+                                                .collect();
+                                            {
+                                                let (changed_now, pf) = progression_post_command_sweep(
+                                                    TASK_ENGINE.get().and_then(|o| o.as_ref()),
+                                                    prog_before,
+                                                    &mut pstate,
+                                                    &mut items,
+                                                    &mut roster,
+                                                    &mut wallet,
+                                                    &mut char_state,
+                                                    &mut ach,
+                                                    &mut task_state,
+                                                    &cfg.data_dir,
+                                                    &account,
+                                                    current_map as u64,
+                                                    role_id,
+                                                    role_gender,
+                                                    &role_name,
+                                                    &second_role_name,
+                                                    role_named,
+                                                    &mut pending_awards,
+                                                    n,
+                                                );
+                                                if changed_now {
+                                                    progression_changed = true;
+                                                    progression_frames.extend(pf);
+                                                }
+                                            }
+                                            if progression_changed {
+                                                let ul = unlock_diff_frames(
+                                                    &mut known_conditions,
+                                                    &mut known_features,
+                                                    &task_state,
+                                                    &pstate,
+                                                );
+                                                post_reply.extend(ul);
+                                            }
                                             if let Some(before) = rp_before {
                                                 if env.cmd != 10740 && env.cmd != 10742 {
                                                     let after = crate::systems_extras::active_redpoints(
@@ -9812,6 +10092,10 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                     }
                                                 }
                                             }
+                                            // Task/progression notices follow the red-dot diff in the
+                                            // same committed burst (official 1797997335 21154 order:
+                                            // reply, 10744, 10302 progress/FINISH/NEW).
+                                            post_reply.extend(progression_frames);
                                             // Deferred rewards from an earlier request (usually a
                                             // map enter) go out with this reply, once the client has
                                             // finished loading and can show the reward popup.
@@ -10065,9 +10349,11 @@ async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Resu
                             let mut ws = load_world_state(&cfg.data_dir, &udp_account);
                             let mut dirty = false;
                             if let Some(region) = region_for_subregion(map_id) {
-                                ws.host_map_id = map_id;
-                                ws.host_pos = [x, y, z];
-                                dirty = true;
+                                if ws.active_instance_map == 0 {
+                                    ws.host_map_id = map_id;
+                                    ws.host_pos = [x, y, z];
+                                    dirty = true;
+                                }
                                 if !ws.discovered_subregions.contains(&map_id) {
                                     ws.discovered_subregions.push(map_id);
                                     queue_subregion_frame(
@@ -10084,9 +10370,10 @@ async fn udp_log(cfg: Config, log_dir: Arc<std::path::PathBuf>) -> std::io::Resu
                                         "udp location: new sub-region {map_id} (region {region}) for {udp_account} pos=({x},{y},{z})"
                                     );
                                 }
-                            } else if map_id / 1_000_000_000 == 100
+                            } else if (map_id / 1_000_000_000 == 100
                                 || map_id / 1_000_000_000 == 101
-                                || map_id / 1_000_000_000 == 211
+                                || map_id / 1_000_000_000 == 211)
+                                && ws.active_instance_map == 0
                             {
                                 ws.host_map_id = map_id;
                                 ws.host_pos = [x, y, z];
@@ -10823,29 +11110,37 @@ fn parse_hash_u32s(s: &str) -> Vec<u32> {
 /// Evaluate server-target case/clue/stage effects. Err means the authored
 /// prerequisite is not satisfied (or evidence is unrecovered), and the caller
 /// keeps the task action pending at the barrier instead of passing it.
-fn npc_map_id(npc_id: u32) -> Option<u64> {
-    use std::sync::OnceLock;
-    static MAP: OnceLock<std::collections::HashMap<u32, u64>> = OnceLock::new();
-    let m = MAP.get_or_init(|| {
-        let mut out = std::collections::HashMap::new();
-        let data_dir = std::env::var("TINSLEY_DATA_DIR").unwrap_or_else(|_| "data".to_string());
-        if let Ok(raw) = std::fs::read_to_string(std::path::Path::new(&data_dir).join("npcs.json")) {
-            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(list) = doc.get("npcs").and_then(|v| v.as_array()) {
-                    for row in list {
-                        if let (Some(id), Some(mid)) = (
-                            row.get("id").and_then(|v| v.as_u64()),
-                            row.get("map_id").and_then(|v| v.as_u64()),
-                        ) {
-                            out.insert(id as u32, mid);
-                        }
+fn npc_map_id(data_dir: &Path, npc_id: u32) -> Option<u64> {
+    use std::sync::{Mutex, OnceLock};
+    static MAPS: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, std::collections::HashMap<u32, u64>>>> =
+        OnceLock::new();
+    let cache = MAPS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let key = data_dir.to_path_buf();
+    if let Ok(guard) = cache.lock() {
+        if let Some(map) = guard.get(&key) {
+            return map.get(&npc_id).copied();
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    if let Ok(raw) = std::fs::read_to_string(data_dir.join("npcs.json")) {
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(list) = doc.get("npcs").and_then(|v| v.as_array()) {
+                for row in list {
+                    if let (Some(id), Some(mid)) = (
+                        row.get("id").and_then(|v| v.as_u64()),
+                        row.get("map_id").and_then(|v| v.as_u64()),
+                    ) {
+                        out.insert(id as u32, mid);
                     }
                 }
             }
         }
-        out
-    });
-    m.get(&npc_id).copied()
+    }
+    let answer = out.get(&npc_id).copied();
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, out);
+    }
+    answer
 }
 
 fn server_wait_satisfied(
@@ -10882,7 +11177,7 @@ fn server_wait_satisfied(
                 return false;
             }
             if npc != 0 {
-                if npc_map_id(npc) == Some(map_id) { return true; }
+                if npc_map_id(data_dir, npc) == Some(map_id) { return true; }
                 // Instance-local authored NPC placement: steps such as 11004072
                 // place a city NPC inside map zone 213 while the global NPC table
                 // lists only the city instance. The action's authored map_id is
@@ -10891,6 +11186,12 @@ fn server_wait_satisfied(
                 return amap != 0 && map_id / 1_000_000_000 == amap;
             }
             want_map != 0 && want_map == map_id
+        }
+        46 => {
+            // Authored return/map-open wait: complete on the step-entry/map-entry
+            // sweep when the player is already on the authored target map.
+            let target = def.server_param1.trim().parse::<u64>().unwrap_or(0);
+            target != 0 && target == map_id
         }
         41 => {
             let letter = def.server_param1.trim().parse::<u32>().unwrap_or(0);
@@ -11072,6 +11373,7 @@ fn progress_server_waits(
     account: &str,
     frames: &mut Vec<(u32, Vec<u8>)>,
     include_type36: bool,
+    side_task: bool,
 ) -> bool {
     let mut changed = false;
     for _ in 0..8 {
@@ -11079,7 +11381,7 @@ fn progress_server_waits(
         let mut did = false;
         for aid in acts {
             let Some(def) = engine.tables.action(aid) else { continue };
-            if !matches!(def.server_target_type, 3 | 6 | 18 | 20 | 31 | 41 | 42 | 50 | 52 | 53 | 54)
+            if !matches!(def.server_target_type, 3 | 6 | 18 | 20 | 31 | 41 | 42 | 46 | 50 | 52 | 53 | 54)
                 && !(include_type36 && def.server_target_type == 36)
             {
                 continue;
@@ -11100,7 +11402,11 @@ fn progress_server_waits(
             ) {
                 continue;
             }
-            let out = engine.on_action_update(st, aid, st.task_type, 1);
+            let out = if side_task {
+                engine.on_server_wait_side(st, aid)
+            } else {
+                engine.on_server_wait(st, aid)
+            };
             if !out.is_empty() {
                 frames.extend(out);
                 changed = true;
@@ -11159,45 +11465,6 @@ fn action_authorized(
 /// Evaluate main-task server waits and run the shared finalizer for every
 /// newly finished task, so rewards, successors and achievements are never
 /// omitted when a server wait (not a client action) completes a task.
-/// Step-entry scripted character unlock (provisional conformance):
-/// when a task step contains a server type3 ownership wait for an auto-use
-/// character-unlock item (use_type 6), entering that step runs the authored
-/// unlock through the normal inventory/roster pipeline (10107 newcomer etc.).
-/// Type3 itself remains a pure ownership check; it never creates its required
-/// state. Official capture mitm-1797997335 shows the final type3 wait and
-/// guide 11201 step, with Lorin's 10107 arriving after the tutorial gacha;
-/// the no-gacha direct-grant path is confirmed by product behavior but lacks a
-/// local official timeline, so this trigger is documented as provisional and
-/// isolated here for later relocation to the exact event if evidence appears.
-/// Idempotent via roster ownership.
-fn grant_step_scripted_characters(
-    engine: &tasks::TaskEngine,
-    st: &TaskState,
-    pstate: &mut crate::progression::State,
-    items: &mut Vec<(u32, u32)>,
-    roster: &mut Vec<u32>,
-    data_dir: &Path,
-    account: &str,
-    frames: &mut Vec<(u32, Vec<u8>)>,
-) -> bool {
-    let Some(tb) = crate::progression::tables() else { return false };
-    let mut granted = false;
-    for aid in st.actions(&engine.tables) {
-        let Some(def) = engine.tables.action(aid) else { continue };
-        if def.server_target_type != 3 { continue; }
-        let Ok(iid) = def.server_param1.trim().parse::<u32>() else { continue };
-        if tb.item_use_type(iid) != 6 { continue; }
-        let cid = tb.item_param(iid).first().copied().unwrap_or(0);
-        if cid == 0 || tb.character(cid).is_none() || roster.contains(&cid) { continue; }
-        if *st.progress.get(&aid).unwrap_or(&0) >= 1 { continue; }
-        crate::progression::grant_items(tb, pstate, items, roster, &[(iid, 1)], 10, 1, frames);
-        let _ = crate::progression::save_roster_file(data_dir, account, roster);
-        let _ = crate::progression::save_bag(data_dir, account, items);
-        granted = true;
-    }
-    granted
-}
-
 fn progress_main_with_finalize(
     engine: &tasks::TaskEngine,
     st: &mut tasks::TaskState,
@@ -11213,7 +11480,6 @@ fn progress_main_with_finalize(
     n: u64,
 ) -> bool {
     let prev_fin = st.finished.len();
-    let _ = grant_step_scripted_characters(engine, st, pstate, items, roster, data_dir, account, frames);
     let mut changed = progress_server_waits(
         engine,
         st,
@@ -11224,6 +11490,7 @@ fn progress_main_with_finalize(
         data_dir,
         account,
         frames,
+        false,
         false,
     );
     if st.finished.len() > prev_fin {
@@ -11293,6 +11560,7 @@ fn progress_side_waits(
                 account,
                 &mut wf,
                 true,
+                true,
             ) {
                 continue;
             }
@@ -11330,6 +11598,142 @@ fn progress_side_waits(
         if !pass_changed { break; }
     }
     any
+}
+
+/// Single post-command progression sweep. Call AFTER the command handler has
+/// produced its reply so every authenticated state-changing command (including
+/// match-arm handlers such as 10855 newbie claims) is evaluated from the same
+/// before/after digest. Read-only/no-op commands return (false, []) without
+/// touching persistence. Emits frames to the caller's post_reply queue so the
+/// commit-before-notification contract is preserved.
+#[allow(clippy::too_many_arguments)]
+fn progression_post_command_sweep(
+    engine: Option<&tasks::TaskEngine>,
+    prog_before: Option<u64>,
+    pstate: &mut crate::progression::State,
+    items: &mut Vec<(u32, u32)>,
+    roster: &mut Vec<u32>,
+    wallet: &mut u64,
+    char_state: &mut HashMap<u64, (u32, u32)>,
+    ach: &mut crate::achievements::State,
+    task_state: &mut Option<TaskState>,
+    data_dir: &Path,
+    account: &str,
+    map_id: u64,
+    role_id: u64,
+    role_gender: u64,
+    role_name: &[u8],
+    second_role_name: &[u8],
+    role_named: bool,
+    pending_awards: &mut Vec<(u32, Vec<u8>)>,
+    n: u64,
+) -> (bool, Vec<(u32, Vec<u8>)>) {
+    let Some(before) = prog_before else {
+        return (false, Vec::new());
+    };
+    let after = progression_change_digest(
+        pstate,
+        items,
+        roster,
+        *wallet,
+        char_state,
+        task_state.as_ref(),
+    );
+    if after == before {
+        return (false, Vec::new());
+    }
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    if let Some(engine) = engine {
+        if let Some(st) = task_state.as_mut() {
+            let mut wf: Vec<(u32, Vec<u8>)> = Vec::new();
+            if progress_main_with_finalize(
+                engine, st, pstate, items, roster, ach, data_dir, account, map_id, &mut wf,
+                pending_awards, n,
+            ) {
+                frames.extend(wf);
+                save_progress(
+                    data_dir,
+                    account,
+                    role_id,
+                    role_gender,
+                    role_name,
+                    second_role_name,
+                    role_named,
+                    map_id,
+                    &Some(st.clone()),
+                    items,
+                );
+            }
+            if progress_side_waits(
+                engine, pstate, items, roster, ach, Some(&*st), data_dir, account, map_id,
+                &mut frames, pending_awards, n,
+            ) {
+                let _ = pstate.save(data_dir, account);
+                save_progress(
+                    data_dir,
+                    account,
+                    role_id,
+                    role_gender,
+                    role_name,
+                    second_role_name,
+                    role_named,
+                    map_id,
+                    &Some(st.clone()),
+                    items,
+                );
+            }
+            let mut aframes: Vec<(u32, Vec<u8>)> = Vec::new();
+            if prepare_affinity_step(data_dir, account, engine, st, map_id, &mut aframes) {
+                frames.extend(aframes);
+                save_progress(
+                    data_dir,
+                    account,
+                    role_id,
+                    role_gender,
+                    role_name,
+                    second_role_name,
+                    role_named,
+                    map_id,
+                    &Some(st.clone()),
+                    items,
+                );
+            }
+        }
+    }
+    (true, frames)
+}
+
+/// Cheap fingerprint of progression-relevant session state. Used to decide
+/// whether an authenticated command actually changed state worth sweeping for
+/// server waits/rewards; read-only and failed/no-op commands keep the same
+/// digest and emit nothing.
+fn progression_change_digest(
+    pstate: &crate::progression::State,
+    items: &[(u32, u32)],
+    roster: &[u32],
+    wallet: u64,
+    char_state: &HashMap<u64, (u32, u32)>,
+    task_state: Option<&TaskState>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(pstate).unwrap_or_default().hash(&mut h);
+    items.hash(&mut h);
+    roster.hash(&mut h);
+    wallet.hash(&mut h);
+    let mut cs: Vec<(u64, (u32, u32))> = char_state.iter().map(|(k, v)| (*k, *v)).collect();
+    cs.sort_unstable();
+    cs.hash(&mut h);
+    if let Some(st) = task_state {
+        st.task_id.hash(&mut h);
+        st.task_type.hash(&mut h);
+        st.step_idx.hash(&mut h);
+        let mut pg: Vec<(u64, u32)> = st.progress.iter().map(|(k, v)| (*k, *v)).collect();
+        pg.sort_unstable();
+        pg.hash(&mut h);
+        st.finished.hash(&mut h);
+    }
+    h.finish()
 }
 
 fn evaluate_case_action(
@@ -12459,6 +12863,257 @@ mod collection_progress_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Minimal confirmed P_CollectionTable 20688 + drop 6000001 + IntelCenter
+    /// rows in a disposable dir. Deliberately no `encounter_rewards.json` so
+    /// the tracked embedded battle mapping is exercised.
+    fn encounter_test_dir(name: &str) -> std::path::PathBuf {
+        let dir = test_dir(name);
+        std::fs::write(
+            dir.join("gameplay.json"),
+            r#"{"p_collectiontable":{"rows":{"20688":{"ID":20688,"CollectionType":1,"UUID":110102,"DropID":[6000001],"AutoDestroy":true,"AutoCollectTime":120,"StaminaType":2,"StaminaCost":10}}},"p_intelcenterconfig":{"rows":{"1":{"Key":1,"Value":"1440"},"2":{"Key":2,"Value":"300"},"3":{"Key":3,"Value":"300"},"4":{"Key":4,"Value":"1000"},"6":{"Key":6,"Value":"21100009"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("drops.json"),
+            r#"{"6000001":{"fixed":[[21100008,10000]]}}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    fn official_expose_leave_fields(uid: u64, field: u64) -> Vec<u8> {
+        let mut be = Vec::new();
+        let mut v3 = Vec::new();
+        proto::put_varint_field(&mut v3, 1, 138_126);
+        proto::put_varint_field(&mut v3, 2, 26_263);
+        proto::put_varint_field(&mut v3, 3, 32_317);
+        proto::put_bytes_field(&mut be, 1, &v3);
+        proto::put_varint_field(&mut be, 2, 100_001_001_001);
+        let mut body = Vec::new();
+        proto::put_varint_field(&mut body, 1, uid);
+        proto::put_varint_field(&mut body, 2, 1);
+        proto::put_varint_field(&mut body, 3, field);
+        proto::put_varint_field(&mut body, 4, 1);
+        proto::put_bytes_field(&mut body, 7, &be);
+        body
+    }
+
+    #[test]
+    fn encounter_reward_spawn_claim_duplicate_and_relog_lifecycle() {
+        let dir = encounter_test_dir("enc_lifecycle");
+        let account = "gw_enc";
+        let uid = 73_624_064_726_286_809u64;
+        let field = 100_100_102u64;
+        let body = official_expose_leave_fields(uid, field);
+        let f = proto::parse_fields(&body);
+
+        // 20902 victory -> 20104 from_type=3 spawn (mapping from embedded
+        // tracked config because no runtime encounter_rewards.json exists).
+        let (cmd, ntf) = expose_encounter_spawn(&dir, account, &f, 1, 1, field, 1)
+            .expect("mapped EXPOSE victory spawns reward");
+        assert_eq!(cmd, proto::CMD_SC_COLLECTION_DATA_NTF);
+        let nf = proto::parse_fields(&ntf);
+        let item = proto::parse_fields(proto::field_bytes(&nf, 2).expect("ntf_list item"));
+        assert_eq!(proto::field_varint(&item, 2), Some(20688));
+        assert_eq!(proto::field_varint(&item, 3), Some(1));
+        assert_eq!(proto::field_varint(&item, 5), Some(100_001_001_001));
+        assert_eq!(proto::field_varint(&item, 8), Some(3));
+        assert_eq!(proto::field_varint(&item, 9), Some(field));
+        let uniq = proto::field_varint(&item, 1).expect("uniq");
+        assert!(uniq >= crate::encounter_rewards::ENCOUNTER_UNIQ_BASE);
+
+        // Unknown field (evidence-blocked), defeat and non-EXPOSE fail closed.
+        assert!(expose_encounter_spawn(&dir, account, &f, 1, 1, 999, 1).is_none());
+        assert!(expose_encounter_spawn(&dir, account, &f, 1, 2, field, 1).is_none());
+        assert!(expose_encounter_spawn(&dir, account, &f, 2, 1, field, 1).is_none());
+        // Duplicate unclaimed spawn for the same battle is refused.
+        assert!(expose_encounter_spawn(&dir, account, &f, 1, 1, field, 1).is_none());
+
+        // Relog: store persisted the unclaimed object.
+        let store = crate::encounter_rewards::load_store(&dir, account);
+        assert_eq!(store.objects.len(), 1);
+        assert_eq!(store.objects[0].uniq, uniq);
+
+        // 20102 op=1 through the gateway helper (as an active reward object).
+        let now = 1_797_931_054u64;
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut pstate = crate::progression::State::default();
+        let mut roster: Vec<u32> = Vec::new();
+        let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
+        let r = encounter_reward_operate(
+            &dir,
+            account,
+            uniq,
+            1,
+            now,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut extra,
+            &mut post_reply,
+            1,
+            2,
+        );
+        let (rcmd, rbody) = r.expect("claim applied");
+        assert_eq!(rcmd, proto::CMD_SC_COLLECTION_OPERATE);
+
+        // Official t=1433153 frame order: 23402, 10404, 10217, [20802], 20103,
+        // 23409. 20802 is emitted only when progression tables are loaded.
+        let cmds: Vec<u32> = extra.iter().map(|(c, _)| *c).collect();
+        assert!(cmds.len() >= 3);
+        assert_eq!(&cmds[..3], &[23402, 10404, 10217]);
+        assert!(cmds[3..]
+            .iter()
+            .all(|c| *c == proto::CMD_SC_OUTSIDE_ATTRIB_NTF));
+        assert_eq!(
+            post_reply.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+            vec![23409]
+        );
+
+        let risk = proto::parse_fields(&extra[0].1);
+        assert_eq!(proto::field_varint(&risk, 1), Some(290));
+        assert_eq!(proto::field_varint(&risk, 2), Some(1_797_945_454));
+        assert_eq!(proto::field_varint(&risk, 3), Some(300));
+        let money = proto::parse_fields(&extra[1].1);
+        assert_eq!(proto::field_varint(&money, 2), Some(17));
+        assert_eq!(proto::field_varint(&money, 3), Some(10_000));
+        let award = proto::parse_fields(&extra[2].1);
+        let ai = proto::parse_fields(proto::field_bytes(&award, 1).unwrap());
+        assert_eq!(proto::field_varint(&ai, 1), Some(21100008));
+        assert_eq!(proto::field_varint(&ai, 2), Some(10_000));
+        assert_eq!(proto::field_varint(&award, 2), Some(1));
+        assert_eq!(proto::field_varint(&award, 3), Some(109));
+        let earned = proto::parse_fields(&post_reply[0].1);
+        assert_eq!(proto::field_varint(&earned, 1), Some(10_000));
+
+        let rf = proto::parse_fields(&rbody);
+        let ri = proto::parse_fields(proto::field_bytes(&rf, 2).unwrap());
+        assert_eq!(proto::field_varint(&ri, 1), Some(uniq));
+        assert_eq!(proto::field_varint(&ri, 3), Some(3));
+        assert_eq!(proto::field_varint(&ri, 8), Some(3));
+        assert_eq!(proto::field_varint(&ri, 9), Some(field));
+
+        assert_eq!(pstate.wallet(17), 10_000);
+        assert_eq!(pstate.intel.total_coin_earned, 10_000);
+
+        // Persisted after relog: 23400 risk snapshot + completed object.
+        let reloaded = crate::encounter_rewards::load_store(&dir, account);
+        assert_eq!(reloaded.risk.current(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now), 290);
+        let snap = reloaded
+            .risk
+            .snapshot(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now);
+        assert_eq!(snap.risk_value, 290);
+        assert_eq!(snap.risk_capacity, 300);
+        assert_eq!(snap.full_recover_time, 1_797_945_454);
+        assert_eq!(reloaded.objects[0].status, 3);
+        assert!(reloaded.objects[0].rewarded);
+
+        // Duplicate 20102: completed echo, no second charge/grant.
+        extra.clear();
+        post_reply.clear();
+        let dup = encounter_reward_operate(
+            &dir,
+            account,
+            uniq,
+            1,
+            now + 5,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut extra,
+            &mut post_reply,
+            1,
+            3,
+        );
+        let (_, dbody) = dup.expect("duplicate returns completed object");
+        let df = proto::parse_fields(&dbody);
+        let di = proto::parse_fields(proto::field_bytes(&df, 2).unwrap());
+        assert_eq!(proto::field_varint(&di, 3), Some(3));
+        assert!(extra.is_empty() && post_reply.is_empty());
+        assert_eq!(pstate.wallet(17), 10_000);
+        assert_eq!(pstate.intel.total_coin_earned, 10_000);
+        assert_eq!(
+            crate::encounter_rewards::load_store(&dir, account)
+                .risk
+                .current(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now),
+            290
+        );
+
+        // Non-encounter uniq returns None so the generic handler runs.
+        assert!(encounter_reward_operate(
+            &dir,
+            account,
+            42,
+            1,
+            now,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut extra,
+            &mut post_reply,
+            1,
+            4,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn encounter_reward_insufficient_risk_rejects_without_charge() {
+        let dir = encounter_test_dir("enc_insufficient");
+        let account = "gw_enc_low";
+        let field = 100_100_102u64;
+        let body = official_expose_leave_fields(1, field);
+        let f = proto::parse_fields(&body);
+        let (_, ntf) = expose_encounter_spawn(&dir, account, &f, 1, 1, field, 1)
+            .expect("spawn");
+        let nf = proto::parse_fields(&ntf);
+        let item = proto::parse_fields(proto::field_bytes(&nf, 2).unwrap());
+        let uniq = proto::field_varint(&item, 1).unwrap();
+
+        // Deplete intel risk below the configured cost (10) and persist.
+        let now = 1_000u64;
+        let mut store = crate::encounter_rewards::load_store(&dir, account);
+        store.risk.value = 5;
+        store.risk.updated_at = now;
+        crate::encounter_rewards::save_store(&dir, account, &store);
+
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut pstate = crate::progression::State::default();
+        let mut roster: Vec<u32> = Vec::new();
+        let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
+        let (cmd, rbody) = encounter_reward_operate(
+            &dir,
+            account,
+            uniq,
+            1,
+            now,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut extra,
+            &mut post_reply,
+            1,
+            2,
+        )
+        .expect("rejected claim still replies");
+        assert_eq!(cmd, proto::CMD_SC_COLLECTION_OPERATE);
+        let rf = proto::parse_fields(&rbody);
+        let ri = proto::parse_fields(proto::field_bytes(&rf, 2).expect("collection item"));
+        assert_eq!(proto::field_varint(&ri, 1), Some(uniq));
+        assert_eq!(proto::field_varint(&ri, 3), Some(1), "stays collectable");
+        assert!(extra.is_empty() && post_reply.is_empty());
+        assert_eq!(pstate.wallet(17), 0);
+        assert_eq!(pstate.intel.total_coin_earned, 0);
+        assert!(items.is_empty());
+
+        let after = crate::encounter_rewards::load_store(&dir, account);
+        assert_eq!(after.risk.current(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now), 5);
+        assert_eq!(after.objects[0].status, 1);
+        assert!(!after.objects[0].rewarded);
     }
 
     fn ach_complete_frames(extra: &[(u32, Vec<u8>)]) -> usize {
@@ -16009,5 +16664,579 @@ mod g3_redirection_tests {
         queue_subregion_frame("acct", 21204, vec![1]);
         assert!(take_pending_subregion_frames("acct").is_empty());
         crate::g3::set_process_db_mode(false);
+    }
+}
+
+#[cfg(test)]
+mod gameplay_remediation_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn data_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "tinsley_gw_remediation_{}_{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn init_tables() {
+        let root = data_root();
+        let _ = crate::progression::init(&root);
+        let _ = crate::systems::init(&root);
+    }
+
+    fn engine() -> TaskEngine {
+        TaskEngine::load(&data_root()).expect("data/tasks.json must load")
+    }
+
+    fn state_at(engine: &TaskEngine, tid: u32, step_id: u32) -> TaskState {
+        let steps = engine
+            .tables
+            .task(tid)
+            .expect("task exists")
+            .steps
+            .clone();
+        let mut st = TaskState::start(&engine.tables, tid).expect("task state");
+        st.step_idx = steps
+            .iter()
+            .position(|s| s == &step_id.to_string())
+            .expect("step exists");
+        st
+    }
+
+    fn update_frame(body: &[u8]) -> (u32, u32, u64) {
+        let f = proto::parse_fields(body);
+        let td = proto::field_bytes(&f, 1).expect("task_data");
+        let tf = proto::parse_fields(td);
+        let tid = proto::field_varint(&tf, 1).unwrap_or(0) as u32;
+        let update = proto::field_varint(&f, 2).unwrap_or(0) as u32;
+        let step = proto::field_bytes(&tf, 3)
+            .map(|sb| proto::field_varint(&proto::parse_fields(sb), 1).unwrap_or(0))
+            .unwrap_or(0);
+        (tid, update, step)
+    }
+
+    fn advance_frames(engine: &TaskEngine, frames: &[(u32, Vec<u8>)]) -> Vec<(u32, u32)> {
+        frames
+            .iter()
+            .map(|(cmd, body)| {
+                assert_eq!(
+                    *cmd,
+                    tasks::CMD_SC_TASK_PROGRESS_NTF,
+                    "server wait must emit only 10302, not 10304"
+                );
+                let (tid, update, _step) = update_frame(body);
+                (tid, update)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn progression_sweep_after_10855_crosses_lv16_finalizes_99988_starts_successors_once() {
+        init_tables();
+        let engine = engine();
+        let dir = tmp_dir("sweep");
+        let account = "sweep_acct";
+        let tb = crate::progression::tables().expect("progression tables");
+        let mut pstate = crate::progression::State::default();
+        pstate.world_level_max = 1;
+        pstate.world_level = 1;
+        pstate.team_level = 15;
+        pstate.team_exp = 0;
+        let st99988 = state_at(&engine, 99988, 9998801);
+        pstate
+            .side_tasks
+            .insert("99988".into(), crate::progression::SideTask::from_state(&st99988));
+        let mut task_state = Some(TaskState::start(&engine.tables, 41005).expect("main 41005"));
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = vec![1001];
+        let mut wallet = pstate.wallet(1);
+        let mut char_state: HashMap<u64, (u32, u32)> = HashMap::new();
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut pending: Vec<(u32, Vec<u8>)> = Vec::new();
+        let before = progression_change_digest(
+            &pstate,
+            &items,
+            &roster,
+            wallet,
+            &char_state,
+            task_state.as_ref(),
+        );
+
+        // Read-only / no-op command: unchanged digest emits nothing and does
+        // not write any account files.
+        let (changed, frames) = progression_post_command_sweep(
+            Some(&engine),
+            Some(before),
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &mut wallet,
+            &mut char_state,
+            &mut ach,
+            &mut task_state,
+            &dir,
+            account,
+            100_001_001_001,
+            0,
+            1,
+            b"",
+            b"",
+            false,
+            &mut pending,
+            1,
+        );
+        assert!(!changed, "no-op digest must not trigger a sweep");
+        assert!(frames.is_empty());
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "read-only sweep must not rewrite persistence"
+        );
+
+        // Simulate the 10855 newbie reward grant crossing reputation Lv16.
+        let need = tb.require_team_exp(15);
+        let mut grant_frames = Vec::new();
+        crate::progression::grant_items(
+            tb,
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &[(770_004, need as u32)],
+            23,
+            2,
+            &mut grant_frames,
+        );
+        assert_eq!(pstate.team_level, 16, "claim reward must cross the Lv16 gate");
+        assert!(grant_frames
+            .iter()
+            .any(|(c, _)| *c == proto::CMD_SC_PLAYER_LEVEL_DATA));
+        wallet = pstate.wallet(1);
+
+        let (changed, frames) = progression_post_command_sweep(
+            Some(&engine),
+            Some(before),
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &mut wallet,
+            &mut char_state,
+            &mut ach,
+            &mut task_state,
+            &dir,
+            account,
+            100_001_001_001,
+            0,
+            1,
+            b"",
+            b"",
+            false,
+            &mut pending,
+            2,
+        );
+        assert!(changed);
+        // Official order: 10302 progress 999880100, FINISH 99988, NEW 11004,
+        // NEW 11009; no 10304 echo.
+        assert_eq!(
+            advance_frames(&engine, &frames),
+            vec![(99988, 0), (99988, 2), (11004, 1), (11009, 1)]
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|(_, b)| update_frame(b).0 == 11004 && update_frame(b).1 == tasks::UPDATE_NEW)
+                .count(),
+            1,
+            "successor 11004 must be started exactly once"
+        );
+        assert!(pstate.completed_tasks.contains(&99988));
+        assert!(!pstate.side_tasks.contains_key("99988"));
+        assert!(pstate.side_tasks.contains_key("11004"));
+        assert!(pstate.side_tasks.contains_key("11009"));
+
+        // Repeat with unchanged digest: nothing emitted.
+        wallet = pstate.wallet(1);
+        let after = progression_change_digest(
+            &pstate,
+            &items,
+            &roster,
+            wallet,
+            &char_state,
+            task_state.as_ref(),
+        );
+        let (changed2, frames2) = progression_post_command_sweep(
+            Some(&engine),
+            Some(after),
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &mut wallet,
+            &mut char_state,
+            &mut ach,
+            &mut task_state,
+            &dir,
+            account,
+            100_001_001_001,
+            0,
+            1,
+            b"",
+            b"",
+            false,
+            &mut pending,
+            3,
+        );
+        assert!(!changed2 && frames2.is_empty());
+
+        // Even a forced changed digest cannot emit a duplicate NEW 11004.
+        let (changed3, frames3) = progression_post_command_sweep(
+            Some(&engine),
+            Some(after.wrapping_add(1)),
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &mut wallet,
+            &mut char_state,
+            &mut ach,
+            &mut task_state,
+            &dir,
+            account,
+            100_001_001_001,
+            0,
+            1,
+            b"",
+            b"",
+            false,
+            &mut pending,
+            4,
+        );
+        assert!(changed3);
+        assert!(frames3.is_empty(), "no duplicate NEW frames on repeat sweep");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_tutorial_pull_grants_11041004_and_extra_and_advances_ownership_wait() {
+        init_tables();
+        let engine = engine();
+        let dir = tmp_dir("tutorial");
+        let account = "tutorial_acct";
+
+        // Step 1100206101 must not pre-grant character 1004: with no pull the
+        // ownership wait remains pending and the step does not advance.
+        let mut no_pstate = crate::progression::State::default();
+        let mut no_items: Vec<(u32, u32)> = Vec::new();
+        let mut no_roster: Vec<u32> = vec![1002];
+        let mut no_ach = crate::achievements::State::load(&dir, "tutorial_no");
+        let mut no_st = state_at(&engine, 11002, 11002061);
+        let mut no_frames = Vec::new();
+        let mut no_pending = Vec::new();
+        assert!(!progress_main_with_finalize(
+            &engine,
+            &mut no_st,
+            &mut no_pstate,
+            &mut no_items,
+            &mut no_roster,
+            &mut no_ach,
+            &dir,
+            "tutorial_no",
+            100_001_001_001,
+            &mut no_frames,
+            &mut no_pending,
+            1,
+        ));
+        assert_eq!(no_st.step_id(&engine.tables), Some(11002061));
+        assert!(!no_roster.contains(&1004), "no early 1004 before a pull");
+
+        // Advance step 11002059 -> 11002061 through the engine: no scripted
+        // character grant occurs at step entry.
+        let mut walk = state_at(&engine, 11002, 11002059);
+        let early = engine.on_action_update(&mut walk, 1100205900, 1, 1);
+        assert_eq!(walk.step_id(&engine.tables), Some(11002061));
+        assert!(early.iter().all(|(c, _)| *c != proto::CMD_SC_CHARACTER_NEWCOMER));
+        assert!(!no_roster.contains(&1004));
+
+        // Fresh-account first single pull on pool 1001.
+        let mut state = crate::progression::State::default();
+        let mut items: Vec<(u32, u32)> = vec![(21100001, 1)];
+        let mut roster: Vec<u32> = vec![1002];
+        let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+        let st = state_at(&engine, 11002, 11002061);
+        let task_state = Some(st);
+        let before = progression_change_digest(
+            &state,
+            &items,
+            &roster,
+            0,
+            &HashMap::new(),
+            task_state.as_ref(),
+        );
+        let mut body = Vec::new();
+        proto::put_varint_field(&mut body, 1, 1001);
+        proto::put_varint_field(&mut body, 3, 1);
+        let (cmd, _reply) = {
+            let mut ctx = crate::progression_net::Ctx {
+                data_dir: &dir,
+                account,
+                state: &mut state,
+                items: &mut items,
+                roster: &mut roster,
+                role_gender: 1,
+                role_id: 1,
+                role_name: Vec::new(),
+                role_named: false,
+                task_state: &task_state,
+                engine: Some(&engine),
+                extra: &mut extra,
+            };
+            crate::systems_gacha::handle(10720, &body, &mut ctx).expect("gacha handler")
+        };
+        assert_eq!(cmd, 10721);
+        assert!(roster.contains(&1004), "tutorial pull must unlock 1004");
+        assert_eq!(crate::progression::bag_count(&items, 21100001), 0);
+        assert_eq!(state.wallet(7), 3, "captured extra 21100003 x3");
+        let cmds: Vec<u32> = extra.iter().map(|(c, _)| *c).collect();
+        assert!(cmds.contains(&proto::CMD_SC_CHARACTER_NEWCOMER));
+        assert!(cmds.contains(&proto::CMD_SC_PRECIOUS_AWARD));
+        assert!(cmds.contains(&proto::CMD_SC_AWARD_SHOW_NTF));
+
+        // Same-burst post-command sweep advances ownership wait 1100206101 and
+        // finalizes task 11002.
+        let mut task_state = task_state;
+        let mut wallet = state.wallet(1);
+        let mut char_state: HashMap<u64, (u32, u32)> = HashMap::new();
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut pending = Vec::new();
+        let (changed, frames) = progression_post_command_sweep(
+            Some(&engine),
+            Some(before),
+            &mut state,
+            &mut items,
+            &mut roster,
+            &mut wallet,
+            &mut char_state,
+            &mut ach,
+            &mut task_state,
+            &dir,
+            account,
+            100_001_001_001,
+            0,
+            1,
+            b"",
+            b"",
+            false,
+            &mut pending,
+            2,
+        );
+        assert!(changed);
+        let decoded = advance_frames(&engine, &frames);
+        assert!(decoded.contains(&(11002, tasks::UPDATE_FINISH)));
+        assert!(
+            task_state
+                .as_ref()
+                .map(|s| s.finished.iter().any(|(t, _)| *t == 11002))
+                .unwrap_or(false),
+            "11002 must finish after ownership wait"
+        );
+        assert!(decoded.iter().any(|(tid, up)| *tid == 11003 && *up == tasks::UPDATE_NEW));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn side_task_11004072_and_11004073_progress_without_10304_on_instance_and_host_entry() {
+        init_tables();
+        let engine = engine();
+        let dir = tmp_dir("sidewait");
+        let account = "sidewait_acct";
+        std::fs::write(
+            dir.join("npcs.json"),
+            r#"{"npcs":[{"id":12020016,"map_id":100001001001,"pos":[0,0,0],"rot":[0,0,0]}]}"#,
+        )
+        .unwrap();
+        let mut main = Some(TaskState::start(&engine.tables, 41005).expect("main"));
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = vec![1001];
+
+        // Inside the Crime instance, type31 accepts the authored zone placement
+        // and advances 11004072 -> 11004073 with 10302 only.
+        let mut pstate = crate::progression::State::default();
+        let st = state_at(&engine, 11004, 11004072);
+        pstate
+            .side_tasks
+            .insert("11004".into(), crate::progression::SideTask::from_state(&st));
+        let mut ts = st.clone();
+        let mut frames = Vec::new();
+        assert!(progress_server_waits(
+            &engine,
+            &mut ts,
+            &pstate,
+            &mut items,
+            &roster,
+            213_001_001_001,
+            &dir,
+            account,
+            &mut frames,
+            true,
+            true,
+        ));
+        assert_eq!(ts.step_id(&engine.tables), Some(11004073));
+        assert!(advance_frames(&engine, &frames).contains(&(11004, 0)));
+
+        // Returning to host map 100001001001: unconditional side sweep
+        // completes 11004072 (type31 host NPC), 11004073 (type46 return) and
+        // finishes 11004 with only 10302 frames.
+        let mut pstate = crate::progression::State::default();
+        pstate
+            .side_tasks
+            .insert("11004".into(), crate::progression::SideTask::from_state(&st));
+        let mut frames = Vec::new();
+        let mut pending = Vec::new();
+        let mut ach = crate::achievements::State::load(&dir, account);
+        assert!(progress_side_waits(
+            &engine,
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &mut ach,
+            main.as_ref(),
+            &dir,
+            account,
+            100_001_001_001,
+            &mut frames,
+            &mut pending,
+            3,
+        ));
+        let decoded = advance_frames(&engine, &frames);
+        assert_eq!(
+            decoded.last().copied(),
+            Some((11004, tasks::UPDATE_FINISH)),
+            "11004073 return wait must finish 11004: {decoded:?}"
+        );
+        assert!(pstate.completed_tasks.contains(&11004));
+        assert!(!pstate.side_tasks.contains_key("11004"));
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|(_, b)| update_frame(b).0 == 11004 && update_frame(b).1 == tasks::UPDATE_FINISH)
+                .count(),
+            1
+        );
+        let _ = main.take();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instance_exit_restores_host_savepoint_and_temp_team_teardown_emits_23303() {
+        // World context: host savepoint/position survive instance entry and
+        // an in-instance savepoint sync; exiting to host restores them.
+        let mut ws = WorldState::default();
+        ws.savepoints = vec![12020016, 17020017];
+        ws.current_savepoint = 12020016;
+        ws.host_current_savepoint = 12020016;
+        ws.host_map_id = 100_001_001_001;
+        ws.host_pos = [154_971, 40_098, 32_216];
+        assert!(apply_map_transition_world(&mut ws, 213_001_001_001, 2));
+        assert_eq!(ws.active_instance_map, 213_001_001_001);
+        assert_eq!(ws.current_savepoint, 12020016);
+        // In-instance CS_20005 17020017 updates displayed current_savepoint
+        // but not host_current_savepoint / host position.
+        ws.current_savepoint = 17020017;
+        assert_eq!(ws.host_current_savepoint, 12020016);
+        assert_eq!(ws.host_pos, [154_971, 40_098, 32_216]);
+        assert!(apply_map_transition_world(&mut ws, 100_001_001_001, 0));
+        assert_eq!(ws.active_instance_map, 0);
+        assert_eq!(ws.current_savepoint, 12020016);
+        assert_eq!(ws.host_current_savepoint, 12020016);
+        assert_eq!(ws.host_pos, [154_971, 40_098, 32_216]);
+
+        // Temp-team teardown on host return emits 23303 for the departed map
+        // team's temp character ids and leaves no active map source.
+        let saved = vec![(proto::owned_inst_id(1001), 1001u32)];
+        let mut pstate = crate::progression::State::default();
+        let (enter, changed) = tts::sync_map_entry_ctx(
+            &mut pstate,
+            3_648_667_684,
+            213_001_001_001,
+            11004029,
+            Some(&(
+                8,
+                vec![(1008001, 1001), (1008002, 1004), (1008003, 1006)],
+                1,
+            )),
+            &saved,
+            1,
+        );
+        assert!(changed);
+        let added: Vec<u32> = enter.iter().map(|(c, _)| *c).collect();
+        assert!(added.iter().all(|c| *c == proto::CMD_SC_TMP_CHARACTER_ADD_NTF));
+        let temp_ids: Vec<u64> = tts::active_tmp_chars(&pstate)
+            .iter()
+            .map(|x| x.0)
+            .collect();
+        assert_eq!(temp_ids.len(), 3);
+        let (leave, changed2) = tts::sync_map_entry_ctx(
+            &mut pstate,
+            3_648_667_684,
+            100_001_001_001,
+            0,
+            None,
+            &saved,
+            1,
+        );
+        assert!(changed2);
+        assert!(leave.iter().all(|(c, _)| *c == proto::CMD_SC_TMP_CHARACTER_DEL_NTF));
+        let mut deleted = Vec::new();
+        for (_, body) in &leave {
+            let f = proto::parse_fields(body);
+            if let Some(packed) = proto::field_bytes(&f, 1) {
+                let mut i = 0usize;
+                while let Some(v) = proto::get_varint(packed, &mut i) {
+                    deleted.push(v);
+                }
+            }
+        }
+        assert_eq!(deleted, temp_ids, "23303 deletes the departed map team ids");
+        assert!(tts::active_tmp_chars(&pstate).is_empty());
+    }
+
+    #[test]
+    fn unlock_facts_from_live_gateway_builder_include_owned_characters_for_sub61() {
+        init_tables();
+        let engine = engine();
+        let tables = crate::unlock::UnlockTables::load(&data_root()).expect("unlock tables");
+        let mut pstate = crate::progression::State::default();
+        pstate.chars.insert(
+            proto::owned_inst_id(1004).to_string(),
+            crate::progression::CharState::default(),
+        );
+        // Non-owned/temporary instance ids must not be treated as CharacterIDs.
+        pstate
+            .chars
+            .insert("12345".to_string(), crate::progression::CharState::default());
+        let st = state_at(&engine, 11002, 11002061);
+        let facts = build_unlock_facts(&engine, &Some(st), &pstate);
+        assert!(facts.owned_characters.contains(&1004));
+        assert!(!facts.owned_characters.contains(&12345));
+        assert_eq!(facts.owned_characters.len(), 1);
+        let (conds, _feats) = crate::unlock::evaluate(&tables, &facts);
+        assert!(
+            conds.contains(&111_003_101),
+            "owned 1004 must satisfy sub61 condition 111003101"
+        );
+        assert!(
+            !conds.contains(&111_002_101),
+            "unowned 1502 must not emit 111002101"
+        );
     }
 }

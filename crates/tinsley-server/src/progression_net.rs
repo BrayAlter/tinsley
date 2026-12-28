@@ -1308,6 +1308,81 @@ fn task_accept_req(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 // Repeatable dungeons (world level breakthrough)
 // ---------------------------------------------------------------------------
 
+/// Player-side unlock facts for authored dungeon/group conditions, mirroring
+/// gateway::build_unlock_facts. Owned characters come from both the persisted
+/// character map and the live roster.
+fn unlock_facts_for_ctx(ctx: &Ctx) -> crate::unlock::UnlockFacts {
+    let team_level = ctx.state.team_level.max(1);
+    let world_level = ctx.state.world_level_max.max(1);
+    let mut facts = if let Some(engine) = ctx.engine {
+        let mut f = crate::unlock::UnlockFacts::from_task_state(
+            &engine.tables,
+            ctx.task_state.as_ref(),
+            team_level,
+            world_level,
+        );
+        f.extend_parallel(&engine.tables, ctx.state);
+        f
+    } else {
+        let mut f = crate::unlock::UnlockFacts {
+            team_level,
+            world_level,
+            ..Default::default()
+        };
+        f.extend_owned_from_state(ctx.state);
+        for &tid in &ctx.state.completed_tasks {
+            f.accepted_tasks.insert(tid);
+            f.finished_tasks.insert(tid);
+        }
+        for &tid in &ctx.state.accepted_tasks {
+            f.accepted_tasks.insert(tid);
+        }
+        for key in ctx.state.side_tasks.keys() {
+            if let Ok(tid) = key.parse::<u32>() {
+                f.accepted_tasks.insert(tid);
+            }
+        }
+        f
+    };
+    facts.extend_owned_characters(ctx.roster);
+    if let Some(gp) = crate::systems::tables() {
+        for (_, row) in gp.rows("p_worldskilltreenodeleveltable") {
+            let nid = row.get("NodeID").and_then(|x| x.as_u64()).unwrap_or(0);
+            let lv = row.get("Level").and_then(|x| x.as_u64()).unwrap_or(0);
+            let id = row.get("ID").and_then(|x| x.as_u64()).unwrap_or(0);
+            let cur = ctx
+                .state
+                .world_skill
+                .node_levels
+                .get(&nid.to_string())
+                .copied()
+                .unwrap_or(0) as u64;
+            if nid != 0 && id != 0 && cur >= lv && lv > 0 {
+                facts.attained_rows.insert(id as u32);
+            }
+        }
+    }
+    facts
+}
+
+/// All satisfied authored unlock-condition ids for this player, or None when
+/// the unlock tables are unavailable (callers fail closed on nonzero ids).
+fn unlock_conditions_for_ctx(ctx: &Ctx) -> Option<Vec<u32>> {
+    let tables = crate::unlock::UnlockTables::load(ctx.data_dir)?;
+    let facts = unlock_facts_for_ctx(ctx);
+    Some(crate::unlock::evaluate(&tables, &facts).0)
+}
+
+fn unlock_condition_met(ctx: &Ctx, condition_id: u32) -> bool {
+    if condition_id == 0 {
+        return true;
+    }
+    match unlock_conditions_for_ctx(ctx) {
+        Some(conds) => conds.binary_search(&condition_id).is_ok(),
+        None => false,
+    }
+}
+
 fn load_drop_fixed(data_dir: &std::path::Path, drop_id: u32) -> Vec<(u32, u32)> {
     let Ok(raw) = std::fs::read(data_dir.join("drops.json")) else { return Vec::new() };
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else { return Vec::new() };
@@ -1335,7 +1410,16 @@ fn dungeon_enter(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
         b
     };
     let Some(tb) = pg::tables() else { return reply(1, did, cont) };
-    if tb.dungeon(did).is_none() {
+    let Some(dungeon_cfg) = tb.dungeon(did) else {
+        return reply(1, did, cont);
+    };
+    // Authored dungeon entry gate: P_RepeatableDungeonsTable UnlockCondition
+    // (0 means no authored condition). Custom Training 301xxx requires the
+    // owned-character condition 111xxx101; Basic Training 320xxx requires
+    // 415004101 (feature 3 / finished step 11003222). Fail closed when the
+    // condition is unmet or the unlock table is unavailable.
+    let unlock_cond = json_u32(dungeon_cfg.get("unlock_condition"), 0);
+    if unlock_cond != 0 && !unlock_condition_met(ctx, unlock_cond) {
         return reply(1, did, cont);
     }
     let mut st = ctx.state.clone();
@@ -1593,6 +1677,31 @@ fn business_reward(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
 fn dungeon_group_unlock(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     let f = parse_fields(body);
     let group = field_varint(&f, 1).unwrap_or(0) as u32;
+    let error = |group: u32| -> Vec<u8> {
+        let mut b = Vec::new();
+        put_varint_field(&mut b, 1, 1);
+        if group != 0 {
+            put_varint_field(&mut b, 2, group as u64);
+        }
+        b
+    };
+    if group != 0 {
+        let Some(gpt) = crate::systems::tables() else {
+            return error(group);
+        };
+        let Some(row) = gpt.row("p_repeatabledungeonsgrouptable", group) else {
+            return error(group);
+        };
+        let cond = crate::systems::u32v(row, "UnlockCondition");
+        let auto = row.get("bAutoUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+        // Authored group UnlockCondition gate. Groups without an authored
+        // condition (and bAutoUnlock groups) keep existing unconditional
+        // unlock behavior; conditioned groups additionally require the
+        // unlock condition to be satisfied.
+        if cond != 0 && !auto && !unlock_condition_met(ctx, cond) {
+            return error(group);
+        }
+    }
     let mut st = ctx.state.clone();
     if group != 0 {
         st.dungeon.groups.insert(group.to_string(), 2);
@@ -1624,6 +1733,12 @@ fn dungeon_full_data(ctx: &mut Ctx) -> Vec<u8> {
     let mut gs = Vec::new();
     let mut groups: BTreeMap<String, i32> = BTreeMap::new();
     let unlocked: BTreeMap<String, i32> = ctx.state.dungeon.groups.clone();
+    // Authored group UnlockCondition: groups whose condition is not satisfied
+    // are omitted from 20704, matching official progressed captures
+    // (20401-20408 omitted until feature 32, 20201 omitted until task 11031).
+    // bAutoUnlock groups stay visible/unlocked regardless (baseline sweep
+    // 20101 semantics); groups without an authored condition always appear.
+    let satisfied = unlock_conditions_for_ctx(ctx).unwrap_or_default();
     if let Some(gpt) = crate::systems::tables() {
         for (_, row) in gpt.rows("p_repeatabledungeonsgrouptable") {
             let gid = crate::systems::u32v(&row, "ID");
@@ -1631,6 +1746,10 @@ fn dungeon_full_data(ctx: &mut Ctx) -> Vec<u8> {
                 continue;
             }
             let auto = row.get("bAutoUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+            let cond = crate::systems::u32v(&row, "UnlockCondition");
+            if cond != 0 && !auto && satisfied.binary_search(&cond).is_err() {
+                continue;
+            }
             let state = if unlocked.contains_key(&gid.to_string()) || auto { 2 } else { 1 };
             groups.insert(gid.to_string(), state);
         }
@@ -1638,8 +1757,13 @@ fn dungeon_full_data(ctx: &mut Ctx) -> Vec<u8> {
     for (k, v) in unlocked {
         groups.insert(k, v);
     }
-    groups.entry("20700".to_string()).or_insert(2);
-    groups.entry("20100".to_string()).or_insert(2);
+    // Official 20704 reports these baseline/dungeon-hub groups active and both
+    // training groups active even before any 20212 request; their dungeons
+    // remain authored-condition gated.
+    groups.insert("20700".to_string(), 2);
+    groups.insert("20100".to_string(), 2);
+    groups.insert("30001".to_string(), 2);
+    groups.insert("30002".to_string(), 2);
     for (gid, state) in groups {
         if let Ok(id) = gid.parse::<u32>() {
             let mut e = Vec::new();
@@ -2958,6 +3082,8 @@ mod tests {
         items: Vec<(u32, u32)>,
         roster: Vec<u32>,
         extra: Vec<(u32, Vec<u8>)>,
+        task_state: Option<crate::tasks::TaskState>,
+        engine: Option<crate::tasks::TaskEngine>,
     }
 
     impl TestEnv {
@@ -2967,11 +3093,49 @@ mod tests {
             state.save(&dir, &account).unwrap();
             pg::save_bag(&dir, &account, &items).unwrap();
             pg::save_roster_file(&dir, &account, &roster).unwrap();
-            TestEnv { dir, account, state, items, roster, extra: Vec::new() }
+            TestEnv {
+                dir,
+                account,
+                state,
+                items,
+                roster,
+                extra: Vec::new(),
+                task_state: None,
+                engine: None,
+            }
+        }
+
+        fn install_unlock_tables(&self) {
+            let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/unlock.json");
+            std::fs::copy(src, self.dir.join("unlock.json")).expect("copy unlock.json");
+        }
+
+        fn load_task_engine(&mut self) {
+            let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            self.engine = Some(
+                crate::tasks::TaskEngine::load(&data).expect("data/tasks.json must load"),
+            );
+        }
+
+        /// Position the main task cursor on task 11003 so that step 11003222
+        /// is either finished (index < step_idx) or merely accepted.
+        fn set_step_11003222(&mut self, finished: bool) {
+            let engine = self.engine.as_ref().expect("engine loaded");
+            let mut ts = crate::tasks::TaskState::start(&engine.tables, 11003)
+                .expect("task 11003 exists");
+            let pos = engine
+                .tables
+                .task(11003)
+                .unwrap()
+                .steps
+                .iter()
+                .position(|s| s == "11003222")
+                .expect("step 11003222 in task 11003");
+            ts.step_idx = if finished { pos + 1 } else { pos };
+            self.task_state = Some(ts);
         }
 
         fn send(&mut self, cmd: u32, body: &[u8]) -> (u32, Vec<u8>) {
-            let task_state: Option<crate::tasks::TaskState> = None;
             let mut extra = Vec::new();
             let (rcmd, resp) = {
                 let mut ctx = Ctx {
@@ -2984,8 +3148,8 @@ mod tests {
                     role_id: 0,
                     role_name: Vec::new(),
                     role_named: false,
-                    task_state: &task_state,
-                    engine: None,
+                    task_state: &self.task_state,
+                    engine: self.engine.as_ref(),
                     extra: &mut extra,
                 };
                 handle(cmd, body, &mut ctx).expect("handler returned None")
@@ -4494,6 +4658,179 @@ mod tests {
         let prog =
             crate::progress::Progress::load_for(&env.dir, &env.account).expect("bag persisted");
         assert_eq!(pg::bag_count(&prog.items, 11406001), 17);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    fn dungeon_group_states(resp: &[u8]) -> BTreeMap<u32, u64> {
+        let outer = parse_fields(resp);
+        let data = field_bytes(&outer, 2).expect("20704 data field");
+        let df = parse_fields(data);
+        let gs = field_bytes(&df, 4).expect("group_state_data");
+        let mut out = BTreeMap::new();
+        for fl in parse_fields(gs) {
+            if let Field::Bytes(1, b) = fl {
+                let e = parse_fields(b);
+                if let (Some(gid), Some(state)) =
+                    (field_varint(&e, 1), field_varint(&e, 2))
+                {
+                    out.insert(gid as u32, state);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn dungeon_enter_custom_training_requires_owned_character_condition() {
+        ensure_tables();
+        let mut env = TestEnv::new("dungeon_custom_owned", State::default(), Vec::new(), vec![1002]);
+        env.install_unlock_tables();
+
+        // 301001 -> 111001101 -> owned CharacterID 1001; 1002-main only rejects.
+        let (rcmd, resp) = env.send(20202, &id_body(301001));
+        assert_eq!(rcmd, 20203);
+        assert_ne!(reply_fields(&resp).0, 0, "unowned 1001 must reject 301001");
+        assert_eq!(env.state.dungeon.dungeons_id, 0);
+        assert!(env.extra.is_empty(), "rejected enter must not push temp team");
+
+        env.roster.push(1001);
+        let (_, resp) = env.send(20202, &id_body(301001));
+        assert_eq!(reply_fields(&resp).0, 0, "owned 1001 allows 301001");
+        assert_eq!(env.state.dungeon.dungeons_id, 301001);
+        assert!(
+            env.extra.iter().any(|(c, _)| *c == 23302),
+            "successful enter keeps temp-team preload frames"
+        );
+
+        // 301509 -> 111509101 -> owned CharacterID 1509.
+        let (_, resp) = env.send(20202, &id_body(301509));
+        assert_ne!(reply_fields(&resp).0, 0, "unowned 1509 must reject 301509");
+        assert_eq!(env.state.dungeon.dungeons_id, 301001);
+        env.roster.push(1509);
+        let (_, resp) = env.send(20202, &id_body(301509));
+        assert_eq!(reply_fields(&resp).0, 0, "owned 1509 allows 301509");
+        assert_eq!(env.state.dungeon.dungeons_id, 301509);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn dungeon_enter_basic_training_requires_feature3_step_11003222() {
+        ensure_tables();
+        let mut env = TestEnv::new(
+            "dungeon_basic_feature3",
+            State::default(),
+            Vec::new(),
+            vec![1001, 1002],
+        );
+        env.install_unlock_tables();
+        env.load_task_engine();
+        env.set_step_11003222(false);
+
+        // 320000 -> 415004101 -> feature 3 -> finished step 11003222.
+        let (_, resp) = env.send(20202, &id_body(320000));
+        assert_ne!(
+            reply_fields(&resp).0,
+            0,
+            "Basic Training must stay hidden until feature 3 is unlocked"
+        );
+        assert_eq!(env.state.dungeon.dungeons_id, 0);
+        assert!(env.extra.is_empty());
+
+        env.set_step_11003222(true);
+        let (_, resp) = env.send(20202, &id_body(320000));
+        assert_eq!(
+            reply_fields(&resp).0,
+            0,
+            "feature 3 / step 11003222 unlocks Basic Training 320000"
+        );
+        assert_eq!(env.state.dungeon.dungeons_id, 320000);
+        assert!(env.extra.iter().any(|(c, _)| *c == 23302));
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn dungeon_full_data_validates_group_conditions_and_training_defaults() {
+        ensure_tables();
+        let mut env = TestEnv::new(
+            "dungeon_full_conditions",
+            State::default(),
+            Vec::new(),
+            vec![1001, 1002],
+        );
+        env.install_unlock_tables();
+        env.load_task_engine();
+        env.set_step_11003222(false);
+
+        let (rcmd, resp) = env.send(20703, &[]);
+        assert_eq!(rcmd, 20704);
+        let gs = dungeon_group_states(&resp);
+        // Official progressed captures report 30001/30002 active; 20700/20100
+        // are the pre-existing baseline defaults.
+        assert_eq!(gs.get(&30001), Some(&2));
+        assert_eq!(gs.get(&30002), Some(&2));
+        assert_eq!(gs.get(&20700), Some(&2));
+        assert_eq!(gs.get(&20100), Some(&2));
+        // bAutoUnlock group stays visible for the baseline sweep.
+        assert_eq!(gs.get(&20101), Some(&2));
+        // Authored-condition groups whose conditions are unmet are omitted.
+        assert!(!gs.contains_key(&20201), "20201 needs finished task 11031");
+        assert!(!gs.contains_key(&20401), "20401 needs feature 32");
+        assert!(!gs.contains_key(&20102), "20102 needs feature 3");
+
+        // Feature 3 satisfied: conditioned groups appear with their stored
+        // state (1 until 20212/auto), not auto-unlocked by the condition.
+        env.set_step_11003222(true);
+        let (_, resp) = env.send(20703, &[]);
+        let gs = dungeon_group_states(&resp);
+        assert_eq!(gs.get(&20102), Some(&1));
+        assert_eq!(gs.get(&20202), Some(&1));
+        assert!(!gs.contains_key(&20201));
+        assert!(!gs.contains_key(&20401));
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    #[test]
+    fn dungeon_group_unlock_validates_authored_condition() {
+        ensure_tables();
+        let mut env = TestEnv::new(
+            "dungeon_group_cond",
+            State::default(),
+            Vec::new(),
+            vec![1001, 1002],
+        );
+        env.install_unlock_tables();
+        env.load_task_engine();
+        env.set_step_11003222(false);
+
+        // 20306 -> 415004101 -> feature 3 (unmet now): reject, no state/frame.
+        let (_, resp) = env.send(20212, &id_body(20306));
+        assert_eq!(reply_fields(&resp).0, 1, "unmet group condition rejected");
+        assert_eq!(reply_fields(&resp).1, 20306);
+        assert!(!env.state.dungeon.groups.contains_key("20306"));
+        assert!(env.extra.is_empty());
+
+        // Unknown group fails closed instead of inventing a stored group.
+        let (_, resp) = env.send(20212, &id_body(99999));
+        assert_eq!(reply_fields(&resp).0, 1);
+        assert!(!env.state.dungeon.groups.contains_key("99999"));
+
+        // No authored condition => unconditional (training group 30001).
+        let (_, resp) = env.send(20212, &id_body(30001));
+        assert_eq!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.dungeon.groups.get("30001"), Some(&2));
+        assert!(env.extra.iter().any(|(c, _)| *c == 20211));
+
+        // bAutoUnlock group keeps baseline sweep behavior even before feature 3.
+        let (_, resp) = env.send(20212, &id_body(20101));
+        assert_eq!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.dungeon.groups.get("20101"), Some(&2));
+
+        // Feature 3 satisfied => authored group unlock succeeds.
+        env.set_step_11003222(true);
+        let (_, resp) = env.send(20212, &id_body(20306));
+        assert_eq!(reply_fields(&resp).0, 0);
+        assert_eq!(env.state.dungeon.groups.get("20306"), Some(&2));
+        assert!(env.extra.iter().any(|(c, _)| *c == 20211));
         let _ = std::fs::remove_dir_all(&env.dir);
     }
 }

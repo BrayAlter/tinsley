@@ -1944,7 +1944,20 @@ def cmd_blueprint(args) -> int:
     run_dir = Path(paths["root"]) / "logs" / "blueprint"
     run_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / f"blueprint-{gc.stamp_utc()}.log"
-    env = gc.clean_env({
+    # Account API configuration (G4-BP-003): Blueprint must be started with the
+    # loopback account API URL and the least-privilege service token, otherwise
+    # every account mutation fails closed with "server account API unavailable".
+    # The token is read from the restricted runtime secrets file outside the
+    # repository and is never printed.
+    service_token_doc = None
+    service_token_error = None
+    try:
+        service_token_doc = gc.load_blueprint_service_token(root)
+    except gc.SafetyError as e:
+        service_token_error = str(e)
+    extra_secrets = gc.blueprint_service_token_secrets(service_token_doc or {})
+    account_api_url = f"http://127.0.0.1:{ports['account_api']}"
+    bp_env = {
         "TINSLEY_DATA_DIR": paths["data"],
         "TINSLEY_BLUEPRINT_DB_MODE": "1",
         "TINSLEY_BLUEPRINT_DATABASE_URL": gc.role_url(sec, "blueprint", rt["database"]),
@@ -1956,8 +1969,12 @@ def cmd_blueprint(args) -> int:
         "TINSLEY_BLUEPRINT_GATEWAY_BIN": str(Path(paths["bin"]) / "tinsley-server.exe"),
         "TINSLEY_BLUEPRINT_RECORDER_BIN": str(Path(paths["bin"]) / "tinsley-server.exe"),
         "TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE": "1",
+        "TINSLEY_SERVER_ACCOUNT_API_URL": account_api_url,
         "RUST_LOG": "info",
-    })
+    }
+    if service_token_doc is not None:
+        bp_env["TINSLEY_SERVER_SERVICE_TOKEN"] = service_token_doc["token"]
+    env = gc.clean_env(bp_env)
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     logf = open(log_path, "w", encoding="utf-8", errors="replace")
     proc = None
@@ -1965,7 +1982,7 @@ def cmd_blueprint(args) -> int:
         proc = subprocess.Popen([str(bp_exe)], cwd=str(gc.REPO), env=env, stdout=logf, stderr=subprocess.STDOUT, creationflags=flags)
         if not _wait_ports((port,), proc=proc, timeout=35):
             print("blueprint failed to start:")
-            print(gc.redact(_tail(log_path, 800), sec))
+            print(gc.redact(_tail(log_path, 800), sec, extra_secrets))
             if proc.poll() is None:
                 _terminate_pid(proc.pid, bp_exe)
             return 1
@@ -1979,11 +1996,20 @@ def cmd_blueprint(args) -> int:
         "log": str(log_path),
         "database": rt["database"],
         "shared_dir": str(Path(paths["data"]) / "blueprint"),
+        "account_api_url": account_api_url,
+        "account_api_configured": bool(service_token_doc),
+        "service_client_id": (service_token_doc or {}).get("client_id"),
+        "service_token_file": str(gc.blueprint_service_token_path(root)),
     })
     print(f"blueprint DB mode started: pid={proc.pid} url=http://127.0.0.1:{port}/")
     print(f"  database: {rt['database']} (role tinsley_blueprint, schema {rt.get('schema_version')})")
     print(f"  shared dir: {Path(paths['data']) / 'blueprint'}")
     print(f"  log: {log_path}")
+    print(f"  account API: {account_api_url} configured={bool(service_token_doc)}"
+          + (f" client={service_token_doc['client_id']} scopes={','.join(service_token_doc.get('scopes') or [])}" if service_token_doc else ""))
+    if service_token_doc is None:
+        print(f"  WARNING: account mutations will fail closed: {service_token_error}")
+        print("  run `python tools/realclient/prepare_g4_realclient.py --prepare` to provision the service token")
     boot = Path(paths["data"]) / "blueprint" / "bootstrap-owner-password.txt"
     if boot.is_file():
         print(f"  first-run owner credentials written to {boot} (value not printed; outside the repo)")

@@ -4,6 +4,7 @@ import { NAV_GROUPS } from './nav';
 import { cx } from '../format';
 import { routeHref } from '../router';
 import type { Route } from '../router';
+import { useDatabaseMode } from '../session';
 
 export function Sidebar({
   route,
@@ -16,6 +17,7 @@ export function Sidebar({
   mobileOpen: boolean;
   onNavigate: () => void;
 }) {
+  const dbMode = useDatabaseMode();
   return (
     <aside id="app-sidebar" className={cx('sidebar', collapsed && 'is-collapsed', mobileOpen && 'is-open')} aria-label="Sidebar">
       <a className="brand" href={routeHref('overview')} onClick={onNavigate} aria-label="BLUEPRINT — Tinsley Administration Suite, go to Overview">
@@ -57,9 +59,9 @@ export function Sidebar({
       <div className="sidebar-foot">
         <div className="sidebar-foot-tag">Engineer your own world.</div>
         <div className="sidebar-foot-meta">
-          <span>Phase II</span>
+          <span>Phase III</span>
           <span className="dot-sep" aria-hidden="true">·</span>
-          <span>Local control plane</span>
+          <span>{dbMode ? 'Database mode' : 'Local control plane'}</span>
         </div>
       </div>
     </aside>

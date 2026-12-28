@@ -359,15 +359,14 @@ fn item_grants_something(tb: &pg::Tables, item_id: u32, count: u32) -> bool {
 // consulted for this transaction; those remain local-default-not-official
 // for ordinary randomized gacha. action_id is opaque correlation data.
 //
-// Interaction with the retained provisional step-entry unlock: entering
-// task 11002's final step 11002061 can grant 1004 before any pull
-// (gateway::grant_step_scripted_characters). Preflight excludes an already
-// owned target with FallThrough, so dispatch then keeps the existing ordinary
-// gacha path for the user-requested pull (normal cost debit; no tutorial
-// extra/newcomer/10206 shape). The deterministic branch is reachable for a
-// fresh pool-1001 single pull before that ownership exists. Tutorial
-// duplicate conversion is not evidenced, so it is deliberately not guessed
-// here, and the provisional helper remains unchanged in this slice.
+// Interaction with the retired provisional step-entry grant: entering task
+// 11002's final step 11002061 must NOT grant character 1004 before a pull.
+// Official first single pool1001 grants 11041004 (character 1004) plus the
+// captured extra 21100003 x3; the gateway server-wait sweep after the gacha
+// reply then completes the type 3 ownership wait and finishes 11002. Preflight
+// still excludes an already owned target with FallThrough so ordinary gacha
+// preserves normal cost/duplicate semantics. Tutorial duplicate conversion is
+// not evidenced, so it is deliberately not guessed here.
 // ---------------------------------------------------------------------------
 mod tutorial_recruitment {
     use super::*;

@@ -831,6 +831,212 @@ async fn welcome_template_snapshot_is_immutable_and_conditional() {
     .await;
 }
 
+fn five_attachment_template(tag: &str) -> WelcomeTemplate {
+    WelcomeTemplate {
+        sender: format!("Tinsley Team {tag}"),
+        subject: format!("Welcome to Tinsley {tag}"),
+        body: format!("Welcome body {tag}"),
+        attachments: vec![
+            json!({"item_id": 11051509u64, "count": 1}),
+            json!({"item_id": 11801509u64, "count": 6}),
+            json!({"item_id": 21100005u64, "count": 1000}),
+            json!({"item_id": 21100002u64, "count": 1000}),
+            json!({"item_id": 12053003u64, "count": 6}),
+        ],
+    }
+}
+
+#[tokio::test]
+async fn welcome_rev2_five_attachments_delivered_after_activation_and_claimed_once() {
+    with_env(|env| async move {
+        baseline(&env).await;
+        let tag = unique_name("w5");
+
+        // rev1 has zero attachments and is active when the earlier account registers.
+        let tpl1 = WelcomeTemplate {
+            sender: format!("Tinsley Team {tag}"),
+            subject: format!("Welcome {tag} rev1"),
+            body: "Empty snapshot".into(),
+            attachments: vec![],
+        };
+        let rev1 = env
+            .blueprint
+            .publish_welcome_template(&tpl1, "operator:bp")
+            .await
+            .unwrap();
+        env.blueprint
+            .set_welcome_active(Some(rev1.revision), true, "operator:bp")
+            .await
+            .unwrap();
+
+        let old_name = unique_name("wold");
+        let old = register_operator(&env, &old_name).await.unwrap();
+        let old_w = old.welcome.as_ref().expect("old account welcome");
+        assert_eq!(old_w.template_revision, rev1.revision);
+        assert_eq!(old_w.attachments, json!([]));
+
+        // rev2 carries five attachments; activate it BEFORE the fresh account registers.
+        let tpl2 = five_attachment_template(&tag);
+        let rev2 = env
+            .blueprint
+            .publish_welcome_template(&tpl2, "operator:bp")
+            .await
+            .unwrap();
+        assert!(rev2.revision > rev1.revision);
+        env.blueprint
+            .set_welcome_active(Some(rev2.revision), true, "operator:bp")
+            .await
+            .unwrap();
+
+        // Existing rev1 entitlement remains empty; rev2 activation never backfills it.
+        let old_row = sqlx::query(
+            "SELECT template_revision, attachments FROM game.welcome_deliveries WHERE account_id = $1",
+        )
+        .bind(old.account_id)
+        .fetch_one(env.server.pool())
+        .await
+        .unwrap();
+        assert_eq!(old_row.get::<i64, _>("template_revision"), rev1.revision);
+        assert_eq!(old_row.get::<serde_json::Value, _>("attachments"), json!([]));
+
+        // Fresh disposable DB account registered AFTER rev2 activation receives rev2 + all 5 attachments.
+        let fresh_name = unique_name("wfive");
+        let fresh = register_operator(&env, &fresh_name).await.unwrap();
+        let fw = fresh.welcome.as_ref().expect("fresh account welcome");
+        assert_eq!(
+            fw.template_revision, rev2.revision,
+            "fresh account snapshots the active rev2"
+        );
+        assert_eq!(
+            fw.attachments.as_array().map(|a| a.len()),
+            Some(5),
+            "all five rev2 attachments delivered"
+        );
+        assert_eq!(fw.attachments, json!(tpl2.attachments));
+        let mail_id = fw.mail_id;
+
+        let fresh_row = sqlx::query(
+            "SELECT template_revision, attachments, jsonb_array_length(attachments) AS n, \
+                    entitlement_key, mode, delivered_at, claimed_at \
+             FROM game.welcome_deliveries WHERE account_id = $1",
+        )
+        .bind(fresh.account_id)
+        .fetch_one(env.server.pool())
+        .await
+        .unwrap();
+        assert_eq!(fresh_row.get::<i64, _>("template_revision"), rev2.revision);
+        assert_eq!(
+            fresh_row.get::<serde_json::Value, _>("attachments"),
+            json!(tpl2.attachments)
+        );
+        assert_eq!(fresh_row.get::<i32, _>("n"), 5);
+        assert_eq!(
+            fresh_row.get::<String, _>("entitlement_key"),
+            format!("welcome:automatic:{}", fresh.account_id)
+        );
+        assert_eq!(fresh_row.get::<String, _>("mode"), "automatic");
+        assert!(fresh_row
+            .get::<Option<DateTime<Utc>>, _>("delivered_at")
+            .is_some());
+        assert!(fresh_row
+            .get::<Option<DateTime<Utc>>, _>("claimed_at")
+            .is_none());
+
+        // Claim through a real session commit: claimed_at is projected once.
+        let instance = env
+            .server
+            .register_server_instance(
+                "server",
+                Some(4242),
+                None,
+                json!({"gate": 7000}),
+            )
+            .await
+            .unwrap();
+        let mut lease = env
+            .server
+            .login_with_password(
+                &fresh_name,
+                TEST_PASSWORD,
+                instance,
+                1,
+                SecondLoginPolicy::Takeover,
+                60,
+            )
+            .await
+            .expect("login fresh account")
+            .lease;
+        let mut state = env.server.load_account_state(fresh.account_id).await.unwrap();
+        state["mail_state"] = json!({
+            "claimed": [mail_id],
+            "deleted": [],
+            "delivered": [mail_id],
+            "read": [mail_id],
+        });
+        let res = env
+            .server
+            .commit_account_state(&lease, &state, &G3WriteOptions::default())
+            .await
+            .expect("first claim commit");
+        assert_eq!(res.welcome_claimed, 1, "claim timestamp stamped once");
+        let claimed_first: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT claimed_at FROM game.welcome_deliveries WHERE account_id = $1 AND mail_id = $2",
+        )
+        .bind(fresh.account_id)
+        .bind(mail_id)
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        assert!(claimed_first.is_some());
+        let loaded = env.server.load_account_state(fresh.account_id).await.unwrap();
+        assert_eq!(loaded["mail_state"]["claimed"], json!([mail_id]));
+        let row_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM game.welcome_deliveries WHERE account_id = $1",
+        )
+        .bind(fresh.account_id)
+        .fetch_one(env.server.pool())
+        .await
+        .unwrap();
+        assert_eq!(row_count, 1, "claim never duplicates the entitlement");
+
+        // Repeat claim is an idempotent no-op: no new timestamp, same snapshot, same claimed list.
+        lease.revision_seen = res.revision;
+        let res2 = env
+            .server
+            .commit_account_state(&lease, &state, &G3WriteOptions::default())
+            .await
+            .expect("repeat claim commit");
+        assert_eq!(res2.welcome_claimed, 0, "repeat claim is a no-op");
+        let claimed_second: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT claimed_at FROM game.welcome_deliveries WHERE account_id = $1 AND mail_id = $2",
+        )
+        .bind(fresh.account_id)
+        .bind(mail_id)
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        assert_eq!(claimed_second, claimed_first, "claimed_at is not rewritten");
+        let loaded2 = env.server.load_account_state(fresh.account_id).await.unwrap();
+        assert_eq!(loaded2["mail_state"]["claimed"], json!([mail_id]));
+        let attachments_after: serde_json::Value = sqlx::query_scalar(
+            "SELECT attachments FROM game.welcome_deliveries WHERE account_id = $1 AND mail_id = $2",
+        )
+        .bind(fresh.account_id)
+        .bind(mail_id)
+        .fetch_one(env.server.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            attachments_after,
+            json!(tpl2.attachments),
+            "snapshot unchanged after claim and repeat claim"
+        );
+
+        baseline(&env).await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn enrollment_ticket_is_single_use_expiring_and_never_defaults_a_password() {
     with_env(|env| async move {

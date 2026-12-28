@@ -673,6 +673,7 @@ def runtime_paths(root) -> dict:
         "run": str(r / "run"),
         "secrets": str(r / "secrets"),
         "credentials": str(r / "secrets" / "g4-accounts.json"),
+        "blueprint_service_token": str(r / "secrets" / BLUEPRINT_SERVICE_TOKEN_FILE),
         "snapshots": str(r / "snapshots"),
         "archive": str(r / "archive"),
         "runtime_json": str(r / "runtime.json"),
@@ -704,3 +705,61 @@ def load_credentials(rt: dict) -> dict:
     if not p.is_file():
         raise SafetyError(f"credential file missing: {p}")
     return read_json(p)
+
+
+# ---------------------------------------------------------------------------
+# Blueprint least-privilege service token (environment account-API config)
+# ---------------------------------------------------------------------------
+
+BLUEPRINT_SERVICE_TOKEN_FILE = "g4-blueprint-service-token.json"
+BLUEPRINT_SERVICE_CLIENT_ID = "blueprint-g4-admin"
+BLUEPRINT_SERVICE_SCOPES = (
+    "accounts:create",
+    "accounts:invite",
+    "accounts:moderate",
+    "accounts:reset",
+    "sessions:revoke",
+)
+
+
+def blueprint_service_token_path(root) -> Path:
+    return Path(root).expanduser().resolve() / "secrets" / BLUEPRINT_SERVICE_TOKEN_FILE
+
+
+def load_blueprint_service_token(root_or_rt) -> dict:
+    """Load the restricted Blueprint account-API service token file (never printed).
+
+    Accepts either a runtime root path or a runtime dict.
+    """
+    if isinstance(root_or_rt, dict):
+        root = root_or_rt.get("paths", {}).get("root") or root_or_rt.get("root")
+    else:
+        root = root_or_rt
+    if not root:
+        raise SafetyError("runtime root unknown; cannot locate Blueprint service token file")
+    p = blueprint_service_token_path(root)
+    issues = protected_path_issues(p)
+    if issues:
+        raise SafetyError("unsafe Blueprint service token path: " + "; ".join(issues))
+    if not p.is_file():
+        raise SafetyError(f"Blueprint service token file missing: {p}")
+    try:
+        doc = read_json(p)
+    except Exception as e:
+        raise SafetyError(f"Blueprint service token file unreadable: {e}")
+    token = doc.get("token")
+    client_id = doc.get("client_id")
+    scopes = doc.get("scopes")
+    if not isinstance(token, str) or not token.startswith("tsvc_") or len(token) < 20:
+        raise SafetyError("Blueprint service token file has an invalid token entry")
+    if not isinstance(client_id, str) or not client_id:
+        raise SafetyError("Blueprint service token file has no client_id")
+    if not isinstance(scopes, list) or not all(isinstance(s, str) for s in scopes):
+        raise SafetyError("Blueprint service token file has invalid scopes")
+    return doc
+
+
+def blueprint_service_token_secrets(doc: dict) -> tuple:
+    """Extra secret values for redaction (never log the token)."""
+    token = (doc or {}).get("token")
+    return (token,) if isinstance(token, str) and token else ()

@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { api, toApiError } from '../api';
 import { useAsync } from '../hooks';
 import { normalizeAdmins } from '../normalize';
-import type { AdminSummary, DatabaseHealth, Role } from '../types';
+import type { AdminSummary, DatabaseHealth, Feature, Role } from '../types';
 import { isAdminRole, ROLE_OPTIONS, roleLabel, useDatabaseMode, useSession } from '../session';
 import { cx, fmtRelative } from '../format';
 import { Icon } from '../components/Icons';
@@ -957,10 +957,89 @@ function PasswordSection() {
 /* Capabilities                                                        */
 /* ================================================================== */
 
+/**
+ * Implementation details for a capability. User-facing notes stay in the main
+ * cell; endpoints, storage, migrations and failure blockers live behind this
+ * disclosure so technical detail is available without cluttering the register.
+ */
+function CapabilityTechDetails({ feature }: { feature: Feature }) {
+  const tech = feature.technical;
+  const diag = feature.diagnostics;
+  const endpoints = tech?.endpoints ?? [];
+  const storage = tech?.storage ?? [];
+  const migrations = tech?.migrations ?? [];
+  const blockers = diag?.blockers ?? [];
+  const hasDetails = Boolean(
+    tech?.mode ||
+      endpoints.length ||
+      storage.length ||
+      migrations.length ||
+      tech?.implementation ||
+      blockers.length ||
+      diag?.failure_mode,
+  );
+  if (!hasDetails) return null;
+  return (
+    <details className="disclosure cap-row-tech">
+      <summary>Technical details</summary>
+      <dl className="kv kv-compact">
+        {tech?.mode ? (
+          <div className="kv-row">
+            <dt>Mode</dt>
+            <dd className="mono">{tech.mode}</dd>
+          </div>
+        ) : null}
+        {endpoints.length > 0 ? (
+          <div className="kv-row">
+            <dt>Endpoints</dt>
+            <dd className="mono">{endpoints.join(', ')}</dd>
+          </div>
+        ) : null}
+        {storage.length > 0 ? (
+          <div className="kv-row">
+            <dt>Storage</dt>
+            <dd className="mono">{storage.join(', ')}</dd>
+          </div>
+        ) : null}
+        {migrations.length > 0 ? (
+          <div className="kv-row">
+            <dt>Migrations</dt>
+            <dd className="mono">{migrations.join(', ')}</dd>
+          </div>
+        ) : null}
+        {tech?.implementation ? (
+          <div className="kv-row">
+            <dt>Implementation</dt>
+            <dd>{tech.implementation}</dd>
+          </div>
+        ) : null}
+        {diag?.failure_mode ? (
+          <div className="kv-row">
+            <dt>Failure mode</dt>
+            <dd>{diag.failure_mode}</dd>
+          </div>
+        ) : null}
+        {blockers.length > 0 ? (
+          <div className="kv-row">
+            <dt>Blockers</dt>
+            <dd>
+              <ul className="cap-blockers">
+                {blockers.map((b, i) => (
+                  <li key={i}>{b}</li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+    </details>
+  );
+}
+
 type CapFilter = 'all' | 'implemented' | 'partial' | 'attention';
 
 function CapabilitiesSection() {
-  const { features, capabilitiesLoaded, reloadCapabilities } = useSession();
+  const { features, capabilitiesLoaded, reloadCapabilities, capabilityMeta } = useSession();
   const [filter, setFilter] = useState<CapFilter>('all');
   const summary = {
     implemented: features.filter((f) => f.status === 'implemented').length,
@@ -990,6 +1069,31 @@ function CapabilitiesSection() {
         <p className="muted-text small cap-intro">
           Reported by <code className="mono">GET /api/capabilities</code>. The interface reads this list so it never offers controls the server cannot honour.
         </p>
+        {capabilityMeta?.phase || capabilityMeta?.mode ? (
+          <div className="pill-row cap-meta-row">
+            {capabilityMeta.phase ? (
+              <Pill tone="gold" dot>
+                {capabilityMeta.phase}
+                {capabilityMeta.stage ? ` · ${capabilityMeta.stage}` : ''}
+              </Pill>
+            ) : null}
+            {capabilityMeta.mode ? (
+              <Pill tone="muted" mono>
+                mode {capabilityMeta.mode}
+              </Pill>
+            ) : null}
+            {typeof capabilityMeta.account_api_configured === 'boolean' ? (
+              <Pill tone={capabilityMeta.account_api_configured ? 'ok' : 'warn'} dot>
+                {capabilityMeta.account_api_configured ? 'Account API configured' : 'Account API unavailable'}
+              </Pill>
+            ) : null}
+            {typeof capabilityMeta.capability_schema === 'number' ? (
+              <Pill tone="muted" mono>
+                schema {capabilityMeta.capability_schema}
+              </Pill>
+            ) : null}
+          </div>
+        ) : null}
 
         {!capabilitiesLoaded ? (
           <p className="muted-text">
@@ -1053,6 +1157,7 @@ function CapabilitiesSection() {
                           <span className="cap-row-label">{f.label || f.id}</span>
                           <span className="mono cap-row-id">{f.id}</span>
                           {f.note ? <span className="cap-row-note">{f.note}</span> : null}
+                          <CapabilityTechDetails feature={f} />
                         </td>
                         <td className="cap-col-status">
                           <FeaturePill status={f.status} />

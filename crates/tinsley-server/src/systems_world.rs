@@ -8,6 +8,7 @@ use crate::systems::{self as gp, listv_str, row_items, u32v};
 use crate::systems_extras::{event_add, put_item_id_count, put_packed_u32};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
     match cmd {
@@ -109,6 +110,56 @@ fn house_rate(row: &Value, level: u32) -> u32 {
     u32v(row, "BaseIncome")
 }
 
+/// `p_housetable.PriceMoneyType` is a `DataEnumTypeConfig.MoneyType` value
+/// and therefore indexes `State.wallet` directly (6 = HouseCoins,
+/// 17 = IntelCoin). The client reads it via `GetMoneyAmount(PriceMoneyType)`
+/// as well; it is NOT an item id. Authored rows use 6 and 17; the enum's
+/// house default 6 is used only for a missing/zero authored value.
+fn house_price_money_type(row: &Value) -> u32 {
+    let mt = u32v(row, "PriceMoneyType");
+    if mt == 0 {
+        6
+    } else {
+        mt
+    }
+}
+
+fn house_u64v(row: &Value, key: &str) -> u64 {
+    crate::progression::json_u64(row.get(key), 0)
+}
+
+fn house_max_grade() -> u32 {
+    let Some(g) = gp::tables() else { return 1 };
+    // p_housecommtable Key 2 = max house grade (11); p_housegradetable rows
+    // with HouseExp == 0 are terminal sentinels (row 12).
+    let comm_limit = g
+        .rows("p_housecommtable")
+        .into_iter()
+        .find(|(_, r)| u32v(r, "Key") == 2)
+        .map(|(_, r)| u32v(r, "Value"))
+        .unwrap_or(0);
+    let max_nonterminal = g
+        .rows("p_housegradetable")
+        .into_iter()
+        .filter(|(_, r)| u32v(r, "HouseExp") != 0)
+        .map(|(_, r)| u32v(r, "ID"))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    if comm_limit == 0 {
+        max_nonterminal
+    } else {
+        comm_limit.min(max_nonterminal).max(1)
+    }
+}
+
+fn house_grade_threshold(grade: u32) -> u32 {
+    gp::tables()
+        .and_then(|g| g.row("p_housegradetable", grade).cloned())
+        .map(|r| u32v(&r, "HouseExp"))
+        .unwrap_or(0)
+}
+
 fn house_ids(ctx: &Ctx) -> Vec<u32> {
     let mut out = Vec::new();
     if let Some(g) = gp::tables() {
@@ -124,6 +175,139 @@ fn house_ids(ctx: &Ctx) -> Vec<u32> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// House target / unlock helpers
+// ---------------------------------------------------------------------------
+
+/// CompareType enum from DataEnumTypeConfig.HouseTargetCompareType:
+/// 1 Equal, 2 Greater, 3 GreaterEqual, 4 Less, 5 LessEqual.
+fn house_compare(cmp: u32, value: u64, target: u64) -> bool {
+    match cmp {
+        1 => value == target,
+        2 => value > target,
+        3 => value >= target,
+        4 => value < target,
+        5 => value <= target,
+        _ => false,
+    }
+}
+
+/// Authored property values (Famous/Positive/Passenger, HouseTargetType
+/// 1/2/3) are served in HouseSysInfo fields 3-5, but no persisted state
+/// backs them yet (captures omit them = 0). Do not fabricate a default:
+/// sessions that never wrote an attribute report 0 and AttrRequired > 0
+/// stays closed until that evidence path is implemented.
+fn house_property_value(_st: &State, _prop: u32) -> u32 {
+    0
+}
+
+/// Region purchase rate for TargetType 8. Client `SM_BW_House:
+/// GetRegionHouseCount` counts every P_HouseTable row in the map whose
+/// HouseType is not Interior (5), including Central/Surround/Landmark and
+/// Intel houses. p_housetable.MapID and TargetTable.CondParam are uint64
+/// (100001001002), so they must not be truncated through u32v.
+fn house_region_counts(st: &State, map_id: u64) -> (u64, u64) {
+    let mut owned = 0u64;
+    let mut total = 0u64;
+    if map_id == 0 {
+        return (0, 0);
+    }
+    if let Some(g) = gp::tables() {
+        for (_k, r) in g.rows("p_housetable") {
+            if house_u64v(&r, "MapID") != map_id {
+                continue;
+            }
+            if u32v(&r, "HouseType") == 5 {
+                continue;
+            }
+            let id = u32v(&r, "ID");
+            total += 1;
+            if st.house.owned.contains(&id) {
+                owned += 1;
+            }
+        }
+    }
+    (owned, total)
+}
+
+fn house_target_met(st: &State, row: &Value) -> bool {
+    let ttype = u32v(row, "TargetType");
+    let cmp = u32v(row, "CompareType");
+    let param = u32v(row, "TargetParam");
+    let cond = house_u64v(row, "CondParam");
+    let (value, threshold) = match ttype {
+        // Boolean target families compare 1/0 against 1; TargetParam is the
+        // subject (house/character id), not a numeric threshold.
+        14 => (u64::from(st.house.owned.contains(&param)), 1),
+        13 | 10 => (
+            u64::from(st.house.dispatched.iter().any(|(hid, _)| *hid == param)),
+            1,
+        ),
+        6 | 12 => (
+            u64::from(
+                st.house
+                    .dispatched
+                    .iter()
+                    .any(|(_, uid)| proto::owned_character_id(*uid) == Some(param)),
+            ),
+            1,
+        ),
+        // 15 HouseUp: level of the house in CondParam compared with TargetParam.
+        // Client TargetTypeLevelUp:GetTargetValue -> GetHouseLevel returns 0
+        // for a house that has never been purchased/leveled.
+        15 => {
+            let lv = st
+                .house
+                .house_levels
+                .get(&cond.to_string())
+                .copied()
+                .unwrap_or(0) as u64;
+            (lv, u64::from(param))
+        }
+        // 8 Purchase: percent (floored) of non-interior houses owned in the
+        // MapID in CondParam, compared with TargetParam percent.
+        8 => {
+            let (owned, total) = house_region_counts(st, cond);
+            let pct = if total == 0 { 0 } else { owned * 100 / total };
+            (pct, u64::from(param))
+        }
+        // 7 Revenue = HouseSysInfo.acc_income (historically claimed house
+        // income). No persisted state field exists yet and the capture never
+        // claimed house income (acc_income remained 0); return 0 honestly.
+        7 => (0, u64::from(param)),
+        // 5 TotalSettleNum = total dispatched characters.
+        5 => (st.house.dispatched.len() as u64, u64::from(param)),
+        // 11 TotalEnterNum (client passes bIsCentral=true): number of Central
+        // (HouseType 1) houses whose dispatch state is non-empty.
+        11 => {
+            let mut seen = Vec::new();
+            let mut count = 0u64;
+            if let Some(g) = gp::tables() {
+                for (hid, _) in &st.house.dispatched {
+                    if seen.contains(hid) {
+                        continue;
+                    }
+                    seen.push(*hid);
+                    if let Some(r) = g.row("p_housetable", hid) {
+                        if u32v(r, "HouseType") == 1 {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            (count, u64::from(param))
+        }
+        // 4 Money = HouseV2 wallet (HouseCoins, MoneyType 6).
+        4 => (st.wallet(6), u64::from(param)),
+        // 1/2/3 Famous/Positive/Passenger property values; evidence-blocked.
+        1 | 2 | 3 => (u64::from(house_property_value(st, ttype)), u64::from(param)),
+        // 9 TaskFinish: client TargetTypeTask returns 0.
+        9 => (0, u64::from(param)),
+        _ => return false,
+    };
+    house_compare(cmp, value, threshold)
+}
+
 fn house_completed_targets(st: &State, group: u32) -> Vec<u32> {
     let mut done = Vec::new();
     if let Some(g) = gp::tables() {
@@ -131,22 +315,8 @@ fn house_completed_targets(st: &State, group: u32) -> Vec<u32> {
             if u32v(&r, "GroupID") != group {
                 continue;
             }
-            let id = u32v(&r, "ID");
-            let ttype = u32v(&r, "TargetType");
-            let param = u32v(&r, "TargetParam");
-            let cond = u32v(&r, "CondParam");
-            let cmp = u32v(&r, "CompareType");
-            let ok = match ttype {
-                14 => st.house.owned.contains(&param),
-                15 => {
-                    let lv = st.house.house_levels.get(&cond.to_string()).copied().unwrap_or(1);
-                    lv >= param
-                }
-                _ => false,
-            };
-            let ok = if cmp == 2 { !ok } else { ok };
-            if ok {
-                done.push(id);
+            if house_target_met(st, &r) {
+                done.push(u32v(&r, "ID"));
             }
         }
     }
@@ -154,9 +324,24 @@ fn house_completed_targets(st: &State, group: u32) -> Vec<u32> {
     done
 }
 
+fn house_group_all_complete(st: &State, group: u32) -> bool {
+    let Some(g) = gp::tables() else { return false };
+    let targets: Vec<u32> = g
+        .rows("p_housetargettable")
+        .into_iter()
+        .filter(|(_, r)| u32v(r, "GroupID") == group)
+        .map(|(_, r)| u32v(&r, "ID"))
+        .collect();
+    if targets.is_empty() {
+        return false;
+    }
+    let done = house_completed_targets(st, group);
+    targets.iter().all(|t| done.contains(t))
+}
+
 fn house_target_group(st: &State) -> u32 {
-    // The current group is the lowest unclaimed group whose targets are not
-    // all complete, matching the live group 1 -> 3 progression.
+    // The current group is the lowest unclaimed group. A group whose targets
+    // are complete but unclaimed stays current until 20521 claims it.
     let Some(g) = gp::tables() else { return 1 };
     let mut groups: Vec<u32> = g
         .rows("p_housetargettable")
@@ -170,25 +355,206 @@ fn house_target_group(st: &State) -> u32 {
         if st.house.claimed_targets.contains(&grp) {
             continue;
         }
-        let targets: Vec<u32> = g
-            .rows("p_housetargettable")
-            .into_iter()
-            .filter(|(_, r)| u32v(r, "GroupID") == grp)
-            .map(|(_, r)| u32v(&r, "ID"))
-            .collect();
-        let done = house_completed_targets(st, grp);
-        if targets.iter().any(|t| !done.contains(t)) {
-            return grp;
-        }
-        // Complete but unclaimed still belongs to this group.
         return grp;
     }
     groups.last().copied().unwrap_or(1)
 }
 
+// --- House unlock conditions (data/unlock.json) ----------------------------
+
+#[derive(Clone, Debug)]
+struct HouseUnlockEvent {
+    sub: u32,
+    need: u64,
+    args: Vec<String>,
+}
+
+#[derive(Default)]
+struct HouseUnlockTable {
+    events: BTreeMap<u32, HouseUnlockEvent>,
+    conditions: BTreeMap<u32, Vec<u32>>,
+}
+
+static HOUSE_UNLOCK: OnceLock<Option<HouseUnlockTable>> = OnceLock::new();
+
+fn house_unlock_table() -> Option<&'static HouseUnlockTable> {
+    HOUSE_UNLOCK
+        .get_or_init(|| {
+            let path = gp::data_path("unlock.json");
+            let s = std::fs::read_to_string(path).ok()?;
+            let v: Value = serde_json::from_str(&s).ok()?;
+            let mut t = HouseUnlockTable::default();
+            if let Some(events) = v.get("events").and_then(|x| x.as_object()) {
+                for (k, e) in events {
+                    let Ok(id) = k.parse::<u32>() else { continue };
+                    let sub = e.get("sub").and_then(|x| x.as_i64()).unwrap_or(0) as u32;
+                    let need = e.get("need").and_then(|x| x.as_u64()).unwrap_or(1);
+                    let args = e
+                        .get("args")
+                        .and_then(|x| x.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    t.events.insert(id, HouseUnlockEvent { sub, need, args });
+                }
+            }
+            if let Some(conds) = v.get("conditions").and_then(|x| x.as_object()) {
+                for (k, c) in conds {
+                    let Ok(id) = k.parse::<u32>() else { continue };
+                    let evs = c
+                        .get("events")
+                        .and_then(|x| x.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_u64().map(|v| v as u32)).collect())
+                        .unwrap_or_default();
+                    t.conditions.insert(id, evs);
+                }
+            }
+            Some(t)
+        })
+        .as_ref()
+}
+
+fn house_unlock_event_count(st: &State, args: &[String], sub: u32) -> u64 {
+    match sub {
+        // GES_AddHouse (9): unlock rows target a specific house id
+        // (425001/501601 -> 100100221); legacy rows use a non-house arg
+        // (401001 args "1001", needs 3) and count any owned houses.
+        9 => {
+            if let Some(id) = args.first().and_then(|a| a.trim().parse::<u32>().ok()) {
+                let known = gp::tables()
+                    .and_then(|g| g.row("p_housetable", id))
+                    .is_some();
+                if known {
+                    return u64::from(st.house.owned.contains(&id));
+                }
+            }
+            st.house.owned.len() as u64
+        }
+        // GES_AddHouseAny (29): counts owned properties.
+        29 => st.house.owned.len() as u64,
+        // GES_HouseTargetGroupFinish (110): args = target GroupID. The live
+        // capture unlocked Intel house 100100216 as soon as house 201 reached
+        // level 2, which completed group 28's target 41 (before that group
+        // ever became current or was claimed).
+        110 => match args.first().and_then(|a| a.trim().parse::<u32>().ok()) {
+            Some(grp) => u64::from(
+                st.house.claimed_targets.contains(&grp) || house_group_all_complete(st, grp),
+            ),
+            None => st.house.claimed_targets.len() as u64,
+        },
+        // GES_ClaimHouseIncome (113) has no persisted counter/capture sample.
+        113 => 0,
+        // GES_InteriorBuyHouse (137): count owned Interior (HouseType 5) rows.
+        137 => {
+            let mut n = 0u64;
+            if let Some(g) = gp::tables() {
+                for id in &st.house.owned {
+                    if let Some(r) = g.row("p_housetable", id) {
+                        if u32v(r, "HouseType") == 5 {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            n
+        }
+        _ => 0,
+    }
+}
+
+fn house_unlock_condition_met(st: &State, cond_id: u32) -> bool {
+    if cond_id == 0 {
+        return true;
+    }
+    let Some(t) = house_unlock_table() else { return false };
+    let Some(events) = t.conditions.get(&cond_id) else { return false };
+    events.iter().all(|eid| match t.events.get(eid) {
+        Some(ev) => house_unlock_event_count(st, &ev.args, ev.sub) >= ev.need,
+        None => false,
+    })
+}
+
+fn house_range_unlocked(st: &State, row: &Value) -> bool {
+    if !row.get("UnlockByRange").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return true;
+    }
+    // No authored row currently sets UnlockByRange; the conservative
+    // state-derived interpretation is that the map range must already be
+    // opened by owning at least one property in the same MapID.
+    let map_id = house_u64v(row, "MapID");
+    st.house.owned.iter().any(|hid| {
+        gp::tables()
+            .and_then(|g| g.row("p_housetable", hid))
+            .map(|r| house_u64v(r, "MapID") == map_id)
+            .unwrap_or(false)
+    })
+}
+
+fn house_task_finished(st: &State, task_state: &Option<crate::tasks::TaskState>, task_id: u32) -> bool {
+    if task_id == 0 {
+        return true;
+    }
+    if st.completed_tasks.contains(&task_id) {
+        return true;
+    }
+    if st
+        .side_tasks
+        .values()
+        .any(|s| s.finished.iter().any(|(tid, _)| *tid == task_id))
+    {
+        return true;
+    }
+    task_state
+        .as_ref()
+        .map(|t| t.finished.iter().any(|(tid, _)| *tid == task_id))
+        .unwrap_or(false)
+}
+
+fn house_attr_requirement_met(st: &State, row: &Value) -> bool {
+    let Some(req) = row.get("AttrRequired").and_then(|v| v.as_array()) else {
+        return true;
+    };
+    for (idx, v) in req.iter().enumerate() {
+        let need = crate::progression::json_u32(Some(v), 0);
+        if need == 0 {
+            continue;
+        }
+        let prop = idx as u32 + 1;
+        if house_property_value(st, prop) < need {
+            return false;
+        }
+    }
+    true
+}
+
+/// Result error code precedence for 20502: 1 unknown house, 2 already owned,
+/// 5 UnlockCondition unmet, 6 UnlockByRange unmet, 7 UnlockTaskId unfinished,
+/// 8 AttrRequired unmet, 3 insufficient wallet balance, 4 commit failure.
+fn house_buy_valid(
+    row: &Value,
+    st: &State,
+    task_state: &Option<crate::tasks::TaskState>,
+) -> Result<(), u32> {
+    if !house_unlock_condition_met(st, u32v(row, "UnlockCondition")) {
+        return Err(5);
+    }
+    if !house_range_unlocked(st, row) {
+        return Err(6);
+    }
+    if !house_task_finished(st, task_state, u32v(row, "UnlockTaskId")) {
+        return Err(7);
+    }
+    if !house_attr_requirement_met(st, row) {
+        return Err(8);
+    }
+    Ok(())
+}
+
 fn encode_house_sys(st: &State) -> Vec<u8> {
-    let g = st.house.target_group.max(1);
-    let group = if g == 1 { house_target_group(st) } else { g };
+    let group = house_target_group(st);
     let mut sys = Vec::new();
     put_varint_field(&mut sys, 1, st.house.level.max(1) as u64);
     if st.house.house_exp != 0 {
@@ -275,31 +641,32 @@ fn house_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     if ctx.state.house.owned.contains(&hid) {
         return err(2, ctx);
     }
-    let price = u32v(&row, "Price");
-    let mt = u32v(&row, "PriceMoneyType");
-    let Some(pt) = pg::tables() else { return err(1, ctx) };
-    let mut st = ctx.state.clone();
-    if mt != 0 && price != 0 && st.wallet(mt) < u64::from(price) {
-        return err(3, ctx);
+    if let Err(code) = house_buy_valid(&row, &ctx.state, ctx.task_state) {
+        return err(code, ctx);
     }
-    if mt == 0 {
-        let fallback = pt.money_type_for_item(u32v(&row, "PriceMoneyType")).unwrap_or(1);
-        if price != 0 && st.wallet(fallback) < u64::from(price) {
-            return err(3, ctx);
-        }
+    let price = u32v(&row, "Price");
+    let mtype = house_price_money_type(&row);
+    let Some(_pt) = pg::tables() else { return err(1, ctx) };
+    let mut st = ctx.state.clone();
+    if price != 0 && st.wallet(mtype) < u64::from(price) {
+        return err(3, ctx);
     }
     let mut frames = Vec::new();
     if price != 0 {
-        let mtype = if mt != 0 { mt } else { 1 };
         st.spend_money(mtype, u64::from(price));
         frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(mtype), mtype)));
     }
     st.house.owned.push(hid);
     st.house.house_levels.insert(hid.to_string(), 1);
     st.house.last_settle.insert(hid.to_string(), pg::now_secs());
-    st.house.house_exp = st.house.house_exp.saturating_add(100);
+    // Official 20502/20503 capture: purchases leave HouseSysInfo.exp unchanged
+    // (e.g. 50 -> 50, 100 -> 100, 0 -> omitted). Only target-group claims
+    // grant manor exp; do not invent a purchase exp grant.
     st.house.target_group = house_target_group(&st);
+    // GES_AddHouse (9) and GES_AddHouseAny (29) both drive authored property
+    // events (p_globaleventfinish 401/408, daily 408001, newbie 103).
     event_add(&mut st, 9, 1);
+    event_add(&mut st, 29, 1);
     frames.push((20519, encode_house_sys(&st)));
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
@@ -335,21 +702,28 @@ fn house_upgrade(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     }
     let cur = ctx.state.house.house_levels.get(&hid.to_string()).copied().unwrap_or(1);
     let group = u32v(&row, "LevelGroup");
-    let Some(next_lv) = house_level_row(group, cur + 1) else { return err(3, ctx) };
-    let cost = u32v(&next_lv, "UpgradeCost");
-    let Some(pt) = pg::tables() else { return err(1, ctx) };
+    // Client lt_BW_H_HouseV2:UpdateLevelData sets LevelUpCost from the
+    // CURRENT level row's UpgradeCost (level 1 = 5000; official 20506
+    // capture 14500 -> 9500) and uses the next row only for level bounds.
+    let Some(cur_row) = house_level_row(group, cur) else { return err(3, ctx) };
+    let Some(_next_lv) = house_level_row(group, cur + 1) else { return err(3, ctx) };
+    let cost = u32v(&cur_row, "UpgradeCost");
+    let Some(_pt) = pg::tables() else { return err(1, ctx) };
     let mut st = ctx.state.clone();
-    if cost != 0 && st.wallet(1) < u64::from(cost) {
+    // House upgrade cost is HouseCoins (MoneyType 6); capture 20506 emitted
+    // 10404 type 6 (e.g. 14500 -> 9500 after 5000 cost).
+    if cost != 0 && st.wallet(6) < u64::from(cost) {
         return err(4, ctx);
     }
     let mut frames = Vec::new();
     if cost != 0 {
-        st.spend_money(1, u64::from(cost));
-        frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(1), 1)));
+        st.spend_money(6, u64::from(cost));
+        frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(6), 6)));
     }
     st.house.house_levels.insert(hid.to_string(), cur + 1);
     st.house.last_settle.insert(hid.to_string(), pg::now_secs());
-    st.house.house_exp = st.house.house_exp.saturating_add(100);
+    // Live 20506 capture kept house_exp unchanged (100 -> 100); only buys and
+    // target-group claims grant the +100 system exp in this remediation.
     st.house.target_group = house_target_group(&st);
     frames.push((20519, encode_house_sys(&st)));
     let items = ctx.items.clone();
@@ -371,9 +745,9 @@ fn house_claim_income(ctx: &mut Ctx) -> Vec<u8> {
     let now = pg::now_secs();
     let mut st = ctx.state.clone();
     let mut frames = Vec::new();
-    let Some(pt) = pg::tables() else { return Vec::new() };
     let mut total_money: BTreeMap<u32, u64> = BTreeMap::new();
     let mut changed: Vec<Vec<u8>> = Vec::new();
+    let mut any_claimed = false;
     for &hid in &st.house.owned {
         let Some(row) = g.row("p_housetable", hid) else { continue };
         let level = st.house.house_levels.get(&hid.to_string()).copied().unwrap_or(1);
@@ -382,15 +756,21 @@ fn house_claim_income(ctx: &mut Ctx) -> Vec<u8> {
         let minutes = now.saturating_sub(last) / 60;
         let income = rate.saturating_mul(minutes).min(1_000_000);
         if income > 0 {
-            let mt = u32v(row, "PriceMoneyType").max(1);
+            let mt = house_price_money_type(row);
             *total_money.entry(mt).or_insert(0) += income;
             st.house.last_settle.insert(hid.to_string(), now);
             changed.push(encode_house(row, &st, now));
+            any_claimed = true;
         }
     }
     for (mt, amt) in &total_money {
         st.add_money(*mt, *amt);
         frames.push((proto::CMD_SC_MONEY_UPDATE, proto::sc_money_update(st.wallet(*mt), *mt)));
+    }
+    if any_claimed {
+        // GES_ClaimHouseIncome (subtype 113) backs daily mission row 6 and
+        // p_globaleventfinish 419. +1 per successful claim (income > 0).
+        event_add(&mut st, 113, 1);
     }
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
@@ -406,7 +786,6 @@ fn house_claim_income(ctx: &mut Ctx) -> Vec<u8> {
         put_bytes_field_always(&mut b, 2, &c);
     }
     put_bytes_field_always(&mut b, 3, &sys);
-    let _ = (pt, total_money);
     b
 }
 
@@ -519,6 +898,10 @@ fn house_claim_dispatch(ctx: &mut Ctx) -> Vec<u8> {
     let mut roster = ctx.roster.clone();
     let mut frames = Vec::new();
     pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
+    // Consume the dispatched assignment in the same commit so a repeated
+    // 20515 cannot grant the same dispatch reward again.
+    st.house.dispatched.clear();
+    st.house.dispatch_at.clear();
     if !pn::commit(ctx, st, items, roster, frames, true) {
         return Vec::new();
     }
@@ -605,9 +988,17 @@ fn house_claim_target(ctx: &mut Ctx) -> Vec<u8> {
     let Some(pt) = pg::tables() else { return Vec::new() };
     let mut st = ctx.state.clone();
     st.house.claimed_targets.push(group);
-    st.house.house_exp = st.house.house_exp.saturating_add(100);
+    // Official capture 20521: group1/2 claims at manor grade 1 grant +50,
+    // group3/4 claims at grade 2 grant +100; 50 * current grade reproduces
+    // every captured sample (grade-scaled; grade>=3 is not captured).
+    let gain = 50u64.saturating_mul(u64::from(st.house.level.max(1)));
+    st.house.house_exp = st.house.house_exp.saturating_add(gain);
     st.house.last_settle.insert("sys".to_string(), pg::now_secs());
     st.house.target_group = house_target_group(&st);
+    // GES_HouseTargetGroupFinish (110); args-specific unlock rows are derived
+    // directly from state in house_unlock_event_count because event_add
+    // carries only a count.
+    event_add(&mut st, 110, 1);
     let mut items = ctx.items.clone();
     let mut roster = ctx.roster.clone();
     let mut frames = Vec::new();
@@ -626,28 +1017,31 @@ fn house_claim_target(ctx: &mut Ctx) -> Vec<u8> {
 }
 
 fn house_upgrade_sys(ctx: &mut Ctx) -> Vec<u8> {
-    let Some(g) = gp::tables() else { return Vec::new() };
+    let Some(_g) = gp::tables() else { return Vec::new() };
     let cur = ctx.state.house.level.max(1);
-    let max_level = g
-        .rows("p_housegradetable")
-        .into_iter()
-        .filter_map(|(k, _)| k.parse::<u32>().ok())
-        .max()
-        .unwrap_or(1);
-    if cur >= max_level {
+    let max_grade = house_max_grade();
+    let threshold = house_grade_threshold(cur);
+    // Terminal when at the authored max grade (p_housecommtable Key 2 = 11)
+    // or when the current grade's HouseExp is the 0 sentinel row.
+    if cur >= max_grade || threshold == 0 {
         let mut b = Vec::new();
         put_varint_field(&mut b, 1, 4);
         put_bytes_field_always(&mut b, 2, &encode_house_sys(&ctx.state));
         return b;
     }
-    // Require at least one claimed target group, matching the live flow.
-    if ctx.state.house.claimed_targets.is_empty() {
+    if ctx.state.house.house_exp < u64::from(threshold) {
         let mut b = Vec::new();
         put_varint_field(&mut b, 1, 5);
         put_bytes_field_always(&mut b, 2, &encode_house_sys(&ctx.state));
         return b;
     }
     let mut st = ctx.state.clone();
+    // Official 20523 capture: gate on row[currentGrade].HouseExp (client
+    // s_BW_H_HouseGrade:GetCurrentMaxExp) and consume that threshold from the
+    // current-grade exp remainder (L1->2: 100->0; L2->3: 200->50 with
+    // p_housegradetable HouseExp 1=100, 2=150...). Exp never goes negative
+    // because the gate rejects house_exp < threshold before subtracting.
+    st.house.house_exp -= u64::from(threshold);
     st.house.level = cur + 1;
     st.house.target_group = house_target_group(&st);
     let sys = encode_house_sys(&st);
@@ -4527,6 +4921,814 @@ mod tests {
             }
         }
         assert_eq!(regions, vec![(100001001001, Some(1)), (100001002001, None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // City Property / house / manor remediation tests
+    // -----------------------------------------------------------------------
+
+    fn decode_house_fields(b: &[u8]) -> (u32, u32, u32, Option<u64>, Option<u64>, Option<u64>) {
+        let f = parse_fields(b);
+        (
+            field_varint(&f, 1).unwrap_or(0) as u32,
+            field_varint(&f, 2).unwrap_or(0) as u32,
+            field_varint(&f, 3).unwrap_or(0) as u32,
+            field_varint(&f, 7),
+            field_varint(&f, 10),
+            field_varint(&f, 11),
+        )
+    }
+
+    /// (level, exp, cur_target_group, completed_targets, last_claim_time)
+    fn decode_house_sys(b: &[u8]) -> (u32, u64, u32, Vec<u32>, Option<u64>) {
+        let f = parse_fields(b);
+        let mut done = Vec::new();
+        for fl in &f {
+            match fl {
+                Field::Varint(7, v) => done.push(*v as u32),
+                Field::Bytes(7, bytes) => {
+                    let mut i = 0;
+                    while let Some(v) = proto::get_varint(bytes, &mut i) {
+                        done.push(v as u32);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (
+            field_varint(&f, 1).unwrap_or(0) as u32,
+            field_varint(&f, 2).unwrap_or(0),
+            field_varint(&f, 6).unwrap_or(0) as u32,
+            done,
+            field_varint(&f, 8),
+        )
+    }
+
+    fn decode_house_list_rsp(resp: &[u8]) -> (u32, Vec<(u32, u32, u32)>, (u32, u64, u32, Vec<u32>, Option<u64>)) {
+        let f = parse_fields(resp);
+        let result = field_varint(&f, 1).unwrap_or(0) as u32;
+        let mut houses = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(2, b) = fl {
+                let h = decode_house_fields(b);
+                houses.push((h.0, h.1, h.2));
+            }
+        }
+        let sys = proto::field_bytes(&f, 3)
+            .map(decode_house_sys)
+            .unwrap_or((0, 0, 0, Vec::new(), None));
+        (result, houses, sys)
+    }
+
+    fn decode_house_claim(resp: &[u8]) -> (u32, u32, Vec<(u32, u32)>) {
+        let f = parse_fields(resp);
+        let result = field_varint(&f, 1).unwrap_or(0) as u32;
+        let group = field_varint(&f, 2).unwrap_or(0) as u32;
+        let mut items = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(3, b) = fl {
+                let ef = parse_fields(b);
+                items.push((
+                    field_varint(&ef, 1).unwrap_or(0) as u32,
+                    field_varint(&ef, 2).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        (result, group, items)
+    }
+
+    #[test]
+    fn house_fresh_init_has_no_fake_resources_and_default_houses_state1() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_fresh");
+        let acct = "u_house_fresh";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        assert_eq!(state.wallet(6), 0, "no invented HouseCoins on fresh state");
+        assert_eq!(state.wallet(17), 0, "no invented IntelCoin on fresh state");
+        assert!(state.house.owned.is_empty());
+        assert_eq!(state.house.house_exp, 0);
+
+        let (cmd, resp) = world_cmd(&dir, acct, 20500, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 20501);
+        let (result, houses, sys) = decode_house_list_rsp(&resp);
+        assert_eq!(result, 0);
+        let expected_default: Vec<u32> = gp::tables()
+            .map(|g| {
+                let mut ids: Vec<u32> = g
+                    .rows("p_housetable")
+                    .into_iter()
+                    .filter(|(_, r)| r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false))
+                    .map(|(_, r)| u32v(&r, "ID"))
+                    .collect();
+                ids.sort();
+                ids
+            })
+            .unwrap_or_default();
+        let got_ids: Vec<u32> = houses.iter().map(|h| h.0).collect();
+        assert_eq!(got_ids, expected_default);
+        assert_eq!(got_ids.len(), 57, "official fresh 20501 default house list");
+        assert!(houses.iter().all(|h| h.1 == 1), "unowned default houses report state 1");
+        assert!(houses.iter().all(|h| h.2 == 0), "unowned houses omit level");
+        assert_eq!((sys.0, sys.1, sys.2), (1, 0, 1));
+        assert!(sys.3.is_empty());
+        // Querying info never fabricates ownership, wallet, or manor progress.
+        assert!(state.house.owned.is_empty());
+        assert_eq!(state.wallet(6), 0);
+        assert_eq!(state.wallet(17), 0);
+        assert_eq!(state.house.level, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_exp_and_claim_progression_match_official_capture() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        assert_eq!(house_max_grade(), 11);
+        assert_eq!(house_grade_threshold(1), 100);
+        assert_eq!(house_grade_threshold(2), 150);
+        assert_eq!(house_grade_threshold(11), 600);
+        assert_eq!(house_grade_threshold(12), 0);
+
+        let dir = temp_dir("house_capture_seq");
+        let acct = "u_house_capture_seq";
+        let mut state = State::default();
+        state.set_wallet(6, 100_000);
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32, 1002];
+
+        // Buy 100100201: price 3000 type 6, +no manor exp, group 1 target 1 done.
+        let (cmd, resp, frames) = world_cmd_frames(
+            &dir, acct, 20502, &field_u32(100100201), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 20503);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.wallet(6), 97_000);
+        assert_eq!(state.house.house_exp, 0, "official 20502/20503 keeps exp unchanged");
+        assert_eq!(state.house.level.max(1), 1);
+        assert_eq!(state.house.owned, vec![100100201]);
+        assert_eq!(state.activity.daily.progress.get("9"), Some(&1));
+        assert_eq!(state.activity.daily.progress.get("29"), Some(&1));
+        assert!(frames.iter().any(|(c, b)| {
+            *c == proto::CMD_SC_MONEY_UPDATE
+                && field_varint(&parse_fields(b), 2) == Some(6)
+                && field_varint(&parse_fields(b), 3) == Some(97_000)
+        }));
+        let bf = parse_fields(&resp);
+        let bsys = decode_house_sys(proto::field_bytes(&bf, 3).expect("20503 house_sys_info"));
+        assert_eq!((bsys.0, bsys.1, bsys.2, bsys.3), (1, 0, 1, vec![1]));
+
+        // Claim group 1 at manor grade 1 -> +50 exp, rewards p_housegrouptable 1.
+        let (cmd, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 20522);
+        let (res, group, rewards) = decode_house_claim(&resp);
+        assert_eq!((res, group), (0, 1));
+        assert_eq!(rewards, vec![(21000001, 50), (21000000, 5000), (21100008, 20000)]);
+        assert_eq!(state.house.house_exp, 50);
+        assert_eq!(state.house.claimed_targets, vec![1]);
+        assert_eq!(state.activity.daily.progress.get("110"), Some(&1));
+        assert_eq!(house_target_group(&state), 2);
+
+        // Buy 100100202 -> group 2 complete, exp untouched at 50.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100202), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.house.house_exp, 50);
+        assert_eq!(house_completed_targets(&state, 2), vec![2]);
+
+        // Claim group 2 at grade 1 -> +50 -> 100 exp.
+        let (_, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
+        let (res, group, rewards) = decode_house_claim(&resp);
+        assert_eq!((res, group), (0, 2));
+        assert_eq!(rewards, vec![(21000001, 50), (21000000, 5000), (21100008, 20000)]);
+        assert_eq!(state.house.house_exp, 100);
+        assert_eq!(state.house.claimed_targets, vec![1, 2]);
+        assert_eq!(house_target_group(&state), 3);
+
+        // 20523 L1->2 consumes grade-1 threshold 100: 100 -> 0 (official).
+        let (cmd, resp) = world_cmd(&dir, acct, 20523, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 20524);
+        assert_eq!(result_code(&resp), 0);
+        let rf = parse_fields(&resp);
+        let sys = decode_house_sys(proto::field_bytes(&rf, 2).expect("20524 house_sys_info"));
+        assert_eq!((sys.0, sys.1, sys.2), (2, 0, 3));
+        assert_eq!(state.house.level, 2);
+        assert_eq!(state.house.house_exp, 0);
+
+        // Buy 203/204/205 -> region 5/10 = 50% (target 4), exp still 0.
+        for hid in [100100203u32, 100100204, 100100205] {
+            let (_, resp) = world_cmd(
+                &dir, acct, 20502, &field_u32(hid), &mut state, &mut items, &mut roster,
+            );
+            assert_eq!(result_code(&resp), 0, "buy {hid}");
+            assert_eq!(state.house.house_exp, 0);
+        }
+        assert_eq!(house_region_counts(&state, 100001001002), (5, 10));
+        assert_eq!(
+            house_completed_targets(&state, 3),
+            vec![4],
+            "50% purchase target satisfied; house 201 level 2 target still open"
+        );
+
+        // 20506 house 201 L1->2 costs 5000 type6 and does not change manor exp.
+        let wallet_before = state.wallet(6);
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 20506, &field_u32(100100201), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 20507);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.wallet(6), wallet_before - 5000);
+        assert_eq!(state.house.house_levels.get("100100201"), Some(&2));
+        assert_eq!(state.house.house_exp, 0);
+        assert_eq!(house_completed_targets(&state, 3), vec![3, 4]);
+
+        // Claim group 3 at grade 2 -> +100 (50 * grade).
+        let (_, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
+        let (res, group, rewards) = decode_house_claim(&resp);
+        assert_eq!((res, group), (0, 3));
+        assert_eq!(rewards, vec![(21000001, 100), (21000000, 10000)]);
+        assert_eq!(state.house.house_exp, 100);
+        assert_eq!(state.house.claimed_targets, vec![1, 2, 3]);
+        assert_eq!(house_target_group(&state), 4);
+
+        // House 216 unlocks once house 201 reaches level 2 (condition 30312201);
+        // buying it completes group 4 and leaves exp at 100.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100216), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.house.house_exp, 100);
+        assert!(state.house.owned.contains(&100100216));
+        assert_eq!(house_completed_targets(&state, 4), vec![5]);
+
+        // Claim group 4 at grade 2 -> +100 -> 200.
+        let (_, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
+        let (res, group, rewards) = decode_house_claim(&resp);
+        assert_eq!((res, group), (0, 4));
+        assert_eq!(rewards, vec![(21000001, 100), (21000000, 10000), (770002, 50)]);
+        assert_eq!(state.house.house_exp, 200);
+        assert_eq!(house_target_group(&state), 5);
+        assert_eq!(state.activity.daily.progress.get("110"), Some(&4));
+
+        // 20523 L2->3 consumes grade-2 threshold 150: 200 -> 50 (official).
+        let (_, resp) = world_cmd(&dir, acct, 20523, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(result_code(&resp), 0);
+        let rf = parse_fields(&resp);
+        let sys = decode_house_sys(proto::field_bytes(&rf, 2).expect("20524 sys"));
+        assert_eq!((sys.0, sys.1), (3, 50));
+        assert_eq!((state.house.level, state.house.house_exp), (3, 50));
+
+        // Wallet and bag reconcile: six purchases (3000+2500*4+15000), house
+        // upgrade 5000; group 1/2/3/4 claims credit currency rewards
+        // 21000000 (5000+5000+10000+10000 type6) and 21100008 (20000+20000
+        // type17), matching official 10404 frames.
+        assert_eq!(state.wallet(6), 97_000);
+        assert_eq!(state.wallet(17), 40_000);
+        assert_eq!(state.activity.daily.progress.get("9"), Some(&6));
+        assert_eq!(state.activity.daily.progress.get("29"), Some(&6));
+        assert_eq!(pg::bag_count(&items, 21000001), 300);
+        assert_eq!(state.wallet(3), 50, "group 4 item 770002 routes to money type 3");
+
+        let loaded = State::load(&dir, acct).expect("house state persisted");
+        assert_eq!((loaded.house.level, loaded.house.house_exp), (3, 50));
+        assert_eq!(loaded.house.claimed_targets, vec![1, 2, 3, 4]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_upgrade_sys_gates_threshold_and_max_grade_without_negative_exp() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_sys_gate");
+        let acct = "u_house_sys_gate";
+        let mut state = State::default();
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Below grade-1 threshold (99 < 100): error 5, no mutation.
+        state.house.level = 1;
+        state.house.house_exp = 99;
+        let (cmd, resp) = world_cmd(&dir, acct, 20523, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 20524);
+        assert_eq!(result_code(&resp), 5);
+        let rf = parse_fields(&resp);
+        let sys = decode_house_sys(proto::field_bytes(&rf, 2).expect("rejected sys"));
+        assert_eq!((sys.0, sys.1), (1, 99));
+        assert_eq!((state.house.level, state.house.house_exp), (1, 99));
+
+        // Exact grade-1 threshold: success, consume 100 -> 0, level 2.
+        state.house.house_exp = 100;
+        let (_, resp) = world_cmd(&dir, acct, 20523, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!((state.house.level, state.house.house_exp), (2, 0));
+
+        // Grade-2 threshold 150: below rejected, 200 -> 50 remainder.
+        state.house.house_exp = 149;
+        let (_, resp) = world_cmd(&dir, acct, 20523, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(result_code(&resp), 5);
+        assert_eq!((state.house.level, state.house.house_exp), (2, 149));
+        state.house.house_exp = 200;
+        let (_, resp) = world_cmd(&dir, acct, 20523, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!((state.house.level, state.house.house_exp), (3, 50));
+
+        // Grade 11 is terminal even with threshold-sized exp; no negative exp.
+        state.house.level = 11;
+        state.house.house_exp = 600;
+        let (_, resp) = world_cmd(&dir, acct, 20523, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(result_code(&resp), 4);
+        assert_eq!((state.house.level, state.house.house_exp), (11, 600));
+        let rf = parse_fields(&resp);
+        let sys = decode_house_sys(proto::field_bytes(&rf, 2).expect("terminal sys"));
+        assert_eq!((sys.0, sys.1), (11, 600));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_compare_types_cover_all_enum_values() {
+        // Equal
+        assert!(house_compare(1, 5, 5));
+        assert!(!house_compare(1, 5, 6));
+        // Greater
+        assert!(house_compare(2, 6, 5));
+        assert!(!house_compare(2, 5, 5));
+        // GreaterEqual
+        assert!(house_compare(3, 5, 5));
+        assert!(!house_compare(3, 4, 5));
+        // Less
+        assert!(house_compare(4, 4, 5));
+        assert!(!house_compare(4, 5, 5));
+        // LessEqual
+        assert!(house_compare(5, 5, 5));
+        assert!(!house_compare(5, 6, 5));
+        // Unknown compare types fail closed.
+        assert!(!house_compare(0, 5, 5));
+        assert!(!house_compare(6, 5, 5));
+
+        let mut st = State::default();
+        st.house.house_levels.insert("100100201".to_string(), 3);
+        for (cmp, target, want) in [
+            (1u32, 3u32, true),
+            (1, 2, false),
+            (2, 2, true),
+            (2, 3, false),
+            (3, 3, true),
+            (3, 4, false),
+            (4, 4, true),
+            (4, 3, false),
+            (5, 3, true),
+            (5, 2, false),
+        ] {
+            let row = serde_json::json!({
+                "TargetType": 15,
+                "CompareType": cmp,
+                "TargetParam": target,
+                "CondParam": 100100201u64,
+            });
+            assert_eq!(
+                house_target_met(&st, &row),
+                want,
+                "HouseUp level 3 vs {target} compare {cmp}"
+            );
+        }
+    }
+
+    #[test]
+    fn house_target_type8_region_percent_excludes_interior_by_map() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let mut st = State::default();
+        assert_eq!(house_region_counts(&st, 100001001002), (0, 10));
+        assert_eq!(house_region_counts(&st, 0), (0, 0));
+        assert_eq!(house_region_counts(&st, 999_999_999), (0, 0));
+
+        let row = serde_json::json!({
+            "TargetType": 8,
+            "CompareType": 3,
+            "TargetParam": 50,
+            "CondParam": 100001001002u64,
+        });
+        st.house.owned = vec![100100201, 100100202, 100100203, 100100204];
+        assert_eq!(house_region_counts(&st, 100001001002), (4, 10));
+        assert!(!house_target_met(&st, &row), "4/10 = 40% < 50%");
+
+        st.house.owned.push(100100205);
+        assert_eq!(house_region_counts(&st, 100001001002), (5, 10));
+        assert!(house_target_met(&st, &row), "5/10 = 50% >= 50%");
+
+        // Owned Interior (HouseType 5) rows in the same MapID are excluded
+        // from both numerator and denominator, matching client
+        // SM_BW_House:GetRegionHouseCount.
+        st.house.owned.extend([100100221, 100100311, 100200621]);
+        assert_eq!(house_region_counts(&st, 100001001002), (5, 10));
+        assert!(house_target_met(&st, &row));
+
+        // A different authored map has its own independent 10-house region.
+        assert_eq!(house_region_counts(&st, 100001001003), (0, 10));
+        assert_eq!(house_region_counts(&st, 100001001001), (0, 80));
+    }
+
+    #[test]
+    fn house_target_types_dispatch_owned_level_character_money() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let mut st = State::default();
+
+        // 14 BuyHouse: owned check against TargetParam.
+        let owned = serde_json::json!({
+            "TargetType": 14, "CompareType": 1, "TargetParam": 100100201
+        });
+        assert!(!house_target_met(&st, &owned));
+        st.house.owned.push(100100201);
+        assert!(house_target_met(&st, &owned));
+
+        // 13 EnterHouseId and 10 SettleHouseId: dispatched house id.
+        for tt in [13u32, 10] {
+            let row = serde_json::json!({
+                "TargetType": tt, "CompareType": 1, "TargetParam": 100100201
+            });
+            assert!(!house_target_met(&st, &row), "target type {tt} before dispatch");
+            st.house.dispatched.push((100100201, proto::owned_inst_id(1001)));
+            assert!(house_target_met(&st, &row), "target type {tt} after dispatch");
+            st.house.dispatched.clear();
+        }
+
+        // 6 DispatchCharId / 12 EnterCharId: character id from dispatched uid.
+        st.house.dispatched.push((100100201, proto::owned_inst_id(1001)));
+        for tt in [6u32, 12] {
+            let hit = serde_json::json!({
+                "TargetType": tt, "CompareType": 1, "TargetParam": 1001
+            });
+            let miss = serde_json::json!({
+                "TargetType": tt, "CompareType": 1, "TargetParam": 1002
+            });
+            assert!(house_target_met(&st, &hit));
+            assert!(!house_target_met(&st, &miss));
+        }
+
+        // 15 HouseUp: level of CondParam house vs TargetParam; unowned is 0.
+        let lvl2 = serde_json::json!({
+            "TargetType": 15, "CompareType": 1, "TargetParam": 2,
+            "CondParam": 100100201u64
+        });
+        assert!(!house_target_met(&st, &lvl2));
+        st.house.house_levels.insert("100100201".to_string(), 2);
+        assert!(house_target_met(&st, &lvl2));
+        let unowned = serde_json::json!({
+            "TargetType": 15, "CompareType": 1, "TargetParam": 1,
+            "CondParam": 999999u64
+        });
+        assert!(
+            !house_target_met(&st, &unowned),
+            "never-purchased house level is 0 like client GetHouseLevel"
+        );
+
+        // 4 Money: HouseV2 wallet (MoneyType 6).
+        let money = serde_json::json!({
+            "TargetType": 4, "CompareType": 3, "TargetParam": 100
+        });
+        assert!(!house_target_met(&st, &money));
+        st.set_wallet(6, 100);
+        assert!(house_target_met(&st, &money));
+
+        // 5 TotalSettleNum: total dispatched characters.
+        let settle2 = serde_json::json!({
+            "TargetType": 5, "CompareType": 3, "TargetParam": 2
+        });
+        assert!(!house_target_met(&st, &settle2));
+        st.house.dispatched.push((100100202, proto::owned_inst_id(1002)));
+        assert!(house_target_met(&st, &settle2));
+
+        // 11 TotalEnterNum (central flag): only HouseType 1 (central) houses
+        // with a non-empty dispatch count; 201 is central, 202 is surround.
+        let central1 = serde_json::json!({
+            "TargetType": 11, "CompareType": 3, "TargetParam": 1
+        });
+        let central2 = serde_json::json!({
+            "TargetType": 11, "CompareType": 3, "TargetParam": 2
+        });
+        assert!(house_target_met(&st, &central1));
+        assert!(!house_target_met(&st, &central2));
+
+        // 1/2/3 property attributes and 7 Revenue are evidence-blocked and
+        // must evaluate to 0 rather than fabricate a value.
+        let props = serde_json::json!({
+            "TargetType": 1, "CompareType": 3, "TargetParam": 1
+        });
+        assert!(!house_target_met(&st, &props));
+        let revenue = serde_json::json!({
+            "TargetType": 7, "CompareType": 3, "TargetParam": 1
+        });
+        assert!(!house_target_met(&st, &revenue));
+    }
+
+    #[test]
+    fn house_target_claim_rejects_incomplete_and_duplicate_claims() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_claim_dup");
+        let acct = "u_house_claim_dup";
+        let mut state = State::default();
+        state.set_wallet(6, 20_000);
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Group 1 is incomplete on a fresh state: result 4, no mutation.
+        let (cmd, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 20522);
+        let (res, group, rewards) = decode_house_claim(&resp);
+        assert_eq!((res, group), (4, 1));
+        assert!(rewards.is_empty());
+        assert!(state.house.claimed_targets.is_empty());
+        assert_eq!(state.house.house_exp, 0);
+        assert!(state.activity.daily.progress.get("110").is_none());
+
+        // Buy 201 makes group 1 claimable.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100201), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        let (_, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
+        let (res, group, rewards) = decode_house_claim(&resp);
+        assert_eq!((res, group), (0, 1));
+        assert_eq!(rewards, vec![(21000001, 50), (21000000, 5000), (21100008, 20000)]);
+        assert_eq!(state.house.house_exp, 50);
+        assert_eq!(state.activity.daily.progress.get("110"), Some(&1));
+        let bag_after_first = items.clone();
+
+        // Repeating 20521 immediately cannot re-claim group 1 or grant its
+        // rewards/exp again; current group 2 is incomplete.
+        let (_, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
+        let (res, group, rewards) = decode_house_claim(&resp);
+        assert_eq!((res, group), (4, 2));
+        assert!(rewards.is_empty());
+        assert_eq!(state.house.claimed_targets, vec![1]);
+        assert_eq!(state.house.house_exp, 50);
+        assert_eq!(items, bag_after_first);
+        assert_eq!(state.activity.daily.progress.get("110"), Some(&1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_purchase_eligibility_unlock_and_money_types() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_buy_checks");
+        let acct = "u_house_buy_checks";
+        let mut state = State::default();
+        state.set_wallet(6, 5_000);
+        state.set_wallet(17, 250_000);
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        let g = gp::tables().expect("gameplay tables");
+        let row6 = g.row("p_housetable", 100100201).expect("house 201").clone();
+        let row17 = g.row("p_housetable", 100100221).expect("house 221").clone();
+        assert_eq!(house_price_money_type(&row6), 6);
+        assert_eq!(house_price_money_type(&row17), 17);
+        assert_eq!(
+            house_price_money_type(&serde_json::json!({"PriceMoneyType": 0})),
+            6,
+            "missing/zero price type defaults to HouseCoins"
+        );
+
+        // Unknown house -> 1.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(999_999), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 1);
+
+        // Buy 201 with MoneyType 6 (HouseCoins): 3000 spent, exp unchanged.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100201), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.wallet(6), 2_000);
+        assert!(state.house.owned.contains(&100100201));
+        assert_eq!(state.house.house_exp, 0);
+        assert_eq!(state.activity.daily.progress.get("9"), Some(&1));
+        assert_eq!(state.activity.daily.progress.get("29"), Some(&1));
+
+        // Duplicate buy -> 2, no extra debit/ownership/event.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100201), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 2);
+        assert_eq!(state.wallet(6), 2_000);
+        assert_eq!(state.house.owned.len(), 1);
+        assert_eq!(state.activity.daily.progress.get("9"), Some(&1));
+
+        // Insufficient HouseCoins -> 3 (house 203 price 2500 > 2000).
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100203), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 3);
+        assert!(!state.house.owned.contains(&100100203));
+        assert_eq!(state.wallet(6), 2_000);
+
+        // House 311's condition 501601 requires owning 100100221 -> 5 first.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100311), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 5);
+        assert!(!state.house.owned.contains(&100100311));
+
+        // Buy 100100221 with MoneyType 17 (IntelCoin): 200000 spent.
+        let (_, resp, frames) = world_cmd_frames(
+            &dir, acct, 20502, &field_u32(100100221), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.wallet(17), 50_000);
+        assert_eq!(state.wallet(6), 2_000, "type-17 purchase must not touch type 6");
+        assert!(frames.iter().any(|(c, b)| {
+            *c == proto::CMD_SC_MONEY_UPDATE
+                && field_varint(&parse_fields(b), 2) == Some(17)
+                && field_varint(&parse_fields(b), 3) == Some(50_000)
+        }));
+
+        // Condition now satisfied but 311 costs 800000 type 17 -> 3 not 5.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100311), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 3);
+        state.set_wallet(17, 1_000_000);
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100311), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.wallet(17), 200_000);
+        assert!(state.house.owned.contains(&100100311));
+
+        // House 216 condition 30312201 requires group 28 target 41 (house
+        // 201 level >= 2); unlifted state level 1 -> 5, then succeeds.
+        state.set_wallet(6, 20_000);
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100216), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 5);
+        assert!(!state.house.owned.contains(&100100216));
+        assert_eq!(state.wallet(6), 20_000);
+        state.house.house_levels.insert("100100201".to_string(), 2);
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100216), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert_eq!(state.wallet(6), 5_000);
+        assert!(state.house.owned.contains(&100100216));
+
+        // Real authored AttrRequired row 100100105 [30,0,0] fails closed with
+        // error 8 until property attributes have persisted evidence.
+        state.set_wallet(6, 400_000);
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100105), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 8);
+        assert!(!state.house.owned.contains(&100100105));
+        assert_eq!(state.wallet(6), 400_000);
+
+        // Synthetic eligibility branches for unbundled UnlockByRange/TaskId.
+        let mut synthetic = row6.clone();
+        synthetic["UnlockByRange"] = serde_json::json!(true);
+        synthetic["Price"] = serde_json::json!(0);
+        let fresh = State::default();
+        assert_eq!(
+            house_buy_valid(&synthetic, &fresh, &None),
+            Err(6),
+            "UnlockByRange requires an owned property in the same MapID"
+        );
+        let mut same_map = State::default();
+        same_map.house.owned.push(100100202);
+        assert_eq!(house_buy_valid(&synthetic, &same_map, &None), Ok(()));
+        synthetic["UnlockByRange"] = serde_json::json!(false);
+        synthetic["UnlockTaskId"] = serde_json::json!(999);
+        assert_eq!(
+            house_buy_valid(&synthetic, &fresh, &None),
+            Err(7),
+            "unfinished UnlockTaskId"
+        );
+        let mut task_done = State::default();
+        task_done.completed_tasks.push(999);
+        assert_eq!(house_buy_valid(&synthetic, &task_done, &None), Ok(()));
+        synthetic["UnlockTaskId"] = serde_json::json!(0);
+        synthetic["AttrRequired"] = serde_json::json!([30, 0, 0]);
+        assert_eq!(
+            house_buy_valid(&synthetic, &fresh, &None),
+            Err(8),
+            "AttrRequired blocks while property values are evidence-blocked"
+        );
+        synthetic["AttrRequired"] = serde_json::json!([0, 0, 0]);
+        assert_eq!(house_buy_valid(&synthetic, &fresh, &None), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_income_claim_and_unlock_event_counters() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_income_events");
+        let acct = "u_house_income_events";
+        let mut state = State::default();
+        state.house.owned = vec![100100201];
+        state.house.house_levels.insert("100100201".to_string(), 1);
+        let now = pg::now_secs();
+        state
+            .house
+            .last_settle
+            .insert("100100201".to_string(), now.saturating_sub(120));
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // 2 elapsed minutes * authored base income 3 = 6 HouseCoins (type 6).
+        let (cmd, resp, frames) =
+            world_cmd_frames(&dir, acct, 20509, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 20510);
+        assert_eq!(result_code(&resp), 0);
+        let rf = parse_fields(&resp);
+        assert_eq!(field_varint(&rf, 1).unwrap_or(0), 0);
+        assert!(proto::field_bytes(&rf, 2).is_some(), "changed house info emitted");
+        assert!(proto::field_bytes(&rf, 3).is_some(), "house_sys_info emitted");
+        assert_eq!(state.wallet(6), 6);
+        assert_eq!(state.activity.daily.progress.get("113"), Some(&1));
+        assert!(frames.iter().any(|(c, b)| {
+            *c == proto::CMD_SC_MONEY_UPDATE
+                && field_varint(&parse_fields(b), 2) == Some(6)
+                && field_varint(&parse_fields(b), 3) == Some(6)
+        }));
+        let settled = state
+            .house
+            .last_settle
+            .get("100100201")
+            .copied()
+            .expect("settle timestamp");
+        assert!(settled >= now, "claim resets last_settle_time");
+
+        // Immediate repeat has zero income: no double credit and no new 113.
+        let (cmd, resp, frames) =
+            world_cmd_frames(&dir, acct, 20509, &[], &mut state, &mut items, &mut roster);
+        assert_eq!(cmd, 20510);
+        assert_eq!(result_code(&resp), 0);
+        let rf = parse_fields(&resp);
+        assert!(proto::field_bytes(&rf, 2).is_none(), "no house changed");
+        assert!(frames.is_empty(), "no money frame for zero income");
+        assert_eq!(state.wallet(6), 6);
+        assert_eq!(state.activity.daily.progress.get("113"), Some(&1));
+
+        // Unlock event counters: subtype 9/29 owned houses, 110 target group
+        // completion, 113 no counter, 137 owned interior houses.
+        let mut st = State::default();
+        st.house.owned = vec![100100201, 100100202, 100100221];
+        assert_eq!(
+            house_unlock_event_count(&st, &["100100201".to_string()], 9),
+            1
+        );
+        assert_eq!(house_unlock_event_count(&st, &["1001".to_string()], 9), 3);
+        assert_eq!(house_unlock_event_count(&st, &[], 29), 3);
+        assert_eq!(house_unlock_event_count(&st, &["113".to_string()], 113), 0);
+        assert_eq!(house_unlock_event_count(&st, &[], 137), 1);
+        assert_eq!(
+            house_unlock_event_count(&st, &["28".to_string()], 110),
+            0,
+            "group 28 needs house 201 level 2"
+        );
+        assert_eq!(
+            house_unlock_event_count(&st, &["1".to_string()], 110),
+            1,
+            "group 1 all-complete derives from owned house 201"
+        );
+        st.house.house_levels.insert("100100201".to_string(), 2);
+        assert_eq!(
+            house_unlock_event_count(&st, &["28".to_string()], 110),
+            1,
+            "house 201 level 2 completes group 28 target 41"
+        );
+        assert!(house_unlock_condition_met(&st, 501601));
+        assert!(house_unlock_condition_met(&st, 30312201));
+        assert!(house_unlock_condition_met(&st, 0));
+        assert!(!house_unlock_condition_met(&st, 999_999));
+        let empty = State::default();
+        assert!(!house_unlock_condition_met(&empty, 501601));
+        assert!(!house_unlock_condition_met(&empty, 30312201));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

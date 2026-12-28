@@ -1465,6 +1465,45 @@
   color: var(--faint);
 }
 
+.players-page .roster-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.players-page .roster-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 5px;
+  background: rgba(8, 15, 23, 0.5);
+  font-family: var(--font-sans);
+  font-size: 8.5px;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--slate);
+}
+
+.players-page .roster-tag.is-owned {
+  color: var(--text-2);
+}
+
+.players-page .roster-tag.is-team {
+  border-color: var(--pl-gold-line);
+  background: rgba(198, 174, 125, 0.09);
+  color: var(--gold-bright);
+}
+
+.players-page .roster-tag.is-roster {
+  border-color: rgba(145, 161, 182, 0.28);
+  color: var(--ivory);
+}
+
 .players-page .roster-facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

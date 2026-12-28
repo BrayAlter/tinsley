@@ -540,14 +540,13 @@ export function SparrowPage({ route }: { route: Route }) {
   return (
     <div className="sparrow-page">
       {header}
-      <CapabilityNotice id="sparrow_post_mail" />
-      {dbMode ? (
-        <InlineAlert tone="gold" compact icon="database" title="Database mode — admin.mail_* persistence">
-          Recipients come from <span className="mono">game.v_account_summary</span>; preview, dispatch and history use{' '}
-          <span className="mono">admin.mail_batches/mail_messages/mail_recipients</span> transactionally and local{' '}
-          <span className="mono">mail.json</span> is never read or written. Character-acquisition attachments validate ownership against{' '}
-          <span className="mono">game.v_player_roster</span> (migration 0006); duplicate-character dispatch is refused and the server reads mail rows at
-          login/session and owns mailbox claim state.
+      {mailFeature && mailFeature.status !== 'implemented' ? (
+        <CapabilityNotice id="sparrow_post_mail" />
+      ) : dbMode ? (
+        <InlineAlert tone="info" compact icon="database" title="Database mode — mailbox-backed Sparrow Post">
+          New mail is persisted transactionally and delivered to online sessions on notify (two-second poll fallback); local{' '}
+          <span className="mono">mail.json</span> is never read or written. Character-acquisition attachments validate ownership against each account&apos;s
+          roster and duplicate ownership is refused. Read and claim state remains owned by the game server.
         </InlineAlert>
       ) : null}
 
@@ -1111,11 +1110,13 @@ export function SparrowPage({ route }: { route: Route }) {
                 {sendState.preview.attachments_resolved.length === 0 ? (
                   <span className="muted-text">None</span>
                 ) : (
-                  <span className="confirm-strong">
-                    {sendState.preview.attachments_resolved
-                      .map((a) => `${a.name || fallbackItemLabel(a.item_id)} ×${a.count}`)
-                      .join(' · ')}
-                  </span>
+                  <>
+                    <span className="confirm-strong">
+                      {fmtNumber(sendState.preview.attachments_resolved.length, true)} item
+                      {sendState.preview.attachments_resolved.length === 1 ? '' : 's'} enclosed
+                    </span>
+                    <MailItemTiles items={previewTiles} label="Attachments in this dispatch" />
+                  </>
                 )}
               </div>
               <div className="confirm-row">

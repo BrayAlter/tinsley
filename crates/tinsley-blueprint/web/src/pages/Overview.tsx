@@ -162,9 +162,8 @@ export function OverviewPage() {
       {dbMode || data.database_mode ? (
         <div className="stack-sm">
           <InlineAlert tone="info" compact icon="database" title="Database mode active">
-            Registered accounts and online sessions are read from PostgreSQL (<span className="mono">game.v_account_summary</span> /{' '}
-            <span className="mono">ops.v_online_sessions</span>); local save files are not read. See{' '}
-            <a href="#/settings">Settings</a> for database health and documented read-model gaps.
+            Registered accounts and online sessions are read from PostgreSQL; local save files are not read. See{' '}
+            <a href="#/settings">Settings</a> for database health and diagnostics.
           </InlineAlert>
         </div>
       ) : null}
@@ -289,7 +288,7 @@ export function OverviewPage() {
                   {fmtInt(data.account_class_counts.unknown)} unclassified · {fmtInt(data.account_class_counts.player)} players (heuristic)
                 </span>
               ) : (
-                data.database_mode ? 'Accounts registered in game.v_account_summary (database mode)' : 'Accounts in the local save registry'
+                data.database_mode ? 'Accounts registered in PostgreSQL (database mode)' : 'Accounts in the local save registry'
               )
             }
           />

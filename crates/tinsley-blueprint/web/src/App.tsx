@@ -5,12 +5,12 @@ import { Shell } from './components/Shell';
 import { BrandLogo } from './components/Brand';
 import { Spinner } from './components/ui';
 import { ToastProvider, useToast } from './components/Toast';
-import { normalizeAuthStatus, normalizeCapabilities } from './normalize';
+import { normalizeAuthStatus, normalizeCapabilitiesResponse } from './normalize';
 import { LoginPage } from './pages/Login';
 import { SessionContext } from './session';
 import type { SessionValue } from './session';
 import { FALLBACK_ENVIRONMENT } from './types';
-import type { AuthStatus, CapabilitiesResponse, Feature, LoginResponse, MeResponse, User } from './types';
+import type { AuthStatus, CapabilitiesMeta, CapabilitiesResponse, Feature, LoginResponse, MeResponse, User } from './types';
 
 export default function App() {
   return (
@@ -40,6 +40,7 @@ function AppRoot() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [features, setFeatures] = useState<Feature[]>([]);
+  const [capabilityMeta, setCapabilityMeta] = useState<CapabilitiesMeta>({});
   const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [devModal, setDevModal] = useState<boolean | null>(null);
@@ -50,7 +51,10 @@ function AppRoot() {
   const loadCapabilities = useCallback(async () => {
     try {
       const raw = await api<CapabilitiesResponse>('/api/capabilities');
-      setFeatures(normalizeCapabilities(raw));
+      const normalized = normalizeCapabilitiesResponse(raw);
+      setFeatures(normalized.features);
+      const { features: _features, ...meta } = normalized;
+      setCapabilityMeta(meta);
     } catch {
       /* keep previous capability list; pages fail closed only on explicit statuses */
     } finally {
@@ -102,6 +106,7 @@ function AppRoot() {
       }
       setUser(null);
       setFeatures([]);
+      setCapabilityMeta({});
       setCapabilitiesLoaded(false);
       setDevModal(null);
       setLogoutPending(false);
@@ -130,6 +135,7 @@ function AppRoot() {
     setCsrfToken(null);
     setUser(null);
     setFeatures([]);
+    setCapabilityMeta({});
     setCapabilitiesLoaded(false);
     setNotice(null);
     setDevModal(null);
@@ -143,6 +149,7 @@ function AppRoot() {
       environment: authStatus?.environment ?? FALLBACK_ENVIRONMENT,
       features,
       capabilitiesLoaded,
+      capabilityMeta,
       reloadCapabilities: () => {
         void loadCapabilities();
       },
@@ -152,7 +159,7 @@ function AppRoot() {
       },
       logoutPending,
     };
-  }, [user, authStatus, features, capabilitiesLoaded, loadCapabilities, handleLogout, logoutPending]);
+  }, [user, authStatus, features, capabilitiesLoaded, capabilityMeta, loadCapabilities, handleLogout, logoutPending]);
 
   if (booting) return <BootScreen />;
 

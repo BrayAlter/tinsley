@@ -964,7 +964,11 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         "read_only": true,
         "source": gameplay.get("source").cloned().unwrap_or_else(|| json!([])),
         "unavailable_surfaces": ["developer_edits", "gameplay_mutations", "snapshot_create_restore"],
-        "note": "Read-only gameplay views granted by migration 0006; gameplay mutations remain server-owned and Developer Mode edits fail closed.",
+        "blockers": [
+            "Server admin gameplay command API is not exposed: tinsley-server account API covers account administration only (no item, wallet or snapshot command route).",
+            "tinsley_blueprint holds no INSERT/UPDATE/DELETE grant on game/access tables (health game_write_privilege=false)."
+        ],
+        "note": "Read-only gameplay views granted by migration 0006; gameplay mutations remain server-owned and Developer Mode edits/snapshot mutations fail closed with 503 DB_MODE_UNAVAILABLE.",
         "progress": progress_row,
         "team_state": team_state,
         "team_members": gameplay.get("team_members"),
@@ -1078,7 +1082,7 @@ pub async fn dev_items(
     auth.require_dev()?;
     if st.db.is_some() {
         return Err(ApiError::unavailable(
-            "direct player save edits are disabled in database mode; game-state mutations are server-owned (use the server admin command/account API)",
+            "direct player save edits are disabled in database mode; exact blockers: (1) the server exposes no admin gameplay command API (account API routes cover account administration only), and (2) tinsley_blueprint holds no INSERT/UPDATE/DELETE grant on game/access tables; no local or database write was attempted",
         ));
     }
     if body.confirm != "EDIT PLAYER" {
@@ -1239,7 +1243,7 @@ pub async fn dev_wallet(
     auth.require_dev()?;
     if st.db.is_some() {
         return Err(ApiError::unavailable(
-            "direct player wallet edits are disabled in database mode; game-state mutations are server-owned (use the server admin command/account API)",
+            "direct player wallet edits are disabled in database mode; exact blockers: (1) the server exposes no admin gameplay command API (account API routes cover account administration only), and (2) tinsley_blueprint holds no INSERT/UPDATE/DELETE grant on game/access tables; no local or database write was attempted",
         ));
     }
     if body.confirm != "EDIT PLAYER" {

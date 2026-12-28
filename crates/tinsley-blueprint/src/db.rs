@@ -1480,6 +1480,16 @@ impl AccountApi {
     }
 
     async fn request(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<Value> {
+        self.request_with_headers(method, path, body, &[]).await
+    }
+
+    async fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        headers: &[(&str, &str)],
+    ) -> ApiResult<Value> {
         let token = self.require_token()?;
         let body_bytes = match body {
             Some(v) => serde_json::to_vec(v)
@@ -1488,9 +1498,20 @@ impl AccountApi {
         };
         let full_path = format!("{}{}", self.base_path, path);
         let mut req = format!(
-            "{method} {full_path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n",
-            self.host, self.port, token
+            "{method} {full_path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nConnection: close\r\n",
+            self.host, self.port
         );
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            if k.chars().any(|c| c.is_control() || c == ':' || c == '\r' || c == '\n')
+                || v.chars().any(|c| c.is_control())
+            {
+                return Err(ApiError::bad_request("invalid account API request header"));
+            }
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
         if body.is_some() {
             req.push_str("Content-Type: application/json\r\n");
         }
@@ -1572,6 +1593,35 @@ impl AccountApi {
             body.insert("must_change".into(), json!(m));
         }
         self.request("POST", &path, Some(&Value::Object(body))).await
+    }
+
+    pub async fn create_account(
+        &self,
+        username: &str,
+        password: &str,
+        display_name: Option<&str>,
+        invite_code: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> ApiResult<Value> {
+        let mut body = serde_json::Map::new();
+        body.insert("username".into(), json!(username));
+        body.insert("password".into(), json!(password));
+        if let Some(d) = display_name {
+            body.insert("display_name".into(), json!(d));
+        }
+        if let Some(c) = invite_code {
+            body.insert("invite_code".into(), json!(c));
+        }
+        let headers: Vec<(&str, &str)> = idempotency_key
+            .map(|k| vec![("Idempotency-Key", k)])
+            .unwrap_or_default();
+        self.request_with_headers(
+            "POST",
+            "/account-api/v1/accounts",
+            Some(&Value::Object(body)),
+            &headers,
+        )
+        .await
     }
 
     pub async fn create_invite(

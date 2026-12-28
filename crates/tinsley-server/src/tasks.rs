@@ -291,7 +291,14 @@ impl TaskEngine {
     /// scenario-node listeners) are done the moment they start, so they are
     /// walked through in the same pass. One notification per step is pushed
     /// because the client only accepts the immediate next step in its list.
-    fn advance(&self, st: &mut TaskState) -> Vec<Vec<u8>> {
+    ///
+    /// `start_next` controls ownership of the main-quest successor NEW frame.
+    /// A main task cursor owns promoting its next QUEST_MAIN task here; a
+    /// persisted side/parallel cursor must only emit its own step/NEW/FINISH
+    /// frames because the gateway owns side-successor creation through
+    /// `start_parallel_successors`. Starting a successor on the throwaway side
+    /// cursor produced duplicate NEW 11004 frames when 99988 finished.
+    fn advance_mode(&self, st: &mut TaskState, start_next: bool) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         for _ in 0..64 {
             let steps = match self.tables.task(st.task_id) {
@@ -330,19 +337,21 @@ impl TaskEngine {
                 .map(|t| t.next.clone())
                 .unwrap_or_default();
             let mut next_started = false;
-            for nid in next {
-                if let Some(def) = self.tables.task(nid) {
-                    if def.task_type != QUEST_MAIN || def.steps.is_empty() {
-                        continue;
+            if start_next {
+                for nid in next {
+                    if let Some(def) = self.tables.task(nid) {
+                        if def.task_type != QUEST_MAIN || def.steps.is_empty() {
+                            continue;
+                        }
+                        st.task_id = nid;
+                        st.task_type = def.task_type;
+                        st.step_idx = 0;
+                        st.progress.clear();
+                        self.auto_complete_step_entry(st);
+                        out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NEW));
+                        next_started = true;
+                        break;
                     }
-                    st.task_id = nid;
-                    st.task_type = def.task_type;
-                    st.step_idx = 0;
-                    st.progress.clear();
-                    self.auto_complete_step_entry(st);
-                    out.push(sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NEW));
-                    next_started = true;
-                    break;
                 }
             }
             if !next_started {
@@ -354,6 +363,14 @@ impl TaskEngine {
             return out;
         }
         out
+    }
+
+    fn advance(&self, st: &mut TaskState) -> Vec<Vec<u8>> {
+        self.advance_mode(st, true)
+    }
+
+    fn advance_side(&self, st: &mut TaskState) -> Vec<Vec<u8>> {
+        self.advance_mode(st, false)
     }
 
     /// True when the task's authored steps reference this map either as a
@@ -603,6 +620,60 @@ impl TaskEngine {
     /// Handle CS_Task_ActionUpdate (10303). Returns the frames to send back:
     /// the SC_Task_ActionUpdate echo and any step/task notifications.
     pub fn on_action_update(&self, st: &mut TaskState, action_id: u64, task_type: u32, progress: u32) -> Vec<(u32, Vec<u8>)> {
+        self.on_action_update_mode(st, action_id, task_type, progress, true)
+    }
+
+    /// Side/parallel cursor variant: same progress/step/FINISH semantics, but
+    /// the throwaway cursor never starts a main successor. Gateway
+    /// `start_parallel_successors` is the single owner of side successors.
+    pub fn on_action_update_side(&self, st: &mut TaskState, action_id: u64, task_type: u32, progress: u32) -> Vec<(u32, Vec<u8>)> {
+        self.on_action_update_mode(st, action_id, task_type, progress, false)
+    }
+
+    /// Complete a server-tracked wait action satisfied from persisted state.
+    /// Official server-side completions emit only 10302 progress updates and
+    /// never a 10304 echo (there was no client 10303 report).
+    pub fn on_server_wait(&self, st: &mut TaskState, action_id: u64) -> Vec<(u32, Vec<u8>)> {
+        self.on_server_wait_mode(st, action_id, true)
+    }
+
+    /// Side cursor variant of `on_server_wait`: side tasks never start the
+    /// main successor here; gateway `start_parallel_successors` owns that.
+    pub fn on_server_wait_side(&self, st: &mut TaskState, action_id: u64) -> Vec<(u32, Vec<u8>)> {
+        self.on_server_wait_mode(st, action_id, false)
+    }
+
+    fn on_server_wait_mode(
+        &self,
+        st: &mut TaskState,
+        action_id: u64,
+        start_next: bool,
+    ) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        if *st.progress.get(&action_id).unwrap_or(&0) >= 1 {
+            return out;
+        }
+        st.progress.insert(action_id, 1);
+        out.push((
+            CMD_SC_TASK_PROGRESS_NTF,
+            sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL),
+        ));
+        if self.step_done(st) {
+            for ntf in self.advance_mode(st, start_next) {
+                out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
+            }
+        }
+        out
+    }
+
+    fn on_action_update_mode(
+        &self,
+        st: &mut TaskState,
+        action_id: u64,
+        task_type: u32,
+        progress: u32,
+        start_next: bool,
+    ) -> Vec<(u32, Vec<u8>)> {
         let mut out = Vec::new();
         if task_type != st.task_type {
             return out;
@@ -620,7 +691,7 @@ impl TaskEngine {
         }
         out.push((CMD_SC_TASK_ACTION_UPDATE, sc_task_action_update(action_id, task_type, p, max)));
         if self.step_done(st) {
-            for ntf in self.advance(st) {
+            for ntf in self.advance_mode(st, start_next) {
                 out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
             }
         }
@@ -683,7 +754,7 @@ impl TaskEngine {
             ));
         }
         if !out.is_empty() && self.step_done(st) {
-            for ntf in self.advance(st) {
+            for ntf in self.advance_side(st) {
                 out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
             }
         }
@@ -702,6 +773,25 @@ impl TaskEngine {
         st: &mut TaskState,
         prev: u32,
         new: u32,
+    ) -> Vec<(u32, Vec<u8>)> {
+        self.on_world_time_advance_mode(st, prev, new, true)
+    }
+
+    pub fn on_world_time_advance_side(
+        &self,
+        st: &mut TaskState,
+        prev: u32,
+        new: u32,
+    ) -> Vec<(u32, Vec<u8>)> {
+        self.on_world_time_advance_mode(st, prev, new, false)
+    }
+
+    fn on_world_time_advance_mode(
+        &self,
+        st: &mut TaskState,
+        prev: u32,
+        new: u32,
+        start_next: bool,
     ) -> Vec<(u32, Vec<u8>)> {
         let mut out = Vec::new();
         let prev = prev % 1440;
@@ -735,7 +825,7 @@ impl TaskEngine {
                 sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL),
             ));
             if self.step_done(st) {
-                for ntf in self.advance(st) {
+                for ntf in self.advance_mode(st, start_next) {
                     out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
                 }
             }
@@ -744,6 +834,19 @@ impl TaskEngine {
     }
 
     pub fn on_world_time_set(&self, st: &mut TaskState, world_time: u32) -> Vec<(u32, Vec<u8>)> {
+        self.on_world_time_set_mode(st, world_time, true)
+    }
+
+    pub fn on_world_time_set_side(&self, st: &mut TaskState, world_time: u32) -> Vec<(u32, Vec<u8>)> {
+        self.on_world_time_set_mode(st, world_time, false)
+    }
+
+    fn on_world_time_set_mode(
+        &self,
+        st: &mut TaskState,
+        world_time: u32,
+        start_next: bool,
+    ) -> Vec<(u32, Vec<u8>)> {
         let mut out = Vec::new();
         let mut changed = false;
         for aid in st.actions(&self.tables) {
@@ -767,7 +870,7 @@ impl TaskEngine {
                 sc_task_progress_ntf(&st.encode_task_data(&self.tables), UPDATE_NORMAL),
             ));
             if self.step_done(st) {
-                for ntf in self.advance(st) {
+                for ntf in self.advance_mode(st, start_next) {
                     out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
                 }
             }
@@ -781,6 +884,18 @@ impl TaskEngine {
     /// matching 10303 action report, so the server has to close these actions
     /// itself or the map task (and any main quest waiting on it) stays stuck.
     pub fn on_exit_instance_map(&self, st: &mut TaskState) -> Vec<(u32, Vec<u8>)> {
+        self.on_exit_instance_map_mode(st, true)
+    }
+
+    pub fn on_exit_instance_map_side(&self, st: &mut TaskState) -> Vec<(u32, Vec<u8>)> {
+        self.on_exit_instance_map_mode(st, false)
+    }
+
+    fn on_exit_instance_map_mode(
+        &self,
+        st: &mut TaskState,
+        start_next: bool,
+    ) -> Vec<(u32, Vec<u8>)> {
         let mut out = Vec::new();
         for _ in 0..8 {
             let mut did = false;
@@ -803,7 +918,7 @@ impl TaskEngine {
                 break;
             }
             if self.step_done(st) {
-                for ntf in self.advance(st) {
+                for ntf in self.advance_mode(st, start_next) {
                     out.push((CMD_SC_TASK_PROGRESS_NTF, ntf));
                 }
             } else {

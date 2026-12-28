@@ -218,20 +218,24 @@ fn compute_build(cfg: &Config) -> BuildMeta {
         .or_else(|| git_out(&cfg.repo_root, &["rev-parse", "--short", "HEAD"]))
         .unwrap_or_else(|| "unknown".into());
     let tags = git_out(&cfg.repo_root, &["tag", "--list"]).unwrap_or_default();
+    // `verified_tag` names the protected pre-Blueprint rollback baseline tag
+    // only when it actually exists. Never present a random commit id from
+    // `git describe --always` as a verified tag.
     let verified_tag = if tags
         .lines()
         .any(|t| t.trim() == "pre-blueprint-verified-7779935")
     {
         "pre-blueprint-verified-7779935".to_string()
-    } else if let Some(desc) = git_out(&cfg.repo_root, &["describe", "--tags", "--always"]) {
-        desc
     } else {
-        "unknown".to_string()
+        "none".to_string()
     };
     let binary_sha256 = std::env::current_exe()
         .ok()
         .and_then(|p| sha256::sha256_file(&p).ok())
         .unwrap_or_else(|| "unknown".into());
+    // Client version: explicit env override, then newest manifest_live_<ver>.json,
+    // then the staged manifest.json version so isolated stages report the client
+    // build they were prepared from instead of "unknown".
     let client_version = std::env::var("TINSLEY_CLIENT_VERSION")
         .ok()
         .filter(|s| !s.is_empty())
@@ -251,6 +255,16 @@ fn compute_build(cfg: &Config) -> BuildMeta {
             }
             best
         })
+        .or_else(|| {
+            let raw = std::fs::read(cfg.data_dir.join("manifest.json")).ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            v.get("ver")
+                .or_else(|| v.get("version"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
         .unwrap_or_else(|| "unknown".into());
     let mut concat = Vec::new();
     let mut any = false;
@@ -265,12 +279,17 @@ fn compute_build(cfg: &Config) -> BuildMeta {
     } else {
         "unknown".into()
     };
+    let commit_source = if commit == "unknown" {
+        "unavailable"
+    } else {
+        "embedded_at_build"
+    };
     BuildMeta {
         commit,
         commit_short: build_info::BUILD_COMMIT_SHORT.to_string(),
         branch,
         repo_head,
-        commit_source: "embedded_at_build".to_string(),
+        commit_source: commit_source.to_string(),
         working_tree_dirty: build_info::BUILD_WORKING_TREE_DIRTY,
         build_time_ms: build_info::BUILD_TIME_MS,
         client_version,
@@ -393,7 +412,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/players", get(api_players::list_players))
         .route("/api/players/{account}", get(api_players::get_player))
         // Database-mode account management (explicitly unavailable in file mode)
-        .route("/api/accounts", get(api_accounts::list))
+        .route(
+            "/api/accounts",
+            get(api_accounts::list).post(api_accounts::create_account),
+        )
         .route(
             "/api/accounts/invites",
             post(api_accounts::create_invite).get(api_accounts::list_invites),

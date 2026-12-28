@@ -78,14 +78,37 @@ async fn mock_handler(
         .to_string();
     let body_text = String::from_utf8_lossy(&body).to_string();
     let body_json: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     st.requests.lock().unwrap().push(json!({
         "method": method.to_string(),
         "path": path,
         "authorization": auth,
+        "idempotency_key": idempotency_key,
         "body": body_text,
     }));
     let id = path.split('/').nth(4).unwrap_or("").to_string();
-    let resp = if path.ends_with("/credential-reset") {
+    let resp = if path == "/account-api/v1/accounts" && method == Method::POST {
+        let username = body_json
+            .get("username")
+            .and_then(|v| v.as_str())
+            .unwrap_or("mock");
+        json!({
+            "account_id": "01a2bd2a-0000-7000-8000-000000000001",
+            "username_norm": username.to_ascii_lowercase(),
+            "username_display": username,
+            "role_id": 123,
+            "status": "active",
+            "state_rev": 0,
+            "existing_account": false,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "active_session": false,
+            "idempotent_replay": false,
+        })
+    } else if path.ends_with("/credential-reset") {
         json!({
             "account_id": id,
             "ticket_id": "tid-mock-1",
@@ -257,8 +280,24 @@ async fn file_mode_regressions_and_db_endpoints_unavailable() {
             .unwrap_or_default()
     };
     assert_eq!(status_of("account_status_management"), "unavailable");
+    assert_eq!(status_of("account_directory"), "unavailable");
+    assert_eq!(status_of("invite_creation"), "unavailable");
     assert_eq!(status_of("sparrow_post_mail"), "implemented");
     assert_eq!(status_of("players"), "implemented");
+    let directory = features
+        .iter()
+        .find(|f| f["id"] == "account_directory")
+        .expect("account_directory feature in file mode");
+    assert!(directory["technical"]["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "GET /api/accounts"));
+    assert!(directory["diagnostics"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b.as_str().unwrap_or("").contains("explicit database mode")));
 
     // New G4 database-only endpoints fail closed in default file mode.
     let health = ctx.get("/api/database/health", &owner).await;
@@ -349,7 +388,11 @@ async fn db_read_models_and_account_management_with_server_api() {
         eprintln!("NOTE: database has no accounts; account detail/mutation assertions skipped");
         return;
     }
-    let first = &accounts[0];
+    let protected_id = "<SESSION01_ACCOUNT_UUID>";
+    let first = accounts
+        .iter()
+        .find(|a| a["account_id"].as_str() != Some(protected_id))
+        .unwrap_or(&accounts[0]);
     let account_id = first["account_id"].as_str().unwrap().to_string();
     let display = first["account"].as_str().unwrap().to_string();
     assert!(first.get("status").is_some());
@@ -530,6 +573,254 @@ async fn db_read_models_and_account_management_with_server_api() {
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
 }
 
+#[tokio::test]
+async fn db_protected_owner_account_and_account_creation_and_capability_metadata() {
+    let Some(url) = db_url() else { return };
+    let _guard = db_lock().lock().await;
+    let (api_url, requests) = start_mock_api().await;
+    let ctx = start_db(
+        Fixture::new(),
+        &url,
+        Some(&api_url),
+        Some("tsvc_test_token_123"),
+    )
+    .await;
+    let owner = ctx.owner().await;
+    let protected_id = "<SESSION01_ACCOUNT_UUID>";
+
+    // Protected owner account: every mutation is refused before any server API
+    // call or audit write (409 PROTECTED_ACCOUNT).
+    for (path, body) in [
+        (
+            format!("/api/accounts/{protected_id}/status"),
+            json!({"action": "suspend", "reason": "must be refused", "confirm": protected_id}),
+        ),
+        (
+            format!("/api/accounts/{protected_id}/status"),
+            json!({"action": "delete", "confirm": protected_id}),
+        ),
+        (
+            format!("/api/accounts/{protected_id}/sessions/revoke"),
+            json!({"confirm": "REVOKE SESSIONS"}),
+        ),
+        (
+            format!("/api/accounts/{protected_id}/credential-reset"),
+            json!({"confirm": "RESET CREDENTIAL"}),
+        ),
+    ] {
+        let resp = ctx.send("POST", &path, body, &owner).await;
+        assert_eq!(resp.status, StatusCode::CONFLICT, "{}: {}", path, resp.raw);
+        assert_eq!(resp.error_code().as_deref(), Some("PROTECTED_ACCOUNT"), "{}", resp.raw);
+    }
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "protected account refusal must not reach the server account API"
+    );
+    let audit_text = std::fs::read_to_string(ctx.fixture.bp.join("audit.jsonl")).unwrap_or_default();
+    assert!(!audit_text.contains(protected_id), "refused mutation must not audit as success");
+
+    // Account list/detail annotate the protected account.
+    let list = ctx.get("/api/accounts?limit=500", &owner).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.raw);
+    let protected_accounts = list.body["protected_accounts"].as_array().unwrap();
+    assert!(protected_accounts
+        .iter()
+        .any(|v| v.as_str() == Some(protected_id)));
+    for account in list.body["accounts"].as_array().unwrap() {
+        if let Some(obj) = account.as_object() {
+            assert!(obj.get("protected").is_some(), "missing protected flag: {account}");
+            if account["account_id"] == protected_id {
+                assert_eq!(account["protected"], true);
+                assert!(account.get("mutation_gate").is_some());
+            }
+        }
+    }
+
+    // Account creation proxy: confirm required, password never logged/audited,
+    // Idempotency-Key forwarded, owner/admin only.
+    let bad_confirm = ctx
+        .send(
+            "POST",
+            "/api/accounts",
+            json!({"username": "g4_probe_one", "password": "Disposable-Pass-2026!", "confirm": "wrong"}),
+            &owner,
+        )
+        .await;
+    assert_eq!(bad_confirm.status, StatusCode::BAD_REQUEST);
+    assert!(requests.lock().unwrap().is_empty());
+
+    let created = ctx
+        .send(
+            "POST",
+            "/api/accounts",
+            json!({
+                "username": "g4_probe_one",
+                "password": "Disposable-Pass-2026!",
+                "confirm": "CREATE ACCOUNT",
+                "idempotency_key": "g4-idem-1"
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.raw);
+    assert_eq!(created.body["via"], "server_account_api");
+    assert_eq!(created.body["result"]["username_norm"], "g4_probe_one");
+    {
+        let reqs = requests.lock().unwrap();
+        let last = reqs.last().unwrap();
+        assert_eq!(last["method"], "POST");
+        assert_eq!(last["path"], "/account-api/v1/accounts");
+        assert_eq!(last["authorization"], "Bearer tsvc_test_token_123");
+        assert_eq!(last["idempotency_key"], "g4-idem-1");
+        let sent = last["body"].as_str().unwrap();
+        assert!(sent.contains("g4_probe_one"));
+        assert!(sent.contains("Disposable-Pass-2026!"));
+    }
+    let audit_text = std::fs::read_to_string(ctx.fixture.bp.join("audit.jsonl")).unwrap_or_default();
+    assert!(audit_text.contains("accounts.create"));
+    assert!(!audit_text.contains("Disposable-Pass-2026!"));
+    assert!(!audit_text.contains("tsvc_test_token_123"));
+
+    // GM cannot create accounts.
+    let gm = ctx.create_admin(&owner, "db_gm_create", "password123", "gm").await;
+    let forbidden = ctx
+        .send(
+            "POST",
+            "/api/accounts",
+            json!({"username": "g4_probe_gm", "password": "Disposable-Pass-2026!", "confirm": "CREATE ACCOUNT"}),
+            &gm,
+        )
+        .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    // Capability metadata: user-facing notes carry no implementation internals;
+    // technical/diagnostics metadata carries endpoints, storage, migrations and
+    // exact blockers. Account creation is implemented only when the API is
+    // configured; Developer Mode gameplay edits stay fail-closed.
+    let caps = ctx.get("/api/capabilities", &owner).await;
+    assert_eq!(caps.status, StatusCode::OK);
+    assert_eq!(caps.body["mode"], "database");
+    assert_eq!(caps.body["database_mode"], true);
+    assert_eq!(caps.body["account_api_configured"], true);
+    assert_eq!(caps.body["phase"], "Phase III");
+    assert_eq!(caps.body["stage"], "G4");
+    let features = caps.body["features"].as_array().unwrap();
+    let feature = |id: &str| features.iter().find(|f| f["id"] == id).cloned();
+    for f in features {
+        let note = f["note"].as_str().unwrap_or("");
+        for forbidden in ["game.v_", "ops.v_", "access.v_", "admin.", "migration 000", "0006", "0007"] {
+            assert!(
+                !note.contains(forbidden),
+                "capability {} note leaks technical detail {forbidden}: {note}",
+                f["id"]
+            );
+        }
+        assert!(f.get("technical").is_some(), "capability {} missing technical metadata", f["id"]);
+        assert!(f.get("diagnostics").is_some(), "capability {} missing diagnostics metadata", f["id"]);
+        assert!(f["technical"].get("endpoints").is_some(), "{}", f["id"]);
+        assert!(f["technical"].get("storage").is_some(), "{}", f["id"]);
+        assert!(f["diagnostics"].get("blockers").is_some(), "{}", f["id"]);
+    }
+    let creation = feature("account_creation").expect("account_creation feature");
+    assert_eq!(creation["status"], "implemented");
+    assert!(creation["technical"]["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "POST /api/accounts"));
+    let dev = feature("developer_mode").expect("developer_mode feature");
+    assert_eq!(dev["status"], "unavailable");
+    let blockers = dev["diagnostics"]["blockers"].as_array().unwrap();
+    assert!(!blockers.is_empty());
+    assert!(blockers.iter().any(|b| b
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .contains("admin gameplay command api")));
+    let server_cmds = feature("admin_gameplay_commands").expect("admin_gameplay_commands feature");
+    assert_eq!(server_cmds["status"], "unavailable");
+    assert!(server_cmds["diagnostics"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b.as_str().unwrap_or("").contains("No server gameplay/admin command API")));
+
+    // All 14 G4 account/gameplay/archive routes are represented accurately in
+    // capability technical metadata.
+    let all_endpoints: Vec<String> = features
+        .iter()
+        .flat_map(|f| {
+            f["technical"]["endpoints"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let g4_routes = [
+        "GET /api/accounts",
+        "POST /api/accounts",
+        "GET /api/accounts/invites",
+        "POST /api/accounts/invites",
+        "GET /api/accounts/registration-policy",
+        "GET /api/accounts/{id}",
+        "POST /api/accounts/{id}/status",
+        "POST /api/accounts/{id}/sessions/revoke",
+        "POST /api/accounts/{id}/credential-reset",
+        "POST /api/players/{account}/dev/items",
+        "POST /api/players/{account}/dev/wallet",
+        "POST /api/archive/checkpoints",
+        "POST /api/archive/clone",
+        "POST /api/archive/restore",
+    ];
+    for route in g4_routes {
+        assert!(
+            all_endpoints.iter().any(|e| e == route),
+            "missing G4 route in capability metadata: {route}"
+        );
+    }
+    let directory = feature("account_directory").expect("account_directory feature");
+    assert_eq!(directory["status"], "implemented");
+    for route in [
+        "GET /api/accounts",
+        "GET /api/accounts/{id}",
+        "GET /api/accounts/invites",
+        "GET /api/accounts/registration-policy",
+    ] {
+        assert!(directory["technical"]["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == route));
+    }
+    let invite_create = feature("invite_creation").expect("invite_creation feature");
+    assert_eq!(invite_create["status"], "implemented");
+    assert!(invite_create["technical"]["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "POST /api/accounts/invites"));
+    for id in [
+        "account_creation",
+        "account_status_management",
+        "password_reset",
+        "kick_player",
+        "invite_creation",
+    ] {
+        assert_eq!(feature(id).unwrap()["status"], "implemented", "{id}");
+    }
+    for id in ["developer_mode", "admin_gameplay_commands"] {
+        assert_eq!(feature(id).unwrap()["status"], "unavailable", "{id}");
+        assert!(!feature(id).unwrap()["diagnostics"]["blockers"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+}
+
 fn urlencoding(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -548,11 +839,19 @@ async fn db_account_mutations_fail_closed_when_server_api_not_configured() {
     let _guard = db_lock().lock().await;
     let ctx = start_db(Fixture::new(), &url, None, None).await;
     let owner = ctx.owner().await;
-    let list = ctx.get("/api/accounts?limit=1", &owner).await;
+    let list = ctx.get("/api/accounts?limit=500", &owner).await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.raw);
     assert_eq!(list.body["account_api_configured"], false);
-    let Some(account) = list.body["accounts"].as_array().and_then(|a| a.first()) else {
-        eprintln!("NOTE: database has no accounts; mutation fail-closed assertion skipped");
+    // Choose a non-protected account: the seeded protected owner is refused with
+    // 409 PROTECTED_ACCOUNT before the account-API configuration check, which is
+    // covered separately by db_protected_owner_account_and_account_creation*.
+    let Some(account) = list.body["accounts"]
+        .as_array()
+        .and_then(|a| a.iter().find(|account| account["protected"] != true))
+    else {
+        eprintln!(
+            "NOTE: database has no non-protected accounts; mutation fail-closed assertion skipped"
+        );
         return;
     };
     let account_id = account["account_id"].as_str().unwrap();
@@ -807,6 +1106,407 @@ async fn db_welcome_config_uses_admin_tables_and_never_writes_local_json() {
     .bind(&subject)
     .execute(rt.pool())
     .await;
+}
+
+// ---------------------------------------------------------------------------
+// real PostgreSQL: Welcome rev2 5-attachment snapshot + claim-once API flow
+// ---------------------------------------------------------------------------
+
+fn stage_welcome_entities(fx: &Fixture) {
+    use std::fs;
+    use std::path::Path;
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/blueprint/entities.json");
+    let dst = fx.data.join("blueprint").join("entities.json");
+    if let Some(p) = dst.parent() {
+        fs::create_dir_all(p).unwrap();
+    }
+    fs::copy(&src, &dst).expect("copy entities.json into fixture");
+    fs::create_dir_all(fx.data.join("blueprint").join("assets")).unwrap();
+}
+
+fn server_database_url() -> Option<String> {
+    for key in ["TINSLEY_TEST_SERVER_URL", "TINSLEY_DATABASE_URL"] {
+        if let Ok(v) = std::env::var(key) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn db_welcome_rev2_five_attachments_fresh_account_claim_once_and_semantics() {
+    let Some(url) = db_url() else { return };
+    let _guard = db_lock().lock().await;
+    use sqlx::Row;
+    let fx = Fixture::new();
+    stage_welcome_entities(&fx);
+    let ctx = start_db(fx, &url, None, None).await;
+    let owner = ctx.owner().await;
+    let rt = ctx.state.db.as_ref().unwrap();
+
+    // Preserve previous singleton state for cleanup.
+    let active_row = sqlx::query(
+        "SELECT enabled, active_revision, updated_by FROM admin.welcome_active WHERE singleton",
+    )
+    .fetch_one(rt.pool())
+    .await
+    .unwrap();
+    let orig_enabled: bool = active_row.get("enabled");
+    let orig_rev: Option<i64> = active_row.get("active_revision");
+    let orig_by: Option<String> = active_row.get("updated_by");
+
+    let tag = format!("bpw{}", tinsley_blueprint::util::now_ms());
+    let rev1_subject = format!("Blueprint Welcome rev1 {tag}");
+    let rev2_subject = format!("Blueprint Welcome rev2 {tag}");
+
+    // rev1: empty attachments, activated first.
+    let draft1 = ctx
+        .send(
+            "PUT",
+            "/api/mail/welcome/draft",
+            json!({
+                "sender": "Tinsley Team",
+                "subject": rev1_subject,
+                "body": "rev1 empty snapshot",
+                "attachments": []
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(draft1.status, StatusCode::OK, "{}", draft1.raw);
+    let activate1 = ctx
+        .send(
+            "POST",
+            "/api/mail/welcome/activate",
+            json!({"confirm":"ACTIVATE WELCOME MAIL"}),
+            &owner,
+        )
+        .await;
+    assert_eq!(activate1.status, StatusCode::OK, "{}", activate1.raw);
+    let rev1 = activate1.body["state"]["active"]["revision"]
+        .as_i64()
+        .expect("rev1 revision");
+    assert_eq!(activate1.body["state"]["stats"]["active_template_revision"], rev1);
+    assert_eq!(activate1.body["state"]["stats"]["active_attachment_count"], 0);
+    assert_eq!(activate1.body["state"]["active"]["attachment_count"], 0);
+
+    // Semantics copy is present in the state response.
+    let semantics = &activate1.body["state"]["delivery_semantics"];
+    assert!(semantics["summary"]
+        .as_str()
+        .unwrap_or("")
+        .contains("immutable snapshot"));
+    assert!(semantics["active_changes_scope"]
+        .as_str()
+        .unwrap_or("")
+        .contains("only accounts registered after"));
+    assert!(semantics["empty_snapshot_no_backfill"]
+        .as_str()
+        .unwrap_or("")
+        .contains("does NOT backfill"));
+    assert!(semantics["claim_semantics"]
+        .as_str()
+        .unwrap_or("")
+        .contains("exactly once"));
+
+    // rev2: five real catalog attachments, including the root-cause set.
+    let attachments = json!([
+        {"item_id": "11051509", "count": 1},
+        {"item_id": "11801509", "count": 6},
+        {"item_id": "21100005", "count": 1000},
+        {"item_id": "21100002", "count": 1000},
+        {"item_id": "12053003", "count": 6}
+    ]);
+    let draft2 = ctx
+        .send(
+            "PUT",
+            "/api/mail/welcome/draft",
+            json!({
+                "sender": "Tinsley Team",
+                "subject": rev2_subject,
+                "body": "rev2 five attachments",
+                "attachments": attachments
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(draft2.status, StatusCode::OK, "{}", draft2.raw);
+    assert_eq!(draft2.body["preview"]["attachments_resolved"].as_array().unwrap().len(), 5);
+    let activate2 = ctx
+        .send(
+            "POST",
+            "/api/mail/welcome/activate",
+            json!({"confirm":"ACTIVATE WELCOME MAIL"}),
+            &owner,
+        )
+        .await;
+    assert_eq!(activate2.status, StatusCode::OK, "{}", activate2.raw);
+    let rev2 = activate2.body["state"]["active"]["revision"]
+        .as_i64()
+        .expect("rev2 revision");
+    assert!(rev2 > rev1);
+    assert_eq!(activate2.body["state"]["stats"]["active_template_revision"], rev2);
+    assert_eq!(activate2.body["state"]["stats"]["active_attachment_count"], 5);
+    assert_eq!(activate2.body["state"]["active"]["attachment_count"], 5);
+    assert_eq!(
+        activate2.body["state"]["active"]["template"]["attachments"],
+        attachments
+    );
+    // Every revision response carries its own attachment_count.
+    let rev2_entry = activate2.body["state"]["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["revision"] == rev2)
+        .expect("rev2 in revisions");
+    assert_eq!(rev2_entry["attachment_count"], 5);
+    let rev1_entry = activate2.body["state"]["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["revision"] == rev1)
+        .expect("rev1 in revisions");
+    assert_eq!(rev1_entry["attachment_count"], 0);
+
+    // Sparrow Post responses carry claim semantics copy too.
+    let mail = ctx.get("/api/mail", &owner).await;
+    assert_eq!(mail.status, StatusCode::OK, "{}", mail.raw);
+    assert!(mail.body["claim_semantics"]["claim_once"]
+        .as_str()
+        .unwrap_or("")
+        .contains("exactly once"));
+    assert!(mail.body["claim_semantics"]["delivery_snapshot"]
+        .as_str()
+        .unwrap_or("")
+        .contains("snapshotted at dispatch time"));
+
+    // Fresh disposable DB account registered AFTER rev2 activation.
+    let Some(server_url) = server_database_url() else {
+        eprintln!(
+            "SKIP fresh-account portion: set TINSLEY_TEST_SERVER_URL (tinsley_server role) to run"
+        );
+        return;
+    };
+    use tinsley_store::{
+        G3WriteOptions, RegisterAccountRequest, RegistrationPolicy, SecondLoginPolicy, Store,
+        StoreConfig,
+    };
+    let server = Store::connect(&server_url, StoreConfig::default())
+        .await
+        .expect("connect as tinsley_server");
+    server
+        .set_registration_policy(RegistrationPolicy::OperatorOnly, "welcome-test")
+        .await
+        .expect("operator policy");
+    let uname = format!("bpwacct{}", tinsley_blueprint::util::now_ms());
+    let resp = server
+        .register_account(&RegisterAccountRequest {
+            username: uname.clone(),
+            password: "G2-Verified-Passphrase-2026!".to_string(),
+            display_name: None,
+            invite_code: None,
+            policy: RegistrationPolicy::OperatorOnly,
+            actor: "operator:welcome-test".to_string(),
+            idempotency_key: None,
+            existing_account: false,
+        })
+        .await
+        .expect("register fresh disposable account");
+    let w = resp.welcome.as_ref().expect("fresh account welcome entitlement");
+    assert_eq!(w.template_revision, rev2, "fresh account snapshots rev2");
+    assert_eq!(w.attachments, attachments, "all 5 rev2 attachments delivered");
+    assert_eq!(w.attachments.as_array().unwrap().len(), 5);
+    let mail_id = w.mail_id;
+
+    // Stored delivery row (server role) has rev2 + 5 attachments, unclaimed.
+    let row = sqlx::query(
+        "SELECT template_revision, attachments, jsonb_array_length(attachments) AS n, \
+                entitlement_key, mode, claimed_at IS NOT NULL AS claimed \
+         FROM game.welcome_deliveries WHERE account_id = $1",
+    )
+    .bind(resp.account_id)
+    .fetch_one(server.pool())
+    .await
+    .expect("fresh welcome row");
+    assert_eq!(row.get::<i64, _>("template_revision"), rev2);
+    assert_eq!(row.get::<serde_json::Value, _>("attachments"), attachments);
+    assert_eq!(row.get::<i32, _>("n"), 5);
+    assert_eq!(
+        row.get::<String, _>("entitlement_key"),
+        format!("welcome:automatic:{}", resp.account_id)
+    );
+    assert_eq!(row.get::<String, _>("mode"), "automatic");
+    assert!(!row.get::<bool, _>("claimed"));
+
+    // Blueprint state/stats now lists the fresh delivery row.
+    let state_after_register = ctx.get("/api/mail/welcome", &owner).await;
+    assert_eq!(state_after_register.status, StatusCode::OK);
+    let auto = state_after_register.body["stats"]["automatic"]
+        .as_array()
+        .unwrap();
+    let entry = auto
+        .iter()
+        .find(|e| e["mail_id"].as_i64() == Some(mail_id))
+        .expect("fresh delivery in Blueprint stats");
+    assert_eq!(entry["account"], json!(uname));
+    assert_eq!(
+        entry["entitlement_key"],
+        json!(format!("welcome:automatic:{}", resp.account_id))
+    );
+    assert!(entry["claimed_at_ms"].is_null());
+    // Database-mode Blueprint grant cannot read per-delivery snapshot metadata.
+    assert!(entry["template_revision"].is_null());
+    assert!(entry["attachment_count"].is_null());
+    assert_eq!(entry["snapshot_metadata_available"], false);
+    assert_eq!(
+        state_after_register.body["stats"]["snapshot_metadata_available"],
+        false
+    );
+    assert_eq!(
+        state_after_register.body["stats"]["active_template_revision"],
+        rev2
+    );
+    assert_eq!(
+        state_after_register.body["stats"]["active_attachment_count"],
+        5
+    );
+    let metadata_note = state_after_register.body["stats"]["snapshot_metadata_note"]
+        .as_str()
+        .unwrap_or("");
+    assert!(metadata_note.contains("game.welcome_deliveries"));
+    assert!(metadata_note.contains("least-privilege"));
+
+    // Claim once through a real session commit; repeat claim is a no-op.
+    let instance = server
+        .register_server_instance(
+            "server",
+            Some(4242),
+            None,
+            json!({"gate": 7000}),
+        )
+        .await
+        .expect("server instance");
+    let mut lease = server
+        .login_with_password(
+            &uname,
+            "G2-Verified-Passphrase-2026!",
+            instance,
+            1,
+            SecondLoginPolicy::Takeover,
+            60,
+        )
+        .await
+        .expect("login fresh account")
+        .lease;
+    let mut envelope = server.load_account_state(resp.account_id).await.unwrap();
+    envelope["mail_state"] = json!({
+        "claimed": [mail_id],
+        "deleted": [],
+        "delivered": [mail_id],
+        "read": [mail_id]
+    });
+    let claim1 = server
+        .commit_account_state(&lease, &envelope, &G3WriteOptions::default())
+        .await
+        .expect("first claim commit");
+    assert_eq!(claim1.welcome_claimed, 1, "welcome claimed_at stamped once");
+    let claimed_first: bool = sqlx::query_scalar(
+        "SELECT claimed_at IS NOT NULL FROM game.welcome_deliveries \
+         WHERE account_id = $1 AND mail_id = $2",
+    )
+    .bind(resp.account_id)
+    .bind(mail_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert!(claimed_first);
+
+    let state_after_claim = ctx.get("/api/mail/welcome", &owner).await;
+    let entry_claimed = state_after_claim.body["stats"]["automatic"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["mail_id"].as_i64() == Some(mail_id))
+        .expect("claimed delivery in Blueprint stats");
+    assert!(!entry_claimed["claimed_at_ms"].is_null());
+
+    lease.revision_seen = claim1.revision;
+    let claim2 = server
+        .commit_account_state(&lease, &envelope, &G3WriteOptions::default())
+        .await
+        .expect("repeat claim commit");
+    assert_eq!(claim2.welcome_claimed, 0, "repeat claim is a no-op");
+    let claimed_still: bool = sqlx::query_scalar(
+        "SELECT claimed_at IS NOT NULL FROM game.welcome_deliveries \
+         WHERE account_id = $1 AND mail_id = $2",
+    )
+    .bind(resp.account_id)
+    .bind(mail_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert!(claimed_still);
+    let loaded = server.load_account_state(resp.account_id).await.unwrap();
+    assert_eq!(loaded["mail_state"]["claimed"], json!([mail_id]));
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM game.welcome_deliveries WHERE account_id = $1",
+    )
+    .bind(resp.account_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(count, 1, "repeat claim never duplicates the entitlement");
+    let snapshot: serde_json::Value = sqlx::query_scalar(
+        "SELECT attachments FROM game.welcome_deliveries WHERE account_id = $1 AND mail_id = $2",
+    )
+    .bind(resp.account_id)
+    .bind(mail_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(snapshot, attachments, "immutable snapshot unchanged after claim");
+
+    // Cleanup the disposable account/server instance created by this test.
+    let _ = sqlx::query("DELETE FROM game.accounts WHERE account_id = $1")
+        .bind(resp.account_id)
+        .execute(server.pool())
+        .await;
+    let _ = sqlx::query("DELETE FROM ops.server_instances WHERE instance_id = $1")
+        .bind(instance)
+        .execute(server.pool())
+        .await;
+
+    // Restore the previous active pointer and remove this test's admin revisions.
+    let cur_active: Option<i64> = sqlx::query_scalar(
+        "SELECT active_revision FROM admin.welcome_active WHERE singleton",
+    )
+    .fetch_one(rt.pool())
+    .await
+    .unwrap();
+    if cur_active == Some(rev2) {
+        let _ = sqlx::query(
+            "UPDATE admin.welcome_active SET enabled = $1, active_revision = $2, \
+             updated_by = COALESCE($3, 'migration') WHERE singleton",
+        )
+        .bind(orig_enabled)
+        .bind(orig_rev)
+        .bind(orig_by)
+        .execute(rt.pool())
+        .await;
+    }
+    for (rev, subject) in [(rev1, &rev1_subject), (rev2, &rev2_subject)] {
+        let _ = sqlx::query(
+            "DELETE FROM admin.welcome_template_revisions \
+             WHERE revision = $1 AND template->>'subject' = $2 AND created_by = 'owner'",
+        )
+        .bind(rev)
+        .bind(subject)
+        .execute(rt.pool())
+        .await;
+    }
 }
 
 // ---------------------------------------------------------------------------
