@@ -4,15 +4,16 @@ Date: 2026-12-28
 Branch: `feature/phase-ii-blueprint`
 Targeted correction commit: `8a7bf93` (local only; not pushed, merged, or deployed)
 Previous accepted implementation: `b574497` (documentation `246a161`)
-Status: targeted functional correction complete; isolated environment ready for one
-final narrowly scoped real-client claim-state verification. Phase III has not
-been started.
+Status: HISTORICAL root-cause and correction record; see the closure addendum at the end.
+The targeted correction in `8a7bf93` was subsequently verified by the owner in the real
+client and accepted on 2026-12-28 (`FINAL-ACCEPTANCE-RECORD.md`, `PHASE-II-CLOSURE.md`).
+The statements below about pending claim-state real-client acceptance reflect the state
+at the time this correction record was written and are superseded by that addendum.
 
 This document records the complete owner acceptance results for `b574497`,
 the evidence-backed root cause of the remaining mail claim-state defect, the
 targeted correction in `8a7bf93`, the regression coverage added, and the final
-verification handover. Full real-client acceptance of the claim-state correction
-is explicitly pending owner verification.
+verification handover.
 
 ## 1. Owner acceptance results on `b574497`
 
@@ -377,3 +378,36 @@ captures:
   datasets were unchanged.
 - Acceptance environment unit tests: 29 passed. Protected player save
   baseline: 2,135 entries, 0 missing, 0 changed.
+
+## Addendum: owner real-client verification and Phase II sign-off
+
+Date: 2026-12-28. Supersedes the pending-verification status in the header and section 7.
+
+The owner verified the claim-state correction in the real client on the isolated `env3`
+stage using implementation commit `8a7bf93` (server SHA-256
+`6d97f4f63d811d8c29123a05a6e852701a84e417271e544e5260e064f500005e`). The owner confirmed:
+
+- Claimed mail immediately displays claimed state during the same session.
+- Closing/reopening the mailbox does not restore an outdated unclaimed state.
+- Subsequent live mail deliveries do not overwrite previously claimed mail states.
+- Repeated claim requests remain idempotent, grant no duplicate rewards, and do not
+  produce the misleading inventory-space notification.
+- Genuine inventory errors retain their existing behavior.
+- Individual Claim and Claim All remain consistent.
+- Regular Sparrow Post mail and Welcome Mail behave consistently.
+- Relog and server restart preserve the correct claimed state and granted rewards.
+
+Final acceptance captures `mitm-1798431329-9.log`, `mitm-1798431626-10.log`,
+`mitm-1798446588-11.log` and `mitm-1798448327-12.log` independently confirm corrected
+`20601` positive empty pages for `from_mail_id=1, count=20`, live `20612` delivery,
+claim-all and single-claim success, Welcome Mail delivery and claim, and claimed/open
+state after relog with no duplicate reward frames. The capture analysis and the preserved
+evidence archive (1,384 files in the final archive, 1,382 manifest entries, 0 failures;
+durable copy verified with 1,734 entries and 0 failures) are recorded in
+`FINAL-ACCEPTANCE-RECORD.md`. The previous pre-fix evidence archive remains preserved.
+
+The owner then signed off Phase II on 2026-12-28. The closure record is
+`PHASE-II-CLOSURE.md`; the Phase III handover is
+`docs/architecture/PHASE-III-HANDOVER.md`. The known non-blocking permanent-expiry rendering
+limitation (`4102444800` rendered as `26667d`) remains documented. No push, merge,
+deployment, tag, or Phase III work was performed.

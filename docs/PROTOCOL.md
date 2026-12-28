@@ -304,10 +304,49 @@ story quest. These are the systems that only appear on a new account.
 
 ### Mail and events
 
-- `20612 SC_MAIL_ADD_DEL_NTF {add_mails}` adds the welcome mail at login.
-  `20600 CS_MAIL_GET_LIST {count -1}` returns every mail, `20602/20603` marks one read, and
-  `20610 {}` collects all attachments at once, answered by `20611 {mail_ids packed}` followed
-  by the reward trio.
+- `20600 CS_MAIL_GET_LIST` carries `from_mail_id` (field 1, `uint32`) and signed
+  `count` (field 2, `int32`; negative values use the proto3 negative varint
+  encoding). A missing count keeps the legacy full-sync behavior.
+- `20601 SC_MAIL_GET_LIST`: `count < 0` returns the full available mailbox with
+  response `count = -1` (the initial append sync). `count >= 0` returns at most
+  `count` mails with id strictly below `from_mail_id`, sorted descending by id,
+  echoing `from_mail_id` and the positive count. An empty positive page is
+  valid and is what sets the stock client's `IsGetAllOldMails` flag; for
+  example `from_mail_id = 1, count = 20` when the oldest mail id is 1 returns
+  `count = 20` with zero mails. Never answer a paged request with a full
+  `count = -1` list again; doing so makes the stock client append duplicate
+  `MailList` entries.
+- Mail entries carry persisted `open` (field 7, from `MailState.read`) and
+  `has_rcv_attach` (field 11, from `MailState.claimed`). `20601` listing records
+  returned ids as delivered. Static ids 1 to 7 remain unchanged; admin mail
+  from `blueprint/mail.json` starts at id 1000; Welcome Mail uses ids from
+  `900000000`.
+- `20612 SC_MAIL_ADD_DEL_NTF {add_mails, del_mail_ids}` announces only newly
+  delivered ids (login push and live internal notify push update `delivered`;
+  repeated notify returns empty). It does not modify previously claimed state.
+- `20602/20603` marks one mail read and persists `read` plus `delivered`.
+- `20604 CS_MAIL_RECV_ONE` / `20605 SC_MAIL_RECV_ONE`: a new claim returns
+  result 0, marks the mail claimed/open, persists `mail_<account>.json`, and
+  emits reward frames once. An available already-claimed mail is classified
+  internally as official result `3900`
+  (`ENM_TEXT_MAIL_ATTACHMENT_ALREADY_RECV`) but is answered on the wire with
+  idempotent success result `0`, no reward frames, and the mail id; the stock
+  client maps every result except `3901` to toast `1010400018` and
+  `NoEnoughRoom = true`, which caused the misleading inventory-space message.
+  Missing mail stays `3901` (`ENM_TEXT_MAIL_NOT_FOUND`); other codes pass
+  through unchanged. `claim_mail_items` never grants an id already present in
+  `MailState.claimed`.
+- `20608`/`20609` deletes read mail using the tracked read state; `20606/20607`
+  deletes one mail; `20610 {}` collects all unclaimed attachments at once and
+  answers `20611 {result, mail_ids}` containing only newly claimed ids,
+  followed by the reward trio. A repeat Claim All returns success with an
+  empty `mail_ids` list and grants nothing.
+- Per-account `mail_<account>.json` holds `claimed`, `deleted`, `delivered`,
+  and `read`; it is the authoritative claim state for both regular Sparrow
+  Post mail and Welcome Mail. A process-wide mail state lock serializes list,
+  read, claim, delete, delete-all-read, claim-all, and live push building so
+  concurrent dispatch and claim operations cannot lose flags or emit stale
+  pushes.
 - Sign-in: `20755 SC_SIGNIN_ACTIVITY_POP` carries the event and its per-day reward table at
   login, `20751/20752` returns the data for one `activity_id`, and `20753/20754` claims it,
   answering `{activity_id, day, reward_items}`.

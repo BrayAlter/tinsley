@@ -33,6 +33,16 @@ of a server that never shipped to the public.
 > Research and preservation project. Not affiliated with, endorsed by, or connected to the game's
 > developers or publishers. Bring your own legally obtained client.
 
+## Phase II status
+
+The BLUEPRINT administration suite (Phase II) was accepted by the owner on 2026-12-28 after
+real-client verification of implementation commit `8a7bf93`, on branch
+`feature/phase-ii-blueprint`. The protected private gameplay server remains the verified
+`7779935` baseline until an explicit deployment decision. See `docs/blueprint/README.md`,
+`docs/blueprint/PHASE-II-CLOSURE.md`, `docs/blueprint/FINAL-ACCEPTANCE-RECORD.md`, and
+`docs/architecture/PHASE-III-HANDOVER.md`. Nothing has been pushed, merged, or deployed;
+Phase III has not been started.
+
 ## Evidence Locker
 
 What the investigation has turned up so far:

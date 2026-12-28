@@ -164,20 +164,35 @@ outside a commit.
 - `crates/tinsley-blueprint/`: independent Axum admin backend. Main files:
   `lib.rs` (router, static SPA serving, security headers), `config.rs` (env/config),
   `auth.rs` (sessions, CSRF, RBAC, password hashing), `store.rs` (admins, atomic writes,
-  audit), `catalog.rs` (3,511-entry catalog merge from progression/items/enrichment),
-  `data.rs` (save discovery, mail state, session registry reader), `services.rs`
-  (netstat/port probes, cached metrics, owned-process control), `api_*.rs` handlers
-  (auth, players, catalog, mail, rewards, economy, quests, monitor, archive, foundry,
-  services, misc). Frontend source and committed build under
+  audit), `util.rs` (atomic JSON/backup helpers), `catalog.rs` (3,511 raw catalog records and
+  canonical entity merge), `data.rs` (save discovery, mail state, session registry reader),
+  `metadata.rs`/`semantic.rs` (read-only semantic metadata resolution), `winprobe.rs`
+  (native Win32 process/port/host probes and owned-process termination), `services.rs`
+  (cached service probes and controlled lifecycle), `build.rs` (embedded build commit and
+  dirty flag), `api_*.rs` handlers (auth, players, catalog, mail including Welcome Mail,
+  rewards, economy, quests, monitor, archive, foundry, services, misc). Integration tests
+  live in `crates/tinsley-blueprint/tests/` (`auth_security`, `corrections_api`, `data_api`,
+  `final_polish`, `mail_recipient_snapshot`, `ops_api`, `refinements_api`,
+  `selector_and_sets`, `semantic_metadata`). Frontend source and committed build under
   `crates/tinsley-blueprint/web/` with `dist/index.html` and hashed assets.
 - `crates/tinsley-server/`: `reward_policy.rs` (read-only policy loader cached by
   mtime+size; applied in `gateway.rs` `reward_task_server_action`, `finalize_finished_tasks`,
-  `collection_grant_list`); `gateway.rs` admin mail reader/claim pipeline (Blueprint
-  `mail.json`, string or numeric attachment item ids) and `sessions.json` writer;
-  `progression.rs` `stamina_config()` Vitality override loader from
-  `blueprint/economy_active.json`.
+  `collection_grant_list`); `welcome_mail.rs` (immutable template reader and entitlement
+  ledger); `gateway.rs` admin mail reader/claim pipeline (Blueprint `mail.json`, schema 1/2,
+  string or numeric attachment item ids), per-account `mail_<account>.json` claim/read/
+  delivered state with `mail_state_lock()`, 20600/20601 pagination and idempotent 20604/20605
+  handling, live mail push registry and `sessions.json` writer; `progression.rs`
+  `stamina_config()` Vitality override loader from `blueprint/economy_active.json`.
 - `tools/blueprint/`: `extract_catalog.py` (deterministic catalog enrichment generator),
-  `test_blueprint_integration.py` (isolated cross-process Blueprint + server check).
-- Docs: `docs/blueprint/{README,SECURITY-MODEL,REWARD-POLICY-AND-ECONOMY,ASSET-PROVENANCE,VERIFICATION,API-CONTRACT,PHASE-II-CHECKLIST}.md`,
-  `docs/architecture/{PHASE-II-AUDIT,ARCHITECTURE-DECISIONS}.md`. Note `docs/ROADMAP.md`
+  `extract_metadata.py` (deterministic semantic metadata artifact), `check_catalog_drift.py`
+  (regeneration drift check), `test_blueprint_integration.py` (isolated cross-process
+  Blueprint + server check).
+- `tools/capture/`: isolated acceptance stage preparation/preflight (`prepare_isolated_env.py`,
+  `preflight_isolated_env.py`, `acceptance_env.py`), recording preflight (`recording_preflight.py`),
+  resource service check (`check_resource_service.py`), gameplay data validation
+  (`validate_gameplay_data.py`) and the pinned 910-quest isolated sweep runner
+  (`run_isolated_quest_sweep.py`) with independent `quest_verification_audit.py`.
+- Docs: `docs/blueprint/{README,SECURITY-MODEL,REWARD-POLICY-AND-ECONOMY,ASSET-PROVENANCE,VERIFICATION,API-CONTRACT,PHASE-II-CHECKLIST,FINAL-CLAIM-STATE-CORRECTION,FINAL-ACCEPTANCE-RECORD,PHASE-II-CLOSURE}.md`,
+  `docs/architecture/{PHASE-II-AUDIT,ARCHITECTURE-DECISIONS,PHASE-III-HANDOVER}.md`,
+  `docs/PROTOCOL.md`, `docs/ALPHA-PERSISTENCE-BOUNDARY.md`. Note `docs/ROADMAP.md`
   is historical (describes the older Python/SQLite prototype).

@@ -1,5 +1,11 @@
 # Phase II architecture audit
 
+Status banner: baseline audit before implementation at `ab2392a`. It is retained
+as the design record and is superseded as a description of current state by
+`docs/ARCHITECTURE-INDEX.md`, `docs/architecture/ARCHITECTURE-DECISIONS.md`,
+`docs/architecture/PHASE-III-HANDOVER.md`, and the Phase II closure documents
+under `docs/blueprint/`.
+
 Date: 2026-12-27
 Branch: `feature/phase-ii-blueprint`
 Audit baseline: `ab2392a` (`docs: record pre-blueprint real-client acceptance results`, 2026-12-27 14:44:29 +0800)

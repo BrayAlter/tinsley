@@ -1,7 +1,13 @@
 # Phase II verification record
 
-Date: 2026-12-27. Branch: `feature/phase-ii-blueprint` (from verified baseline `ab2392a`,
+Date started: 2026-12-27. Final closure update: 2026-12-28.
+Branch: `feature/phase-ii-blueprint` (from verified baseline `ab2392a`,
 code `a115068`, tag `pre-blueprint-verified-7779935`).
+
+This document is chronological. Section 1 and the pass addenda record the state at each
+milestone; the authoritative final figures for Phase II closure are in the final section
+"Phase II closure verification". Older totals (for example 312 in section 1 and 326 in a
+later addendum) are historical baselines, not the closure totals.
 
 All checks below were executed by the primary agent after integrating worker changes, not
 copied from worker self-reports. Isolated cargo target directories and staged data copies
@@ -331,3 +337,52 @@ protected saves 2,135 baseline entries unchanged; isolated quest smoke task
 keys; resource check passed 1,881 of 1,881 files; recording prestart passed;
 readiness exited 0. The full 910-task sweep was not rerun for this targeted
 mail-only server change; its accepted baseline (807/45/58/0) is preserved.
+
+Superseded by the final closure run below.
+
+## Phase II closure verification (2026-12-28, commit `b038605` / closure docs)
+
+See `PHASE-II-CLOSURE.md` and `FINAL-ACCEPTANCE-RECORD.md` for the authoritative closure
+figures, verification taxonomy and evidence. Code is identical to accepted implementation
+commit `8a7bf93`; only documentation changed after it.
+
+- Workspace tests: `cargo test --workspace` debug and `--release` both 378 passed, 0 failed,
+  0 ignored (Blueprint 72: lib 9, auth_security 9, corrections_api 2, data_api 9,
+  final_polish 4, mail_recipient_snapshot 13, ops_api 6, refinements_api 7,
+  selector_and_sets 10, semantic_metadata 3; policy 12; server 294; tools 0).
+- `python tools/blueprint/test_blueprint_integration.py`: exit 0, all isolated
+  cross-process checks true.
+- Frontend: `npx tsc --noEmit` clean; `npm run build` success in
+  `crates/tinsley-blueprint/web` with no committed output change.
+- `python -m unittest discover -s tools/capture -p 'test_acceptance_env.py'`: 29 passed.
+- `python tools/capture/validate_gameplay_data.py`: 16 required datasets valid.
+- `python tools/blueprint/check_catalog_drift.py`: exit 0, `drift_detected=false`;
+  entities sha `229793986ff1fcbfdf42bf600e2615ecfcba2198836d05ba702daf186f8e0be5`,
+  metadata sha `73714d2a40a09b254cdcb09c28efba4c225366af201e00763e2f41cfedb3de59`,
+  catalog enrichment sha `2c6a3719e8510f829c3e0071ae1efe5cb16135b2e2b802ccc16d9a235386c7aa`.
+- Protected player saves: 2,135 baseline entries, 0 missing, 0 changed.
+- Release binaries at accepted implementation `8a7bf93`: server
+  `6d97f4f63d811d8c29123a05a6e852701a84e417271e544e5260e064f500005e`, Blueprint
+  `9be67ccd2b8d03bc7fd962f28134844b883baff0b7eca3defb378f5c1064d4ed`, tools
+  `1bbe11826cc23a438d21cacae5f8ea08105d7b154a84317a9979d804668fc04e`. A docs-HEAD rebuild
+  at `b038605` gives Blueprint `de012fa8c521208490ca8fee059eba98b71b6dbb34fd955c137ed5ae49f69e40`
+  (same source, embedded docs commit); server and tools hashes are unchanged.
+- Full isolated 910-quest sweep against commit
+  `b038605febb17578d5b82366a17f3c540fe6a1be`, clean sweep source paths, server
+  `6d97f4f6...`, tools `1bbe1182...`, dataset set
+  `fa83ee9ad3336cad77b488640f05914159dd4772b125ef4a9caf6dfaaf7fd11d`: `FULL SWEEP PASS`,
+  807 passed, 45 not drivable, 58 not eligible for client driver, 0 failed; 4 shards,
+  2 parallel, 7,200 s budget, 350 ms retry wait; two timing retries (80605, 80729) passed
+  with originals preserved. Independent audit: integrity PASS (0 errors, 2 expected
+  warnings), 648 natural, 159 fixture-assisted, 103 evidence-blocked, 0 unverified,
+  0 real-client verified. Baseline matched exactly.
+  Artifacts: results sha `9cfdfc883f22b7887e723d0bc7697c97a73acf9e4be1ed3cc7e27304724b5714`,
+  provenance sha `6acc28279a9a004b6786e9e71c28b2b66395ace67a2024f69402f27d3a097513`,
+  audit JSON sha `27c70b5112c4b5e289375359942130171ebca2b0e80085583bccafb9fae78eb6`,
+  audit Markdown sha `a627bb3951f05e1f7cb32df51c41c2f8edf7a5faf84f215c487fd0a4f6129fc3`.
+- Real-client and owner acceptance: final owner sessions on `env3` with `8a7bf93`
+  server binary are reconstructed in `FINAL-ACCEPTANCE-RECORD.md`; owner signed off Phase II
+  on 2026-12-28. Recording stopped gracefully, evidence preserved in 1,384-file final
+  archive and durable copy (1,734 files, 0 hash failures).
+- This closure remains protocol/automated/browser plus owner real-client acceptance; the
+  quest sweep itself is not real-client verification. No push, merge, deployment or tag.

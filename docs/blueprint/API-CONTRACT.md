@@ -179,10 +179,20 @@ and records provenance per item.
 Admin mail file shared with the game server: `<data_dir>/blueprint/mail.json`:
 `{schema:1,next_id:1000,mails:[{mail_id,account:"tester5"|"*",subject,body,sender,
 attachments:[{item_id,count}],created_at_ms,expires_at_ms|null,created_by,batch_id}]}`.
-The game server reads it for `20600/20601` lists and claims (claim-once per account via
-existing `mail_<account>.json` state; static mailbox ids 1..7 stay unchanged; admin ids
+Schema 2 adds immutable recipient snapshots for broadcasts
+(`recipient_snapshot`, see `FINAL-REAL-CLIENT-CORRECTIONS.md`); server eligibility
+rules are documented there and in `PROTOCOL.md`. The game server reads it for
+`20600/20601` lists and claims (claim-once per account via authoritative
+`mail_<account>.json` state; static mailbox ids 1..7 stay unchanged; admin ids
 start at 1000). Delivery history is persisted by Blueprint in
 `<blueprint_data>/mail_deliveries.json`.
+
+The `8a7bf93` claim-state correction changed no Blueprint endpoint or payload.
+Blueprint `claims` fields still derive from per-account server state on each
+request and can lag the live client only by polling. The server, not Blueprint,
+writes `mail_<account>.json` (`claimed`, `deleted`, `delivered`, `read`). See
+`PROTOCOL.md` for the `20600/20601` pagination contract and the idempotent
+`20604/20605` already-claimed reply.
 
 - `GET /api/mail/options` -> `{accounts:[string]}` (all accounts + "all")
 - `POST /api/mail/preview` `{recipients:"all"|[string],subject,body,

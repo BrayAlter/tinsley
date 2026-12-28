@@ -280,3 +280,27 @@ verification used a separate prepared stage on free loopback ports
   expected commit string compiled by `crates/tinsley-blueprint/build.rs`.
   Server and tools binaries have no embedded commit and are verified by
   SHA-256 against stage provenance and optional expected hashes.
+
+## 7. Final stage usage (`env3`, 2026-12-28)
+
+The final claim-state acceptance stage `env3` was prepared from implementation
+commit `8a7bf93` with the hardened tooling:
+
+- Independent read-only copies, no hardlinks; `PREPARE PASS` (1,088 files,
+  3 binaries; manifest `1.0.1.16`, 1,881 fileinfo, 117 zipinfo, 463 encrypted
+  paks, 463 pak keys).
+- Live preflight 15 of 15 checks passed including the real 10031 to 10032 probe;
+  resource check passed 1,881 of 1,881 files with missing probe HTTP 404;
+  recording prestart passed with public gate advertised on 40000 and recorder
+  listening there; readiness exited 0 with isolated environment, active Welcome
+  Mail revision by owner, clean delivery ledger and no probe leftovers.
+- Accepted binaries: server SHA-256
+  `6d97f4f63d811d8c29123a05a6e852701a84e417271e544e5260e064f500005e`,
+  Blueprint `9be67ccd2b8d03bc7fd962f28134844b883baff0b7eca3defb378f5c1064d4ed`,
+  tools `1bbe11826cc23a438d21cacae5f8ea08105d7b154a84317a9979d804668fc04e`.
+- Preflight/readiness probe captures were archived under
+  `env3/preflight-captures-20261228` with a manifest before the owner session.
+  After the owner accepted Phase II, services were stopped and the complete final
+  evidence was preserved at
+  `data/checkpoints/phase2-final-acceptance-20261228/` (1,734 manifest entries,
+  0 failures). See `FINAL-ACCEPTANCE-RECORD.md` and `PHASE-II-CLOSURE.md`.

@@ -8,10 +8,14 @@ same process, and a shared pure-Rust policy crate (`crates/tinsley-policy`). It 
 owner server administration, Game Master operations, reward/economy balancing, and
 development diagnostics in one authenticated application.
 
-Status: implemented on branch `feature/phase-ii-blueprint`. The verified pre-Blueprint
-server (`7779935`, server sha `de527f7a...`) remains the binary serving the private gameplay
-server. Blueprint itself reads the same `data/` directory and was verified on isolated
-ports against isolated data stages. See `VERIFICATION.md` for evidence.
+Status: implemented and accepted on branch `feature/phase-ii-blueprint` on 2026-12-28.
+Owner acceptance followed final real-client verification of implementation commit `8a7bf93`
+(server claim-state correction) on the isolated stage; documentation closure is on top of
+`b038605`. The verified pre-Blueprint server (`7779935`, server sha `de527f7a...`) remains
+the binary serving the private gameplay server; Blueprint was verified on isolated ports
+against independent data stages and is not deployed as a live service. Nothing was pushed,
+merged, deployed, or tagged. See `PHASE-II-CLOSURE.md`, `FINAL-ACCEPTANCE-RECORD.md`, and
+`VERIFICATION.md`, and `docs/architecture/PHASE-III-HANDOVER.md` for Phase III.
 
 ## Workspace layout
 
@@ -31,7 +35,7 @@ ports against isolated data stages. See `VERIFICATION.md` for evidence.
 | Players | Real saves discovered from `prog_<account>.json` / `progress_<account>.json`: progression summary, resolved active-team-leader portrait/name, owned roster, team, bag, mail state, resolved quests (names, categories, objectives, completed/tracked state), resolved wallet currency names/icons, location, and account dossier. Account classes (`player`, `tester`, `synthetic`, `unknown`) are explicit heuristics with a readable basis. |
 | Developer Mode | Elevated owner/admin only; requires both game and recorder gateways stopped; typed confirmation; automatic checkpoint; audit entry. Operations: edit bag items and wallet via `/api/players/{account}/dev/items` and `/dev/wallet`. |
 | Game Catalog | All 3,486 authored items plus 25 character entries (3,511 total) with names/descriptions/rarity/category from local enrichment and real local artwork on 3,019 entries (86.0%: 826 local PNGs + 224 private exact-path WebP fills); wrapping category rail, rarity tiers, optional variant grouping, grid/list views, server-side search/filters/sort/numbered pagination; explicit fallback tile for the remaining 492 entries (8 unresolved atlas paths + 484 with no authored icon path). |
-| Sparrow Post | Admin mail composer with recipient selector, catalog attachments, preview, typed confirmation, audit, delivery history and per-recipient claim status. Sends land in `blueprint/mail.json` and are delivered by the real in-game mailbox protocol. |
+| Sparrow Post | Admin mail composer with recipient selector, canonical catalog attachments, continued-scroll selector, full equipment set selection, preview, typed confirmation, audit, delivery history and per-recipient claim status. Sends land in `blueprint/mail.json` and are delivered by the real in-game mailbox protocol. Claim state persists across refresh, live delivery and relog; repeat claims are idempotent with no duplicate grant or misleading inventory toast (`8a7bf93`). |
 | Quest Inspector | Read-only inspection of an account's resolved quests: main quest title/category/completion, current/final objective, location, active/tracked/accepted quests, steps, actions with authored descriptions, conditions/blockers and evidence; technical IDs remain visible as secondary metadata; JSON copy/export. |
 | Rewards & Economy | Versioned reward policy editor with explicit active-vs-draft state, non-mutating draft preview, danger-zone reset, plus economy profiles for supported Vitality overrides; see `REWARD-POLICY-AND-ECONOMY.md`. |
 | Clockwork | Service status and ownership, real historical game-server/Blueprint/host CPU and memory, online players and gateway TCP probe charts with explicit current vs last-valid state, bounded secret-redacted log tails per service (`blueprint`, `gateway`, `recorder`, `server`), diagnostic export. Native Win32 probes; no PowerShell/netstat/taskkill subprocesses. |
@@ -113,12 +117,22 @@ Blueprint backend and game server should point at the same data directory.
 |---|---|---|
 | `admins.json`, `.bak` | Blueprint | Account records (password hash), roles, Developer Mode flag. Atomic writes + backup. |
 | `audit.jsonl` | Blueprint | Append-only audit entries. Secrets excluded before write. |
-| `mail.json` | Blueprint | Admin mail batches and per-account/broadcast entries; read by gateway at login/list/claim. |
+| `mail.json` | Blueprint | Admin mail batches and per-account/broadcast entries (schema 1 or 2 with recipient snapshots); read by gateway at login/list/claim. |
+| `mail_deliveries.json` | Blueprint | Mail batch history and send metadata; claim status in the API is derived from per-account server mail state. |
+| `welcome_mail.json` | Blueprint | Welcome Mail enabled flag, active immutable template snapshot, drafts, revisions and activation audit metadata. |
+| `welcome_deliveries.json` | tinsley-server | Welcome entitlement and delivery ledger (schema 1); immutable snapshot per delivery with `claimed_at_ms`; once per account. |
 | `sessions.json` | tinsley-server | Live session registry (`schema:1`, gateway pid, entries with account/role/map/timestamps), throttled updates, removed on disconnect. |
 | `reward_policy.json` | Blueprint | Policy store (`schema:1`, `current`, `history`) read by server reward hooks. |
 | `economy_profiles.json`, `economy_active.json` | Blueprint | Versioned profiles and active supported overrides read by server `stamina_config()`. |
-| `catalog_enrichment.json`, `metadata.json`, `assets/` | tools/operator | Enrichment data (`tools/blueprint/extract_catalog.py`), resolved authored names/objectives/currencies/locations (`tools/blueprint/extract_metadata.py`) and local icons/portraits (`tools/blueprint/extract_icons.py`; 826 PNG + 224 private WebP fills, gitignored runtime assets). |
+| `service_lifecycle.json` | Blueprint | Observed/desired service state used by Overview and Services. |
+| `catalog_enrichment.json`, `metadata.json`, `assets/` | tools/operator | Enrichment data (`tools/blueprint/extract_catalog.py`), resolved authored names/objectives/currencies/locations (`tools/blueprint/extract_metadata.py`), canonical entities `entities.json` (`tools/blueprint/extract_catalog.py`) and local icons/portraits (`tools/blueprint/extract_icons.py`; 826 PNG + 224 private WebP fills, gitignored runtime assets). |
 | `metrics_history.jsonl` | Blueprint | Bounded 15-second telemetry samples (CPU, memory, online players, gateway latency); 12 h retention. |
+
+Per-account server files outside `blueprint/` include authoritative mail state
+`mail_<account>.json` (`claimed`, `deleted`, `delivered`, `read`), plus account progression,
+bag, roster, achievements, collections, guide/world state and mail/Welcome read models.
+Blueprint reads these for dossiers and derives mail claim status from them; it does not
+write `mail_<account>.json` or `welcome_deliveries.json`.
 
 `catalog_enrichment.json` and `metadata.json` are committed explicitly
 (`git add -f data/blueprint/catalog_enrichment.json data/blueprint/metadata.json`) because
@@ -175,13 +189,35 @@ Rules for safe operation:
 - `docs/blueprint/REWARD-POLICY-AND-ECONOMY.md`: shared policy semantics, applied versus
   preview-only reward sources, Vitality economy override scope.
 - `docs/blueprint/ASSET-PROVENANCE.md`: catalog enrichment methods, coverage, icon status.
-- `docs/blueprint/VERIFICATION.md`: exact test, build, browser and cross-process evidence.
+- `docs/blueprint/VERIFICATION.md`: exact test, build, browser, sweep and cross-process evidence.
 - `docs/blueprint/FINAL-HARDENING-AND-ACCEPTANCE.md`: final hardening, semantic enrichment,
   Impeccable polish, sustained runtime verification and acceptance handover.
+- `docs/blueprint/FINAL-OWNER-ACCEPTANCE-CORRECTIONS.md`: canonical entities, Welcome Mail,
+  reward validation, lifecycle and provenance.
+- `docs/blueprint/VISUAL-REGRESSION-AND-UX-RESTORATION.md`: Gilded Workshop restoration,
+  Epiphany overlay, Implements Sets and unified selector.
+- `docs/blueprint/FINAL-BUG-FIX-AND-POLISH.md`: metadata accuracy, set artwork, selector
+  and Welcome Mail polish.
+- `docs/blueprint/FINAL-REAL-CLIENT-CORRECTIONS.md`: SP-001 to SP-010 real-client
+  corrections, reward pipeline, recipient snapshots and hardening.
+- `docs/blueprint/FINAL-CLAIM-STATE-CORRECTION.md`: mail pagination and claim-state root
+  cause, `8a7bf93` server correction and owner verification addendum.
+- `docs/blueprint/ACCEPTANCE-ENVIRONMENT-HARDENING.md`: isolated stage preparation,
+  preflight, pak-key failure record and stage hygiene.
+- `docs/blueprint/FINAL-ACCEPTANCE-RECORD.md`: final acceptance session evidence,
+  capture reconstruction and chain of custody.
+- `docs/blueprint/PHASE-II-CLOSURE.md`: owner acceptance, verification taxonomy, final
+  sweep, limitations, technical debt and release/tag recommendation.
+- `docs/architecture/PHASE-III-HANDOVER.md`: persistence architecture, transactions,
+  concurrency, recovery, account/inventory/currency/character/mail/reward state and
+  migration requirements for Phase III.
+- `docs/blueprint/PHASE-II-CHECKLIST.md`: scope and closure checklist.
+- `docs/blueprint/GILDED-WORKSHOP-DESIGN.md`, `GILDED-WORKSHOP-VERIFICATION.md`,
+  `UI-REFINEMENT-BRIEF.md`, `catalog-description-audit.md`: design and content audits.
 - Local-only visual evidence: `docs/blueprint/screenshots/` (gitignored, excluded from
   distribution because captures include private catalog/character artwork).
 - `docs/architecture/PHASE-II-AUDIT.md` and `ARCHITECTURE-DECISIONS.md`: baseline audit and
-  ADRs.
+  ADRs (`docs/ARCHITECTURE-INDEX.md` is the current module map).
 
 
 ## Final acceptance corrections (Phase II closure)
@@ -194,8 +230,10 @@ service lifecycle states, embedded build provenance and patch-aware metadata
 drift tooling. Key new endpoints and fields are listed in `API-CONTRACT.md`;
 new verification evidence is in `VERIFICATION.md`.
 
-Phase II is feature-frozen pending owner acceptance; Phase III (persistence
-and core architecture) has not been started.
+Phase II was accepted by the owner on 2026-12-28 after final real-client verification;
+Phase III (persistence and core architecture) has not been started. Blueprint remains an
+isolated operator tool on the accepted stages and has not been deployed against the live
+protected server.
 
 
 ## Visual regression restoration and unified workflows
@@ -221,11 +259,18 @@ simplified character configuration, themed Welcome Mail controls and shared
 postcard preview.
 
 
-## Final real-client claim-state correction
+## Phase II closure status
 
-See `FINAL-CLAIM-STATE-CORRECTION.md` for the complete owner acceptance record
-on `b574497`, the evidence-backed mail list pagination and claim-state root
-cause, the targeted server correction in `8a7bf93`, the added regression
-coverage, and the isolated verification handover. The approved Gilded Workshop
-visual implementation, continued-scroll attachment selector, Service Ledger
-layout, and all previously accepted behaviors are preserved.
+- Phase II is accepted by the owner on 2026-12-28.
+- Accepted implementation commit: `8a7bf93` (server claim-state correction on top of
+  `b574497` with docs `246a161`); documentation before this closure: `b038605`.
+- Closure documentation: `FINAL-ACCEPTANCE-RECORD.md`, `PHASE-II-CLOSURE.md`,
+  `FINAL-CLAIM-STATE-CORRECTION.md` addendum, `VERIFICATION.md` closure section,
+  `PROTOCOL.md` mail contract, ADR-011 to ADR-014 in
+  `docs/architecture/ARCHITECTURE-DECISIONS.md`.
+- Phase III foundation: `docs/architecture/PHASE-III-HANDOVER.md`. Phase III has not
+  started.
+- Nothing has been pushed, merged, deployed, or tagged; recommended tag
+  `phase-ii-accepted-8a7bf93` is recorded in `PHASE-II-CLOSURE.md`.
+- Approved Gilded Workshop visual implementation, continued-scroll attachment selector,
+  Service Ledger layout, and all previously accepted behaviors are preserved.

@@ -478,6 +478,10 @@ Recorded at implementation time (commands executed in this workspace):
 
 ## 20. Remaining blockers and Phase III handover recommendations
 
+Status after final Phase II closure (2026-12-28): the comprehensive Phase III handover is
+now `docs/architecture/PHASE-III-HANDOVER.md`; this list is retained as the earlier pass
+milestone record.
+
 Remaining blockers / limitations (none blocks this milestone's acceptance):
 
 1. Git history still contains 22 earlier screenshot `.webp` files under
@@ -486,12 +490,14 @@ Remaining blockers / limitations (none blocks this milestone's acceptance):
    approval.
 2. Phase III must introduce a shared persistence layer / database migration
    covering Welcome Mail entitlements, mailbox snapshots, claims, audit and
-   progression transaction boundaries.
+   progression transaction boundaries. See `docs/architecture/PHASE-III-HANDOVER.md`
+   sections 3 to 18.
 3. Consolidate Rewards & Economy and Developer Mode picker UIs onto
    `EntitySelector`.
-4. Real-client verification of character acquisition claim, duplicate
-   ownership behavior and Welcome Mail in-client presentation remains to be
-   performed by the owner with a disposable account.
+4. COMPLETED: real-client verification of character acquisition claim, duplicate
+   ownership behavior and Welcome Mail in-client presentation was performed by the
+   owner on the final implementation and accepted on 2026-12-28. See
+   `FINAL-ACCEPTANCE-RECORD.md` and `PHASE-II-CLOSURE.md`.
 5. Official patch synchronization automation is not implemented (foundation
    only: deterministic extraction, source version, drift report).
 6. Unresolved authored content remains explicit: QA-003/004/005/006 evidence

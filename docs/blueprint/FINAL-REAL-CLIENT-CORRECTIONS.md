@@ -3,8 +3,10 @@
 Date: 2026-12-28
 Branch: `feature/phase-ii-blueprint`
 Implementation commit: `b574497` (local only; not pushed, merged, or deployed)
-Status: final correction pass complete; isolated real-client environment ready for
-owner verification. Phase III has not been started.
+Status: HISTORICAL pass record. This record predates final owner acceptance. Phase II was
+accepted by the owner on 2026-12-28; see `PHASE-II-CLOSURE.md`, `FINAL-ACCEPTANCE-RECORD.md`,
+and the closure addendum in `FINAL-CLAIM-STATE-CORRECTION.md`. Environment hardening details
+are in `ACCEPTANCE-ENVIRONMENT-HARDENING.md`.
 
 This report records the owner-directed SP-001 through SP-010 corrections, the
 independent review follow-up fixes, verification evidence, and explicit known

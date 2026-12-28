@@ -57,5 +57,9 @@ team affix logic); only equip/replace/unequip/persistence are accepted.
 
 **Pre-Blueprint stabilization milestone complete (2026-12-27).** Remaining deterministic
 checks: QA-001 real-client resume verification; evidence-blocked items stay tracked in
-`docs/EVIDENCE-BLOCKER-REGISTRY.md`. Architecture refactoring and Blueprint work have
-not started.
+`docs/EVIDENCE-BLOCKER-REGISTRY.md`. Architecture refactoring and Blueprint work had not
+started at this pre-Blueprint milestone.
+
+Scope banner: this file records the pre-Blueprint stabilization checklist. Phase II
+Blueprint implementation and final owner acceptance are recorded in
+`docs/blueprint/PHASE-II-CLOSURE.md` and `docs/blueprint/FINAL-ACCEPTANCE-RECORD.md`.

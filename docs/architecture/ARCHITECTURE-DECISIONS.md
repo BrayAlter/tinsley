@@ -3,11 +3,14 @@
 Date: 2026-12-27
 Branch: `feature/phase-ii-blueprint`
 Baseline: `ab2392a` (verified code `7779935`, tag `pre-blueprint-verified-7779935`)
-Status: Accepted for Phase II v1 unless a record states otherwise. Superseding decisions must be recorded
-by appending a new ADR rather than rewriting these.
+Status: Accepted for Phase II v1 unless a record states otherwise. Phase II was
+accepted by the owner on 2026-12-28 after final real-client verification of
+implementation commit `8a7bf93` (`docs/blueprint/PHASE-II-CLOSURE.md`). Superseding
+decisions must be recorded by appending a new ADR rather than rewriting these.
 
 Related documents: `docs/architecture/PHASE-II-AUDIT.md`,
-`docs/blueprint/API-CONTRACT.md`, `docs/blueprint/PHASE-II-CHECKLIST.md`.
+`docs/architecture/PHASE-III-HANDOVER.md`, `docs/blueprint/API-CONTRACT.md`,
+`docs/blueprint/PHASE-II-CHECKLIST.md`, `docs/blueprint/PHASE-II-CLOSURE.md`.
 
 | ADR | Topic | Status |
 | --- | --- | --- |
@@ -19,6 +22,12 @@ Related documents: `docs/architecture/PHASE-II-AUDIT.md`,
 | ADR-006 | No fabricated metrics or features | Accepted |
 | ADR-007 | Explicit capability reporting for unavailable moderation | Accepted |
 | ADR-008 | Shared reward-policy crate boundary; server application deferred | Accepted |
+| ADR-009 | Native Win32 telemetry and service control (final hardening) | Accepted |
+| ADR-010 | Centralized read-only semantic metadata artifact | Accepted |
+| ADR-011 | Canonical entity catalog and raw-record inspection layer | Accepted |
+| ADR-012 | Shared canonical selector across Blueprint workflows | Accepted |
+| ADR-013 | Welcome Mail immutable revisions and server-owned entitlement ledger | Accepted |
+| ADR-014 | Mail pagination contract, idempotent repeat claim reply and mail state lock | Accepted |
 
 ## ADR-001: Independent Blueprint service lifecycle
 
@@ -516,8 +525,88 @@ Decision:
   and asset bytes stay gitignored/local-only).
 
 Consequences:
-- Administration Mode speaks resolved game terminology while Developer Mode/technical
+- Administrative Mode speaks resolved game terminology while Developer Mode/technical
   labels retain IDs; completed quests are classified from finished/completed lists, not
   mistaken for active.
 - Coverage is measurable (661/910 quest names, 3,516/5,940 step objectives, 9/14 currency
   names, 12/186 map names) and remaining gaps are explicit rather than guessed.
+
+## ADR-011: Canonical entity catalog and raw-record inspection layer
+
+Context: the Phase II catalog exposed 3,511 heterogeneous raw item and character records;
+duplicate variants, equipment pieces and set records made search, artwork and Sparrow Post
+attachment selection ambiguous.
+
+Decision:
+- Generate a deterministic schema-1 canonical artifact `data/blueprint/entities.json`
+  (1,922 canonical entities from 3,511 raw records; 9 unresolved raw records retained),
+  with explicit provenance and corrections.
+- Keep raw-record inspection behind an authenticated read-only API; do not discard the
+  raw catalog records that drive legitimate variant selection.
+
+Consequences:
+- Unified search and attachment validation can reference stable canonical ids while
+  technical raw ids remain inspectable. Regeneration is checked by
+  `tools/blueprint/check_catalog_drift.py`; no artwork is included in the committed
+  artifact. See `FINAL-OWNER-ACCEPTANCE-CORRECTIONS.md`.
+
+## ADR-012: Shared canonical selector across Blueprint workflows
+
+Context: Catalog, Sparrow Post, Welcome Mail, Rewards & Economy, Developer Mode and the
+Implements Set Explorer each had separate attachment or item browsers, with drifting
+validation and presentation.
+
+Decision:
+- Use one shared React/TS `EntitySelector` component with server-side canonical search,
+  category/rarity filters, continued scrolling, set resolution and explicit validation
+  against the canonical catalog and reward rules.
+- Keep Set Explorer handoff and full-set selection inside the same selector workflow.
+
+Consequences:
+- Approved Gilded Workshop presentation and continued-scroll behavior are shared; the
+  Rewards & Economy / Developer picker consolidation remains a documented Phase III
+  UI debt item. Browser and real-client acceptance are recorded in
+  `FINAL-CLAIM-STATE-CORRECTION.md` and `PHASE-II-CLOSURE.md`.
+
+## ADR-013: Welcome Mail immutable revisions and server-owned entitlement ledger
+
+Context: new-account onboarding mail must not duplicate on relog, must not retroactively
+grant old broadcasts, and editing a template must not change already delivered mail.
+
+Decision:
+- Blueprint stores enabled/active template revisions in
+  `blueprint/welcome_mail.json`; server reads the active template at registration.
+- The server owns `blueprint/welcome_deliveries.json`, an entitlement ledger keyed by
+  `welcome:<account>` and a full immutable snapshot of sender, subject, body and
+  attachments with `claimed_at_ms`. Delivery creation is serialized by a process-wide lock.
+- Claim-once remains in per-account `mail_<account>.json`; claims update the ledger entry.
+
+Consequences:
+- Relog and restart cannot duplicate Welcome Mail or mutate delivered snapshots. There is
+  no cross-file transaction tying template activation, entitlement and mailbox; that is
+  explicitly deferred to Phase III persistence work in `PHASE-III-HANDOVER.md`.
+
+## ADR-014: Mail pagination contract, idempotent repeat claim reply and mail state lock
+
+Context: the stock client sends `20600` paged requests and appends full-list
+`20601 count=-1` responses to `MailList`; answering paged requests with the full list
+created duplicate entries whose stale unclaimed copies resurfaced after live `20612`
+updates. Repeat claims returned official `3900`, which the stock client's generic error
+branch turns into an inventory-space toast.
+
+Decision:
+- `20600/20601` follow the official pagination semantics: `count < 0` full sync;
+  `count >= 0` returns at most `count` mails with id below `from_mail_id`, descending,
+  including a valid positive empty page that sets `IsGetAllOldMails`.
+- An available already-claimed `20604` is classified as `3900` internally but answered
+  with idempotent success result `0`, no reward frames, and persisted claim flags; missing
+  mail stays `3901`, other codes unchanged. `claim_mail_items` retains claim-once protection.
+- A process-wide `mail_state_lock()` serializes list, read, claim, delete, delete-all-read,
+  claim-all and live push building for per-account `mail_<account>.json`.
+
+Consequences:
+- Duplicate client entries, stale claimed state and the misleading inventory toast are
+  prevented without client changes, forced relog or weakened duplicate-grant protection.
+- This is a client-visible protocol contract documented in `docs/PROTOCOL.md`; real-client
+  acceptance and capture evidence are recorded in `FINAL-CLAIM-STATE-CORRECTION.md` and
+  `FINAL-ACCEPTANCE-RECORD.md`.

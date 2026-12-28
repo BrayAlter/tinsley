@@ -53,6 +53,9 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 
 ## P2/P3 - not implemented in this pass
 
+These items are the documented Phase III deferred capability backlog; see
+`docs/architecture/PHASE-III-HANDOVER.md` and `PHASE-II-CLOSURE.md`.
+
 - [ ] Advanced economy scheduling, recorder controls, build deployment/rollback workflows.
       Exposed in `/api/capabilities` as unavailable; no fake controls.
 - [ ] Extended Developer Mode operations and Player Time Machine UX
@@ -160,7 +163,9 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 - [x] Unified Sparrow Post attachment workflow (legacy raw catalog browser and separate canonical selector retired).
 - [x] Shared canonical selector integrated into Game Catalog, Sparrow Post, Welcome Mail, Rewards & Economy, Developer Mode and Implement Set Explorer.
 - [x] Mobile layouts, footer visibility and overflow checked; 321 debug/release tests passing; final sweep results in VISUAL-REGRESSION-AND-UX-RESTORATION.md addendum.
-- [ ] Real game-client verification (not performed; protocol/API/browser only).
+- [ ] Real game-client verification for this pass (protocol/API/browser only at that
+      time). Later real-client verification was performed by the owner and accepted on
+      2026-12-28; see `FINAL-ACCEPTANCE-RECORD.md` and `PHASE-II-CLOSURE.md`.
 
 
 ## Final bugfix, metadata accuracy and UI polish closure
@@ -176,4 +181,32 @@ verified `7779935` binary while Blueprint is developed and tested on isolated po
 - [x] Unified selector collapses technical provenance and simplifies fixed-rarity character configuration.
 - [x] Welcome Mail uses themed selects and shared Sparrow Post postcard with draft/not-sent semantics; disposable-account lifecycle tests pass.
 - [x] Final Rust debug/release tests, frontend build, Python resolver tests, drift check and 910-quest sweep (see FINAL-BUG-FIX-AND-POLISH.md addendum).
-- [ ] Real game-client verification (not performed; protocol/API/browser only).
+- [ ] Real game-client verification for this pass (protocol/API/browser only at that
+      time). Later real-client verification was performed by the owner and accepted on
+      2026-12-28; see `FINAL-ACCEPTANCE-RECORD.md` and `PHASE-II-CLOSURE.md`.
+
+## Phase II closure (owner sign-off, 2026-12-28)
+
+- [x] Owner accepted `b574497` behaviors after real-client verification, including mail
+      delivery/red-dot, character acquisition, constellation red-point/achievement,
+      continued-scroll selector, full sets, broadcasts, Welcome Mail and Service Ledger.
+- [x] Owner accepted the `8a7bf93` mail claim-state correction after final real-client
+      verification; captures 9 to 12 preserved and reconstructed in
+      `FINAL-ACCEPTANCE-RECORD.md`.
+- [x] Claim-state root cause proven from capture evidence; server pagination contract,
+      idempotent repeat-claim reply and `mail_state_lock()` documented and regression-tested.
+- [x] Full 910-quest isolated sweep on closure tree `b038605` with pinned `8a7bf93` server
+      binary: 807 passed, 45 not drivable, 58 not eligible, 0 failed; audit 648 natural,
+      159 fixture-assisted, 103 evidence-blocked, 0 unverified; exact baseline match.
+- [x] Automated workspace verification 378 passed debug and release; Blueprint integration,
+      frontend build, acceptance environment tests, data validation, drift check and
+      protected-save check passed (`VERIFICATION.md` closure section).
+- [x] Final acceptance recording stopped gracefully; evidence preserved with 1,734-file
+      durable manifest, 0 hash failures; previous evidence untouched.
+- [x] Phase II closure report, acceptance record, PROTOCOL/API/SECURITY/ADR updates and
+      Phase III handover (`docs/architecture/PHASE-III-HANDOVER.md`) committed locally.
+- [x] Repository clean before closure commit; no push, merge, deploy, tag, or Phase III
+      work. Recommended tag recorded in `PHASE-II-CLOSURE.md`.
+- [ ] Git history screenshot exposure decision remains owner-pending for public
+      distribution only; not a Phase II blocker.
+- [ ] Phase III shared persistence/transaction boundaries remain deferred to Phase III.

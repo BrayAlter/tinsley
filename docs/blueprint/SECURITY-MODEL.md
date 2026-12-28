@@ -111,6 +111,27 @@ are reported in `/api/capabilities` with `status: "unavailable"` and have no rou
   transactions across game save files.
 - Capability gaps are explicit: no account creation/password reset/kick/ban/unban routes,
   no build deployment/rollback automation, no economy scheduler.
+- Mail state (`mail_<account>.json`) is serialized by the server's process-wide
+  `mail_state_lock()` across list, read, claim, delete, delete-all-read, claim-all, and live
+  push building. An already-claimed repeat claim returns idempotent success result `0`
+  with no reward frames; duplicate grant protection stays in `claim_mail_items`, which
+  never processes an id already in `MailState.claimed`. This is a protocol compatibility
+  choice required by the stock client's error mapping, not cosmetic suppression.
+- Isolation boundary: the Phase II acceptance environment used isolated loopback ports,
+  independent read-only data copies, and disposable accounts. Blueprint was not deployed
+  against the live protected server in Phase II.
+
+## Phase II closure security notes
+
+- Final acceptance evidence contains account state, capture logs, client logs, and
+  runtime bootstrap files and must stay local and gitignored. It is preserved under the
+  gitignored durable path documented in `FINAL-ACCEPTANCE-RECORD.md`; no credentials are
+  reproduced in tracked documentation.
+- Git history still contains 22 earlier local `.webp` screenshots between `2d4320a` and
+  `04a837b`. This remains an owner decision before any public distribution or history
+  rewrite; Phase II closure did not rewrite history.
+- The protected rollback baseline remains tag `pre-blueprint-verified-7779935` and the
+  verified server binary `7779935`; Phase II code was tested on isolated stages only.
 
 
 ## Final acceptance corrections — security notes
