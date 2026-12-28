@@ -19,8 +19,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PS_SAVED = Path(r"D:/Game/SilverPalaceLauncherGlobal/Silver Palace PS/SilverPalace/Saved")
-OFFICIAL_SAVED = Path(r"D:/Game/SilverPalaceLauncherGlobal/Silver Palace/SilverPalace/Saved")
+PS_SAVED = Path(r"<PATCHED_SAVED_DIR>")
+OFFICIAL_SAVED = Path(r"<OFFICIAL_SAVED_DIR>")
 MANIFEST = ROOT / "data/manifest.json"
 SERVER_EXE = ROOT / "target/release/tinsley-server.exe"
 DATA_DIR = ROOT / "data"

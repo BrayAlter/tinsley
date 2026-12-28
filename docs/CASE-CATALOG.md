@@ -7,7 +7,7 @@ self-contained and checks source hashes and reference invariants.
 ## Sources and extraction
 
 - Installed client pak layer 7:
-  `D:/Game/SilverPalaceLauncherGlobal/Silver Palace PS/SilverPalace/Saved/PersistentDownloadDir/Paks/BaseSpecial-1.0.0.17-Base1-001/pakchunk1-BaseTable-WindowsClient_7_P.pak`
+  `<PATCHED_SAVED_DIR>/PersistentDownloadDir/Paks/BaseSpecial-1.0.0.17-Base1-001/pakchunk1-BaseTable-WindowsClient_7_P.pak`
   (96,480,207 bytes, SHA-256 `d8544e85a5a1170568f26ba3fedc82940c27f1940566910f68b4f5ac6cf7cd4d`).
 - Layer audit: layer 7 is the only audited layer carrying case tables; layers
   0, 8, 10, 11, 13, 14, 15, 17, 18, 19 and 21 contain none.

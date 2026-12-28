@@ -18,7 +18,7 @@ Deployed code commit: final commit on `feature/official-gameplay-systems` (see g
 
 ## Ordinary dungeon
 - Actual failing encounter in Session 3: `play_data` type 2 id `11110403` requested fight rows `[42001, 42002]`; server returned error result 1 because `42002` was absent. Partner Debut passed with 7 rows.
-- Extracted exact official row `42002` from `recordings/recovery/official/20261225-203913-official/decoded/mitm-1798202407-1.timeline.json` t=6264663, role 3657479466/world 976, ID 42002001, decrypted and validated AttributeID 42002; appended to `data/battle_attributes.json` (24 rows incl. prior 37001 and Partner rows). No sibling cloning; incomplete rows still refuse (1106 remains missing for 320000).
+- Extracted exact official row `42002` from `recordings/recovery/official/20261225-203913-official/decoded/mitm-1798202407-1.timeline.json` t=6264663, role <ROLE_ID_REDACTED>/world 976, ID 42002001, decrypted and validated AttributeID 42002; appended to `data/battle_attributes.json` (24 rows incl. prior 37001 and Partner rows). No sibling cloning; incomplete rows still refuse (1106 remains missing for 320000).
 - Regression `test_dungeon_enemy_rows.py` PASS: partner 7 rows, 203031 37001, 11110403 rows 42001+42002, missing 1106 errors without fabricated rows.
 - Battle attribute scalability: exact recovered snapshots cover all currently encountered requests; reusable derivation from authored tables remains unproven; no generated formulas implemented.
 

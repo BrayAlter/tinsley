@@ -29,7 +29,7 @@ authored data and tracked source. Evidence: `captures/mitm-1798344133-2.timeline
   with 3 chars) and 1,775,311 (`209001001001/91004028` → team 4 with 1004001) —
   Constabulary overrides worked; **none for 213001001001**.
 - `prog_tester5.json temp_team.allocations` only has ext-0 map keys, including
-  `3012015833:7:213001001001:0 → 1004001`; `active` now `[]`.
+  `<ROLE_ID_REDACTED>:7:213001001001:0 → 1004001`; `active` now `[]`.
 - Code (HEAD at investigation 0fd4d7f; deployed binary was a6efc94 and the relevant
   `temp_team_state.rs`/`tmp_teams.rs` code is unchanged since):
   - `gateway.rs:3300-3318` `CS_REQ_ENTER_MAP`: `MAP_TEAMS...resolve(map_id, 0, gender)`

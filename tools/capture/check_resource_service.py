@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--http-port", type=int, default=8080)
-    ap.add_argument("--saved-dir", default=r"D:/Game/SilverPalaceLauncherGlobal/Silver Palace PS/SilverPalace/Saved")
+    ap.add_argument("--saved-dir", default=r"<PATCHED_SAVED_DIR>")
     ap.add_argument("--manifest", default=str(ROOT / "data/manifest.json"))
     args = ap.parse_args()
     saved = Path(args.saved_dir)

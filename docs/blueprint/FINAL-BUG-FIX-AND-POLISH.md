@@ -534,7 +534,7 @@ integrity PASS (0 errors, existing task 11002 provisional warning only).
 
 - URL: `http://127.0.0.1:18798/`
 - Login: username `owner`; staged password file:
-  `C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
+  `<USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
 - Preview PID: `44688`; Blueprint port `18798`; reserved service ports
   `49100, 49101, 49102, 49103`.
 - Running build: `tinsley-blueprint.exe` SHA-256 `8f92c2a4...`, embedded commit
@@ -543,7 +543,7 @@ integrity PASS (0 errors, existing task 11002 provisional warning only).
   protected originals unchanged; 20 datasets and 1,011 save files staged;
   tester5 supplemental state preserved; one sampler worker.
 - Shutdown procedure:
-  `python C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
+  `python <USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
   (fallback `taskkill /PID 44688 /T /F`).
 - Only `tinsley-blueprint.exe` PID 44688 remains running from Tinsley; no
   sweeper/tester/recorder processes remain.

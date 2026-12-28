@@ -19,7 +19,7 @@ PakKey loading step with a resource loading popup and a client timeout after
 about 10 seconds. The evidence snapshot was preserved unmodified at:
 
 ```
-C:\Users\brian\AppData\Local\hermes\cache\scratch\tinsley-real-client-acceptance-20261228\failed-login-evidence-20261228-024100
+<USER_HOME>\AppData\Local\hermes\cache\scratch\tinsley-real-client-acceptance-20261228\failed-login-evidence-20261228-024100
 ```
 
 The snapshot contains `SHA256SUMS.txt`, service logs (`ps.log`, `recorder.log`,
@@ -52,8 +52,8 @@ The snapshot contains `SHA256SUMS.txt`, service logs (`ps.log`, `recorder.log`,
 The immediate fix evidence is preserved in:
 
 ```
-C:\Users\brian\AppData\Local\hermes\cache\scratch\tinsley-real-client-acceptance-20261228\pak-key-fix-report.json
-C:\Users\brian\AppData\Local\hermes\cache\scratch\tinsley-real-client-acceptance-20261228\pak-key-response-check.json
+<USER_HOME>\AppData\Local\hermes\cache\scratch\tinsley-real-client-acceptance-20261228\pak-key-fix-report.json
+<USER_HOME>\AppData\Local\hermes\cache\scratch\tinsley-real-client-acceptance-20261228\pak-key-response-check.json
 ```
 
 The emergency repair installed the stage `pak_keys.json` as a hardlink to the

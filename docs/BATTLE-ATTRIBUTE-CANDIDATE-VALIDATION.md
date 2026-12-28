@@ -3,7 +3,7 @@
 ## Sources
 - Official recording log: `recordings/official/20261225-203913-official/server/mitm-1798202407-1.log`
   - SHA-256 `cc05256a5d2f393aba56c536a9bd531ea8a40d047e0244c0d036206284f0d914`
-  - session metadata client version `1.0.1.21`, role `3657479466`, world `976`.
+  - session metadata client version `1.0.1.21`, role `<ROLE_ID_REDACTED>`, world `976`.
 - Extractor: `tools/capture/extract_battle_rows.py` (row decryption/decoding); validation tool `tools/capture/promote_battle_candidates.py`.
 
 ## Result

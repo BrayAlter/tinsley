@@ -2,7 +2,7 @@
 
 Evidence analyzed: latest tester4 capture `captures/mitm-1798120294-1.timeline.txt`
 (4893 events), `data/logs/mitm-1798120294-1.log`, client log
-`D:/Game/SilverPalaceLauncherGlobal/Silver Palace PS/SilverPalace/Saved/Logs/SilverPalace.log`,
+`<PATCHED_SAVED_DIR>/Logs/SilverPalace.log`,
 persisted `data/progress_tester4.json` / `data/prog_tester4.json` / `data/collect_tester4.json`,
 `data/collect_tester4.json`, screenshots 220542, 220627, 220816, 221209, and official captures
 `captures/mitm-1797997335-1.timeline.txt` (gacha), `captures/mitm-1797940676-1.timeline.txt` (maze).

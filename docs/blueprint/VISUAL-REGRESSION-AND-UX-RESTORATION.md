@@ -442,16 +442,16 @@ Protocol-level verification only; no real game client was used.
 
 - URL: `http://127.0.0.1:18798/`
 - Login: username `owner`; staged password file:
-  `C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
+  `<USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
 - Preview PID: `44776`; Blueprint port `18798`; reserved service ports
   `49100, 49101, 49102, 49103`.
 - State directory:
-  `C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-owner-preview`
+  `<USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-owner-preview`
   (20 datasets, 1,011 staged saves, tester5 supplemental state; protected
   originals unchanged; bootstrap log has 0 WARN/ERROR beyond initial owner
   creation notice; one sampler worker).
 - Shutdown procedure:
-  `python C:\Users\brian\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
+  `python <USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
   (fallback `taskkill /PID 44776 /T /F`).
 - Running build: `tinsley-blueprint.exe` SHA-256 `240b6d17...`, embedded commit
   `ea391fd`, clean tree at build time. No other tinsley/tester/recorder/QA

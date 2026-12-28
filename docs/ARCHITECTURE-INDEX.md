@@ -196,3 +196,25 @@ outside a commit.
   `docs/architecture/{PHASE-II-AUDIT,ARCHITECTURE-DECISIONS,PHASE-III-HANDOVER}.md`,
   `docs/PROTOCOL.md`, `docs/ALPHA-PERSISTENCE-BOUNDARY.md`. Note `docs/ROADMAP.md`
   is historical (describes the older Python/SQLite prototype).
+
+## Phase III-A planning documents (planning only; no implementation authorized)
+
+Baseline: branch `feature/phase-iii-persistence`, commit
+`d90046037dcef90b8165e6eac7cbecb1a2a528c0` (sanitized accepted closure; historical mapping
+in `docs/architecture/PHASE-III-HANDOVER.md`/`docs/blueprint/PHASE-II-CLOSURE.md`).
+
+- `docs/architecture/PHASE-III-ARCHITECTURE-AUDIT.md`: current workspace, module, dispatch,
+  shared-state, persistence-seam and risk audit.
+- `docs/architecture/PHASE-III-TARGET-ARCHITECTURE.md`: target modular-monolith boundaries,
+  process/schema ownership, deployment modes, future ecosystem boundaries.
+- `docs/architecture/PHASE-III-IMPLEMENTATION-PLAN.md`: workstream dependencies, P0/P1/P2
+  work packages, parallelization, acceptance gates and Alpha recommendation.
+- `docs/architecture/PHASE-III-DATABASE-DESIGN.md`: PostgreSQL schemas, preliminary DDL,
+  roles, concurrency, transaction ownership, pooling, backup and health.
+- `docs/architecture/PHASE-III-ACCOUNT-AND-AUTH-DESIGN.md`: client login evidence, identity,
+  credentials, registration API, session lease/takeover, Welcome Mail and migration.
+- `docs/architecture/PHASE-III-MIGRATION-AND-VERIFICATION.md`: legacy format inventory,
+  staged migration/reconciliation/rollback, workloads, verification suites and gates.
+
+No production architecture, PostgreSQL installation, schema creation, save migration,
+service restart, deployment change or Phase III implementation has been performed.

@@ -4,7 +4,7 @@ Candidate pin: `777993596d9bdf1e4ecab8505f15b014859e396b` (code `a115068`), depl
 binary SHA-256 `de527f7aaf8a6885dddd0120511e24434d654203951dea9ad0c65f9acbac0dda`,
 tagged `pre-blueprint-verified-7779935`.
 
-**Acceptance run: 2026-12-27, account `tester5` UID `3012015833`, client 1.0.1.16,
+**Acceptance run: 2026-12-27, account `tester5` UID `<ROLE_ID_REDACTED>`, client 1.0.1.16,
 deployed candidate on the private gameplay test server.** Five screenshots on the
 user's side are the visual evidence; server/recorder logs were reviewed in
 `docs/TINSLEY-PRE-BLUEPRINT-QA-REPORT.md` §9. Protected evidence copy:

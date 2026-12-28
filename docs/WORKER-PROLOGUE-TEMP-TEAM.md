@@ -134,5 +134,5 @@ inside the authored step window and Astra gate 5 requires interval validation.
 **Secondary test-harness nit:** `run_one` cleans only `ROOT/data` (`test_prologue_flow.py:103-110`),
 not the server's actual `TINSLEY_DATA_DIR`. When run against the scratch test server (`41100`),
 synthetic `prog_/progress_/events_/mail_/newbie_` files for the probe account are written to
-`C:/Users/brian/AppData/Local/hermes/cache/scratch/tinsley-test-data` and must be cleaned
+`<USER_HOME>/AppData/Local/hermes/cache/scratch/tinsley-test-data` and must be cleaned
 manually (probe artifacts from this investigation were removed).

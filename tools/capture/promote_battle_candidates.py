@@ -14,7 +14,7 @@ EXPECTED_KEYS = 40
 
 
 def main():
-    cand_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("C:/Users/brian/AppData/Local/hermes/cache/scratch/official_candidates12.json")
+    cand_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("<USER_HOME>/AppData/Local/hermes/cache/scratch/official_candidates12.json")
     cand = json.loads(cand_path.read_text(encoding="utf-8"))
     d = json.loads(DATA.read_text(encoding="utf-8"))
     have = {int(r["AttributeID"]) for r in d["rows"]}

@@ -5,8 +5,8 @@ Source worker: DeepSeek secondary QA investigator (`deleg_ca90d508`, 60 API call
 ## Evidence attribution correction
 
 The preserved bundle contains three connection logs:
-- `mitm-1798253986-1.log` (02:59:46–03:06:39 UTC) is **tester4**, not tester5 (role 1500387622, map 100001001001). It must not be counted as tester5 QA evidence.
-- `mitm-1798254435-2.log` is tester5 fresh role `3012015833` (03:07:15–03:51:43 UTC), start wallet 0, roster `[1002]`, start map 900001001001 then 205001001001.
+- `mitm-1798253986-1.log` (02:59:46–03:06:39 UTC) is **tester4**, not tester5 (role <ROLE_ID_REDACTED>, map 100001001001). It must not be counted as tester5 QA evidence.
+- `mitm-1798254435-2.log` is tester5 fresh role `<ROLE_ID_REDACTED>` (03:07:15–03:51:43 UTC), start wallet 0, roster `[1002]`, start map 900001001001 then 205001001001.
 - `mitm-1798257134-3.log` is tester5 reconnect (03:52:14–04:14:10 UTC), task 11002 step 72, wallet1 61980, roster `[1001,1006,1011,1503,1016,1009,1010,1008]`.
 
 Tester5-only capture totals: 2 connections, 5,482 app events (2,386 c2s, 3,096 s2c), 323 distinct commands. Remaining non-JSON lines are recorder `mitm #` headers and human-readable UDP annotation lines, not malformed JSON app records. The QA report file mentioned in the instruction is absent from the attachment directory; only the instruction text exists.

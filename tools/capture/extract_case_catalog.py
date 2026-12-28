@@ -316,7 +316,7 @@ def candidate_paks(explicit):
     roots = [
         os.environ.get("SP_GAME_DIR", ""),
         os.environ.get("SILVER_PALACE_DIR", ""),
-        "D:/Game/SilverPalaceLauncherGlobal",
+        "<GAME_INSTALL_PATH>",
     ]
     patterns = [
         "*/SilverPalace/Saved/PersistentDownloadDir/Paks/BaseSpecial-*/pakchunk1-BaseTable-WindowsClient_*_P.pak",

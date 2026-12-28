@@ -10,12 +10,12 @@ Status: provenance record; no gameplay changes made during capture.
 | Private gate (client-facing) | `127.0.0.1:41000`, HTTP `127.0.0.1:8080` — PID 50992, started 01:44:49 |
 | Local playback server | `127.0.0.1:40000`, HTTP `127.0.0.1:18080` — PID 40456, started 01:44:50 |
 | Other server process | ports `8523` / `41523` — PID 51508, started 03:17:41 (untouched; not used for the session analysis) |
-| Server executable | `C:\Users\brian\silver-palace-ps\target\release\tinsley-server.exe`, size 6,963,200 bytes, mtime Dec 27 01:44; SHA-256 `704b7c6eeeba52fa651bdaab212ea928e192be6e922cb9de91069fe655104345` |
+| Server executable | `<USER_HOME>\silver-palace-ps\target\release\tinsley-server.exe`, size 6,963,200 bytes, mtime Dec 27 01:44; SHA-256 `704b7c6eeeba52fa651bdaab212ea928e192be6e922cb9de91069fe655104345` |
 | Tools executable | `target\release\tinsley-tools.exe`, SHA-256 `896438289ca8f20a31a7acbd6eae0f427b5bcb1e6481bb9bedc6e2bb66011e80` |
-| Recorder layout | `data/recorder_gui/config.json`: `ps_gate_port=41000`, `ps_http_port=8080`, `recorder_port=40000`, `recorder_http_port=18080`, private Saved at `D:\Game\SilverPalaceLauncherGlobal\Silver Palace PS\SilverPalace\Saved` |
+| Recorder layout | `data/recorder_gui/config.json`: `ps_gate_port=41000`, `ps_http_port=8080`, `recorder_port=40000`, `recorder_http_port=18080`, private Saved at `<PATCHED_SAVED_DIR>` |
 | Server build provenance | `target/release` mtime 01:44, last commit before the 01:44:50 server start is `a6efc94` (2026-12-27 01:44:13 +08, "resources: evidence-backed stamina config/regen/display and durable commit ordering; wire daily subtype22"); this matches the documented deployed overnight build. Repository HEAD at capture was `0fd4d7f` (code `d5a21ea`) — **the running server was not HEAD**. |
 | Client content version | `1.0.1.16` (server startup log: "client content generation 1.0.1.16, derived tables match"; client `10001` login includes version 1.0.1.16) |
-| Account | tester5, role/UID `3012015833` (capture `role login` / `SC_RES_ENTER_MAP`; role_name hex decodes to `Tester5`) |
+| Account | tester5, role/UID `<ROLE_ID_REDACTED>` (capture `role login` / `SC_RES_ENTER_MAP`; role_name hex decodes to `Tester5`) |
 | Server log | `data/recorder.log` (startup 2026-12-26T17:44:50Z = 01:44:50 +08; 4,837 `[rec]` lines from 2026-12-27T04:00:16Z to 04:55:07Z) |
 
 ## Session recordings (preserved, not modified)
