@@ -306,6 +306,29 @@ release-candidate provenance (`97cc8f4`), rerun suites (518 Rust tests,
 concise owner gameplay-session instructions. Candidate is READY for owner
 manual testing; G4 remains open until that recorded session is reviewed.
 
+### G4 manual session 01 remediation (27DEC2026)
+
+- Session 01 recording `g4-fresh-play-01` finalized, immutably preserved and
+  backed up with restore drill PASS; owner account preserved at Constabulary
+  `state_rev=1195`.
+- `G4-REMEDIATION-ENGINEERING-REPORT.md` is the consolidated A-G report:
+  session reconstruction, defect inventory, GAME-001..006 fixes, mail
+  reconciliation, Blueprint visual/functional parity, regression results and
+  candidate readiness.
+- Fixes: real first-Revelation tutorial pull without early 1004 grant; general
+  live progression change-set sweep (10855/99988/11004/11009) with single
+  successor ownership; City Property upgrade thresholds/targets/unlocks;
+  Combat Approaches sub61 ownership unlock + dungeon eligibility; Crime exit
+  host savepoint/return/23303/type31/46; Free Roam encounter reward spawn/
+  claim/risk persistence; Welcome immutable snapshot explanation; Blueprint
+  Casefile/artwork/capabilities/account API/protected-owner safeguards.
+- Candidate `cd4d66f` verified: 566 Rust tests both modes, 13/13 parity,
+  full 910 sweep 807/45/58/0 (0 status mismatches; intentional live-sweep and
+  tutorial-pull field deltas documented), mail/policy 8/8, live concurrency
+  9/9, rehearsal 7/7, prepare 31 PASS READY, schema 7, protected saves 2,135
+  and durable evidence 1,734 intact. Remaining manual owner acceptance and
+  documented evidence-blocked paths only; do not advance to G5.
+
 G4 is an isolated local engineering milestone only; no push, merge, deployment,
 production migration/cutover, protected save migration or service restart was
 performed.
