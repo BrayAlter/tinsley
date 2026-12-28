@@ -292,9 +292,19 @@ G3 accepted baseline: `d4ea50575cbe9c3aed10eee82afc3805c3bb49f0` /
 - Blueprint DB-mode parity: compatibility matrix and fail-closed UI/read models
   (`PHASE-III-G4-BLUEPRINT-COMPATIBILITY.md`, `BLUEPRINT-DATABASE-MODE.md`),
   114 Blueprint tests pass with and without DB env.
-- Real-client preparation: `tools/realclient/**`, readiness 29/29 checks,
+- Real-client preparation: `tools/realclient/**`, readiness 30/30 checks,
   owner checklist in `docs/operations/G4-REAL-CLIENT-TESTING.md`; manual owner
   gameplay acceptance remains pending.
+
+## Phase III G4 pre-manual closure
+
+`PHASE-III-G4-CLOSURE-REPORT.md` records the defect fixes (idempotency analysis,
+unknown progression preservation, live admin mail/delivered_at, policy/economy
+refresh, Blueprint migration 0006 read views + 0007 column grant, schema 7),
+release-candidate provenance (`97cc8f4`), rerun suites (518 Rust tests,
+13/13 release-binary domain parity, mail/policy 8/8, rehearsal 7/7) and the
+concise owner gameplay-session instructions. Candidate is READY for owner
+manual testing; G4 remains open until that recorded session is reviewed.
 
 G4 is an isolated local engineering milestone only; no push, merge, deployment,
 production migration/cutover, protected save migration or service restart was

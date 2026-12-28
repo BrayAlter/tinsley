@@ -1,10 +1,12 @@
 # G4 Real-Client Testing (Isolated Database-Mode Acceptance)
 
-Status: **environment prepared and recording tooling READY; owner real-client
-session NOT YET RUN** (no gameplay evidence yet). Tooling last updated
-2026-12-28 against HEAD `4e97ad0` (`feature/phase-iii-persistence`). The stage
-currently contains the previously prepared debug binaries; see
-[Readiness blockers](#6-readiness-blockers).
+Status: **READY for owner manual gameplay testing.** Release candidate
+binaries built from committed source `97cc8f4fdd4d06ed321019d9489aab59ca4225c3`
+(`feature/phase-iii-persistence`), schema version 7, stage prepared with
+`target/release` binaries and `prepare_g4_realclient.py --prepare` reporting
+`READINESS: READY (environment prepared)`, `ready_for_client_launch=true`
+(30/30 checks PASS, probe PASS). Owner real-client session NOT YET RUN (no
+gameplay evidence yet).
 
 Related: `docs/operations/G4-SESSION-RECORDING.md` (artifact/reconstruction
 details), `docs/operations/BLUEPRINT-DATABASE-MODE.md`,
@@ -31,7 +33,8 @@ Tooling lives in `tools/realclient/`:
     `run/session.json`, `run/collector.json`, `secrets/g4-accounts.json`
     (**restricted disposable credentials**, owner-only ACL, never commit/share).
 - Dedicated disposable DB: `tinsley_g4_client` (never `tinsley_dev`; never
-  dropped by prepare). Schema v5 on loopback `127.0.0.1:55432`.
+  dropped by prepare). Schema v7 on loopback `127.0.0.1:55432`, migration
+  0006 Blueprint read views and 0007 mail delivery grant applied.
 - Evidence dir: `$HOME\tinsley-dev\g4-evidence\realclient` (`readiness-latest.json`,
   `sessions/<bundle>/`, sample at `sessions/sample-recording-tools/`).
 - Never launch the official launcher and never use the official Saved dir
@@ -286,30 +289,25 @@ report) and recording tooling is ready. The missing deliverable is the
 
 1. **Owner gameplay session not yet recorded.** No real-client gameplay,
    quest/reward/bag/wallet/mail/achievement, logout/reconnect/restart or
-   Blueprint admin-action evidence exists yet; the prepare probe only proved
-   DB-mode gate login/refusal and Welcome delivery.
-2. **Binary provenance / stale release.** The prepared stage uses
-   `target/debug` binaries embedding commit
-   `20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`, while HEAD is `4e97ad0`
-   (working tree also has other uncommitted server changes). `target/release`
-   predates DB mode (`TINSLEY_BLUEPRINT_DB_MODE` missing). Rebuild release from
-   the accepted commit and re-run `prepare --prepare` before final sign-off so
-   evidence records matching provenance.
-3. **Blueprint admin action during the recorded session.** The prerequisite
+   Blueprint admin-action evidence exists yet; the prepare probe proved
+   DB-mode gate login/refusal and Welcome delivery on the release candidate.
+2. **Blueprint admin action during the recorded session.** The prerequisite
    already has 5 prepare-time `admin.audit_log` rows, but a session must add at
    least one owner admin action (e.g. Sparrow Post `mail.send`) for a non-empty
-   admin-audit diff. Blueprint local `audit.jsonl` is currently absent; only
-   the DB `admin.audit_log` is available until Blueprint writes local audit.
-4. **`game.account_revisions` table does not exist in schema v5.** Revision
-   evidence is captured via `game.accounts.state_rev`, `game.account_documents`
-   `doc_rev`/md5/content, and committed `game.account_operations` rows; the
-   snapshot explicitly records `account_revisions_table.present=false`.
-5. **Live resource-service check** (`tools/capture/check_resource_service.py`)
+   admin-audit diff. Blueprint local `audit.jsonl` is absent; the DB
+   `admin.audit_log` is captured.
+3. **No serializable transaction log.** Revision evidence is captured via
+   `game.accounts.state_rev`, `game.account_documents` `doc_rev`/md5/content,
+   and committed `game.account_operations` rows; snapshots are read queries and
+   periodic checkpoints narrow the transaction window.
+4. **Live resource-service check** (`tools/capture/check_resource_service.py`)
    is not run by prepare (it writes a Saved sentinel); run only with owner
    consent against the isolated patched Saved dir if required.
-6. **Working tree is dirty** (other agents editing server/blueprint plus these
-   tooling/docs changes). Evidence records the running HEAD and binary hashes;
-   no commit was made by this work.
+5. **Non-idempotent retry limitation.** The wire protocol has no operation key
+   for shop/store/gacha purchases (`docs/operations/G4-IDEMPOTENCY.md`);
+   claims/mail retries are naturally idempotent. Do not auto-retry an uncertain
+   purchase; refresh wallet/bag and report duplicate occurrences for manual
+   reconciliation.
 
 ## 7. Known limitations (tooling)
 
@@ -323,5 +321,9 @@ report) and recording tooling is ready. The missing deliverable is the
   FIFO heuristic. Reward/resource extraction is heuristic (signed `10212` bag
   changes are deltas; money values are reported as observed, which may be
   absolute depending on the message).
-- `record start` collector is a detached local Python process; it stops on
-  `record stop` and is verified by executable image before any termination.
+- **Reward/economy config refresh note:** Blueprint policy/economy changes
+  apply to a live session on the next authenticated command (verified 8/8 live
+  suites; see `docs/operations/G4-MAIL-AND-POLICY-REFRESH.md`). Admin mail
+  sent while connected is pushed immediately via notify (or within the 2 s
+  poll fallback) without relog and stamps `admin.mail_recipients.delivered_at`
+  at inbox delivery.
