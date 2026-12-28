@@ -807,7 +807,8 @@ def ensure_sweep_database(
         [str(exe_db), "migrate"], env=child_env, timeout=timeout, label="migrate",
         extra_secrets=sec_extra, runner=runner,
     )
-    if migrate.get("to_version") != 5 or migrate.get("expected_version") != 5:
+    expected_version = migrate.get("expected_version")
+    if not isinstance(expected_version, int) or expected_version < 5 or migrate.get("to_version") != expected_version:
         raise DbModeError(f"unexpected migration report: {migrate}")
     migrate_repeat = _run_json_command(
         [str(exe_db), "migrate"], env=child_env, timeout=timeout, label="migrate-repeat",
@@ -820,7 +821,7 @@ def ensure_sweep_database(
         [str(exe_db), "health"], env=server_only, timeout=timeout, label="health",
         extra_secrets=sec_extra, runner=runner,
     )
-    if health.get("ok") is not True or health.get("schema_version") != 5:
+    if health.get("ok") is not True or health.get("schema_version") != expected_version:
         raise DbModeError(f"health check failed: {health}")
     schema = _run_json_command(
         [str(exe_db), "schema-version"], env=server_only, timeout=timeout, label="schema-version",

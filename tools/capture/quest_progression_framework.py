@@ -43,16 +43,18 @@ and legitimate gameplay events. Current reusable drivers:
     `pre_seeded_inventory_type2_3` path.
   * fixture-assisted affinity chain for 41012: starts at task 11002 step 0 and
     traverses 11002 -> 11003 -> 41005 -> 41012 through authored actions, a real
-    10402 shop purchase, a real 23005 letter reply, type53 quota preparation at
-    step 41012003, the pre-gift type42 block, and a real 22306 gift. No
-    completed tasks, roster, items, letters, shop purchases, world_time or
-    affinity are seeded; the chain is still fixture-assisted (not fixture-free):
-    the start cursor is seeded, the two type20 referenced side tasks (91001,
-    91003) are active side tasks driven through authored actions, and 11003's
-    authored case stage 1002103 is staged finished (completion-affecting; it
-    satisfies the type18 wait without driving case evidence clues). Provisional
-    Lorin/1004 compatibility from 11002's step-entry scripted unlock is recorded
-    separately from fixture provenance; no pointer handoff is used.
+    10720 pool 1001 single tutorial pull (character 1004), a real 10402 shop
+    purchase, a real 23005 letter reply, type53 quota preparation at step
+    41012003, the pre-gift type42 block, and a real 22306 gift. No completed
+    tasks, roster, items, letters, shop purchases, world_time or affinity are
+    seeded; task 11002's cost item 21100001 x1 is granted by the authored type1
+    reward action 1100205900 through the live 10303/reward path and character
+    1004 comes from the real tutorial pull (no seeded unlock item or roster).
+    The chain is still fixture-assisted (not fixture-free): the start cursor is
+    seeded, the two type20 referenced side tasks (91001, 91003) are active side
+    tasks driven through authored actions, and 11003's authored case stage
+    1002103 is staged finished (completion-affecting; it satisfies the type18
+    wait without driving case evidence clues). No pointer handoff is used.
 
 Per-run results emit actual fixture provenance (`fixture_writes`,
 `fixture_provenance`, completion/setup kinds, `seeded_prerequisites`) recorded
@@ -124,18 +126,18 @@ SETUP_FIXTURE_KINDS = {
     'active_side_task_activation',
     'main_task_as_side',
 }
-PROVISIONAL_LORIN = {
-    'task_id': '11002',
-    'character_id': 1004,
-    'character_name': 'Lorin',
-    'mechanism': 'step_entry_scripted_character_unlock',
-    'server_behavior': 'grant_step_scripted_characters',
-    'conformance_verified': False,
-    'note': ('Provisional compatibility behavior: entering 11002 step 11002061 grants '
-             'item 11041004 / character 1004 via the normal roster pipeline. Official '
-             'tutorial gacha recruitment is a separate conformance requirement '
-             '(docs/TUTORIAL-GACHA-CONFORMANCE.md).'),
-}
+# The old provisional step-entry Lorin unlock (item 11041004 granted at 11002
+# step entry) has been removed from the server. Task 11002's type3 ownership
+# wait is now satisfied by the real first-Revelation tutorial pull below.
+TUTORIAL_TASK = '11002'
+TUTORIAL_POOL_ID = 1001
+TUTORIAL_COST_ITEM = 21100001
+TUTORIAL_COST_COUNT = 1
+TUTORIAL_WAIT_ITEM = 11041004
+TUTORIAL_REWARD_CHARACTER = 1004
+# Captured request action_id is opaque correlation data; use the same
+# synthetic opaque value as the focused tutorial tests, never validate it.
+TUTORIAL_PULL_ACTION_ID = 1798120000000
 
 
 def _fixture_write(kind, completion_affecting, detail, action_id=None, file=None):
@@ -233,12 +235,9 @@ def _fixture_notes(provenance):
 
 
 def _provisional_entries(task_ids):
-    out = []
-    for tid in task_ids:
-        if str(tid) == PROVISIONAL_LORIN['task_id']:
-            entry = dict(PROVISIONAL_LORIN)
-            out.append(entry)
-    return out
+    # 11002/41012 now use the real tutorial gacha pull; no provisional
+    # compatibility metadata is emitted for current runs.
+    return []
 
 
 def chosen_actions(tid, tasks, steps, acts):
@@ -469,7 +468,288 @@ def plan_item_handin_events(tid, seq, side_specs, seed_actions, item_use_types=N
  return plan,True,None
 
 
-def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None, drive_world_time=False, drive_item_handin=False, write_files=True, state_out=None):
+def plan_tutorial_pull(tid, seq, tasks, steps, acts):
+    """Plan the real first-Revelation tutorial pull for task 11002.
+
+    Evidence: official capture mitm-1797997335-1 (docs/TUTORIAL-GACHA-
+    CONFORMANCE.md, docs/TUTORIAL-RECRUITMENT-NEXT-SLICE.md) shows action
+    1100205900 (type1 reward) granting 21100001 x1 via 10303/10212 reason 10
+    + 10217 source 10 immediately before 11002 enters step 11002061, and the
+    client's 10720 {pool_id:1001} single pull triggers 1004 newcomer plus
+    11002 FINISH/11003 start in the same burst. The cost item is therefore
+    obtained through the authored real reward action, never seeded.
+
+    Returns (plan, problem). plan is None for tasks other than 11002; a
+    non-None problem means the task has the tutorial wait shape but is not
+    safely drivable, so callers fail closed instead of falling back to a
+    seeded 11041004 item or completing 11002 artificially.
+    """
+    if str(tid) != TUTORIAL_TASK:
+        return None, None
+    waits = []
+    cost_grants = []
+    for aid, ad in seq:
+        st = int(ad.get('server_target_type') or 0)
+        p1 = (ad.get('server_param1') or '').strip()
+        p2 = (ad.get('server_param2') or '').strip()
+        if st == 3:
+            if not p1.isdigit() or int(p1) != TUTORIAL_WAIT_ITEM:
+                return None, f'tutorial task {tid}: type3 action {aid} waits on item {p1!r}, expected {TUTORIAL_WAIT_ITEM}'
+            if p2 and (not p2.isdigit() or int(p2) != 1):
+                return None, f'tutorial task {tid}: type3 action {aid} has unexpected count p2={p2!r}'
+            waits.append(str(aid))
+        if st == 1:
+            items, err = _parse_task_reward_items(p1)
+            if err:
+                return None, f'tutorial task {tid}: type1 action {aid}: {err}'
+            for iid, cnt in items:
+                if iid == TUTORIAL_COST_ITEM:
+                    cost_grants.append((str(aid), cnt))
+    if len(waits) != 1:
+        return None, f'tutorial task {tid}: expected exactly one type3 ownership wait, found {waits}'
+    wait_aid = waits[0]
+    if not cost_grants:
+        return None, (f'tutorial task {tid}: no earlier type1 reward action grants cost item '
+                      f'{TUTORIAL_COST_ITEM} x{TUTORIAL_COST_COUNT}')
+    grant_aid, grant_cnt = cost_grants[0]
+    if grant_cnt != TUTORIAL_COST_COUNT:
+        return None, (f'tutorial task {tid}: type1 action {grant_aid} grants cost item '
+                      f'{TUTORIAL_COST_ITEM} x{grant_cnt}, expected x{TUTORIAL_COST_COUNT}')
+    seq_ids = [str(a) for a, _ in seq]
+    if seq_ids.index(grant_aid) >= seq_ids.index(wait_aid):
+        return None, f'tutorial task {tid}: cost grant action {grant_aid} is not before wait action {wait_aid}'
+    return {
+        'owner': str(tid),
+        'wait_action': wait_aid,
+        'grant_action': grant_aid,
+        'pool_id': TUTORIAL_POOL_ID,
+        'request_cmd': 10720,
+        'request_action_id': TUTORIAL_PULL_ACTION_ID,
+        'cost': [TUTORIAL_COST_ITEM, TUTORIAL_COST_COUNT],
+        'wait_item': TUTORIAL_WAIT_ITEM,
+        'reward_character': TUTORIAL_REWARD_CHARACTER,
+        'provenance': (
+            'real 10720 pool 1001 single pull after authored type1 action '
+            f'{grant_aid} grants cost item {TUTORIAL_COST_ITEM} x{TUTORIAL_COST_COUNT} '
+            'via the live 10303/reward path; no seeded cost item, unlock item or roster'
+        ),
+    }, None
+
+
+def _with_tutorial_pull(reqs, meta, plan, owner):
+    """Insert the real 10720 pull immediately after the cost-grant 10303 row."""
+    if not plan:
+        return reqs, meta, False
+    grant = str(plan['grant_action'])
+    out_reqs = []
+    out_meta = []
+    inserted = False
+    for req, m in zip(reqs, meta):
+        out_reqs.append(req)
+        out_meta.append(m)
+        if (not inserted and req[0] == 10303 and len(m) >= 3
+                and str(m[2]) == grant and m[0] in ('main', 'side')):
+            out_reqs.append((10720, fv(1, int(plan['pool_id'])) + fv(3, int(plan['request_action_id']))))
+            out_meta.append(('tutorial_pull', str(owner), str(plan['wait_action'])))
+            inserted = True
+    return out_reqs, out_meta, inserted
+
+
+def _tutorial_precious_items(row):
+    out = []
+    for c, b in row.get('decoded', []):
+        if c != 10206:
+            continue
+        f = base.parse_fields(b)
+        src = base.get_var_from(f, 1)
+        for fn, wt, v in f:
+            if fn != 2 or wt != 2:
+                continue
+            e = base.parse_fields(v)
+            entry = {
+                'item_id': base.get_var_from(e, 1) or 0,
+                'is_new': bool(base.get_var_from(e, 2) or 0),
+                'extras': [],
+            }
+            for en, ewt, ev in e:
+                if en == 4 and ewt == 2:
+                    cf = base.parse_fields(ev)
+                    entry['extras'].append([
+                        base.get_var_from(cf, 1) or 0,
+                        base.get_var_from(cf, 2) or 0,
+                    ])
+            out.append({'source': src, 'entry': entry})
+    return out
+
+
+def _tutorial_pull_evidence(plan, rows, L, pr, prg, roster, seed_items):
+    """Validate the real 11002 tutorial grant/pull/ownership-wait sequence."""
+    owner = str(plan['owner'])
+    grant_aid = str(plan['grant_action'])
+    wait_aid = str(plan['wait_action'])
+    ev = {
+        'driver': 'real_10720_pool1001_single',
+        'owner': owner,
+        'grant_action': grant_aid,
+        'wait_action': wait_aid,
+        'pool_id': int(plan['pool_id']),
+        'cost': list(plan['cost']),
+        'wait_item': int(plan['wait_item']),
+        'provenance': plan.get('provenance'),
+    }
+    problems = []
+    seeded = _bag_count_map(seed_items)
+    forbidden = [[i, seeded.get(i, 0)] for i in (TUTORIAL_COST_ITEM, TUTORIAL_WAIT_ITEM)
+                 if seeded.get(i, 0)]
+    ev['seeded_cost_or_unlock_item'] = forbidden
+    if forbidden:
+        problems.append(f'tutorial {owner}: cost/unlock item pre-seeded {forbidden}')
+    # The authored type1 reward action must grant the exact pull cost via 10303.
+    grow, gack = _find_ack_row(rows, L, grant_aid)
+    grant_ev = {
+        'action_id': grant_aid, 'ack_10304': bool(gack), 'ack_result': None,
+        'ack_progress': None, 'bag_change_10212': False, 'award_10217': False,
+    }
+    if gack is None:
+        problems.append(f'tutorial {owner}: cost-grant action {grant_aid} missing 10304 ack')
+    else:
+        res = base.get_var(gack, 1)
+        grant_ev['ack_result'] = 0 if res is None else res
+        grant_ev['ack_progress'] = base.get_var(gack, 4) or 0
+        if grant_ev['ack_result'] != 0 or grant_ev['ack_progress'] < 1:
+            problems.append(
+                f'tutorial {owner}: cost-grant action {grant_aid} ack result={grant_ev["ack_result"]} '
+                f'progress={grant_ev["ack_progress"]}'
+            )
+        pre = _frames_before_ack(grow, grant_aid)
+        bags = _decoded_bag_changes(pre)
+        awards = _decoded_awards(pre)
+        bag_ok = any(
+            x['reason'] == 10 and x['item_id'] == TUTORIAL_COST_ITEM
+            and (x['count'] or 0) >= TUTORIAL_COST_COUNT
+            for x in bags
+        )
+        grant_ev['bag_change_10212'] = bag_ok
+        if not bag_ok:
+            problems.append(
+                f'tutorial {owner}: cost-grant action {grant_aid} missing 10212 reason-10 '
+                f'grant of {TUTORIAL_COST_ITEM} x{TUTORIAL_COST_COUNT} (saw {bags})'
+            )
+        award_ok = any(
+            x['item_id'] == TUTORIAL_COST_ITEM and x['source'] == 10
+            and (x['count'] or 0) >= TUTORIAL_COST_COUNT
+            for x in awards
+        )
+        grant_ev['award_10217'] = award_ok
+        if not award_ok:
+            problems.append(
+                f'tutorial {owner}: cost-grant action {grant_aid} missing 10217 source-10 '
+                f'award of {TUTORIAL_COST_ITEM} (saw {awards})'
+            )
+    ev['grant_event'] = grant_ev
+    # Locate the 10720 reply row.
+    pull_row = None
+    for row in rows[L:]:
+        if base.replies_of(row, 10721):
+            pull_row = row
+            break
+    pull_ev = {
+        'reply_10720_present': pull_row is not None,
+        'reply_10721': False, 'result': None, 'cost_reply': None,
+        'newcomer_1004': False, 'precious_10206': [], 'award_11041004': False,
+        'cost_bag_change_10212_reason46': False, 'task_updates': [],
+        'finish_owner': False, 'entered_next_task': None,
+    }
+    if pull_row is None:
+        problems.append(f'tutorial {owner}: no 10720/10721 tutorial pull row')
+    else:
+        reps = base.replies_of(pull_row, 10721)
+        pull_ev['reply_10721'] = bool(reps)
+        if not reps:
+            problems.append(f'tutorial {owner}: 10721 reply missing')
+        else:
+            res = base.get_var(reps[0], 1)
+            pull_ev['result'] = 0 if res in (None, 0) else res
+            if res not in (None, 0):
+                problems.append(f'tutorial {owner}: 10721 result code {res}')
+            cost_raw = base.get_bytes(reps[0], 2)
+            if cost_raw:
+                cf = base.parse_fields(cost_raw[0])
+                pair = [base.get_var_from(cf, 1) or 0, base.get_var_from(cf, 2) or 0]
+                pull_ev['cost_reply'] = pair
+                if pair != [TUTORIAL_COST_ITEM, TUTORIAL_COST_COUNT]:
+                    problems.append(f'tutorial {owner}: 10721 cost {pair} != {plan["cost"]}')
+            else:
+                problems.append(f'tutorial {owner}: 10721 cost field missing')
+        new_ids = _newcomer_10107_ids([pull_row])
+        pull_ev['newcomer_1004'] = TUTORIAL_REWARD_CHARACTER in new_ids
+        if not pull_ev['newcomer_1004']:
+            problems.append(f'tutorial {owner}: 10107 newcomer {TUTORIAL_REWARD_CHARACTER} missing (saw {new_ids})')
+        p06 = _tutorial_precious_items(pull_row)
+        pull_ev['precious_10206'] = p06
+        if not any(e['entry']['item_id'] == TUTORIAL_WAIT_ITEM for e in p06):
+            problems.append(f'tutorial {owner}: 10206 missing entry for {TUTORIAL_WAIT_ITEM} (saw {p06})')
+        awards = _decoded_awards(pull_row)
+        pull_ev['award_11041004'] = any(
+            x['item_id'] == TUTORIAL_WAIT_ITEM and (x['count'] or 0) >= 1 for x in awards
+        )
+        if not pull_ev['award_11041004']:
+            problems.append(f'tutorial {owner}: 10217 missing {TUTORIAL_WAIT_ITEM} award (saw {awards})')
+        cmds = [c for c, _ in pull_row.get('decoded', [])]
+        if 10206 in cmds and 10217 in cmds and cmds.index(10206) > cmds.index(10217):
+            problems.append(f'tutorial {owner}: 10206 must precede 10217')
+        if 10206 in cmds and 10721 in cmds and cmds.index(10206) > cmds.index(10721):
+            problems.append(f'tutorial {owner}: 10206 must precede 10721')
+        bags = _decoded_bag_changes(pull_row)
+        pull_ev['cost_bag_change_10212_reason46'] = any(
+            x['reason'] == 46 and x['item_id'] == TUTORIAL_COST_ITEM and (x['count'] or 0) == 0
+            for x in bags
+        )
+        if not pull_ev['cost_bag_change_10212_reason46']:
+            problems.append(
+                f'tutorial {owner}: missing 10212 reason-46 cost debit of {TUTORIAL_COST_ITEM} '
+                f'to 0 (saw {bags})'
+            )
+        upds = base.task_updates(pull_row)
+        pull_ev['task_updates'] = [list(u) for u in upds]
+        pull_ev['finish_owner'] = any(int(t or 0) == int(owner) and int(u) == 2 for t, s, u in upds)
+        if not pull_ev['finish_owner']:
+            problems.append(f'tutorial {owner}: pull reply did not emit {owner} FINISH {pull_ev["task_updates"]}')
+        next_ids = [int(t) for t, s, u in upds if t is not None and int(t) != int(owner)]
+        pull_ev['entered_next_task'] = next_ids[0] if next_ids else None
+    ev['pull_event'] = pull_ev
+    # Persisted state checks: no seeded character; real roster/cost transition.
+    persisted_roster = [int(x) for x in (roster or [])]
+    ev['persisted_roster_1004_count'] = persisted_roster.count(TUTORIAL_REWARD_CHARACTER)
+    if ev['persisted_roster_1004_count'] != 1:
+        problems.append(
+            f'tutorial {owner}: persisted roster 1004 count {ev["persisted_roster_1004_count"]} != 1'
+        )
+    bag = _bag_count_map(pr.get('items'))
+    ev['persisted_cost_item_count'] = bag.get(TUTORIAL_COST_ITEM, 0)
+    if ev['persisted_cost_item_count'] != 0:
+        problems.append(
+            f'tutorial {owner}: persisted cost item {TUTORIAL_COST_ITEM} count '
+            f'{ev["persisted_cost_item_count"]} != 0'
+        )
+    ev['persisted_unlock_item_in_bag'] = bag.get(TUTORIAL_WAIT_ITEM, 0)
+    if ev['persisted_unlock_item_in_bag']:
+        problems.append(
+            f'tutorial {owner}: unlock item {TUTORIAL_WAIT_ITEM} persisted in bag instead of roster'
+        )
+    finished = task_finished(pr, prg, owner)
+    ev['persisted_finished'] = bool(finished)
+    if not finished:
+        problems.append(f'tutorial {owner}: ownership wait did not finish in persisted state')
+    next_task = ((pr.get('task') or {}).get('task_id')
+                 if isinstance(pr.get('task'), dict) else None)
+    ev['persisted_next_task_id'] = next_task
+    if next_task is not None and int(next_task) == int(owner):
+        problems.append(f'tutorial {owner}: persisted task cursor still at {owner}')
+    return ev, problems
+
+
+def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_side=False, trigger_tasks=None, drive_world_time=False, drive_item_handin=False, write_files=True, state_out=None, tutorial_plan=None):
  conflict=None
  rid=base.role_id_for(acct)
  map_id=101001001001
@@ -528,7 +808,11 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
      team=int(p1)
      fixture_writes.append(_fixture_write('pre_seeded_team_level_type6',True,{'team_level':team},action_id=aid,file=prog_file))
    elif st in (2,3) and p1:
-    if not drive_item_handin:
+    if tutorial_plan and st==3 and str(aid)==str(tutorial_plan.get('wait_action')):
+     # Ownership wait is satisfied by the real 10720 tutorial pull at the wait
+     # step; never seed the character-unlock item 11041004 into the bag.
+     pass
+    elif not drive_item_handin:
      for part in p1.split('|'):
       if '#' in part:
        iid,cnt=part.split('#',1); items.append([int(iid),int(cnt)])
@@ -639,6 +923,16 @@ def seed(data_dir, acct, task, task_type, actions, side_tasks, catalog, main_as_
   # No inventory item is seeded; the authored type1 reward actions grant the
   # exact hand-in cost through the real server reward pipeline.
   baseline['inventory_handin_seed']='absent (items_default []); ordered real type1 grants and type2 hand-in events'
+ if tutorial_plan:
+  # No cost item or unlock item is seeded; authored type1 reward action
+  # 1100205900 grants 21100001 x1 via the real 10303/reward path, then the real
+  # first-Revelation 10720 pool 1001 single pull grants character 1004.
+  baseline['tutorial_recruitment_seed']='absent (items_default [], no roster seed); real 10720 pool 1001 single pull after authored type1 cost grant'
+  baseline['tutorial_recruitment_plan']={
+   'owner':tutorial_plan.get('owner'),'grant_action':tutorial_plan.get('grant_action'),
+   'wait_action':tutorial_plan.get('wait_action'),'pool_id':tutorial_plan.get('pool_id'),
+   'cost':tutorial_plan.get('cost'),'provenance':tutorial_plan.get('provenance'),
+  }
  provenance=_build_provenance(acct,[progress_file,prog_file] if write_files else [],baseline,fixture_writes,warnings)
  return conflict,provenance
 
@@ -1042,6 +1336,16 @@ def _check_meta_replies(rows, L, meta, errors, bad_reply):
                 if res not in (None, 0):
                     bad_reply.append((owner, aid, res))
             continue
+        if kind == 'tutorial_pull':
+            reps = base.replies_of(row, 10721)
+            if not reps:
+                errors.append(f'tutorial_pull {owner} wait {aid}: missing 10721')
+                continue
+            for b in reps:
+                res = base.get_var(b, 1)
+                if res not in (None, 0):
+                    bad_reply.append((owner, aid, res))
+            continue
         reps = _action_ack_replies(row, aid)
         if not reps:
             errors.append(f'{kind} {owner} action {aid}: missing 10304')
@@ -1345,8 +1649,10 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     treated as completion-affecting unless demonstrated inert. No completed
     tasks, roster, items, letters_replied, shop purchases, world_time or
     affinity are seeded; those are acquired through live protocol actions.
-    Provisional Lorin/1004 compatibility (11002 step-entry scripted unlock) is
-    recorded separately, not as a fixture write.
+    Task 11002's cost item 21100001 x1 is granted by the authored type1
+    reward action 1100205900 through the live 10303/reward path, and character
+    1004 is acquired through the real first-Revelation 10720 pool 1001 single
+    pull at the type3 ownership wait (no seeded unlock item or roster).
     """
     data_dir = Path(data_dir)
     if state is None:
@@ -1358,6 +1664,9 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     prog_file = f'prog_{acct}.json'
     fixture_writes = []
     seqs = {tid: _chain_seq(tid, tasks, steps, acts) for tid in CHAIN_41012}
+    tp_plan, tp_problem = plan_tutorial_pull('11002', seqs['11002'], tasks, steps, acts)
+    if tp_problem:
+        errors.append(tp_problem)
     side_ids = []
     for aid, ad in seqs['11002']:
         if int(ad.get('server_target_type') or 0) == 20:
@@ -1434,6 +1743,19 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'accepted_tasks_default': [],
         'side_tasks_activated': sorted(side_tasks_seeded),
     }
+    if tp_plan:
+        baseline['tutorial_recruitment_seed'] = (
+            'absent (items_default [], no roster seed); real 10720 pool 1001 single pull '
+            'after authored type1 cost grant'
+        )
+        baseline['tutorial_recruitment_plan'] = {
+            'owner': tp_plan.get('owner'),
+            'grant_action': tp_plan.get('grant_action'),
+            'wait_action': tp_plan.get('wait_action'),
+            'pool_id': tp_plan.get('pool_id'),
+            'cost': tp_plan.get('cost'),
+            'provenance': tp_plan.get('provenance'),
+        }
     provenance = _build_provenance(acct, [progress_file, prog_file], baseline, fixture_writes)
     state.publish_state(progress, prog, provenance)
     detail['seed'] = {
@@ -1441,6 +1763,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'completed_tasks': [], 'items': [], 'roster_seeded': False,
         'letters_replied': [], 'affinity_seeded': False,
         'side_tasks': side_ids, 'case_stages_seeded': case_stages_seeded,
+        'tutorial_recruitment': tp_plan,
         'fixture_writes': fixture_writes,
         'fixture_provenance': provenance,
         'completion_fixture_kinds': provenance['completion_fixture_kinds'],
@@ -1451,14 +1774,19 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
     all_rows = []
     side_req_total = 0
 
-    # Session A: 11002 with type20 side tasks 91001/91003.
+    # Session A: 11002 with type20 side tasks 91001/91003 and real tutorial pull.
     side_reqs, side_meta = _side_requests(side_specs, rid, npc_maps)
     a_reqs, a_meta = _chain_requests('11002', 1, seqs['11002'], rid, npc_maps)
-    rows = state.run(rp, base.login(acct) + side_reqs + a_reqs)
+    a_reqs, a_meta, tp_inserted = _with_tutorial_pull(a_reqs, a_meta, tp_plan, '11002')
+    if tp_plan and not tp_inserted:
+        errors.append('11002 tutorial pull request was not inserted after cost-grant action')
+    a_reqs = side_reqs + a_reqs
+    a_meta = side_meta + a_meta
+    rows = state.run(rp, base.login(acct) + a_reqs)
     L = len(base.login(acct))
     all_rows.extend(rows)
     bad_reply = []
-    _check_meta_replies(rows, L, side_meta + a_meta, errors, bad_reply)
+    _check_meta_replies(rows, L, a_meta, errors, bad_reply)
     if bad_reply:
         errors.append(f'11002 1202/error replies: {bad_reply[:3]}')
     upds = [u for r in rows for u in base.task_updates(r)]
@@ -1473,7 +1801,12 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         errors.append(f'11002 finish did not start 11003 naturally: {task_a}')
     roster_a = state.roster()
     if 1004 not in roster_a:
-        errors.append(f'character 1004 was not granted by 11002: {roster_a}')
+        errors.append(f'character 1004 was not granted by 11002 tutorial pull: {roster_a}')
+    tutorial_ev = None
+    if tp_plan:
+        tutorial_ev, tp_probs = _tutorial_pull_evidence(tp_plan, rows, L, p_a, prg_a, roster_a, [])
+        errors.extend(tp_probs)
+        detail['tutorial_pull'] = tutorial_ev
     for p in side_ids:
         if int(p) not in (prg_a.get('completed_tasks') or []):
             errors.append(f'type20 prerequisite {p} did not finish')
@@ -1772,6 +2105,7 @@ def run_affinity_41012_chain(data_dir, rp, acct, tasks, steps, acts, catalog, np
         'setup_fixture_kinds': classification['setup_fixture_kinds'],
         'fixture_notes': _fixture_notes(provenance),
         'provisional_compatibility': _provisional_entries(CHAIN_41012),
+        'tutorial_pull': detail.get('tutorial_pull'),
         'finish': bool(finish_41012),
         'step_updates': step_updates,
         'persisted_finish': bool(done_state),
@@ -2386,6 +2720,10 @@ def main():
   if bad_type:
    results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":f"action {bad_type[0]} server target {bad_type[1]} needs dedicated driver"})
    counts['not_drivable']+=1; continue
+  tp_plan,tp_problem=plan_tutorial_pull(tid,seq,tasks,steps,acts)
+  if tp_problem:
+   results.append({"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":tp_problem})
+   counts['not_drivable']+=1; continue
   # type20 prerequisites: resolve each referenced task as an active side task driven by authored actions.
   dep_ids=[]; side_specs=[]; dep_problem=None
   for aid,ad in seq:
@@ -2467,7 +2805,7 @@ def main():
    # Trigger task actions are deliberately NOT added to seed_actions/alltask/reqs:
    # only its step-0 activation is seeded, as a completion-affecting fixture.
    seed_state={} if a.db_mode else None
-   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs,drive_world_time=drive_world_time,drive_item_handin=drive_item_handin,write_files=not a.db_mode,state_out=seed_state)
+   conflict,seed_provenance=seed(data,acct,tid,qtype,seed_actions,side_seed,catalog,main_as_side=as_side_main,trigger_tasks=trigger_specs,drive_world_time=drive_world_time,drive_item_handin=drive_item_handin,write_files=not a.db_mode,state_out=seed_state,tutorial_plan=tp_plan)
    if conflict:
     conflict_cls=_fixture_classification(seed_provenance)
     row={"task_id":tid,"task_type":qtype,"status":"not_drivable","reason":conflict,
@@ -2482,7 +2820,7 @@ def main():
     if not (state.seed_check or {}).get('ok'):
      raise RuntimeError('DB seed readback verification failed: '+json.dumps((state.seed_check or {}).get('diffs'),sort_keys=True)[:600])
    seeded_items=[]
-   if drive_item_handin:
+   if drive_item_handin or tp_plan:
     if a.db_mode:
      seeded_items=list(seed_state['progress'].get('items') or [])
     else:
@@ -2560,6 +2898,10 @@ def main():
       reqs.append((10303,fv(1,int(aid))+fv(2,qtype)+fv(3,1))); meta.append((main_kind,tid,aid)); main_req_count+=1
     else:
      reqs.append((10303,fv(1,int(aid))+fv(2,qtype)+fv(3,1))); meta.append((main_kind,tid,aid)); main_req_count+=1
+   if tp_plan:
+    reqs,meta,tp_inserted=_with_tutorial_pull(reqs,meta,tp_plan,str(tid))
+    if not tp_inserted:
+     raise RuntimeError('tutorial pull request not inserted after cost-grant action')
    rows=state.run(rp,base.login(acct)+reqs) if a.db_mode else rp.run(acct,base.login(acct)+reqs)
    L=len(base.login(acct))
    delivered_ids=set(_letter_23002_ids(rows[:L]))
@@ -2632,6 +2974,14 @@ def main():
       echo=base.get_var_from(base.parse_fields(reps[0]),2)
       if echo!=info.get('target_minute'):
        errs.append(f"time {owner} action {aid}: 20013 slip echo {echo} != {info.get('target_minute')}")
+    elif kind=='tutorial_pull':
+     reps=base.replies_of(row,10721)
+     if not reps:
+      errs.append(f'tutorial_pull {owner} wait {aid}: missing 10721')
+     else:
+      for b in reps:
+       res=base.get_var(b,1)
+       if res not in (None,0): bad_reply.append((owner,aid,res))
     elif kind!='map':
      reps=_action_ack_replies(row,aid)
      if not reps: errs.append(f'{kind} {owner} action {aid}: missing 10304')
@@ -2643,9 +2993,11 @@ def main():
    if a.db_mode:
     pr=state.progress()
     prg=state.prog()
+    roster=state.roster()
    else:
     pr=json.loads((data/f'progress_{acct}.json').read_text())
     prg=json.loads((data/f'prog_{acct}.json').read_text())
+    roster=_read_json(data/f'progress_{acct}_chars.json') or []
    done_state=(int(tid) in prg.get('completed_tasks',[])) if as_side_main else task_finished(pr,prg,tid)
    for p in dep_ids:
     if int(p) not in prg.get('completed_tasks',[]): errs.append(f'type20 prerequisite {p} did not finish')
@@ -2660,6 +3012,10 @@ def main():
     ev,probs=_item_handin_evidence(info,rows,L,tasks,steps,acts,pr,prg,seeded_items)
     ih_evidence.append(ev); ih_errors.extend(probs)
    errs.extend(ih_errors)
+   tp_evidence=None; tp_errors=[]
+   if tp_plan:
+    tp_evidence,tp_errors=_tutorial_pull_evidence(tp_plan,rows,L,pr,prg,roster,seeded_items)
+    errs.extend(tp_errors)
    re_ok=True; dup_finish=False; reconnect_checked=False
    ordered_driver=drive_world_time or drive_item_handin
    snap_before=_state_snapshot(data,acct,state=state if a.db_mode else None) if ordered_driver else None
@@ -2744,6 +3100,8 @@ def main():
      "world_time_fallback_reason":wt_fallback_reason,"world_time_waits":wt_evidence,
      "item_handin_driver":"ordered_type1_type2" if drive_item_handin else ("legacy_seed_fallback" if ih_has_item else None),
      "item_handin_fallback_reason":ih_fallback_reason,"item_handin_waits":ih_evidence,
+     "tutorial_pull_driver":"real_10720_pool1001_single" if tp_plan else None,
+     "tutorial_pull":tp_evidence,
      "delivery_trigger_tasks":sorted({str(s['task_id']) for s in trigger_specs}),
      "delivery_trigger_fixture_kind":EVENT3_TRIGGER_FIXTURE_KIND if trigger_specs else None,
      "letter_23002_login_ids":sorted(delivered_ids),
@@ -2798,7 +3156,7 @@ def main():
  by_status=collections.Counter(r['status'] for r in results)
  lines=["# Executable quest progression results","",
   f"Generated {time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())} against port {a.port} using isolated seeded accounts (protocol-level simulation; not real-client verification).","",
-  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason; the only automatic trigger fixture is the explicit proved mapping 21001/31150092/11010: 21001 activates authored predecessor 11010 at step 0 as an explicit completion-affecting fixture `pre_activated_event3_trigger_task`, labeled seeded_prerequisite/fixture-assisted while still requiring the real 23002/23003; no other pair guesses a trigger, unproved rows keep the exact deferral reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; provisional Lorin compatibility recorded separately). A single-wait type26 row is retired only for the explicitly verified quest 31081 (no letter wait): a real ordered 20012 request at the wait step with no seeded world_time; every other type26 row (including 11017 and rows combining type26 with a letter wait) keeps the legacy seeded fixture. A single type2 hand-in row is retired only for the explicitly verified quest 31015: ordered real type1 reward actions grant its exact cost items and the real type2 10303 report spends them, with no seeded inventory; every other type2/3 row keeps the legacy seeded inventory fixture. Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
+  "Current reusable drivers: client action reports (0), reward/start/case actions (1, 7, 8, 15, 35), referenced-completed-task waits (20) driven by completing the referenced task through its own authored actions as an active side task, real letter reply/read waits (41/50) via 23005/23003 when the authored Event=3 letter is delivered by an active task and the exact option is derivable from authored tables (undelivered or ambiguous rows deferred not_drivable with the exact reason; the only automatic trigger fixture is the explicit proved mapping 21001/31150092/11010: 21001 activates authored predecessor 11010 at step 0 as an explicit completion-affecting fixture `pre_activated_event3_trigger_task`, labeled seeded_prerequisite/fixture-assisted while still requiring the real 23002/23003; no other pair guesses a trigger, unproved rows keep the exact deferral reason), and the fixture-assisted 41012 affinity chain (11002 -> 11003 -> 41005 -> 41012 with a real 10720 pool 1001 single tutorial pull at 11002's type3 ownership wait, whose cost item 21100001 x1 is granted by authored type1 reward action 1100205900 through the live 10303/reward path rather than seeded, plus a real 10402 shop purchase, real 23005 letter reply, type53 quota preparation at 41012003, pre-gift type42 block and real 22306 gift; no pointer handoff to 41005, no seeded completed tasks/rewards, but 11003 case stage 1002103 is staged finished and side tasks are activated; no seeded 11041004 unlock item or roster character). A single-wait type26 row is retired only for the explicitly verified quest 31081 (no letter wait): a real ordered 20012 request at the wait step with no seeded world_time; every other type26 row (including 11017 and rows combining type26 with a letter wait) keeps the legacy seeded fixture. A single type2 hand-in row is retired only for the explicitly verified quest 31015: ordered real type1 reward actions grant its exact cost items and the real type2 10303 report spends them, with no seeded inventory; every other type2/3 row keeps the legacy seeded inventory fixture. Per-run fixture provenance is emitted from actual seed writes. Quests needing map/scene transitions, case stages, timers, ownership, shop/letter, or dungeon-clear hooks are classified not_drivable with the exact reason.","",
   "| Status | Quests |","|---|---:|"]
  for k,v in sorted(by_status.items()): lines.append(f"| {k} | {v} |")
  fails=[r for r in results if r['status'] in ('failed','error')]

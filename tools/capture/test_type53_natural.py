@@ -2,8 +2,11 @@
 """Focused fixture-assisted type53/type42 affinity chain test for quest 41012.
 
 Runs the framework's 41012 driver against the running local server:
-  11002 (newcomer 1004 granted at step entry, type20 side tasks 91001/91003
-  driven through their authored actions)
+  11002 (authored type1 reward action 1100205900 grants cost item 21100001 x1
+  through the live 10303/reward path; the driver sends a real 10720 pool 1001
+  single tutorial pull at the 1100206101 type3 ownership wait, which grants
+  character 1004 and emits 11002 FINISH/11003 start; type20 side tasks
+  91001/91003 are driven through their authored actions)
   -> 11003 (real 10402 shop purchase for step 11003040)
   -> 41005 (real 23005 reply to letter 31150007; action 4100500400 grants
              gift item 21900006)
@@ -20,8 +23,8 @@ tasks 91001/91003 active as side tasks, and 11003's authored case stage 1002103
 are seeded. Stage 1002103 is treated as completion-affecting (it satisfies
 11003's type18 case wait without driving evidence-board clues), so the result
 must be fixture-assisted/seeded_prerequisite rather than natural_driver.
-Provisional Lorin compatibility (11002 step-entry scripted character unlock)
-is recorded separately from fixture provenance.
+Character 1004 comes from the real 10720 tutorial pull, not a seeded unlock
+item or roster entry.
 
 Usage:
   python tools/capture/test_type53_natural.py [--port 41000] [--data-dir data]
@@ -138,14 +141,37 @@ def main():
               f"staged case seed metadata wrong: {seed.get('case_stages_seeded')} / {seed.get('staged_case_completion_affecting')}")
         check(seed.get('fixture_writes') == writes,
               'result fixture_writes diverged from detail.seed.fixture_writes')
-        # Provisional Lorin compatibility is recorded separately, never as natural conformance.
+        # Real tutorial pull replaces the retired provisional step-entry unlock.
         provisional = result.get('provisional_compatibility') or []
-        check(any(isinstance(p, dict) and str(p.get('task_id')) == '11002'
-                  and p.get('character_id') == 1004
-                  and p.get('conformance_verified') is False
-                  and 'provisional' in str(p.get('note', '')).lower()
-                  for p in provisional),
-              f"provisional Lorin compatibility not recorded separately: {provisional}")
+        check(provisional == [],
+              f"provisional Lorin compatibility must no longer be claimed: {provisional}")
+        tpl = result.get('tutorial_pull') or {}
+        check(tpl.get('driver') == 'real_10720_pool1001_single'
+              and tpl.get('grant_action') == '1100205900'
+              and tpl.get('wait_action') == '1100206101'
+              and tpl.get('pool_id') == 1001
+              and tpl.get('cost') == [21100001, 1],
+              f"tutorial pull plan/evidence wrong: {tpl}")
+        pe = tpl.get('pull_event') or {}
+        check(pe.get('reply_10721') is True and pe.get('result') == 0
+              and pe.get('cost_reply') == [21100001, 1]
+              and pe.get('newcomer_1004') is True
+              and pe.get('award_11041004') is True
+              and pe.get('cost_bag_change_10212_reason46') is True
+              and pe.get('finish_owner') is True,
+              f"tutorial pull event evidence wrong: {pe}")
+        ge = tpl.get('grant_event') or {}
+        check(ge.get('ack_10304') is True and ge.get('bag_change_10212') is True
+              and ge.get('award_10217') is True,
+              f"tutorial cost-grant evidence wrong: {ge}")
+        check(tpl.get('persisted_roster_1004_count') == 1
+              and tpl.get('persisted_cost_item_count') == 0
+              and tpl.get('persisted_unlock_item_in_bag') == 0
+              and tpl.get('persisted_finished') is True,
+              f"tutorial persisted evidence wrong: {tpl}")
+        check(seed.get('tutorial_recruitment', {}).get('grant_action') == '1100205900'
+              and seed.get('tutorial_recruitment', {}).get('wait_action') == '1100206101',
+              f"tutorial plan not recorded in seed detail: {seed.get('tutorial_recruitment')}")
         # Audit contract: emitted metadata must classify as fixture-assisted, not natural/unknown.
         audit_report = audit.verify_report(
             {'generated': '2026-12-27T00:00:00Z', 'tested_commit': 'test',
@@ -232,7 +258,7 @@ def main():
     print('PASS: fixture-assisted type53/type42 chain 41012 finished 11002 -> 11003 -> 41005 -> 41012 '
           '(quota prepared once, pre-gift blocked, gift consumed quota, finish persisted, '
           'reconnect/post-finish duplicates inert; staged case 1002103 declared completion-affecting, '
-          'per-run fixture provenance emitted, provisional Lorin compatibility recorded separately)')
+          'per-run fixture provenance emitted, real 10720 tutorial pull/cost-grant evidence recorded)')
     return 0
 
 

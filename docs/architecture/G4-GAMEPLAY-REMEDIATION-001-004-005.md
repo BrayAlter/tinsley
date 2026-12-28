@@ -110,3 +110,14 @@ Tests:
   only the deterministic first pool-1001 tutorial single pull is evidenced.
 - Legacy 10304 echo paths outside `on_server_wait` were not rewritten; the new
   server-wait method is shared by all server-target wait progressions.
+- Follow-up sweep regression fix: client-initiated letter/gift wait types
+  (41 letter reply, 42 affinity gift, 50 letter read) still emit the expected
+  10304 action echo via `on_action_update`/`on_action_update_side`, while
+  passive/auto-completed waits (3,6,18,20,31,36,46,52,53,54) emit 10302 only.
+  Focused tests cover both paths; `cargo test -p tinsley-server` is 386 passed,
+  0 failed.
+- The 910-task sweep driver now performs the real first-Revelation pool-1001
+  `10720` single pull for task 11002 after the authored cost-grant action
+  `1100205900` awards item 21100001 x1; it no longer relies on the removed
+  early 1004 grant or a seeded 11041004 item. 11002/41012 smoke passes; fixture
+  provenance records the real pull/cost path.

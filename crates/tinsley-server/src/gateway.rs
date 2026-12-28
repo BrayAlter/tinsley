@@ -11362,6 +11362,17 @@ fn deliver_story_letters_active(
     changed
 }
 
+/// Client-initiated letter/gift waits (`41` reply, `42` affinity gift,
+/// `50` read): the captured server baseline answers these in the same burst as
+/// the triggering letter/gift command with a `10304` action echo plus `10302`
+/// progress, so `progress_server_waits` must use `on_action_update(_side)`.
+/// All other wait types (ownership, reputation gate, map arrival, shop,
+/// references, ...) are passive and emit `10302` only via
+/// `on_server_wait(_side)`.
+fn server_wait_echoes_action_update(server_target_type: u32) -> bool {
+    matches!(server_target_type, 41 | 42 | 50)
+}
+
 fn progress_server_waits(
     engine: &tasks::TaskEngine,
     st: &mut tasks::TaskState,
@@ -11402,7 +11413,17 @@ fn progress_server_waits(
             ) {
                 continue;
             }
-            let out = if side_task {
+            let out = if server_wait_echoes_action_update(def.server_target_type) {
+                // Client-initiated letter/gift waits keep the baseline 10304
+                // echo + 10302 progress in the same burst as the triggering
+                // command. Side cursors use the `_side` variant so throwaway
+                // side states never start main successors.
+                if side_task {
+                    engine.on_action_update_side(st, aid, st.task_type, 1)
+                } else {
+                    engine.on_action_update(st, aid, st.task_type, 1)
+                }
+            } else if side_task {
                 engine.on_server_wait_side(st, aid)
             } else {
                 engine.on_server_wait(st, aid)
@@ -16742,6 +16763,84 @@ mod gameplay_remediation_tests {
             .collect()
     }
 
+    fn action_echoes(frames: &[(u32, Vec<u8>)]) -> Vec<(u64, u32)> {
+        frames
+            .iter()
+            .filter(|(c, _)| *c == tasks::CMD_SC_TASK_ACTION_UPDATE)
+            .map(|(_, body)| {
+                let f = proto::parse_fields(body);
+                (
+                    proto::field_varint(&f, 2).unwrap_or(0),
+                    proto::field_varint(&f, 4).unwrap_or(0) as u32,
+                )
+            })
+            .collect()
+    }
+
+    fn progress_frames(frames: &[(u32, Vec<u8>)]) -> Vec<(u32, u32)> {
+        frames
+            .iter()
+            .filter(|(c, _)| *c == tasks::CMD_SC_TASK_PROGRESS_NTF)
+            .map(|(_, body)| {
+                let (tid, update, _step) = update_frame(body);
+                (tid, update)
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assert_letter_wait_echo(
+        engine: &TaskEngine,
+        dir: &Path,
+        account: &str,
+        items: &mut Vec<(u32, u32)>,
+        roster: &[u32],
+        pstate: &crate::progression::State,
+        tid: u32,
+        sid: u32,
+        aid: u64,
+        companion: Option<u64>,
+        next_sid: u32,
+        side: bool,
+    ) {
+        let mut st = state_at(engine, tid, sid);
+        if let Some(c) = companion {
+            st.progress.insert(c, 1);
+        }
+        let mut frames = Vec::new();
+        assert!(
+            progress_server_waits(
+                engine,
+                &mut st,
+                pstate,
+                items,
+                roster,
+                100_001_001_001,
+                dir,
+                account,
+                &mut frames,
+                false,
+                side,
+            ),
+            "task {tid} step {sid}: satisfied wait {aid} must progress"
+        );
+        let echoes = action_echoes(&frames);
+        assert!(
+            echoes.contains(&(aid, 1)),
+            "task {tid} step {sid}: missing 10304 echo/progress for {aid}: {echoes:?}"
+        );
+        assert!(
+            progress_frames(&frames).contains(&(tid, tasks::UPDATE_NORMAL)),
+            "task {tid} step {sid}: missing 10302 step advance: {:?}",
+            progress_frames(&frames)
+        );
+        assert_eq!(
+            st.step_id(&engine.tables),
+            Some(next_sid as u64),
+            "task {tid} must advance from step {sid} to {next_sid}"
+        );
+    }
+
     #[test]
     fn progression_sweep_after_10855_crosses_lv16_finalizes_99988_starts_successors_once() {
         init_tables();
@@ -17238,5 +17337,241 @@ mod gameplay_remediation_tests {
             !conds.contains(&111_002_101),
             "unowned 1502 must not emit 111002101"
         );
+    }
+
+    #[test]
+    fn letter_and_gift_wait_types_echo_10304_while_passive_types_stay_10302_only() {
+        for t in [41u32, 42, 50] {
+            assert!(
+                server_wait_echoes_action_update(t),
+                "client-initiated letter/gift wait type {t} must echo 10304"
+            );
+        }
+        for t in [3u32, 6, 18, 20, 31, 36, 46, 52, 53, 54] {
+            assert!(
+                !server_wait_echoes_action_update(t),
+                "passive wait type {t} must stay 10302-only"
+            );
+        }
+    }
+
+    #[test]
+    fn letter_wait_sweep_type41_and_type50_echo_10304_with_10302_step_advance() {
+        init_tables();
+        let engine = engine();
+        let dir = tmp_dir("letter_echo");
+        let account = "letter_echo_acct";
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let roster: Vec<u32> = vec![1001];
+
+        // Type 41 reply waits: sweep tasks 41005, 41002, 111001 (p2=0 single
+        // authored option 46001), 111005, 111008 and 111014. Steps with a
+        // companion client action (`OpenLetterUI`) have that companion already
+        // reported, matching the captured companion-then-reply order.
+        let mut replied = crate::progression::State::default();
+        replied.letters_replied.push((31150007, 5001));
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &replied, 41005, 41005009, 4100500900, None, 41005001, false);
+
+        let mut replied = crate::progression::State::default();
+        replied.letters_replied.push((31150008, 6001));
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &replied, 41002, 41002009, 4100200900, None, 41002010, false);
+
+        let mut replied = crate::progression::State::default();
+        replied.letters_replied.push((31150009, 46001));
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &replied, 111001, 111001001, 11100100101, Some(11100100100), 111001002, false);
+
+        let mut replied = crate::progression::State::default();
+        replied.letters_replied.push((31150058, 20001));
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &replied, 111005, 111005001, 11100500101, Some(11100500100), 111005002, false);
+
+        let mut replied = crate::progression::State::default();
+        replied.letters_replied.push((31150066, 24001));
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &replied, 111008, 111008002, 11100800200, Some(11100800201), 111008003, false);
+
+        let mut replied = crate::progression::State::default();
+        replied.letters_replied.push((31150074, 28001));
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &replied, 111014, 111014001, 11101400101, Some(11101400100), 111014013, false);
+
+        // Type 50 read waits: 21001 (main), 111004/111017 (same-step
+        // companion already reported), 80801 (side cursor; side-successor
+        // suppression must not start a main successor).
+        let mut read = crate::progression::State::default();
+        read.letters_read.push(31150092);
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &read, 21001, 21001002, 2100100200, None, 21001003, false);
+
+        let mut read = crate::progression::State::default();
+        read.letters_read.push(31150056);
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &read, 111004, 111004002, 11100400200, Some(11100400201), 111004003, false);
+
+        let mut read = crate::progression::State::default();
+        read.letters_read.push(31150078);
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &read, 111017, 111017001, 11101700101, Some(11101700100), 111017002, false);
+
+        let mut read = crate::progression::State::default();
+        read.letters_read.push(31150091);
+        assert_letter_wait_echo(&engine, &dir, account, &mut items, &roster, &read, 80801, 80801002, 8080100200, None, 80801010, true);
+
+        // Passive type-50 row stays pending (no 10304, no 10302).
+        let pending = crate::progression::State::default();
+        let mut st = state_at(&engine, 21001, 21001002);
+        let mut frames = Vec::new();
+        assert!(!progress_server_waits(&engine, &mut st, &pending, &mut items, &roster, 100_001_001_001, &dir, account, &mut frames, false, false));
+        assert!(frames.is_empty());
+        assert_eq!(st.step_id(&engine.tables), Some(21001002));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn affinity_gift_wait_type42_echoes_10304_with_10302_step_advance() {
+        init_tables();
+        let engine = engine();
+        let dir = tmp_dir("gift_echo");
+        let account = "gift_echo_acct";
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let roster: Vec<u32> = vec![1001];
+
+        let mut store = crate::affinity_quest::Store::default();
+        store.quotas.insert(
+            "4101200300".into(),
+            crate::affinity_quest::QuotaEntry {
+                task_id: 41012,
+                action_id: 4101200300,
+                recipient: 1004,
+                step_idx: 2,
+                original_count: 1,
+                remaining: 0,
+                consumed: 1,
+                prepared: true,
+            },
+        );
+        crate::affinity_quest::save(&dir, account, &store).unwrap();
+
+        let mut st = state_at(&engine, 41012, 41012003);
+        // Type-53 quota preparation already progressed in the same step.
+        st.progress.insert(4101200300, 1);
+        let pstate = crate::progression::State::default();
+        let mut frames = Vec::new();
+        assert!(progress_server_waits(&engine, &mut st, &pstate, &mut items, &roster, 100_001_001_001, &dir, account, &mut frames, false, false));
+        let echoes = action_echoes(&frames);
+        assert!(
+            echoes.contains(&(4101200301, 1)),
+            "type42 gift wait must echo 10304: {echoes:?}"
+        );
+        assert!(progress_frames(&frames).contains(&(41012, tasks::UPDATE_NORMAL)));
+        assert_eq!(st.step_id(&engine.tables), Some(41012004));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_command_sweep_letter_waits_emit_10304_echo_and_10302_progress() {
+        init_tables();
+        let engine = engine();
+        let dir = tmp_dir("letter_sweep");
+        let account = "letter_sweep_acct";
+        let mut pstate = crate::progression::State::default();
+        let side_st = state_at(&engine, 80801, 80801002);
+        pstate
+            .side_tasks
+            .insert("80801".into(), crate::progression::SideTask::from_state(&side_st));
+        let mut task_state = Some(state_at(&engine, 41005, 41005009));
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster: Vec<u32> = vec![1001];
+        let mut wallet = pstate.wallet(1);
+        let mut char_state: HashMap<u64, (u32, u32)> = HashMap::new();
+        let mut ach = crate::achievements::State::load(&dir, account);
+        let mut pending: Vec<(u32, Vec<u8>)> = Vec::new();
+        let before = progression_change_digest(
+            &pstate,
+            &items,
+            &roster,
+            wallet,
+            &char_state,
+            task_state.as_ref(),
+        );
+        // Simulate a 23005 reply (41005) and 23003 read (80801) before the
+        // single post-command sweep.
+        pstate.letters_replied.push((31150007, 5001));
+        pstate.letters_read.push(31150091);
+        let (changed, frames) = progression_post_command_sweep(
+            Some(&engine),
+            Some(before),
+            &mut pstate,
+            &mut items,
+            &mut roster,
+            &mut wallet,
+            &mut char_state,
+            &mut ach,
+            &mut task_state,
+            &dir,
+            account,
+            100_001_001_001,
+            0,
+            1,
+            b"",
+            b"",
+            false,
+            &mut pending,
+            1,
+        );
+        assert!(changed);
+        let echoes = action_echoes(&frames);
+        assert!(
+            echoes.contains(&(4100500900, 1)),
+            "main type41 wait echo missing: {echoes:?}"
+        );
+        assert!(
+            echoes.contains(&(8080100200, 1)),
+            "side type50 wait echo missing: {echoes:?}"
+        );
+        let prog = progress_frames(&frames);
+        assert!(
+            prog.iter().any(|(t, up)| *t == 41005 && *up == tasks::UPDATE_NORMAL),
+            "main 10302 step advance missing: {prog:?}"
+        );
+        assert!(
+            prog.iter().any(|(t, up)| *t == 80801 && *up == tasks::UPDATE_NORMAL),
+            "side 10302 step advance missing: {prog:?}"
+        );
+        assert_eq!(
+            task_state.as_ref().and_then(|s| s.step_id(&engine.tables)),
+            Some(41005001)
+        );
+        let saved = pstate.side_tasks.get("80801").expect("side task persisted");
+        assert_eq!(saved.to_state().step_id(&engine.tables), Some(80801010));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn passive_type6_team_level_wait_emits_only_10302_no_10304() {
+        init_tables();
+        let engine = engine();
+        let dir = tmp_dir("passive6");
+        let account = "passive6_acct";
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let roster: Vec<u32> = vec![1001];
+        let mut pstate = crate::progression::State::default();
+        pstate.team_level = 15;
+
+        // Below the gate: pending, no frames.
+        let mut st = state_at(&engine, 99988, 9998801);
+        let mut frames = Vec::new();
+        assert!(!progress_server_waits(&engine, &mut st, &pstate, &mut items, &roster, 100_001_001_001, &dir, account, &mut frames, false, true));
+        assert!(frames.is_empty());
+        assert_eq!(st.step_id(&engine.tables), Some(9998801));
+
+        // At the gate (type 6, side cursor): 10302 progress/FINISH only.
+        pstate.team_level = 16;
+        let mut frames = Vec::new();
+        assert!(progress_server_waits(&engine, &mut st, &pstate, &mut items, &roster, 100_001_001_001, &dir, account, &mut frames, false, true));
+        assert!(
+            action_echoes(&frames).is_empty(),
+            "passive type6 must not emit 10304: {:?}",
+            action_echoes(&frames)
+        );
+        assert!(advance_frames(&engine, &frames).contains(&(99988, tasks::UPDATE_FINISH)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1103,10 +1103,14 @@ class Prep:
             return
         creds = json.loads(creds_path.read_text(encoding="utf-8")).get("accounts") or []
         by_label = {a["label"]: a for a in creds}
-        primary = by_label.get("primary")
-        secondary = by_label.get("secondary")
+        probe_label = getattr(self.args, "probe_label", "primary") or "primary"
+        refusal_label = getattr(self.args, "refusal_label", "secondary") or "secondary"
+        primary = by_label.get(probe_label)
+        secondary = by_label.get(refusal_label)
+        if secondary is primary:
+            secondary = None
         if not primary:
-            self.check("probe_accounts", False, "no primary account registered")
+            self.check("probe_accounts", False, f"no {probe_label} account registered")
             return
 
         self.evidence.mkdir(parents=True, exist_ok=True)
@@ -1362,6 +1366,10 @@ def build_parser():
     ap.add_argument("--account-count", type=int, default=DEFAULT_ACCOUNT_COUNT,
                     help="disposable accounts to register (1..4; default 2: primary+secondary)")
     ap.add_argument("--skip-probe", action="store_true", help="skip the short DB-mode gate login probe in --prepare")
+    ap.add_argument("--probe-label", default="primary",
+                    help="credential label for the positive login/welcome probe (default primary; use a disposable account to avoid touching the owner account)")
+    ap.add_argument("--refusal-label", default="secondary",
+                    help="credential label for the wrong-password refusal probe (default secondary)")
     ap.add_argument("--json-out", default=None, help="also write the readiness report JSON here")
     ap.add_argument("--no-evidence", action="store_true", help="do not write the evidence report")
     return ap
