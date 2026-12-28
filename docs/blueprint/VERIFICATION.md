@@ -316,3 +316,18 @@ See `FINAL-BUG-FIX-AND-POLISH.md`, `catalog-description-audit.json` and
 Python resolver tests 9 passed; Rust workspace debug 326 passed; frontend
 TypeScript clean and production build succeeded; final release tests and
 gameplay sweep results are in the document addendum.
+
+
+## Final mail claim-state correction verification (2026-12-28, commit `8a7bf93`)
+
+See `FINAL-CLAIM-STATE-CORRECTION.md` for the owner acceptance record on
+`b574497`, the capture-backed root cause, the targeted server correction, and
+the isolated verification handover. Summary: `cargo test --workspace` debug and
+release both exited 0 (`tinsley-server`: 294 passed, 0 failed in each profile);
+acceptance environment unit tests 29 passed; `validate_gameplay_data.py`
+reported 16 required datasets valid; `check_catalog_drift.py` exited 0;
+protected saves 2,135 baseline entries unchanged; isolated quest smoke task
+1001 passed; stage preflight 15 of 15 checks passed with 463 encrypted pak
+keys; resource check passed 1,881 of 1,881 files; recording prestart passed;
+readiness exited 0. The full 910-task sweep was not rerun for this targeted
+mail-only server change; its accepted baseline (807/45/58/0) is preserved.

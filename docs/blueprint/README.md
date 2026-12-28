@@ -219,3 +219,13 @@ rarity ranges, centralized description resolver with unit/plural validation,
 explicit authored set-effect conflicts, collapsed selector technical details,
 simplified character configuration, themed Welcome Mail controls and shared
 postcard preview.
+
+
+## Final real-client claim-state correction
+
+See `FINAL-CLAIM-STATE-CORRECTION.md` for the complete owner acceptance record
+on `b574497`, the evidence-backed mail list pagination and claim-state root
+cause, the targeted server correction in `8a7bf93`, the added regression
+coverage, and the isolated verification handover. The approved Gilded Workshop
+visual implementation, continued-scroll attachment selector, Service Ledger
+layout, and all previously accepted behaviors are preserved.
