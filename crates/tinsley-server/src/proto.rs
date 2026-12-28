@@ -2154,15 +2154,33 @@ pub fn sc_mail_list(mails: &[(u64, &[(u32, u32)], &str, &str)]) -> Vec<u8> {
     b
 }
 
-/// 20601 with explicit sender/timestamps (owned dynamic admin mails from
-/// Sparrow Post, `blueprint/mail.json`). Same wire shape as `sc_mail_list`.
-pub fn sc_mail_list_wire(mails: &[MailWire<'_>]) -> Vec<u8> {
+pub fn sc_mail_list_wire_paged(
+    mails: &[MailWire<'_>],
+    from_mail_id: u64,
+    count: i32,
+) -> Vec<u8> {
     let mut b = Vec::new();
-    put_varint_field(&mut b, 2, u64::MAX);
+    if from_mail_id != 0 {
+        put_varint_field(&mut b, 1, from_mail_id);
+    }
+    if count < 0 {
+        // Initial / full-list sync: field 2 < 0 tells the client to append.
+        put_varint_field(&mut b, 2, u64::MAX);
+    } else {
+        // Paged older-mail response: echo the positive page count so the
+        // client uses its prepend path and marks IsGetAllOldMails when empty.
+        put_varint_field(&mut b, 2, count as u64);
+    }
     for m in mails {
         put_bytes_field_always(&mut b, 3, &mail_entry_wire(m));
     }
     b
+}
+
+/// 20601 with explicit sender/timestamps (owned dynamic admin mails from
+/// Sparrow Post, `blueprint/mail.json`). Same wire shape as `sc_mail_list`.
+pub fn sc_mail_list_wire(mails: &[MailWire<'_>]) -> Vec<u8> {
+    sc_mail_list_wire_paged(mails, 0, -1)
 }
 
 pub const CMD_SC_MAIL_ADD_DEL: u32 = 20612;
