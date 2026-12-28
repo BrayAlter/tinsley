@@ -1109,6 +1109,11 @@ pub async fn create(
     Json(req): Json<CreateReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "local file checkpoint creation is unavailable in database mode; database-mode snapshots are not implemented in Blueprint",
+        ));
+    }
     if !is_safe_account(&req.account) {
         return Err(ApiError::bad_request("invalid account name"));
     }
@@ -1175,6 +1180,11 @@ pub async fn clone_checkpoint(
     Json(req): Json<CloneReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "local file checkpoint cloning is unavailable in database mode; database-mode snapshots are not implemented in Blueprint",
+        ));
+    }
     if req.confirm != "CLONE" {
         return Err(ApiError::bad_request("confirm must be \"CLONE\""));
     }
@@ -1385,6 +1395,11 @@ pub async fn restore(
     Json(req): Json<RestoreReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "local file checkpoint restore is unavailable in database mode; database-mode snapshots are not implemented in Blueprint",
+        ));
+    }
     if req.confirm != "RESTORE" {
         return Err(ApiError::bad_request("confirm must be \"RESTORE\""));
     }

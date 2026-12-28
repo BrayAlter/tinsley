@@ -73,6 +73,174 @@ impl Environment {
     }
 }
 
+/// Explicit Blueprint database-mode gate configuration.
+///
+/// Default (disabled) behavior is unchanged file mode. Database mode requires
+/// `TINSLEY_BLUEPRINT_DB_MODE=1` plus a `TINSLEY_BLUEPRINT_DATABASE_URL` that
+/// uses the least-privilege `tinsley_blueprint` role. Account UI mutations
+/// additionally require a loopback server account API URL and a scoped service
+/// token. URLs and tokens are never printed in `Debug` output or logs.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DbModeConfig {
+    pub enabled: bool,
+    pub database_url: Option<String>,
+    pub account_api_url: Option<String>,
+    pub service_token: Option<String>,
+}
+
+impl std::fmt::Debug for DbModeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbModeConfig")
+            .field("enabled", &self.enabled)
+            .field("database_url", &self.database_url.as_ref().map(|_| "<redacted>"))
+            .field("account_api_url", &self.account_api_url)
+            .field("service_token", &self.service_token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl DbModeConfig {
+    /// Build and validate the database gate from raw environment values.
+    /// Pure function so gate tests do not mutate process environment.
+    pub fn from_raw(
+        mode: Option<&str>,
+        database_url: Option<&str>,
+        account_api_url: Option<&str>,
+        service_token: Option<&str>,
+    ) -> Result<Self, String> {
+        let mode = mode.map(str::trim).filter(|s| !s.is_empty());
+        let database_url = database_url.map(str::trim).filter(|s| !s.is_empty());
+        let account_api_url = account_api_url.map(str::trim).filter(|s| !s.is_empty());
+        let service_token = service_token.map(str::trim).filter(|s| !s.is_empty());
+        let any_db_setting =
+            database_url.is_some() || account_api_url.is_some() || service_token.is_some();
+        let Some(mode) = mode else {
+            if any_db_setting {
+                return Err(
+                    "TINSLEY_BLUEPRINT_DB_MODE must be set to 1 when database-mode settings are provided; refusing to start (no silent file-mode fallback)".into(),
+                );
+            }
+            return Ok(Self::default());
+        };
+        if mode != "1" {
+            return Err(
+                "invalid TINSLEY_BLUEPRINT_DB_MODE value (only '1' enables database mode; unset/empty keeps default file mode)".into(),
+            );
+        }
+        let Some(database_url) = database_url else {
+            return Err(
+                "TINSLEY_BLUEPRINT_DB_MODE=1 requires TINSLEY_BLUEPRINT_DATABASE_URL for the tinsley_blueprint role; refusing to start (no silent file-mode fallback)".into(),
+            );
+        };
+        Self::validate_database_url(database_url)?;
+        if let Some(url) = account_api_url {
+            Self::validate_account_api_url(url)?;
+        }
+        if let Some(token) = service_token {
+            if account_api_url.is_none() {
+                return Err(
+                    "TINSLEY_SERVER_SERVICE_TOKEN is set without TINSLEY_SERVER_ACCOUNT_API_URL; refusing to start with an unusable account-API gate".into(),
+                );
+            }
+            if token.len() > 512 || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err("TINSLEY_SERVER_SERVICE_TOKEN is invalid; refusing to start".into());
+            }
+        }
+        Ok(Self {
+            enabled: true,
+            database_url: Some(database_url.to_string()),
+            account_api_url: account_api_url.map(|s| s.trim_end_matches('/').to_string()),
+            service_token: service_token.map(|s| s.to_string()),
+        })
+    }
+
+    /// Validate that a database URL is a shell-free PostgreSQL URL using the
+    /// `tinsley_blueprint` role. The URL is never echoed in errors.
+    pub fn validate_database_url(url: &str) -> Result<(), String> {
+        if url.len() > 4096 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("TINSLEY_BLUEPRINT_DATABASE_URL is malformed; refusing to start".into());
+        }
+        let rest = url
+            .strip_prefix("postgresql://")
+            .or_else(|| url.strip_prefix("postgres://"))
+            .ok_or_else(|| {
+                "TINSLEY_BLUEPRINT_DATABASE_URL must be a postgresql:// URL; refusing to start".to_string()
+            })?;
+        let authority = rest.split(['/', '?']).next().unwrap_or("");
+        let userinfo = authority
+            .rsplit_once('@')
+            .map(|(u, _)| u)
+            .ok_or_else(|| {
+                "TINSLEY_BLUEPRINT_DATABASE_URL must include credentials for the tinsley_blueprint role; refusing to start".to_string()
+            })?;
+        let user = userinfo.split(':').next().unwrap_or("");
+        if user != "tinsley_blueprint" {
+            return Err(
+                "TINSLEY_BLUEPRINT_DATABASE_URL must use the least-privilege tinsley_blueprint role; refusing to start".into(),
+            );
+        }
+        if rest
+            .split(['/', '?'])
+            .nth(1)
+            .map(|p| p.is_empty())
+            .unwrap_or(true)
+        {
+            return Err("TINSLEY_BLUEPRINT_DATABASE_URL must include the database name; refusing to start".into());
+        }
+        Ok(())
+    }
+
+    /// Validate that the optional server account API URL is loopback HTTP(S).
+    pub fn validate_account_api_url(url: &str) -> Result<(), String> {
+        if url.len() > 512 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("TINSLEY_SERVER_ACCOUNT_API_URL is malformed; refusing to start".into());
+        }
+        let rest = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("https://"))
+            .ok_or_else(|| {
+                "TINSLEY_SERVER_ACCOUNT_API_URL must be an http(s):// loopback URL; refusing to start".to_string()
+            })?;
+        if rest.contains('@') {
+            return Err("TINSLEY_SERVER_ACCOUNT_API_URL must not contain credentials; refusing to start".into());
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = if let Some(stripped) = authority.strip_prefix('[') {
+            stripped.split(']').next().unwrap_or("")
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || host == "127.0.0.1"
+            || host == "::1";
+        if !loopback || host.is_empty() {
+            return Err(
+                "TINSLEY_SERVER_ACCOUNT_API_URL must be a loopback address (127.0.0.1, localhost or [::1]); refusing to start".into(),
+            );
+        }
+        if let Some((_, port)) = authority.rsplit_once(':') {
+            if !port.is_empty() && port.parse::<u16>().is_err() {
+                return Err("TINSLEY_SERVER_ACCOUNT_API_URL has an invalid port; refusing to start".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Test/embedding helper: build an enabled configuration programmatically.
+    pub fn enabled_for_test(
+        database_url: &str,
+        account_api_url: Option<&str>,
+        service_token: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::from_raw(
+            Some("1"),
+            Some(database_url),
+            account_api_url,
+            service_token,
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub environment: Environment,
@@ -96,6 +264,8 @@ pub struct Config {
     pub probe_system: bool,
     /// Test/bootstrap override read from TINSLEY_BLUEPRINT_OWNER_PASSWORD.
     pub bootstrap_password: Option<String>,
+    /// Explicit database-mode gate (disabled by default; default file mode unchanged).
+    pub db: DbModeConfig,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -197,6 +367,22 @@ impl Config {
             );
         }
 
+        let mode_raw = env::var("TINSLEY_BLUEPRINT_DB_MODE").ok();
+        let db_url_raw = env::var("TINSLEY_BLUEPRINT_DATABASE_URL").ok();
+        let account_api_raw = env::var("TINSLEY_SERVER_ACCOUNT_API_URL").ok();
+        let token_raw = env::var("TINSLEY_SERVER_SERVICE_TOKEN").ok();
+        let db = DbModeConfig::from_raw(
+            mode_raw.as_deref(),
+            db_url_raw.as_deref(),
+            account_api_raw.as_deref(),
+            token_raw.as_deref(),
+        )?;
+        if db.enabled && environment == Environment::Live {
+            return Err(
+                "Blueprint database mode is isolated-development only and refuses TINSLEY_BLUEPRINT_ENVIRONMENT=live".into(),
+            );
+        }
+
         Ok(Self {
             environment,
             host: var("TINSLEY_BLUEPRINT_HOST", "127.0.0.1"),
@@ -223,6 +409,7 @@ impl Config {
             recorder_bin,
             probe_system: var_opt("TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE").is_none(),
             bootstrap_password: var_opt("TINSLEY_BLUEPRINT_OWNER_PASSWORD"),
+            db,
         })
     }
 
@@ -253,6 +440,7 @@ impl Config {
             recorder_bin: default_bin,
             probe_system: false,
             bootstrap_password: var_opt("TINSLEY_BLUEPRINT_OWNER_PASSWORD"),
+            db: DbModeConfig::default(),
         }
     }
 
@@ -353,6 +541,96 @@ mod tests {
         assert_eq!(live.label(), "Live Tinsley");
         assert!(live.is_live());
         assert_eq!(live.to_json()["is_live"], true);
+    }
+
+    #[test]
+    fn database_mode_gate_is_explicit_and_fails_closed() {
+        // Default: no DB vars => file mode unchanged.
+        let disabled = DbModeConfig::from_raw(None, None, None, None).unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled, DbModeConfig::default());
+
+        // Any DB setting without explicit mode=1 fails closed (no silent fallback).
+        let err = DbModeConfig::from_raw(
+            None,
+            Some("postgresql://tinsley_blueprint:pw@127.0.0.1:55432/tinsley_dev"),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("TINSLEY_BLUEPRINT_DB_MODE"), "{err}");
+        let err = DbModeConfig::from_raw(None, None, Some("http://127.0.0.1:18081"), None)
+            .unwrap_err();
+        assert!(err.contains("no silent file-mode fallback"), "{err}");
+
+        // Invalid mode values fail closed.
+        assert!(DbModeConfig::from_raw(Some("0"), None, None, None).is_err());
+        assert!(DbModeConfig::from_raw(Some("true"), None, None, None).is_err());
+
+        // Missing URL or wrong role fails closed.
+        assert!(DbModeConfig::from_raw(Some("1"), None, None, None).is_err());
+        let wrong_role = DbModeConfig::from_raw(
+            Some("1"),
+            Some("postgresql://tinsley_server:pw@127.0.0.1:55432/tinsley_dev"),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(wrong_role.contains("tinsley_blueprint"), "{wrong_role}");
+        assert!(
+            DbModeConfig::from_raw(Some("1"), Some("mysql://tinsley_blueprint:pw@h/db"), None, None)
+                .is_err()
+        );
+        assert!(DbModeConfig::from_raw(
+            Some("1"),
+            Some("postgresql://tinsley_blueprint:pw@127.0.0.1:55432/"),
+            None,
+            None
+        )
+        .is_err());
+
+        // Account API URL must be loopback http(s), token requires URL.
+        assert!(DbModeConfig::from_raw(
+            Some("1"),
+            Some("postgresql://tinsley_blueprint:pw@127.0.0.1:55432/tinsley_dev"),
+            Some("http://10.0.0.5:18081"),
+            None
+        )
+        .is_err());
+        assert!(DbModeConfig::from_raw(
+            Some("1"),
+            Some("postgresql://tinsley_blueprint:pw@127.0.0.1:55432/tinsley_dev"),
+            Some("http://user:pw@127.0.0.1:18081"),
+            None
+        )
+        .is_err());
+        assert!(DbModeConfig::from_raw(
+            Some("1"),
+            Some("postgresql://tinsley_blueprint:pw@127.0.0.1:55432/tinsley_dev"),
+            None,
+            Some("tsvc_secret")
+        )
+        .is_err());
+
+        // Valid explicit gate with loopback account API.
+        let valid = DbModeConfig::from_raw(
+            Some(" 1 "),
+            Some("postgresql://tinsley_blueprint:secretpw@127.0.0.1:55432/tinsley_dev?sslmode=disable"),
+            Some("http://localhost:18081/"),
+            Some("tsvc_secret_token"),
+        )
+        .unwrap();
+        assert!(valid.enabled);
+        assert_eq!(
+            valid.account_api_url.as_deref(),
+            Some("http://localhost:18081")
+        );
+        // Debug output never leaks URL credentials or tokens.
+        let shown = format!("{valid:?}");
+        assert!(!shown.contains("secretpw"), "{shown}");
+        assert!(!shown.contains("tinsley_blueprint:secretpw"), "{shown}");
+        assert!(!shown.contains("tsvc_secret_token"), "{shown}");
+        assert!(shown.contains("<redacted>"));
     }
 
     #[test]

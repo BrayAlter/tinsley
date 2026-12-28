@@ -106,29 +106,34 @@ fn ach_file(data_dir: &Path, account: &str) -> PathBuf {
 impl State {
     pub fn load(data_dir: &Path, account: &str) -> State {
         let mut st = State { progress: HashMap::new(), completed: HashSet::new(), claimed: HashSet::new(), claimed_groups: HashSet::new(), finish_time: HashMap::new() };
-        if let Ok(raw) = std::fs::read(ach_file(data_dir, account)) {
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                for (key, set) in [("completed", &mut st.completed), ("claimed", &mut st.claimed), ("claimed_groups", &mut st.claimed_groups)] {
-                    if let Some(arr) = v.get(key).and_then(|a| a.as_array()) {
-                        for x in arr {
-                            if let Some(n) = x.as_u64() {
-                                set.insert(n as u32);
-                            }
+        let raw_value: Option<serde_json::Value> = if crate::g3::db_mode_active() {
+            crate::g3::get_achievements()
+        } else {
+            std::fs::read(ach_file(data_dir, account))
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        };
+        if let Some(v) = raw_value {
+            for (key, set) in [("completed", &mut st.completed), ("claimed", &mut st.claimed), ("claimed_groups", &mut st.claimed_groups)] {
+                if let Some(arr) = v.get(key).and_then(|a| a.as_array()) {
+                    for x in arr {
+                        if let Some(n) = x.as_u64() {
+                            set.insert(n as u32);
                         }
                     }
                 }
-                if let Some(obj) = v.get("progress").and_then(|p| p.as_object()) {
-                    for (k, val) in obj {
-                        if let (Ok(id), Some(n)) = (k.parse::<u32>(), val.as_u64()) {
-                            st.progress.insert(id, n as u32);
-                        }
+            }
+            if let Some(obj) = v.get("progress").and_then(|p| p.as_object()) {
+                for (k, val) in obj {
+                    if let (Ok(id), Some(n)) = (k.parse::<u32>(), val.as_u64()) {
+                        st.progress.insert(id, n as u32);
                     }
                 }
-                if let Some(obj) = v.get("finish_time").and_then(|p| p.as_object()) {
-                    for (k, val) in obj {
-                        if let (Ok(id), Some(n)) = (k.parse::<u32>(), val.as_u64()) {
-                            st.finish_time.insert(id, n);
-                        }
+            }
+            if let Some(obj) = v.get("finish_time").and_then(|p| p.as_object()) {
+                for (k, val) in obj {
+                    if let (Ok(id), Some(n)) = (k.parse::<u32>(), val.as_u64()) {
+                        st.finish_time.insert(id, n);
                     }
                 }
             }
@@ -156,6 +161,10 @@ impl State {
             ft.insert(id.to_string(), serde_json::json!(self.finish_time[&id]));
         }
         let body = serde_json::json!({ "completed": comp, "claimed": cl, "claimed_groups": cg, "progress": prog, "finish_time": ft });
+        if crate::g3::db_mode_active() {
+            let _ = crate::g3::set_achievements(body);
+            return;
+        }
         if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
             let _ = std::fs::write(ach_file(data_dir, account), bytes);
         }

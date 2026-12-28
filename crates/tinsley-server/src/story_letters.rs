@@ -47,6 +47,12 @@ pub fn store_path(data_dir: &Path, account: &str) -> std::path::PathBuf {
 }
 
 pub fn load(data_dir: &Path, account: &str) -> LetterStore {
+    if crate::g3::db_mode_active() {
+        return crate::g3::get_document("story_letters")
+            .and_then(|v| serde_json::from_value::<LetterStore>(v).ok())
+            .filter(|s| s.schema == 1)
+            .unwrap_or_default();
+    }
     let path = store_path(data_dir, account);
     std::fs::read(&path)
         .ok()
@@ -56,6 +62,17 @@ pub fn load(data_dir: &Path, account: &str) -> LetterStore {
 }
 
 pub fn save(data_dir: &Path, account: &str, store: &LetterStore) -> std::io::Result<()> {
+    if crate::g3::db_mode_active() {
+        let v = serde_json::to_value(store)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        if crate::g3::set_document("story_letters", v) {
+            return Ok(());
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "database-mode game session context unavailable",
+        ));
+    }
     let path = store_path(data_dir, account);
     let bytes = serde_json::to_vec_pretty(store)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;

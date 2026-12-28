@@ -388,6 +388,28 @@ pub(crate) fn commit(
     mut frames: Vec<(u32, Vec<u8>)>,
     bag_changed: bool,
 ) -> bool {
+    if crate::g3::db_mode_active() {
+        // Database mode: no account save files are read, written or rolled
+        // back here. The command-boundary G3 commit transaction is the atomic
+        // persistence boundary; helper saves only update the task-local cache.
+        if bag_changed && pg::save_bag(ctx.data_dir, ctx.account, &new_items).is_err() {
+            tracing::warn!("bag save failed in database mode");
+            return false;
+        }
+        if pg::save_roster_file(ctx.data_dir, ctx.account, &new_roster).is_err() {
+            tracing::warn!("roster save failed in database mode");
+            return false;
+        }
+        if new_state.save(ctx.data_dir, ctx.account).is_err() {
+            tracing::warn!("progression save failed in database mode");
+            return false;
+        }
+        *ctx.state = new_state;
+        *ctx.items = new_items;
+        *ctx.roster = new_roster;
+        ctx.extra.append(&mut frames);
+        return true;
+    }
     let progress_path = ctx
         .data_dir
         .join(crate::progress::Progress::file_for(ctx.account));

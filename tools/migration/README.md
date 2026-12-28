@@ -191,5 +191,39 @@ Tests use only temporary synthetic fixtures (including a 2,135 top-level JSON
 regression corpus and a small synthetic-copy read-only dry-run); they never
 read or write repository `data/`.
 
-See `docs/operations/LEGACY-MIGRATION-FOUNDATION.md` for the corpus definition,
-measured counts and credential enrollment boundary.
+See `docs/operations/LEGACY-MIGRATION-FOUNDATION.md` for the G2 corpus
+definition, measured counts and credential enrollment boundary, and
+`docs/operations/LEGACY-MIGRATION-G3.md` for the G3 runtime envelope
+transformation, import planning and state reconciliation.
+
+## G3 envelope, planning and reconciliation
+
+`g3_envelope.py` (exposed through `legacy_migrate.py`) adds read-only G3
+tooling; the G2 commands above are unchanged.
+
+```bash
+# Build per-account schema_version 1 runtime envelopes + manifest.
+python tools/migration/legacy_migrate.py build-envelopes \
+  --data-dir data --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3 \
+  [--account-map account-map.json] [--strict]
+
+# Dry-run only: list tinsley-db g3-import-state commands (never executed).
+python tools/migration/legacy_migrate.py plan-import \
+  --manifest <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/manifest.json \
+  --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/plan
+
+# Reconcile source envelopes against state files/dir/export (no DB or secrets
+# required); optional --db-url uses read-only psql.
+python tools/migration/legacy_migrate.py reconcile-state \
+  --manifest <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/manifest.json \
+  --state-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3 \
+  --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/reconcile
+```
+
+`build-envelopes` writes `envelopes/<account_key>.json`, `manifest.json` and
+`build-envelopes-summary.txt`. `plan-import` writes `g3-import-plan.json` and
+`g3-import-plan-summary.txt` (`dry_run_only: true`, `executed: false`).
+`reconcile-state` writes `g3-reconcile-report.json` / summary when `--out-dir`
+is supplied. Protected accounts, unowned records and quarantined accounts are
+excluded from envelope writing and import plans. Tests:
+`python -m unittest discover -s tools/migration/tests -p "test_*.py"`.

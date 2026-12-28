@@ -183,11 +183,379 @@ fn view(p: &EconomyProfile) -> Value {
     })
 }
 
+fn virtual_default_profile() -> EconomyProfile {
+    EconomyProfile {
+        id: "default".into(),
+        name: "Default".into(),
+        version: 1,
+        description: "Baseline economy with no Blueprint overrides.".into(),
+        is_default: true,
+        created_at_ms: 0,
+        activated_at_ms: None,
+        fields: BTreeMap::new(),
+    }
+}
+
+async fn db_load_profiles(rt: &crate::db::DbRuntime) -> ApiResult<(String, Vec<EconomyProfile>)> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT profile_id, profile FROM admin.economy_profiles \
+         ORDER BY created_at ASC, profile_id ASC",
+    )
+    .fetch_all(rt.pool())
+    .await
+    .map_err(|_| ApiError::internal("economy profile database read failed"))?;
+    let mut profiles = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let value: Value = row
+            .try_get("profile")
+            .map_err(|_| ApiError::internal("economy profile decode failed"))?;
+        let p: EconomyProfile = serde_json::from_value(value)
+            .map_err(|_| ApiError::internal("economy profile row is corrupt"))?;
+        profiles.push(p);
+    }
+    if !profiles.iter().any(|p| p.id == "default" || p.is_default) {
+        profiles.insert(0, virtual_default_profile());
+    }
+    let active_row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT profile_id FROM admin.economy_active WHERE singleton")
+            .fetch_optional(rt.pool())
+            .await
+            .map_err(|_| ApiError::internal("economy active pointer read failed"))?;
+    let active = active_row
+        .flatten()
+        .filter(|id| profiles.iter().any(|p| p.id == *id))
+        .unwrap_or_else(|| {
+            profiles
+                .iter()
+                .find(|p| p.is_default)
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| "default".to_string())
+        });
+    Ok((active, profiles))
+}
+
+async fn db_lookup_profile(
+    tx: &mut sqlx::PgConnection,
+    id: &str,
+) -> ApiResult<Option<EconomyProfile>> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT profile FROM admin.economy_profiles WHERE profile_id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("economy profile database read failed"))?;
+    match row {
+        Some(row) => {
+            let value: Value = row
+                .try_get("profile")
+                .map_err(|_| ApiError::internal("economy profile decode failed"))?;
+            let p: EconomyProfile = serde_json::from_value(value)
+                .map_err(|_| ApiError::internal("economy profile row is corrupt"))?;
+            Ok(Some(p))
+        }
+        None => Ok(None),
+    }
+}
+
+async fn db_load_profiles_tx(
+    tx: &mut sqlx::PgConnection,
+) -> ApiResult<(String, Vec<EconomyProfile>)> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT profile_id, profile FROM admin.economy_profiles \
+         ORDER BY created_at ASC, profile_id ASC FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("economy profile database read failed"))?;
+    let mut profiles = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let value: Value = row
+            .try_get("profile")
+            .map_err(|_| ApiError::internal("economy profile decode failed"))?;
+        let p: EconomyProfile = serde_json::from_value(value)
+            .map_err(|_| ApiError::internal("economy profile row is corrupt"))?;
+        profiles.push(p);
+    }
+    if !profiles.iter().any(|p| p.id == "default" || p.is_default) {
+        profiles.insert(0, virtual_default_profile());
+    }
+    let active_row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT profile_id FROM admin.economy_active WHERE singleton FOR UPDATE")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("economy active pointer read failed"))?;
+    let active = active_row
+        .flatten()
+        .unwrap_or_else(|| "default".to_string());
+    Ok((active, profiles))
+}
+
+async fn db_update_profile(
+    st: &Arc<AppState>,
+    auth: &AuthUser,
+    id: &str,
+    req: UpdateProfileReq,
+) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let mut tx = rt
+        .store
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("economy profile transaction failed"))?;
+    let Some(mut p) = db_lookup_profile(&mut tx, id).await? else {
+        return Err(ApiError::not_found("profile not found"));
+    };
+    // Validate uniqueness against all other DB profiles (and the implicit
+    // default profile when no DB default row exists).
+    let has_db_default: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM admin.economy_profiles \
+         WHERE profile_id = 'default' OR profile->>'is_default' = 'true')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("economy profile query failed"))?;
+    if let Some(n) = &req.name {
+        let n = n.trim();
+        if n.is_empty() || n.chars().count() > 64 {
+            return Err(ApiError::bad_request("name must be 1..=64 characters"));
+        }
+        let other_rows = sqlx::query(
+            "SELECT profile FROM admin.economy_profiles WHERE profile_id <> $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("economy profile query failed"))?;
+        use sqlx::Row;
+        let mut duplicate = !has_db_default && n == "Default";
+        for row in &other_rows {
+            let value: Value = row
+                .try_get("profile")
+                .map_err(|_| ApiError::internal("economy profile decode failed"))?;
+            if let Ok(other) = serde_json::from_value::<EconomyProfile>(value) {
+                if other.name == n {
+                    duplicate = true;
+                    break;
+                }
+            }
+        }
+        if duplicate {
+            return Err(ApiError::conflict("a profile with that name already exists"));
+        }
+        p.name = n.to_string();
+    }
+    if let Some(d) = req.description {
+        p.description = d;
+    }
+    p.fields = req.fields;
+    p.version += 1;
+    let value = serde_json::to_value(&p).map_err(ApiError::from)?;
+    sqlx::query("UPDATE admin.economy_profiles SET profile = $2 WHERE profile_id = $1")
+        .bind(id)
+        .bind(&value)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("economy profile update failed"))?;
+    let active = db_load_profiles_tx(&mut tx).await?.0;
+    if active == id {
+        sqlx::query(
+            "UPDATE admin.economy_active SET active_version = $1, updated_by = $2 \
+             WHERE singleton",
+        )
+        .bind(p.version as i64)
+        .bind(&auth.username)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("economy active pointer update failed"))?;
+    }
+    crate::db::admin_audit_in_tx(
+        &mut tx,
+        &auth.username,
+        &auth.role_str,
+        "economy.profile_update",
+        Some(id),
+        json!({ "version": p.version, "active": active == id }),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("economy profile commit failed"))?;
+    let out = view(&p);
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "economy.profile_update",
+        id,
+        "ok",
+        "profile updated in admin.economy_profiles",
+    );
+    Ok(Json(out))
+}
+
+async fn db_activate_profile(
+    st: &Arc<AppState>,
+    auth: &AuthUser,
+    id: &str,
+) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let mut tx = rt
+        .store
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("economy profile transaction failed"))?;
+    let now = now_ms();
+    let active_id: String;
+    if id == "default" && db_lookup_profile(&mut tx, "default").await?.is_none() {
+        sqlx::query(
+            "UPDATE admin.economy_active SET profile_id = NULL, active_version = NULL, \
+             updated_by = $1 WHERE singleton",
+        )
+        .bind(&auth.username)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("economy active pointer update failed"))?;
+        active_id = "default".to_string();
+    } else {
+        let Some(mut p) = db_lookup_profile(&mut tx, id).await? else {
+            return Err(ApiError::not_found("profile not found"));
+        };
+        p.activated_at_ms = Some(now);
+        let value = serde_json::to_value(&p).map_err(ApiError::from)?;
+        sqlx::query("UPDATE admin.economy_profiles SET profile = $2 WHERE profile_id = $1")
+            .bind(id)
+            .bind(&value)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("economy profile update failed"))?;
+        sqlx::query(
+            "UPDATE admin.economy_active SET profile_id = $1, active_version = $2, \
+             updated_by = $3 WHERE singleton",
+        )
+        .bind(id)
+        .bind(p.version as i64)
+        .bind(&auth.username)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("economy active pointer update failed"))?;
+        active_id = id.to_string();
+    }
+    crate::db::admin_audit_in_tx(
+        &mut tx,
+        &auth.username,
+        &auth.role_str,
+        "economy.profile_activate",
+        Some(&active_id),
+        json!({ "active_profile_id": active_id }),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("economy profile commit failed"))?;
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "economy.profile_activate",
+        &active_id,
+        "ok",
+        "profile activated in admin.economy_active; unsupported fields are not applied by the server",
+    );
+    Ok(Json(json!({
+        "active_profile_id": active_id,
+        "database_mode": true,
+    })))
+}
+
+async fn db_deactivate_profile(st: &Arc<AppState>, auth: &AuthUser) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let mut tx = rt
+        .store
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("economy profile transaction failed"))?;
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT profile_id, profile FROM admin.economy_profiles \
+         WHERE profile_id = 'default' OR profile->>'is_default' = 'true' \
+         ORDER BY (profile_id = 'default') DESC LIMIT 1 FOR UPDATE",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("economy profile query failed"))?;
+    let now = now_ms();
+    let (active_id, active_version): (Option<String>, Option<i64>) = match row {
+        Some(row) => {
+            let profile_id: String = row.try_get("profile_id").unwrap_or_default();
+            let value: Value = row
+                .try_get("profile")
+                .map_err(|_| ApiError::internal("economy profile decode failed"))?;
+            let mut p: EconomyProfile = serde_json::from_value(value)
+                .map_err(|_| ApiError::internal("economy profile row is corrupt"))?;
+            p.activated_at_ms = Some(now);
+            let updated = serde_json::to_value(&p).map_err(ApiError::from)?;
+            sqlx::query("UPDATE admin.economy_profiles SET profile = $2 WHERE profile_id = $1")
+                .bind(&profile_id)
+                .bind(&updated)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| ApiError::internal("economy profile update failed"))?;
+            (Some(profile_id), Some(p.version as i64))
+        }
+        None => (None, None),
+    };
+    sqlx::query(
+        "UPDATE admin.economy_active SET profile_id = $1, active_version = $2, \
+         updated_by = $3 WHERE singleton",
+    )
+    .bind(&active_id)
+    .bind(active_version)
+    .bind(&auth.username)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("economy active pointer update failed"))?;
+    let display_id = active_id.clone().unwrap_or_else(|| "default".to_string());
+    crate::db::admin_audit_in_tx(
+        &mut tx,
+        &auth.username,
+        &auth.role_str,
+        "economy.profile_deactivate",
+        Some(&display_id),
+        json!({ "active_profile_id": display_id }),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("economy profile commit failed"))?;
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "economy.profile_deactivate",
+        &display_id,
+        "ok",
+        "reverted to default profile in admin.economy_active",
+    );
+    Ok(Json(json!({
+        "active_profile_id": display_id,
+        "database_mode": true,
+    })))
+}
+
 pub async fn list(
     State(st): State<Arc<AppState>>,
     auth: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
+    if let Some(rt) = &st.db {
+        let (active, profiles) = db_load_profiles(rt).await?;
+        let profile_views: Vec<Value> = profiles.iter().map(view).collect();
+        return Ok(Json(json!({
+            "active_profile_id": active,
+            "profiles": profile_views,
+            "database_mode": true,
+            "source": "admin.economy_profiles+admin.economy_active",
+        })));
+    }
     let file = load_profiles(&st.store).map_err(ApiError::internal)?;
     let active = load_active(&st.store).map_err(ApiError::internal)?;
     let profiles: Vec<Value> = file.profiles.iter().map(view).collect();
@@ -215,6 +583,63 @@ pub async fn create(
     let name = req.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 {
         return Err(ApiError::bad_request("name must be 1..=64 characters"));
+    }
+    if let Some(rt) = &st.db {
+        let profile = EconomyProfile {
+            id: format!("eco_{}", random_hex(6)),
+            name,
+            version: 1,
+            description: req.description,
+            is_default: false,
+            created_at_ms: now_ms(),
+            activated_at_ms: None,
+            fields: req.fields,
+        };
+        let value = serde_json::to_value(&profile).map_err(ApiError::from)?;
+        let mut tx = rt
+            .store
+            .begin()
+            .await
+            .map_err(|_| ApiError::internal("economy profile transaction failed"))?;
+        let (_active, existing) = db_load_profiles_tx(&mut tx).await?;
+        if existing.iter().any(|p| p.name == profile.name) {
+            return Err(ApiError::conflict("a profile with that name already exists"));
+        }
+        sqlx::query(
+            "INSERT INTO admin.economy_profiles (profile_id, profile, created_by) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(&profile.id)
+        .bind(&value)
+        .bind(&auth.username)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("economy profile insert failed"))?;
+        crate::db::admin_audit_in_tx(
+            &mut tx,
+            &auth.username,
+            &auth.role_str,
+            "economy.profile_create",
+            Some(&profile.id),
+            json!({ "name": profile.name, "version": profile.version }),
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::internal("economy profile commit failed"))?;
+        let out = view(&profile);
+        st.store.append_audit(
+            &auth.username,
+            &auth.role_str,
+            "economy.profile_create",
+            &profile.id,
+            "ok",
+            &format!(
+                "created profile '{}' v{} in admin.economy_profiles",
+                profile.name, profile.version
+            ),
+        );
+        return Ok(Json(out));
     }
     let _g = st.store.lock();
     let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
@@ -264,6 +689,9 @@ pub async fn update(
     Json(req): Json<UpdateProfileReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
+    if st.db.is_some() {
+        return db_update_profile(&st, &auth, &id, req).await;
+    }
     let _g = st.store.lock();
     let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
     if let Some(n) = &req.name {
@@ -327,6 +755,9 @@ pub async fn activate(
     if req.confirm.as_deref() != Some("ACTIVATE PROFILE") {
         return Err(ApiError::bad_request("confirm must be \"ACTIVATE PROFILE\""));
     }
+    if st.db.is_some() {
+        return db_activate_profile(&st, &auth, &id).await;
+    }
     let _g = st.store.lock();
     let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
     let _ = load_active_file(&st.store).map_err(ApiError::internal)?;
@@ -362,6 +793,9 @@ pub async fn deactivate(
     Path(_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
+    if st.db.is_some() {
+        return db_deactivate_profile(&st, &auth).await;
+    }
     let _g = st.store.lock();
     let mut file = load_profiles(&st.store).map_err(ApiError::internal)?;
     let _ = load_active_file(&st.store).map_err(ApiError::internal)?;

@@ -1,7 +1,10 @@
 //! Tinsley Blueprint backend: independent Axum service implementing
 //! docs/blueprint/API-CONTRACT.md.
 
+#![recursion_limit = "256"]
+
 pub mod api_archive;
+pub mod api_accounts;
 pub mod api_auth;
 pub mod api_brand;
 pub mod api_catalog;
@@ -20,6 +23,7 @@ pub mod auth;
 pub mod catalog;
 pub mod config;
 pub mod data;
+pub mod db;
 pub mod entities;
 pub mod error;
 pub mod metadata;
@@ -82,6 +86,8 @@ pub struct BpLogEntry {
 pub struct AppState {
     pub cfg: Config,
     pub store: Store,
+    /// Present only when the explicit Blueprint database-mode gate is enabled.
+    pub db: Option<Arc<db::DbRuntime>>,
     pub sessions: Mutex<HashMap<String, Session>>,
     pub limiter: Mutex<HashMap<String, RateState>>,
     pub started_ms: i64,
@@ -96,19 +102,53 @@ pub struct AppState {
 
 impl AppState {
     pub async fn new(cfg: Config) -> std::io::Result<Arc<Self>> {
+        // Explicit database mode connects and verifies schema before creating
+        // any local state; connection/schema failures abort startup with no
+        // fallback to file mode.
+        let db = if cfg.db.enabled {
+            match db::connect(&cfg.db).await {
+                Ok(rt) => {
+                    tracing::info!(
+                        target_tables = "admin.welcome_*|admin.reward_policy_*|admin.economy_*",
+                        views = "game.v_account_summary|ops.v_online_sessions",
+                        account_api_configured = rt.account_api_configured(),
+                        "Blueprint database mode enabled (tinsley_blueprint role; no local game-state JSON writes)"
+                    );
+                    Some(rt)
+                }
+                Err(e) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("database mode startup failed: {e}"),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         let store = Store::new(cfg.clone())?;
-        let migration = api_mail::migrate_mail_file_with_store(&store);
-        if migration.migrated {
+        if db.is_none() {
+            let migration = api_mail::migrate_mail_file_with_store(&store);
+            if migration.migrated {
+                tracing::info!(
+                    migrated_rows = migration.migrated_rows,
+                    delivery_history_rows = migration.delivery_history_rows,
+                    state_fallback_rows = migration.state_fallback_rows,
+                    needs_review_rows = migration.needs_review_rows,
+                    "migrated admin mail.json to schema 2 recipient snapshots"
+                );
+            }
+            for warning in &migration.warnings {
+                tracing::warn!(warning = %warning, "admin mail migration warning");
+            }
+            api_rewards::ensure_policy_file(&store);
+            api_economy::ensure_economy_file(&store);
+        } else {
+            // Local Blueprint admin auth/audit state stays under bp_dir; shared
+            // game/admin JSON files are never initialized or written in DB mode.
             tracing::info!(
-                migrated_rows = migration.migrated_rows,
-                delivery_history_rows = migration.delivery_history_rows,
-                state_fallback_rows = migration.state_fallback_rows,
-                needs_review_rows = migration.needs_review_rows,
-                "migrated admin mail.json to schema 2 recipient snapshots"
+                "Blueprint database mode: skipping local mail.json migration and reward/economy JSON file initialization"
             );
-        }
-        for warning in &migration.warnings {
-            tracing::warn!(warning = %warning, "admin mail migration warning");
         }
         let bootstrap = store.ensure_bootstrap_admin()?;
         if let Some(p) = bootstrap {
@@ -117,8 +157,6 @@ impl AppState {
                 "created initial owner account; password written to bootstrap file"
             );
         }
-        api_rewards::ensure_policy_file(&store);
-        api_economy::ensure_economy_file(&store);
         let build = compute_build(&cfg);
         let metadata = metadata::Metadata::load(&cfg);
         let metrics_history = api_monitor::load_history_tail(
@@ -128,6 +166,7 @@ impl AppState {
         Ok(Arc::new(Self {
             cfg,
             store,
+            db,
             sessions: Mutex::new(HashMap::new()),
             limiter: Mutex::new(HashMap::new()),
             started_ms: now_ms(),
@@ -351,6 +390,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Players
         .route("/api/players", get(api_players::list_players))
         .route("/api/players/{account}", get(api_players::get_player))
+        // Database-mode account management (explicitly unavailable in file mode)
+        .route("/api/accounts", get(api_accounts::list))
+        .route("/api/accounts/{id}", get(api_accounts::detail))
+        .route("/api/accounts/{id}/status", post(api_accounts::set_status))
+        .route(
+            "/api/accounts/{id}/sessions/revoke",
+            post(api_accounts::revoke_sessions),
+        )
+        .route(
+            "/api/accounts/{id}/credential-reset",
+            post(api_accounts::credential_reset),
+        )
+        .route("/api/accounts/invites", post(api_accounts::create_invite))
         .route(
             "/api/players/{account}/dev/items",
             post(api_players::dev_items),

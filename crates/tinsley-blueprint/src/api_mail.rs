@@ -855,6 +855,11 @@ pub async fn send(
     Json(req): Json<SendReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "Sparrow Post bulk send writes local mail.json and is unavailable in database mode; use the server-owned mail/admin flow (Welcome test mail uses admin.mail_* tables)",
+        ));
+    }
     if req.confirm != "SEND" {
         return Err(ApiError::bad_request("confirm must be \"SEND\""));
     }

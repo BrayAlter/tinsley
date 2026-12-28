@@ -9,6 +9,7 @@ mod battle_codec;
 mod cases;
 mod config;
 mod gateway;
+mod g3;
 mod handshake;
 mod http_dir;
 mod item_spend;

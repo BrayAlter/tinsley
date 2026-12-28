@@ -286,6 +286,9 @@ pub fn account_has_existing_save(data_dir: &Path, account: &str) -> bool {
 /// registered account. Idempotent per account; refuses existing accounts and
 /// disabled/invalid templates.
 pub fn ensure_entitlement_for_new_account(data_dir: &Path, account: &str) -> Option<u64> {
+    if crate::g3::db_mode_active() {
+        return None;
+    }
     if account.is_empty() {
         return None;
     }
@@ -376,7 +379,7 @@ pub fn deliveries_for(
 /// Mark matching welcome deliveries claimed; called after claim_mail_items
 /// persists the per-account MailState.
 pub fn mark_claimed(data_dir: &Path, ids: &[u64]) {
-    if ids.is_empty() {
+    if ids.is_empty() || crate::g3::db_mode_active() {
         return;
     }
     let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -404,6 +407,9 @@ pub fn mail_items_for(
     deleted_ids: &[u64],
     now_ms: i64,
 ) -> Vec<(u64, Vec<(u32, u32)>, String, String, String, u64, u64)> {
+    if crate::g3::db_mode_active() {
+        return Vec::new();
+    }
     deliveries_for(data_dir, account, deleted_ids, now_ms)
         .into_iter()
         .map(|d| {

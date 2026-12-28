@@ -90,6 +90,17 @@ fn unlock_read_path(data_dir: &std::path::Path, account: &str) -> std::path::Pat
 }
 
 fn load_unlock_read(data_dir: &std::path::Path, account: &str) -> Vec<u32> {
+    if crate::g3::db_mode_active() {
+        return crate::g3::get_document("unlock_read")
+            .and_then(|v| v.as_array().cloned())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_u64())
+                    .filter_map(|n| u32::try_from(n).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     std::fs::read(unlock_read_path(data_dir, account))
         .ok()
         .and_then(|d| serde_json::from_slice::<Vec<u32>>(&d).ok())
@@ -97,6 +108,10 @@ fn load_unlock_read(data_dir: &std::path::Path, account: &str) -> Vec<u32> {
 }
 
 fn save_unlock_read(data_dir: &std::path::Path, account: &str, read: &[u32]) {
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_document("unlock_read", serde_json::json!(read));
+        return;
+    }
     if let Ok(b) = serde_json::to_vec(read) {
         let _ = std::fs::write(unlock_read_path(data_dir, account), b);
     }
@@ -662,10 +677,16 @@ fn collect_state_path(data_dir: &std::path::Path, account: &str) -> std::path::P
 }
 
 fn load_collect_state(data_dir: &std::path::Path, account: &str) -> CollectState {
-    let mut st = std::fs::read(collect_state_path(data_dir, account))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<CollectState>(&b).ok())
-        .unwrap_or_default();
+    let mut st = if crate::g3::db_mode_active() {
+        crate::g3::get_document("collect")
+            .and_then(|v| serde_json::from_value::<CollectState>(v).ok())
+            .unwrap_or_default()
+    } else {
+        std::fs::read(collect_state_path(data_dir, account))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<CollectState>(&b).ok())
+            .unwrap_or_default()
+    };
     if st.next_id < 1_000_000_000 {
         st.next_id = 1_000_000_000;
     }
@@ -673,6 +694,12 @@ fn load_collect_state(data_dir: &std::path::Path, account: &str) -> CollectState
 }
 
 fn save_collect_state(data_dir: &std::path::Path, account: &str, st: &CollectState) {
+    if crate::g3::db_mode_active() {
+        if let Ok(v) = serde_json::to_value(st) {
+            let _ = crate::g3::set_document("collect", v);
+        }
+        return;
+    }
     let _ = std::fs::write(collect_state_path(data_dir, account), serde_json::to_vec(st).unwrap_or_default());
 }
 
@@ -702,6 +729,11 @@ fn interact_state_path(data_dir: &std::path::Path, account: &str) -> std::path::
 }
 
 fn load_interact_state(data_dir: &std::path::Path, account: &str) -> InteractStateStore {
+    if crate::g3::db_mode_active() {
+        return crate::g3::get_document("interact")
+            .and_then(|v| serde_json::from_value::<InteractStateStore>(v).ok())
+            .unwrap_or_default();
+    }
     std::fs::read(interact_state_path(data_dir, account))
         .ok()
         .and_then(|b| serde_json::from_slice::<InteractStateStore>(&b).ok())
@@ -709,6 +741,12 @@ fn load_interact_state(data_dir: &std::path::Path, account: &str) -> InteractSta
 }
 
 fn save_interact_state(data_dir: &std::path::Path, account: &str, st: &InteractStateStore) {
+    if crate::g3::db_mode_active() {
+        if let Ok(v) = serde_json::to_value(st) {
+            let _ = crate::g3::set_document("interact", v);
+        }
+        return;
+    }
     let _ = std::fs::write(
         interact_state_path(data_dir, account),
         serde_json::to_vec(st).unwrap_or_default(),
@@ -775,6 +813,11 @@ fn npc_interact_path(data_dir: &std::path::Path, account: &str) -> std::path::Pa
 }
 
 fn load_npc_interact_records(data_dir: &std::path::Path, account: &str) -> NpcInteractStore {
+    if crate::g3::db_mode_active() {
+        return crate::g3::get_document("npc_interact")
+            .and_then(|v| serde_json::from_value::<NpcInteractStore>(v).ok())
+            .unwrap_or_default();
+    }
     std::fs::read(npc_interact_path(data_dir, account))
         .ok()
         .and_then(|b| serde_json::from_slice::<NpcInteractStore>(&b).ok())
@@ -795,6 +838,12 @@ fn set_npc_interact_record(
             npc_id,
             interact_state: state,
         });
+    }
+    if crate::g3::db_mode_active() {
+        if let Ok(v) = serde_json::to_value(&st) {
+            let _ = crate::g3::set_document("npc_interact", v);
+        }
+        return;
     }
     let _ = std::fs::write(
         npc_interact_path(data_dir, account),
@@ -954,9 +1003,17 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 fn load_guide_store(data_dir: &std::path::Path, account: &str) -> GuideStore {
+    let db = crate::g3::db_mode_active();
+    let raw_value = if db {
+        crate::g3::get_document("guide")
+    } else {
+        std::fs::read(data_dir.join(format!("guide_{account}.json")))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
     let mut out = GuideStore::default();
-    if let Ok(raw) = std::fs::read(data_dir.join(format!("guide_{account}.json"))) {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+    if let Some(v) = raw_value {
+        {
             if let Some(g) = v.get("guides").and_then(|x| x.as_object()) {
                 for (k, e) in g {
                     if let Ok(id) = k.parse::<u32>() {
@@ -997,6 +1054,10 @@ fn save_guide_store(data_dir: &std::path::Path, account: &str, st: &GuideStore) 
     }
     let rewarded: Vec<u32> = st.rewarded.iter().copied().collect();
     let v = serde_json::json!({"guides": guides, "events": events, "rewarded": rewarded});
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_document("guide", v);
+        return;
+    }
     let _ = std::fs::write(data_dir.join(format!("guide_{account}.json")), v.to_string());
 }
 
@@ -1016,8 +1077,15 @@ struct WorldState {
 
 fn load_world_state(data_dir: &std::path::Path, account: &str) -> WorldState {
     let mut out = WorldState::default();
-    if let Ok(raw) = std::fs::read(data_dir.join(format!("world_{account}.json"))) {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+    let raw_value = if crate::g3::db_mode_active() {
+        crate::g3::get_document("world")
+    } else {
+        std::fs::read(data_dir.join(format!("world_{account}.json")))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
+    if let Some(v) = raw_value {
+        {
             let arr = |key: &str| -> Vec<u64> {
                 v.get(key)
                     .and_then(|x| x.as_array())
@@ -1059,6 +1127,10 @@ fn save_world_state(data_dir: &std::path::Path, account: &str, w: &WorldState) {
         "host_pos": w.host_pos,
         "discovered_subregions": w.discovered_subregions,
     });
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_document("world", v);
+        return;
+    }
     let _ = std::fs::write(data_dir.join(format!("world_{account}.json")), v.to_string());
 }
 
@@ -1231,6 +1303,9 @@ fn login_day_file(data_dir: &std::path::Path, account: &str) -> std::path::PathB
 }
 
 fn load_login_days(data_dir: &std::path::Path, account: &str) -> u32 {
+    if crate::g3::db_mode_active() {
+        return crate::g3::login_days_get().unwrap_or(0);
+    }
     std::fs::read(login_day_file(data_dir, account))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -1239,6 +1314,10 @@ fn load_login_days(data_dir: &std::path::Path, account: &str) -> u32 {
 }
 
 fn touch_login_days(data_dir: &std::path::Path, account: &str) -> u32 {
+    if crate::g3::db_mode_active() {
+        let day_now = (now_secs() / 86_400) as u64;
+        return crate::g3::login_days_touch(day_now).unwrap_or(0);
+    }
     let day_now = (now_secs() / 86_400) as u64;
     let prev = std::fs::read(login_day_file(data_dir, account))
         .ok()
@@ -1419,8 +1498,15 @@ fn newbie_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf 
 
 fn load_newbie_state(data_dir: &std::path::Path, account: &str) -> NewbieState {
     let mut out = NewbieState::default();
-    if let Ok(raw) = std::fs::read(newbie_file(data_dir, account)) {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+    let raw_value = if crate::g3::db_mode_active() {
+        crate::g3::get_document("newbie")
+    } else {
+        std::fs::read(newbie_file(data_dir, account))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
+    if let Some(v) = raw_value {
+        {
             if let Some(nb) = v.get("newbies").and_then(|x| x.as_object()) {
                 for (k, e) in nb {
                     if let Ok(id) = k.parse::<u32>() {
@@ -1466,6 +1552,10 @@ fn save_newbie_state(data_dir: &std::path::Path, account: &str, st: &NewbieState
         sg.insert(id.to_string(), serde_json::json!({"unlocked": e.0, "claimed": e.1}));
     }
     let v = serde_json::json!({"newbies": nb, "stages": sg});
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_document("newbie", v);
+        return;
+    }
     let _ = std::fs::write(newbie_file(data_dir, account), v.to_string());
 }
 
@@ -1563,8 +1653,15 @@ fn load_acttask_state(
     account: &str,
 ) -> HashMap<u32, (u32, bool, bool)> {
     let mut out = HashMap::new();
-    if let Ok(raw) = std::fs::read(acttask_file(data_dir, account)) {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+    let raw_value = if crate::g3::db_mode_active() {
+        crate::g3::get_document("acttask")
+    } else {
+        std::fs::read(acttask_file(data_dir, account))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
+    if let Some(v) = raw_value {
+        {
             if let Some(tasks) = v.get("tasks").and_then(|x| x.as_object()) {
                 for (k, e) in tasks {
                     if let Ok(id) = k.parse::<u32>() {
@@ -1597,6 +1694,10 @@ fn save_acttask_state(
         );
     }
     let v = serde_json::json!({"tasks": tasks});
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_document("acttask", v);
+        return;
+    }
     let _ = std::fs::write(acttask_file(data_dir, account), v.to_string());
 }
 
@@ -2025,6 +2126,24 @@ fn mail_state_file(data_dir: &std::path::Path, account: &str) -> std::path::Path
 
 fn load_mail_state(data_dir: &std::path::Path, account: &str) -> MailState {
     let mut out = MailState::default();
+    if crate::g3::db_mode_active() {
+        if let Some(v) = crate::g3::get_mail_state() {
+            let arr = |k: &str| -> Vec<u64> {
+                v.get(k)
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                    .unwrap_or_default()
+            };
+            out.claimed = arr("claimed");
+            out.deleted = arr("deleted");
+            out.delivered = arr("delivered");
+            out.read = arr("read");
+        }
+        if out.claimed.is_empty() {
+            out.claimed = load_claimed_mails(data_dir, account);
+        }
+        return out;
+    }
     if let Ok(raw) = std::fs::read(mail_state_file(data_dir, account)) {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
             let arr = |k: &str| -> Vec<u64> {
@@ -2052,6 +2171,10 @@ fn save_mail_state(data_dir: &std::path::Path, account: &str, st: &MailState) {
         "delivered": st.delivered,
         "read": st.read,
     });
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_mail_state(v);
+        return;
+    }
     let path = mail_state_file(data_dir, account);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -2401,12 +2524,168 @@ fn static_mail_items() -> Vec<MailItem> {
         .collect()
 }
 
+fn parse_mail_attachments(v: Option<&serde_json::Value>) -> Vec<(u32, u32)> {
+    v.and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|at| {
+                    let item_id = match at.get("item_id") {
+                        Some(serde_json::Value::Number(n)) => n.as_u64(),
+                        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().ok(),
+                        _ => None,
+                    }?;
+                    let count = at.get("count").and_then(|x| x.as_u64()).unwrap_or(1);
+                    if item_id == 0 || item_id > u64::from(u32::MAX) || count == 0 {
+                        return None;
+                    }
+                    Some((
+                        item_id as u32,
+                        count.min(u64::from(u32::MAX)) as u32,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn db_welcome_mail_items(rows: &[serde_json::Value], now_ms: i64) -> Vec<MailItem> {
+    let mut out: Vec<MailItem> = rows
+        .iter()
+        .filter_map(|r| {
+            let id = r.get("mail_id").and_then(|v| v.as_u64())?;
+            let delivered = r
+                .get("delivered_at_ms")
+                .map(|v| !v.is_null())
+                .unwrap_or(false)
+                || r.get("claimed_at_ms").map(|v| !v.is_null()).unwrap_or(false);
+            if !delivered {
+                return None;
+            }
+            if let Some(exp) = r.get("expires_at_ms").and_then(|v| v.as_i64()) {
+                if exp < now_ms {
+                    return None;
+                }
+            }
+            let created_ms = r.get("created_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+            let expires_ms = r.get("expires_at_ms").and_then(|v| v.as_i64());
+            Some(MailItem {
+                id,
+                items: parse_mail_attachments(r.get("attachments")),
+                title: r
+                    .get("subject")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                body: r
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                sender: {
+                    let s = r.get("sender").and_then(|v| v.as_str()).unwrap_or("");
+                    if s.is_empty() {
+                        "Operations Team".to_string()
+                    } else {
+                        s.to_string()
+                    }
+                },
+                sent_at_secs: if created_ms > 0 {
+                    (created_ms / 1000) as u64
+                } else {
+                    1_797_386_400
+                },
+                expires_at_secs: expires_ms
+                    .map(|ms| (ms.max(0) / 1000) as u64)
+                    .unwrap_or(proto::PERMANENT_MAIL_EXPIRES_AT_SECS),
+                claimed: false,
+                read: false,
+            })
+        })
+        .collect();
+    out.sort_by_key(|m| m.id);
+    out
+}
+
+fn db_admin_mail_items(rows: &[serde_json::Value], st: &MailState, now_ms: i64) -> Vec<MailItem> {
+    let mut out: Vec<MailItem> = rows
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("mail_id").and_then(|v| v.as_u64())?;
+            if st.deleted.contains(&id) {
+                return None;
+            }
+            let expires = m.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0);
+            if expires > 0 && expires < now_ms {
+                return None;
+            }
+            let created_ms = m.get("created_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+            Some(MailItem {
+                id,
+                items: parse_mail_attachments(m.get("attachments")),
+                title: m
+                    .get("subject")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                body: m
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                sender: {
+                    let s = m.get("sender").and_then(|v| v.as_str()).unwrap_or("");
+                    if s.is_empty() {
+                        "Blueprint".to_string()
+                    } else {
+                        s.to_string()
+                    }
+                },
+                sent_at_secs: if created_ms > 0 {
+                    (created_ms / 1000) as u64
+                } else {
+                    1_797_386_400
+                },
+                expires_at_secs: if expires > 0 {
+                    (expires / 1000) as u64
+                } else {
+                    proto::PERMANENT_MAIL_EXPIRES_AT_SECS
+                },
+                claimed: false,
+                read: false,
+            })
+        })
+        .collect();
+    out.sort_by_key(|m| m.id);
+    out
+}
+
 /// Static mailbox (ids 1..7, exact order/content) followed by active admin
 /// mails for this account (ids >= 1000, ascending) and Welcome Mail deliveries.
 /// `claimed`/`read` are stamped onto every item from the account MailState so
 /// the 20601/20612 wire entries carry has_rcv_attach (field 11) and open (7).
 fn mail_available(data_dir: &std::path::Path, account: &str, st: &MailState) -> Vec<MailItem> {
     let now_ms = unix_ms() as i64;
+    if crate::g3::db_mode_active() {
+        // Database mode: Welcome/admin mail rows were loaded from the store at
+        // login (immutable snapshot fields). Static authored mail stays local.
+        let mut out: Vec<MailItem> = static_mail_items()
+            .into_iter()
+            .filter(|m| !st.deleted.contains(&m.id))
+            .collect();
+        let admin_rows = crate::g3::admin_rows().unwrap_or_default();
+        out.extend(db_admin_mail_items(&admin_rows, st, now_ms));
+        let welcome_rows = crate::g3::welcome_rows().unwrap_or_default();
+        let welcome: Vec<MailItem> = db_welcome_mail_items(&welcome_rows, now_ms)
+            .into_iter()
+            .filter(|m| !st.deleted.contains(&m.id))
+            .collect();
+        out.extend(welcome);
+        for m in &mut out {
+            m.claimed = st.claimed.contains(&m.id);
+            m.read = st.read.contains(&m.id);
+        }
+        return out;
+    }
     let mut out: Vec<MailItem> = static_mail_items()
         .into_iter()
         .filter(|m| !st.deleted.contains(&m.id))
@@ -2489,6 +2768,9 @@ fn mail_state_lock() -> &'static std::sync::Mutex<()> {
 /// concurrent connections cannot produce duplicate or missed reads. Returns the
 /// number of live sessions that accepted the frame batch.
 pub(crate) fn notify_mail_accounts(data_dir: &std::path::Path, accounts: &[String]) -> usize {
+    if crate::g3::db_mode_active() {
+        return 0;
+    }
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut targets: Vec<String> = Vec::new();
     {
@@ -2539,6 +2821,11 @@ fn build_mail_push_frames(
     account: &str,
 ) -> Vec<(u32, Vec<u8>)> {
     if account.is_empty() {
+        return Vec::new();
+    }
+    if crate::g3::db_mode_active() && !crate::g3::in_session() {
+        // Live notify runs on the HTTP task with no DB gameplay session; fail
+        // closed instead of building file-backed state or writing account files.
         return Vec::new();
     }
     let _build_guard = mail_state_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -2815,7 +3102,9 @@ fn claim_mail_items(
     }
     if !newly.is_empty() {
         save_mail_state(data_dir, account, st);
-        crate::welcome_mail::mark_claimed(data_dir, &newly);
+        if !crate::g3::db_mode_active() {
+            crate::welcome_mail::mark_claimed(data_dir, &newly);
+        }
         *wallet = pstate.wallet(1);
         if let Err(e) = pstate.save(data_dir, account) {
             tracing::warn!("mail: progression save failed: {e}");
@@ -3774,7 +4063,7 @@ const MT_APP: u8 = 5;
 /// Role id handed to the client in SC_Create_Role.
 // Role id of the account whose battle data rows were captured from the
 // official server; the row cipher is bound to (role_id, world_id).
-const ROLE_ID: u64 = 3_641_997_338;
+pub(crate) const ROLE_ID: u64 = 3_641_997_338;
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -3900,7 +4189,10 @@ pub async fn serve(cfg: Config, db: Option<GatewayDb>) -> std::io::Result<()> {
     // fill it in and disconnects remove their entries.
     session_reg_init(&cfg.data_dir);
     if db.is_some() {
+        crate::g3::set_process_db_mode(true);
         info!("G2 database account mode: CS_Account_Login uses tinsley-store password auth + session lease");
+    } else {
+        crate::g3::set_process_db_mode(false);
     }
     // Ensure the internal notify token exists at server startup (never logged).
     let _ = crate::http_dir::ensure_internal_notify_token(&cfg.data_dir);
@@ -3995,9 +4287,33 @@ pub async fn serve(cfg: Config, db: Option<GatewayDb>) -> std::io::Result<()> {
             continue;
         }
         tokio::spawn(async move {
-            session(socket, peer, cfg, log_dir, n, session_db).await;
+            let handle = crate::g3::new_handle();
+            crate::g3::run_with_handle(
+                handle,
+                session(socket, peer, cfg, log_dir, n, session_db),
+            )
+            .await;
         });
     }
+}
+
+async fn g3_commit_if_active(
+    session_lease: &mut Option<tinsley_store::SessionLease>,
+    snap: crate::g3::BoundarySnapshot<'_>,
+) -> Result<bool, tinsley_store::StoreError> {
+    if !crate::g3::in_session() || session_lease.is_none() {
+        return Ok(false);
+    }
+    let Some(envelope) = crate::g3::boundary_envelope(&snap) else {
+        return Ok(false);
+    };
+    let res = crate::g3::commit_boundary(envelope, tinsley_store::G3WriteOptions::default()).await?;
+    if let Some(res) = res {
+        if let Some(lease) = session_lease.as_mut() {
+            lease.revision_seen = res.revision;
+        }
+    }
+    Ok(true)
 }
 
 async fn session(
@@ -4075,6 +4391,31 @@ async fn session(
     // G2 database-mode session lease (present only after a successful DB login).
     let mut session_lease: Option<tinsley_store::SessionLease> = None;
     let mut last_lease_beat = std::time::Instant::now();
+    /// Commit the current runtime state + helper cache through the G3 session
+    /// context before any success frame is written; Err closes the connection.
+    macro_rules! g3_commit_now {
+        () => {{
+            let snap = crate::g3::BoundarySnapshot {
+                role_id,
+                role_gender,
+                role_name: &role_name,
+                second_role_name: &second_role_name,
+                role_named,
+                current_map,
+                task_state: &task_state,
+                items: &items,
+                pstate: &pstate,
+                ach: &ach,
+                roster: &roster,
+                team: &team,
+                team_slot,
+                team_gems: &team_gems,
+                chars: &char_state,
+                wallet,
+            };
+            g3_commit_if_active(&mut session_lease, snap).await
+        }};
+    }
     'conn: loop {
         let nread = tokio::select! {
             r = socket.read(&mut buf) => {
@@ -4326,6 +4667,7 @@ async fn session(
                                                         .expect("checked session lease");
                                                     match db.verify(&current).await {
                                                         Ok(verified) => {
+                                                            crate::g3::set_lease(verified.clone());
                                                             session_lease = Some(verified);
                                                             let beat_interval = (db.lease_secs / 3)
                                                                 .clamp(1, 60)
@@ -4345,6 +4687,11 @@ async fn session(
                                                                         {
                                                                             lease.lease_expires_at =
                                                                                 new_exp;
+                                                                        }
+                                                                        if let Some(lease) =
+                                                                            session_lease.as_ref()
+                                                                        {
+                                                                            crate::g3::set_lease(lease.clone());
                                                                         }
                                                                         last_lease_beat =
                                                                             std::time::Instant::now();
@@ -4515,16 +4862,7 @@ async fn session(
                                                     info!("#{n} map temp sync map={map_id} active={} pushed={}", pstate.temp_team.active.len(), pstate.temp_team.pushed_chars().len());
                                                 }
                                                 replies.extend(tmp_frames);
-                                                for (rcmd, rbody) in replies {
-                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
-                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
-                                                        tx_seq += 1;
-                                                        match socket.write_all(&fr).await {
-                                                            Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
-                                                            Err(e) => warn!("#{n} app reply write failed: {e}"),
-                                                        }
-                                                    }
-                                                }
+                                                let mut task_frames_out: Vec<(u32, Vec<u8>)> = Vec::new();
                                                 // Server tracked "arrive map" task actions.
                                                 if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                     if task_state.is_none() {
@@ -4593,16 +4931,26 @@ async fn session(
                                                             }
                                                         }
                                                         if task_list_sent {
-                                                            for (rcmd, rbody) in frames {
-                                                                let envbytes = proto::build_envelope(rcmd, &rbody);
-                                                                if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
-                                                                    tx_seq += 1;
-                                                                    match socket.write_all(&fr).await {
-                                                                        Ok(()) => info!("#{n} task map-enter cmd={rcmd} ({} bytes)", fr.len()),
-                                                                        Err(e) => warn!("#{n} task map-enter write failed: {e}"),
-                                                                    }
-                                                                }
-                                                            }
+                                                            task_frames_out = frames;
+                                                        }
+                                                    }
+                                                }
+                                                if let Err(e) = g3_commit_now!() {
+                                                    warn!(
+                                                        "#{n} G3 gameplay commit rejected cmd={} reason={}",
+                                                        proto::CMD_CS_ENTER_MAP,
+                                                        safe_reason(&e)
+                                                    );
+                                                    session_lease = None;
+                                                    break 'conn;
+                                                }
+                                                for (rcmd, rbody) in replies.into_iter().chain(task_frames_out.into_iter()) {
+                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        match socket.write_all(&fr).await {
+                                                            Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
+                                                            Err(e) => warn!("#{n} app reply write failed: {e}"),
                                                         }
                                                     }
                                                 }
@@ -4902,6 +5250,15 @@ async fn session(
                                                             // normal end-of-request flush).
                                                             if !pending_awards.is_empty() {
                                                                 sframes.append(&mut pending_awards);
+                                                            }
+                                                            if let Err(e) = g3_commit_now!() {
+                                                                warn!(
+                                                                    "#{n} G3 gameplay commit rejected cmd={} reason={}",
+                                                                    tasks::CMD_CS_TASK_ACTION_UPDATE,
+                                                                    safe_reason(&e)
+                                                                );
+                                                                session_lease = None;
+                                                                break 'conn;
                                                             }
                                                             for (rcmd, rbody) in sframes {
                                                                 let envbytes = proto::build_envelope(rcmd, &rbody);
@@ -5291,24 +5648,6 @@ async fn session(
                                                         frames.push(fr);
                                                     }
                                                 }
-                                                if frames.is_empty() {
-                                                    // Official always echoes a valid 10304 for every 10303;
-                                                    // an empty body decodes as no progress echo.
-                                                    frames.push((
-                                                        tasks::CMD_SC_TASK_ACTION_UPDATE,
-                                                        tasks::sc_task_action_update(action_id, task_type, progress, 1),
-                                                    ));
-                                                }
-                                                for (rcmd, rbody) in frames {
-                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
-                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
-                                                        tx_seq += 1;
-                                                        match socket.write_all(&fr).await {
-                                                            Ok(()) => info!("#{n} task action update cmd={rcmd} ({} bytes)", fr.len()),
-                                                            Err(e) => warn!("#{n} task action update write failed: {e}"),
-                                                        }
-                                                    }
-                                                }
                                                 // Removing the persistent object that granted an
                                                 // active story temp source ends that source: pop it
                                                 // and restore the next stacked source or the full
@@ -5328,6 +5667,33 @@ async fn session(
                                                         pushes.push((proto::CMD_SC_SET_TMP_TEAM_RSP, rsp.body));
                                                         pushes.extend(rsp.after_reply);
                                                         info!("#{n} temp team source removed (action {action_id} src={}:{}) active={}", src.team_type, src.src, pstate.temp_team.active.len());
+                                                    }
+                                                }
+                                                if frames.is_empty() {
+                                                    // Official always echoes a valid 10304 for every 10303;
+                                                    // an empty body decodes as no progress echo.
+                                                    frames.push((
+                                                        tasks::CMD_SC_TASK_ACTION_UPDATE,
+                                                        tasks::sc_task_action_update(action_id, task_type, progress, 1),
+                                                    ));
+                                                }
+                                                if let Err(e) = g3_commit_now!() {
+                                                    warn!(
+                                                        "#{n} G3 gameplay commit rejected cmd={} reason={}",
+                                                        tasks::CMD_CS_TASK_ACTION_UPDATE,
+                                                        safe_reason(&e)
+                                                    );
+                                                    session_lease = None;
+                                                    break 'conn;
+                                                }
+                                                for (rcmd, rbody) in frames {
+                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        match socket.write_all(&fr).await {
+                                                            Ok(()) => info!("#{n} task action update cmd={rcmd} ({} bytes)", fr.len()),
+                                                            Err(e) => warn!("#{n} task action update write failed: {e}"),
+                                                        }
                                                     }
                                                 }
                                                 for (xcmd, xbody) in pushes {
@@ -5717,17 +6083,8 @@ async fn session(
                 replies.push(fr);
             }
         }
-        for (rcmd, rbody) in replies {
-                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
-                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
-                                                        tx_seq += 1;
-                                                        match socket.write_all(&fr).await {
-                                                            Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
-                                                            Err(e) => warn!("#{n} app reply write failed: {e}"),
-                                                        }
-                                                    }
-                                                }
-                                                if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
+        let mut task_frames_out: Vec<(u32, Vec<u8>)> = Vec::new();
+        if let Some(engine) = TASK_ENGINE.get().and_then(|o| o.as_ref()) {
                                                     if task_state.is_none() {
                                                         task_state = TaskState::start(&engine.tables, tasks::FIRST_TASK_ID);
                                                     }
@@ -5772,16 +6129,26 @@ async fn session(
                                                             }
                                                         }
                                                         if task_list_sent {
-                                                            for (rcmd, rbody) in frames {
-                                                                let envbytes = proto::build_envelope(rcmd, &rbody);
-                                                                if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
-                                                                    tx_seq += 1;
-                                                                    match socket.write_all(&fr).await {
-                                                                        Ok(()) => info!("#{n} task map-enter cmd={rcmd} ({} bytes)", fr.len()),
-                                                                        Err(e) => warn!("#{n} task map-enter write failed: {e}"),
-                                                                    }
-                                                                }
-                                                            }
+                                                            task_frames_out = frames;
+                                                        }
+                                                    }
+                                                }
+                                                if let Err(e) = g3_commit_now!() {
+                                                    warn!(
+                                                        "#{n} G3 gameplay commit rejected cmd={} reason={}",
+                                                        proto::CMD_CS_FIN_ENTER_MAP,
+                                                        safe_reason(&e)
+                                                    );
+                                                    session_lease = None;
+                                                    break 'conn;
+                                                }
+                                                for (rcmd, rbody) in replies.into_iter().chain(task_frames_out.into_iter()) {
+                                                    let envbytes = proto::build_envelope(rcmd, &rbody);
+                                                    if let Some(fr) = handshake::seal_frame(&sk.s2c_tcp, MT_APP, tx_seq, &envbytes) {
+                                                        tx_seq += 1;
+                                                        match socket.write_all(&fr).await {
+                                                            Ok(()) => info!("#{n} sent app cmd={rcmd} ({} bytes)", fr.len()),
+                                                            Err(e) => warn!("#{n} app reply write failed: {e}"),
                                                         }
                                                     }
                                                 }
@@ -6134,6 +6501,21 @@ async fn session(
                                                         };
                                                         match db.login(&userid, &password, n as i64).await {
                                                             Ok(outcome) => {
+                                                                // G3: initialize the task-local session context and load
+                                                                // the authoritative account envelope + mail rows before any
+                                                                // existing progress/state load helper runs. On failure fail
+                                                                // login closed with no account assignment or side effects.
+                                                                if let Err(e) = crate::g3::init_session(db, outcome.lease.clone()).await {
+                                                                    warn!(
+                                                                        "#{n} database account state load failed: reason={}",
+                                                                        safe_reason(&e)
+                                                                    );
+                                                                    let _ = db.release(&outcome.lease).await;
+                                                                    break 'login Some((
+                                                                        proto::CMD_SC_ACCOUNT_LOGIN,
+                                                                        proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
+                                                                    ));
+                                                                }
                                                                 info!(
                                                                     "#{n} database account login accepted: account='{}' role_id={} must_change={}",
                                                                     outcome.lease.username_norm,
@@ -6661,6 +7043,7 @@ async fn session(
                                                         None => role_id_for(&account),
                                                     };
                                                     if let Some(lease) = pending_db_lease.take() {
+                                                        crate::g3::set_lease(lease.clone());
                                                         session_lease = Some(lease);
                                                         last_lease_beat = std::time::Instant::now();
                                                     }
@@ -9124,6 +9507,19 @@ proto::CMD_CS_COLLECTION_OPERATE => {
                                                 info!("#{n} flushing {} deferred award frames", pending_awards.len());
                                                 extra.append(&mut pending_awards);
                                             }
+                                            // G3 database mode: commit all gameplay/helper state in one
+                                            // transaction before any success frame is emitted. A commit
+                                            // failure (stale/superseded/expired/inactive/schema/database)
+                                            // sends no success frame and closes the connection.
+                                            if let Err(e) = g3_commit_now!() {
+                                                warn!(
+                                                    "#{n} G3 gameplay commit rejected cmd={} reason={}",
+                                                    env.cmd,
+                                                    safe_reason(&e)
+                                                );
+                                                session_lease = None;
+                                                break 'conn;
+                                            }
                                             // Pushes first: temp characters must exist on the client
                                             // before the team response references their inst ids.
                                             for (xcmd, xbody) in extra {
@@ -9869,11 +10265,14 @@ fn finalize_finished_tasks(
         });
     }
     let journal = FinalizeJournal { version: 1, entries };
-    if let Err(e) = write_finalize_journal(&journal_path, &journal) {
-        // Fail closed: without a durable journal the crash-safe recovery
-        // contract cannot be honoured, so do not grant/finalize anything.
-        warn!("#{n} finalize journal write failed (declining finalization): {e}");
-        return 0;
+    let db_mode = crate::g3::db_mode_active();
+    if !db_mode {
+        if let Err(e) = write_finalize_journal(&journal_path, &journal) {
+            // Fail closed: without a durable journal the crash-safe recovery
+            // contract cannot be honoured, so do not grant/finalize anything.
+            warn!("#{n} finalize journal write failed (declining finalization): {e}");
+            return 0;
+        }
     }
     let mut finalized = 0usize;
     for entry in &journal.entries {
@@ -9963,9 +10362,11 @@ fn finalize_finished_tasks(
             }
         };
         if bag_ok && roster_ok && state_ok {
-            if let Err(e) = fs::remove_file(&journal_path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    warn!("#{n} finalize journal cleanup failed: {e}");
+            if !db_mode {
+                if let Err(e) = fs::remove_file(&journal_path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        warn!("#{n} finalize journal cleanup failed: {e}");
+                    }
                 }
             }
         } else {
@@ -9991,6 +10392,11 @@ fn recover_finalize_journal(
     pending_awards: &mut Vec<(u32, Vec<u8>)>,
     n: u64,
 ) -> usize {
+    if crate::g3::db_mode_active() {
+        // Database mode commits gameplay atomically at the command boundary;
+        // file-backed finalize journals are neither read nor written.
+        return 0;
+    }
     let path = finalize_journal_path(data_dir, account);
     let Ok(raw) = fs::read_to_string(&path) else {
         return 0;
@@ -10995,10 +11401,14 @@ fn roster_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf 
 /// Owned characters for an account. The main detective is always first, and a
 /// missing file means "only the starting character".
 fn load_roster(data_dir: &std::path::Path, account: &str, main_cid: u32) -> Vec<u32> {
-    let mut roster: Vec<u32> = std::fs::read(roster_file(data_dir, account))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<u32>>(&b).ok())
-        .unwrap_or_default();
+    let mut roster: Vec<u32> = if crate::g3::db_mode_active() {
+        crate::g3::get_roster_u32().unwrap_or_default()
+    } else {
+        std::fs::read(roster_file(data_dir, account))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<u32>>(&b).ok())
+            .unwrap_or_default()
+    };
     if main_cid != 0 && !roster.contains(&main_cid) {
         roster.insert(0, main_cid);
     }
@@ -11006,6 +11416,10 @@ fn load_roster(data_dir: &std::path::Path, account: &str, main_cid: u32) -> Vec<
 }
 
 fn save_roster(data_dir: &std::path::Path, account: &str, roster: &[u32]) {
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_roster_u32(roster);
+        return;
+    }
     if let Ok(b) = serde_json::to_vec(roster) {
         let _ = std::fs::write(roster_file(data_dir, account), b);
     }
@@ -11040,6 +11454,15 @@ fn mail_side_file(data_dir: &std::path::Path, account: &str) -> std::path::PathB
 }
 
 fn load_claimed_mails(data_dir: &std::path::Path, account: &str) -> Vec<u64> {
+    if crate::g3::db_mode_active() {
+        return crate::g3::get_mail_state()
+            .and_then(|v| {
+                v.get("claimed")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+            })
+            .unwrap_or_default();
+    }
     std::fs::read(mail_side_file(data_dir, account))
         .ok()
         .and_then(|b| serde_json::from_slice::<Vec<u64>>(&b).ok())
@@ -11047,6 +11470,23 @@ fn load_claimed_mails(data_dir: &std::path::Path, account: &str) -> Vec<u64> {
 }
 
 fn save_claimed_mails(data_dir: &std::path::Path, account: &str, newly: &[u64]) {
+    if crate::g3::db_mode_active() {
+        let mut all = load_claimed_mails(data_dir, account);
+        for id in newly {
+            if !all.contains(id) {
+                all.push(*id);
+            }
+        }
+        let st = load_mail_state(data_dir, account);
+        let v = serde_json::json!({
+            "claimed": all,
+            "deleted": st.deleted,
+            "delivered": st.delivered,
+            "read": st.read,
+        });
+        let _ = crate::g3::set_mail_state(v);
+        return;
+    }
     let mut all = load_claimed_mails(data_dir, account);
     for id in newly {
         if !all.contains(id) {
@@ -11105,8 +11545,16 @@ fn load_team(
     data_dir: &std::path::Path,
     account: &str,
 ) -> Option<(Vec<(u64, u32)>, u32, proto::TeamGems)> {
-    let raw = std::fs::read(team_file(data_dir, account)).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let v: serde_json::Value = if crate::g3::db_mode_active() {
+        let v = crate::g3::get_team_json()?;
+        if v.is_null() {
+            return None;
+        }
+        v
+    } else {
+        let raw = std::fs::read(team_file(data_dir, account)).ok()?;
+        serde_json::from_slice(&raw).ok()?
+    };
     let slot = v.get("slot").and_then(|s| s.as_u64()).unwrap_or(1) as u32;
     let mut gems = proto::TeamGems::new();
     let members = v
@@ -11202,13 +11650,18 @@ fn ach_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
 
 fn load_ach_set(data_dir: &std::path::Path, account: &str, key: &str) -> std::collections::HashSet<u32> {
     let mut out = std::collections::HashSet::new();
-    if let Ok(raw) = std::fs::read(ach_file(data_dir, account)) {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
-            if let Some(arr) = v.get(key).and_then(|a| a.as_array()) {
-                for x in arr {
-                    if let Some(n) = x.as_u64() {
-                        out.insert(n as u32);
-                    }
+    let raw_value = if crate::g3::db_mode_active() {
+        crate::g3::get_achievements()
+    } else {
+        std::fs::read(ach_file(data_dir, account))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
+    if let Some(v) = raw_value {
+        if let Some(arr) = v.get(key).and_then(|a| a.as_array()) {
+            for x in arr {
+                if let Some(n) = x.as_u64() {
+                    out.insert(n as u32);
                 }
             }
         }
@@ -11226,6 +11679,19 @@ fn save_ach_sets(
     comp.sort();
     let mut cl: Vec<u32> = claimed.iter().copied().collect();
     cl.sort();
+    if crate::g3::db_mode_active() {
+        let mut v = crate::g3::get_achievements()
+            .unwrap_or_else(|| serde_json::json!({
+                "progress": {}, "completed": [], "claimed": [],
+                "claimed_groups": [], "finish_time": {}
+            }));
+        if let Some(o) = v.as_object_mut() {
+            o.insert("completed".into(), serde_json::json!(comp));
+            o.insert("claimed".into(), serde_json::json!(cl));
+        }
+        let _ = crate::g3::set_achievements(v);
+        return;
+    }
     let body = serde_json::json!({ "completed": comp, "claimed": cl });
     if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
         let _ = std::fs::write(ach_file(data_dir, account), bytes);
@@ -11242,15 +11708,20 @@ fn chars_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf {
 
 fn load_chars(data_dir: &std::path::Path, account: &str) -> HashMap<u64, (u32, u32)> {
     let mut out = HashMap::new();
-    if let Ok(raw) = std::fs::read(chars_file(data_dir, account)) {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
-            if let Some(obj) = v.as_object() {
-                for (k, val) in obj {
-                    if let (Ok(inst), Some(arr)) = (k.parse::<u64>(), val.as_array()) {
-                        let lvl = arr.first().and_then(|x| x.as_u64()).unwrap_or(1) as u32;
-                        let exp = arr.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-                        out.insert(inst, (lvl, exp));
-                    }
+    let raw_value = if crate::g3::db_mode_active() {
+        crate::g3::get_chars_json()
+    } else {
+        std::fs::read(chars_file(data_dir, account))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
+    if let Some(v) = raw_value {
+        if let Some(obj) = v.as_object() {
+            for (k, val) in obj {
+                if let (Ok(inst), Some(arr)) = (k.parse::<u64>(), val.as_array()) {
+                    let lvl = arr.first().and_then(|x| x.as_u64()).unwrap_or(1) as u32;
+                    let exp = arr.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                    out.insert(inst, (lvl, exp));
                 }
             }
         }
@@ -11263,7 +11734,12 @@ fn save_chars(data_dir: &std::path::Path, account: &str, chars: &HashMap<u64, (u
     for (inst, (lvl, exp)) in chars {
         obj.insert(inst.to_string(), serde_json::json!([lvl, exp]));
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::Value::Object(obj)) {
+    let v = serde_json::Value::Object(obj);
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_chars_json(v);
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&v) {
         let _ = std::fs::write(chars_file(data_dir, account), bytes);
     }
 }
@@ -11277,6 +11753,9 @@ fn wallet_file(data_dir: &std::path::Path, account: &str) -> std::path::PathBuf 
 }
 
 fn load_wallet(data_dir: &std::path::Path, account: &str) -> u64 {
+    if crate::g3::db_mode_active() {
+        return crate::g3::get_wallet_u64().unwrap_or(0);
+    }
     std::fs::read(wallet_file(data_dir, account))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -11285,6 +11764,10 @@ fn load_wallet(data_dir: &std::path::Path, account: &str) -> u64 {
 }
 
 fn save_wallet(data_dir: &std::path::Path, account: &str, money: u64) {
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_wallet_u64(money);
+        return;
+    }
     let body = serde_json::json!({ "money": money });
     if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
         let _ = std::fs::write(wallet_file(data_dir, account), bytes);
@@ -11327,6 +11810,10 @@ fn save_team(
         "slot": slot,
         "members": members,
     });
+    if crate::g3::db_mode_active() {
+        let _ = crate::g3::set_team_json(v);
+        return;
+    }
     if let Ok(b) = serde_json::to_vec(&v) {
         let _ = std::fs::write(team_file(data_dir, account), b);
     }
@@ -14161,5 +14648,609 @@ mod account_name_tests {
         );
         assert!(!rej.to_string().contains("xxxx"));
         assert!(!rej.to_string().contains("Super-Secret"));
+    }
+}
+
+#[cfg(test)]
+mod g3_redirection_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "tinsley-gw-g3-{}-{}-{}",
+            tag,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn gateway_helpers_redirect_to_cache_and_write_no_account_files() {
+        let dir = temp_dir("helpers");
+        let dir_task = dir.clone();
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::begin_cache_only_for_test(crate::g3::default_test_envelope());
+            let acct = "cachetest";
+
+            save_unlock_read(&dir_task, acct, &[3, 4]);
+            assert_eq!(load_unlock_read(&dir_task, acct), vec![3, 4]);
+
+            let mut cs = CollectState::default();
+            cs.next_id = 1_000_000_009;
+            cs.items.push(CollectItem {
+                uniq: 11,
+                cfg: 2,
+                status: 1,
+                status_time: 3,
+                block: 4,
+                loc: [1, 2, 3],
+                from_id: 0,
+                from_loc: None,
+                rewarded: false,
+            });
+            save_collect_state(&dir_task, acct, &cs);
+            let cs2 = load_collect_state(&dir_task, acct);
+            assert_eq!(cs2.items.len(), 1);
+            assert_eq!(cs2.next_id, 1_000_000_009);
+
+            interact_state_set(&dir_task, acct, 1, 22, 2);
+            let is = load_interact_state(&dir_task, acct);
+            assert_eq!(is.items.len(), 1);
+            assert_eq!(is.items[0].inst_id, 22);
+
+            set_npc_interact_record(&dir_task, acct, 99, 2);
+            let ns = load_npc_interact_records(&dir_task, acct);
+            assert_eq!(ns.records.len(), 1);
+            assert_eq!(ns.records[0].npc_id, 99);
+
+            let mut gs = GuideStore::default();
+            gs.guides.insert(5, (2, true, false));
+            gs.events.insert(6, "abcd".into());
+            gs.rewarded.insert(7);
+            save_guide_store(&dir_task, acct, &gs);
+            let gs2 = load_guide_store(&dir_task, acct);
+            assert_eq!(gs2.guides.get(&5), Some(&(2, true, false)));
+            assert_eq!(gs2.events.get(&6).map(|s| s.as_str()), Some("abcd"));
+            assert!(gs2.rewarded.contains(&7));
+
+            let mut ws = WorldState::default();
+            ws.savepoints.push(8);
+            ws.current_savepoint = 8;
+            ws.host_map_id = 100_001_001_001;
+            ws.host_pos = [1, 2, 3];
+            ws.discovered_subregions.push(9);
+            save_world_state(&dir_task, acct, &ws);
+            let ws2 = load_world_state(&dir_task, acct);
+            assert_eq!(ws2.current_savepoint, 8);
+            assert_eq!(ws2.discovered_subregions, vec![9]);
+
+            assert_eq!(touch_login_days(&dir_task, acct), 1);
+            assert_eq!(touch_login_days(&dir_task, acct), 1, "same-day repeat in one session does not double-increment");
+            assert_eq!(load_login_days(&dir_task, acct), 1);
+
+            let mut nst = NewbieState::default();
+            nst.newbies.insert(1, (2, true, false));
+            nst.stages.insert(1, (true, false));
+            save_newbie_state(&dir_task, acct, &nst);
+            let nst2 = load_newbie_state(&dir_task, acct);
+            assert_eq!(nst2.newbies.get(&1), Some(&(2, true, false)));
+
+            let mut act = HashMap::new();
+            act.insert(55, (1, true, false));
+            save_acttask_state(&dir_task, acct, &act);
+            assert_eq!(load_acttask_state(&dir_task, acct).get(&55), Some(&(1, true, false)));
+
+            let mut mst = MailState::default();
+            mst.delivered.push(1);
+            mst.read.push(1);
+            save_mail_state(&dir_task, acct, &mst);
+            let mst2 = load_mail_state(&dir_task, acct);
+            assert_eq!(mst2.delivered, vec![1]);
+            assert_eq!(mst2.read, vec![1]);
+            save_claimed_mails(&dir_task, acct, &[2, 1]);
+            let mut claimed_loaded = load_claimed_mails(&dir_task, acct);
+            claimed_loaded.sort_unstable();
+            assert_eq!(claimed_loaded, vec![1, 2]);
+
+            save_roster(&dir_task, acct, &[1001, 1002]);
+            assert_eq!(load_roster(&dir_task, acct, 1001), vec![1001, 1002]);
+
+            let mut team = vec![(proto::owned_inst_id(1001), 1001u32)];
+            let mut gems = proto::TeamGems::new();
+            gems.insert(proto::owned_inst_id(1001), vec![proto::GemSlot { slot: 1, item_id: 21_501_028, state: 1 }]);
+            save_team(&dir_task, acct, &team, 1, &gems);
+            let (lt, ls, lg) = load_team(&dir_task, acct).expect("team from cache");
+            assert_eq!(lt, team);
+            assert_eq!(ls, 1);
+            assert_eq!(lg, gems);
+            team.clear();
+
+            let mut completed = std::collections::HashSet::new();
+            completed.insert(10);
+            let mut claimed = std::collections::HashSet::new();
+            claimed.insert(11);
+            save_ach_sets(&dir_task, acct, &completed, &claimed);
+            assert!(load_ach_set(&dir_task, acct, "completed").contains(&10));
+            assert!(load_ach_set(&dir_task, acct, "claimed").contains(&11));
+
+            let mut chars = HashMap::new();
+            chars.insert(7_362_406_472_674_001_001u64, (4u32, 12u32));
+            save_chars(&dir_task, acct, &chars);
+            assert_eq!(
+                load_chars(&dir_task, acct).get(&7_362_406_472_674_001_001u64),
+                Some(&(4, 12))
+            );
+
+            save_wallet(&dir_task, acct, 555);
+            assert_eq!(load_wallet(&dir_task, acct), 555);
+
+            save_progress(
+                &dir_task,
+                acct,
+                123,
+                1,
+                b"Role",
+                b"",
+                true,
+                1002,
+                &None,
+                &[(1001, 2)],
+            );
+            let p = progress::Progress::load_for(&dir_task, acct).expect("progress from cache");
+            assert_eq!(p.role_name, "Role");
+            assert_eq!(p.map_id, 1002);
+            assert_eq!(p.items, vec![(1001, 2)]);
+
+            let names: Vec<String> = std::fs::read_dir(&dir_task)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert!(names.is_empty(), "unexpected files written: {names:?}");
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn db_mail_available_uses_loaded_store_rows_and_claim_does_not_write_ledger() {
+        let dir = temp_dir("mail");
+        let dir_task = dir.clone();
+        let welcome_rows = vec![serde_json::json!({
+            "mail_id": 900000001u64,
+            "sender": "Steward",
+            "subject": "Welcome Snapshot",
+            "body": "Immutable body",
+            "attachments": [{"item_id": "11500003", "count": 2}],
+            "created_at_ms": 1_700_000_000_000i64,
+            "delivered_at_ms": 1_700_000_000_000i64,
+            "claimed_at_ms": null,
+            "expires_at_ms": null
+        })];
+        let admin_rows = vec![serde_json::json!({
+            "mail_id": 1001u64,
+            "sender": "Admin",
+            "subject": "Admin Subject",
+            "body": "Admin Body",
+            "attachments": [{"item_id": 40001, "count": 1}],
+            "created_at_ms": 1_700_000_000_000i64,
+            "expires_at": 4_000_000_000_000i64,
+            "created_by": "test",
+            "recipient_account_id": null,
+            "account_label": "acct",
+            "delivered_at": null,
+            "delivered_at_ms": null
+        })];
+        let handle = crate::g3::new_handle();
+        crate::g3::run_with_handle(handle, async move {
+            crate::g3::begin_cache_only_for_test_with_mail(
+                crate::g3::default_test_envelope(),
+                welcome_rows,
+                admin_rows,
+            );
+            let st = MailState::default();
+            let avail = mail_available(&dir_task, "acct", &st);
+            let ids: Vec<u64> = avail.iter().map(|m| m.id).collect();
+            assert!(ids.contains(&1), "static mail remains available");
+            assert!(ids.contains(&1001), "db admin mail available");
+            assert!(ids.contains(&900000001), "db welcome mail available");
+            let w = avail.iter().find(|m| m.id == 900000001).unwrap();
+            assert_eq!(w.title, "Welcome Snapshot");
+            assert_eq!(w.body, "Immutable body");
+            assert_eq!(w.sender, "Steward");
+            assert_eq!(w.items, vec![(11_500_003, 2)]);
+            let a = avail.iter().find(|m| m.id == 1001).unwrap();
+            assert_eq!(a.title, "Admin Subject");
+            assert_eq!(a.items, vec![(40001, 1)]);
+
+            let mut mst = MailState::default();
+            let mut items: Vec<(u32, u32)> = Vec::new();
+            let mut wallet = 0u64;
+            let mut pstate = crate::progression::State::default();
+            let mut ach = crate::achievements::State {
+                progress: HashMap::new(),
+                completed: std::collections::HashSet::new(),
+                claimed: std::collections::HashSet::new(),
+                claimed_groups: std::collections::HashSet::new(),
+                finish_time: HashMap::new(),
+            };
+            let mut roster: Vec<u32> = Vec::new();
+            let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+            let newly = claim_mail_items(
+                &dir_task,
+                "acct",
+                &[900000001],
+                &mut mst,
+                &mut items,
+                &mut wallet,
+                &mut pstate,
+                &mut ach,
+                &mut roster,
+                &mut out,
+            );
+            assert_eq!(newly, vec![900000001]);
+            assert!(mst.claimed.contains(&900000001));
+            assert!(mst.read.contains(&900000001));
+            assert!(mst.delivered.contains(&900000001));
+            let cached = load_mail_state(&dir_task, "acct");
+            assert!(cached.claimed.contains(&900000001));
+            // No welcome ledger / account files written.
+            let names: Vec<String> = std::fs::read_dir(&dir_task)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert!(names.is_empty(), "unexpected files written: {names:?}");
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn db_url() -> Option<String> {
+        for key in ["TINSLEY_TEST_SERVER_URL", "TINSLEY_DATABASE_URL"] {
+            if let Ok(v) = std::env::var(key) {
+                let v = v.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn real_db_session_commit_reload_mail_welcome_and_superseded_rejection() {
+        let Some(url) = db_url() else {
+            eprintln!(
+                "SKIP: set TINSLEY_TEST_SERVER_URL or TINSLEY_DATABASE_URL to run the G3 server DB persistence test"
+            );
+            return;
+        };
+        use tinsley_store::{
+            G3WriteOptions, RegisterAccountRequest, RegistrationPolicy, SecondLoginPolicy, Store,
+            StoreConfig, StoreError,
+        };
+        use sqlx::Connection as _;
+
+        let mut lock_conn = sqlx::PgConnection::connect(&url)
+            .await
+            .expect("connect advisory-lock connection");
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(0x4732_5445_5354_4C4Fi64)
+            .execute(&mut lock_conn)
+            .await
+            .expect("acquire cross-process test lock");
+
+        let store = Store::connect(&url, StoreConfig::default().with_max_connections(4))
+            .await
+            .expect("connect server store");
+        store
+            .check_schema_version()
+            .await
+            .expect("database schema must be current (run tinsley-db migrate)");
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let uname = format!("g3srv{:x}{:x}", nanos & 0xffffff, (nanos >> 24) & 0xffff);
+        let password = "G3-Server-Test-Passphrase-2026!";
+        let resp = store
+            .register_account(&RegisterAccountRequest {
+                username: uname.clone(),
+                password: password.to_string(),
+                display_name: None,
+                invite_code: None,
+                policy: RegistrationPolicy::OperatorOnly,
+                actor: "operator:g3-server-test".to_string(),
+                idempotency_key: None,
+                existing_account: false,
+            })
+            .await
+            .expect("register disposable g3 test account");
+        let instance = store
+            .register_server_instance("server", Some(4321), None, serde_json::json!({"gate": 7001}))
+            .await
+            .expect("register server instance");
+        let lease = store
+            .login_with_password(&uname, password, instance, 1, SecondLoginPolicy::Takeover, 60)
+            .await
+            .expect("login lease")
+            .lease;
+        let lease_old = lease.clone();
+        let db = GatewayDb {
+            store: Arc::new(store.clone()),
+            instance_id: instance,
+            second_login_policy: SecondLoginPolicy::Takeover,
+            lease_secs: 60,
+        };
+        let dir = temp_dir("db");
+        let dir_task = dir.clone();
+        let acct_task = uname.clone();
+
+        // --- session 1: initialize from DB, mutate via helpers, commit ---
+        let handle1 = crate::g3::new_handle();
+        let db1 = db.clone();
+        crate::g3::run_with_handle(handle1, async move {
+            crate::g3::init_session(&db1, lease.clone())
+                .await
+                .expect("init session from DB");
+            assert!(
+                progress::Progress::load_for(&dir_task, &acct_task).is_none(),
+                "fresh DB account has no progress row"
+            );
+            let mut p = progress::Progress::default();
+            p.role_id = resp.role_id as u64;
+            p.gender = 1;
+            p.role_name = "DbTester".into();
+            p.named = true;
+            p.map_id = 1001;
+            p.items = vec![(1001, 3)];
+            p.save_for(&dir_task, &acct_task);
+
+            let mut pstate = crate::progression::State::load(&dir_task, &acct_task)
+                .unwrap_or_default();
+            pstate.team_level = 3;
+            pstate.set_wallet(1, 777);
+            pstate.add_money(2, 9);
+            let inst = proto::owned_inst_id(1001);
+            pstate.ensure_char(inst);
+            if let Some(ch) = pstate.chars.get_mut(&inst.to_string()) {
+                ch.level = 4;
+                ch.exp = 20;
+            }
+            pstate.save(&dir_task, &acct_task).unwrap();
+
+            let mut ach = crate::achievements::State {
+                progress: HashMap::new(),
+                completed: std::collections::HashSet::new(),
+                claimed: std::collections::HashSet::new(),
+                claimed_groups: std::collections::HashSet::new(),
+                finish_time: HashMap::new(),
+            };
+            ach.progress.insert(10, 1);
+            ach.completed.insert(10);
+            ach.finish_time.insert(10, 1234);
+            ach.save(&dir_task, &acct_task);
+
+            let roster = vec![1001u32];
+            save_roster(&dir_task, &acct_task, &roster);
+            let team = vec![(inst, 1001u32)];
+            let team_slot = 1u32;
+            let mut gems = proto::TeamGems::new();
+            gems.insert(inst, vec![proto::GemSlot { slot: 1, item_id: 21_501_028, state: 1 }]);
+            save_team(&dir_task, &acct_task, &team, team_slot, &gems);
+            let mut char_state = HashMap::new();
+            char_state.insert(inst, (4u32, 20u32));
+            save_chars(&dir_task, &acct_task, &char_state);
+            save_wallet(&dir_task, &acct_task, 777);
+            save_unlock_read(&dir_task, &acct_task, &[5, 6]);
+            let mut cs = CollectState::default();
+            cs.next_id = 1_000_000_005;
+            cs.items.push(CollectItem {
+                uniq: 10,
+                cfg: 2,
+                status: 1,
+                status_time: 3,
+                block: 4,
+                loc: [1, 2, 3],
+                from_id: 0,
+                from_loc: None,
+                rewarded: false,
+            });
+            save_collect_state(&dir_task, &acct_task, &cs);
+            interact_state_set(&dir_task, &acct_task, 1, 22, 2);
+            set_npc_interact_record(&dir_task, &acct_task, 99, 2);
+            let mut gs = GuideStore::default();
+            gs.guides.insert(5, (2, true, false));
+            save_guide_store(&dir_task, &acct_task, &gs);
+            let mut ws = WorldState::default();
+            ws.savepoints.push(8);
+            ws.current_savepoint = 8;
+            save_world_state(&dir_task, &acct_task, &ws);
+            let days = touch_login_days(&dir_task, &acct_task);
+            assert_eq!(days, 1);
+            let mut ns = NewbieState::default();
+            ns.stages.insert(1, (true, false));
+            save_newbie_state(&dir_task, &acct_task, &ns);
+            let mut act = HashMap::new();
+            act.insert(55, (1, true, false));
+            save_acttask_state(&dir_task, &acct_task, &act);
+            let mut mst = MailState::default();
+            mst.delivered.push(1);
+            mst.read.push(1);
+            save_mail_state(&dir_task, &acct_task, &mst);
+            let mut aq = crate::affinity_quest::Store::default();
+            aq.quotas.insert(
+                "q1".into(),
+                crate::affinity_quest::QuotaEntry {
+                    task_id: 1,
+                    action_id: 2,
+                    recipient: 3,
+                    step_idx: 4,
+                    original_count: 1,
+                    remaining: 1,
+                    consumed: 0,
+                    prepared: true,
+                },
+            );
+            crate::affinity_quest::save(&dir_task, &acct_task, &aq).unwrap();
+            let mut ls = crate::story_letters::LetterStore::default();
+            ls.delivered.push(31150007);
+            crate::story_letters::save(&dir_task, &acct_task, &ls).unwrap();
+
+            let task_state: Option<TaskState> = None;
+            let items: Vec<(u32, u32)> = vec![(1001, 3)];
+            let wallet = 777u64;
+            let snap = crate::g3::BoundarySnapshot {
+                role_id: resp.role_id as u64,
+                role_gender: 1,
+                role_name: b"DbTester",
+                second_role_name: b"",
+                role_named: true,
+                current_map: 1001,
+                task_state: &task_state,
+                items: &items,
+                pstate: &pstate,
+                ach: &ach,
+                roster: &roster,
+                team: &team,
+                team_slot,
+                team_gems: &gems,
+                chars: &char_state,
+                wallet,
+            };
+            let env = crate::g3::boundary_envelope(&snap).expect("boundary envelope");
+            let res = crate::g3::commit_boundary(env, G3WriteOptions::default())
+                .await
+                .expect("commit")
+                .expect("commit result");
+            assert_eq!(res.revision.value(), 1);
+            let names: Vec<String> = std::fs::read_dir(&dir_task)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert!(
+                names.is_empty(),
+                "DB mode must not write account save files: {names:?}"
+            );
+        })
+        .await;
+
+        // Verify committed state is in PostgreSQL.
+        let loaded = store
+            .load_account_state(resp.account_id)
+            .await
+            .expect("load committed account state");
+        assert_eq!(loaded["progress"]["role_name"], "DbTester");
+        assert_eq!(loaded["progress"]["items"], serde_json::json!([[1001, 3]]));
+        assert_eq!(loaded["progression"]["wallet"]["1"], 777);
+        assert_eq!(loaded["progression"]["wallet"]["2"], 9);
+        assert_eq!(loaded["progression"]["team_level"], 3);
+        assert_eq!(loaded["roster"], serde_json::json!([1001]));
+        assert_eq!(loaded["wallet"], 777);
+        assert_eq!(loaded["documents"]["unlock_read"], serde_json::json!([5, 6]));
+        assert_eq!(loaded["documents"]["events"], 1);
+        assert_eq!(loaded["mail_state"]["delivered"], serde_json::json!([1]));
+        assert_eq!(loaded["documents"]["affinity_quest"]["quotas"]["q1"]["prepared"], true);
+        assert_eq!(loaded["documents"]["story_letters"]["delivered"], serde_json::json!([31150007]));
+        assert!(loaded["achievements"]["completed"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(10)));
+
+        // Reconnect (new session context) reloads the committed state.
+        let lease2 = store
+            .login_with_password(&uname, password, instance, 2, SecondLoginPolicy::Takeover, 60)
+            .await
+            .expect("second login takeover")
+            .lease;
+        let handle2 = crate::g3::new_handle();
+        let dir_task2 = dir.clone();
+        let acct_task2 = uname.clone();
+        crate::g3::run_with_handle(handle2, async move {
+            crate::g3::init_session(&db, lease2.clone())
+                .await
+                .expect("init session 2");
+            let p = progress::Progress::load_for(&dir_task2, &acct_task2)
+                .expect("progress reloaded from DB");
+            assert_eq!(p.role_name, "DbTester");
+            assert_eq!(p.map_id, 1001);
+            assert_eq!(p.items, vec![(1001, 3)]);
+            let st = crate::progression::State::load(&dir_task2, &acct_task2)
+                .expect("progression reloaded from DB");
+            assert_eq!(st.wallet(1), 777);
+            assert_eq!(st.team_level, 3);
+            assert_eq!(
+                st.chars.get(&proto::owned_inst_id(1001).to_string()).map(|c| c.level),
+                Some(4)
+            );
+            assert_eq!(load_roster(&dir_task2, &acct_task2, 1001), vec![1001]);
+            let (team, slot, gems) = load_team(&dir_task2, &acct_task2).expect("team reloaded");
+            assert_eq!(team, vec![(proto::owned_inst_id(1001), 1001)]);
+            assert_eq!(slot, 1);
+            assert!(gems.get(&proto::owned_inst_id(1001)).is_some());
+            assert_eq!(load_chars(&dir_task2, &acct_task2).get(&proto::owned_inst_id(1001)), Some(&(4, 20)));
+            assert_eq!(load_wallet(&dir_task2, &acct_task2), 777);
+            assert_eq!(load_unlock_read(&dir_task2, &acct_task2), vec![5, 6]);
+            assert_eq!(load_collect_state(&dir_task2, &acct_task2).items.len(), 1);
+            assert_eq!(load_interact_state(&dir_task2, &acct_task2).items.len(), 1);
+            assert_eq!(load_npc_interact_records(&dir_task2, &acct_task2).records.len(), 1);
+            assert_eq!(load_guide_store(&dir_task2, &acct_task2).guides.get(&5), Some(&(2, true, false)));
+            assert_eq!(load_world_state(&dir_task2, &acct_task2).current_savepoint, 8);
+            assert_eq!(load_login_days(&dir_task2, &acct_task2), 1);
+            assert_eq!(load_newbie_state(&dir_task2, &acct_task2).stages.get(&1), Some(&(true, false)));
+            assert_eq!(load_acttask_state(&dir_task2, &acct_task2).get(&55), Some(&(1, true, false)));
+            let ms = load_mail_state(&dir_task2, &acct_task2);
+            assert_eq!(ms.delivered, vec![1]);
+            assert_eq!(ms.read, vec![1]);
+            let ach = crate::achievements::State::load(&dir_task2, &acct_task2);
+            assert!(ach.completed.contains(&10));
+            assert_eq!(crate::affinity_quest::load(&dir_task2, &acct_task2).quotas.len(), 1);
+            assert_eq!(
+                crate::story_letters::load(&dir_task2, &acct_task2).delivered,
+                vec![31150007]
+            );
+        })
+        .await;
+
+        // Stale/superseded session cannot commit.
+        let err = store
+            .commit_account_state(&lease_old, &loaded, &G3WriteOptions::default())
+            .await
+            .expect_err("superseded lease must be rejected");
+        assert!(
+            matches!(
+                err,
+                StoreError::SessionSuperseded
+                    | StoreError::SessionExpired
+                    | StoreError::StaleRevision { .. }
+                    | StoreError::AccountInactive
+            ),
+            "unexpected stale error: {err:?}"
+        );
+
+        let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(0x4732_5445_5354_4C4Fi64)
+            .execute(&mut lock_conn)
+            .await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

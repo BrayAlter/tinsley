@@ -9,9 +9,11 @@
 //! (migrate only), then `TINSLEY_DATABASE_URL`.
 
 use std::process::ExitCode;
+use std::str::FromStr;
 
 use serde_json::json;
-use tinsley_store::{expected_schema_version, run_migrations, Store, StoreConfig};
+use tinsley_store::{expected_schema_version, run_migrations, AccountId, Store, StoreConfig};
+use uuid::Uuid;
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -24,7 +26,7 @@ fn resolve_url(args: &[String], command: &str) -> Result<String, String> {
     if let Some(url) = arg_value(args, "--url") {
         return Ok(url);
     }
-    if command == "migrate" {
+    if command == "migrate" || command == "g3-import-state" {
         if let Ok(url) = std::env::var("TINSLEY_MIGRATOR_DATABASE_URL") {
             if !url.trim().is_empty() {
                 return Ok(url);
@@ -38,7 +40,7 @@ fn resolve_url(args: &[String], command: &str) -> Result<String, String> {
     }
     Err(format!(
         "no database url: pass --url or set {}",
-        if command == "migrate" {
+        if command == "migrate" || command == "g3-import-state" {
             "TINSLEY_MIGRATOR_DATABASE_URL / TINSLEY_DATABASE_URL"
         } else {
             "TINSLEY_DATABASE_URL"
@@ -57,7 +59,9 @@ fn max_connections(args: &[String]) -> Result<u32, String> {
 }
 
 fn usage() -> String {
-    "usage: tinsley-db <migrate|health|schema-version> [--url <url>] [--max-connections N]"
+    "usage: tinsley-db <migrate|health|schema-version|g3-import-state> [--url <url>] [--max-connections N]\n\
+     \n       tinsley-db g3-import-state --account-id UUID --file envelope.json --import-run UUID \\\n\
+       --source-sha256 HEX [--source-file NAME] [--url <url>] [--max-connections N]"
         .to_string()
 }
 
@@ -174,6 +178,107 @@ async fn main() -> ExitCode {
                         }
                     }
                 }
+                Err(e) => {
+                    eprintln!("connect failed: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "g3-import-state" => {
+            let required = |flag: &str| -> Result<String, String> {
+                arg_value(&args, flag).ok_or_else(|| format!("missing required {flag}"))
+            };
+            let account_s = match required("--account-id") {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let account_id = match AccountId::from_str(&account_s) {
+                Ok(a) => a,
+                Err(_) => {
+                    eprintln!("error: --account-id must be a UUID");
+                    return ExitCode::from(2);
+                }
+            };
+            let file = match required("--file") {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let run_s = match required("--import-run") {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let import_run = match Uuid::parse_str(&run_s) {
+                Ok(u) => u,
+                Err(_) => {
+                    eprintln!("error: --import-run must be a UUID");
+                    return ExitCode::from(2);
+                }
+            };
+            let source_sha256 = match required("--source-sha256") {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let source_file = arg_value(&args, "--source-file");
+            let envelope: serde_json::Value = match std::fs::read_to_string(&file)
+                .map_err(|e| format!("cannot read envelope file: {e}"))
+                .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("invalid envelope JSON: {e}")))
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let max = match max_connections(&args) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let config = StoreConfig::default().with_max_connections(max);
+            match Store::connect(&url, config).await {
+                Ok(store) => match store
+                    .import_account_state(
+                        account_id,
+                        &envelope,
+                        import_run,
+                        &source_sha256,
+                        source_file.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(revision) => {
+                        println!(
+                            "{}",
+                            json!({
+                                "command": "g3-import-state",
+                                "ok": true,
+                                "account_id": account_id.to_string(),
+                                "revision": revision.value(),
+                                "source_sha256": source_sha256.to_ascii_lowercase(),
+                                "source_file": source_file,
+                            })
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("g3-import-state failed: {e}");
+                        ExitCode::from(1)
+                    }
+                },
                 Err(e) => {
                     eprintln!("connect failed: {e}");
                     ExitCode::from(1)

@@ -39,10 +39,136 @@ pub fn ensure_policy_file(store: &Store) {
 
 pub fn protected_item_ids(store: &Store) -> Result<std::collections::HashSet<String>, String> {
     let file = load_policy_store(store)?;
-    Ok(file
-        .current
+    Ok(file.current
         .map(|v| v.policy.protected_item_ids.into_iter().collect())
         .unwrap_or_default())
+}
+
+/// Protected item ids for the active mode: database mode reads
+/// `admin.reward_policy_*`; file mode keeps the local reward_policy.json path.
+pub async fn protected_item_ids_for_state(
+    st: &AppState,
+) -> ApiResult<std::collections::HashSet<String>> {
+    if let Some(rt) = &st.db {
+        let cur = db_load_policy(rt).await?;
+        return Ok(cur.policy.protected_item_ids.into_iter().collect());
+    }
+    protected_item_ids(&st.store).map_err(ApiError::internal)
+}
+
+fn default_db_policy_version() -> PolicyVersion {
+    let mut policy = RewardPolicy::default();
+    policy.normalize();
+    PolicyVersion {
+        version: 1,
+        updated_at_ms: 0,
+        policy,
+        updated_by: "system".into(),
+        reason: "default identity policy (implicit, not persisted)".into(),
+    }
+}
+
+async fn db_load_policy(rt: &crate::db::DbRuntime) -> ApiResult<PolicyVersion> {
+    let row = sqlx::query(
+        "SELECT v.version, v.policy, v.created_by, v.created_at \
+         FROM admin.reward_policy_active a \
+         JOIN admin.reward_policy_versions v ON v.version = a.active_version \
+         WHERE a.singleton",
+    )
+    .fetch_optional(rt.pool())
+    .await
+    .map_err(|_| ApiError::internal("reward policy database read failed"))?;
+    let Some(row) = row else {
+        return Ok(default_db_policy_version());
+    };
+    use sqlx::Row;
+    let version: i64 = row
+        .try_get("version")
+        .map_err(|_| ApiError::internal("reward policy decode failed"))?;
+    let policy_value: Value = row
+        .try_get("policy")
+        .map_err(|_| ApiError::internal("reward policy decode failed"))?;
+    let created_by: String = row.try_get("created_by").unwrap_or_default();
+    let created_at: chrono::DateTime<chrono::Utc> = row
+        .try_get("created_at")
+        .map_err(|_| ApiError::internal("reward policy decode failed"))?;
+    let parsed: RewardPolicy = serde_json::from_value(policy_value)
+        .map_err(|_| ApiError::internal("reward policy row is corrupt"))?;
+    let mut policy = parsed;
+    policy.normalize();
+    Ok(PolicyVersion {
+        version: version as u64,
+        updated_at_ms: crate::db::ts_ms(created_at),
+        policy,
+        updated_by: created_by,
+        reason: String::new(),
+    })
+}
+
+async fn db_publish_policy(
+    rt: &crate::db::DbRuntime,
+    auth: &AuthUser,
+    policy: RewardPolicy,
+    reason: &str,
+    audit_action: &str,
+    audit_detail: Value,
+) -> ApiResult<PolicyVersion> {
+    let value = serde_json::to_value(&policy).map_err(ApiError::from)?;
+    let mut tx = rt
+        .store
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("reward policy transaction failed"))?;
+    sqlx::query("SELECT active_version FROM admin.reward_policy_active WHERE singleton FOR UPDATE")
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("reward policy database lock failed"))?;
+    let max_version: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM admin.reward_policy_versions")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("reward policy version query failed"))?;
+    // Version 1 is the implicit identity default; the first persisted version
+    // is 2 to preserve the accepted file-mode version sequence.
+    let next_version = if max_version <= 0 { 2 } else { max_version + 1 };
+    let created_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "INSERT INTO admin.reward_policy_versions (version, policy, created_by) \
+         VALUES ($1, $2, $3) RETURNING created_at",
+    )
+    .bind(next_version)
+    .bind(&value)
+    .bind(&auth.username)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("reward policy version insert failed"))?;
+    sqlx::query(
+        "UPDATE admin.reward_policy_active SET active_version = $1, updated_by = $2 \
+         WHERE singleton",
+    )
+    .bind(next_version)
+    .bind(&auth.username)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("reward policy active pointer update failed"))?;
+    crate::db::admin_audit_in_tx(
+        &mut tx,
+        &auth.username,
+        &auth.role_str,
+        audit_action,
+        Some("reward_policy"),
+        audit_detail,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("reward policy commit failed"))?;
+    Ok(PolicyVersion {
+        version: next_version as u64,
+        updated_at_ms: crate::db::ts_ms(created_at),
+        policy,
+        updated_by: auth.username.clone(),
+        reason: reason.to_string(),
+    })
 }
 
 fn load_policy_store(store: &Store) -> Result<PolicyStore, String> {
@@ -146,6 +272,10 @@ pub async fn get_policy(
     auth: AuthUser,
 ) -> ApiResult<Json<PolicyView>> {
     let _ = auth;
+    if let Some(rt) = &st.db {
+        let cur = db_load_policy(rt).await?;
+        return Ok(Json(PolicyView::from(&cur)));
+    }
     let file = load_policy_or_err(&st.store)?;
     let cur = file
         .current
@@ -178,6 +308,30 @@ pub async fn put_policy(
     validate_policy(&policy, &catalog)?;
     // Run the same evaluation path on an empty base to surface structural issues.
     let _ = evaluate_policy(&policy, 0, &catalog, "", "", &[]);
+    if let Some(rt) = &st.db {
+        let reason = req.reason.trim().to_string();
+        let v = db_publish_policy(
+            rt,
+            &auth,
+            policy,
+            &reason,
+            "rewards.policy_update",
+            json!({ "reason": reason }),
+        )
+        .await?;
+        st.store.append_audit(
+            &auth.username,
+            &auth.role_str,
+            "rewards.policy_update",
+            "reward_policy",
+            "ok",
+            &format!(
+                "version {} applied to admin.reward_policy_*; reason: {}",
+                v.version, reason
+            ),
+        );
+        return Ok(Json(PolicyView::from(&v)));
+    }
     let _g = st.store.lock();
     let mut file = load_policy_or_err(&st.store)?;
     let prev = file
@@ -223,6 +377,31 @@ pub async fn reset_policy(
     auth.require_admin()?;
     if req.confirm != "RESET POLICY" {
         return Err(ApiError::bad_request("confirm must be \"RESET POLICY\""));
+    }
+    if let Some(rt) = &st.db {
+        let mut policy = RewardPolicy::default();
+        policy.normalize();
+        let v = db_publish_policy(
+            rt,
+            &auth,
+            policy,
+            "reset to default identity policy",
+            "rewards.policy_reset",
+            json!({ "reset": true }),
+        )
+        .await?;
+        st.store.append_audit(
+            &auth.username,
+            &auth.role_str,
+            "rewards.policy_reset",
+            "reward_policy",
+            "ok",
+            &format!(
+                "reset to default identity policy in admin.reward_policy_* (version {})",
+                v.version
+            ),
+        );
+        return Ok(Json(PolicyView::from(&v)));
     }
     let _g = st.store.lock();
     let mut file = load_policy_or_err(&st.store)?;
@@ -284,10 +463,13 @@ pub async fn preview(
         }
     }
     let catalog = load_catalog(&st.cfg);
-    let file = load_policy_or_err(&st.store)?;
-    let cur = file
-        .current
-        .ok_or_else(|| ApiError::internal("reward_policy.json has no active policy"))?;
+    let cur = if let Some(rt) = &st.db {
+        db_load_policy(rt).await?
+    } else {
+        let file = load_policy_or_err(&st.store)?;
+        file.current
+            .ok_or_else(|| ApiError::internal("reward_policy.json has no active policy"))?
+    };
     let saved_policy_version = cur.version;
     let (eval_policy, eval_version, evaluated_policy) = match req.policy {
         Some(mut draft) => {

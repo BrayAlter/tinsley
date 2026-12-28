@@ -134,6 +134,9 @@ pub async fn list_players(
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
+    if st.db.is_some() {
+        return db_list_players(&st, &q).await;
+    }
     let accounts = data::discover_accounts(&st.cfg.data_dir);
     let online = online_accounts(&st).await;
     let tasks = data::load_tasks(&st.cfg.data_dir);
@@ -314,6 +317,9 @@ pub async fn get_player(
     let _ = auth;
     if !crate::util::is_safe_account(&account) {
         return Err(ApiError::bad_request("invalid account name"));
+    }
+    if st.db.is_some() {
+        return db_get_player(&st, &account).await;
     }
     let progress = data::load_progress(&st.cfg.data_dir, &account);
     let prog = data::load_prog(&st.cfg.data_dir, &account);
@@ -572,6 +578,190 @@ pub async fn get_player(
     })))
 }
 
+// ---------------- Database-mode read models ----------------
+
+fn parse_class_filter(raw: Option<&str>) -> ApiResult<Option<&'static str>> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "player" => Ok(Some("player")),
+            "tester" => Ok(Some("tester")),
+            "synthetic" => Ok(Some("synthetic")),
+            "unknown" => Ok(Some("unknown")),
+            "all" | "any" => Ok(None),
+            _ => Err(ApiError::bad_request(
+                "class must be one of player, tester, synthetic, unknown, all",
+            )),
+        },
+    }
+}
+
+async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let class_filter = parse_class_filter(q.class.as_deref())?;
+    let rows = crate::db::query_account_summaries(
+        rt.pool(),
+        q.q.as_deref(),
+        None,
+        5000,
+    )
+    .await?;
+    let mut class_counts = serde_json::Map::new();
+    for key in ["player", "tester", "synthetic", "unknown"] {
+        class_counts.insert(key.to_string(), json!(0));
+    }
+    for row in &rows {
+        let account = row.get("account").and_then(|v| v.as_str()).unwrap_or("");
+        let (class, _) = classify_account(account);
+        let cur = class_counts.get(class).and_then(|v| v.as_u64()).unwrap_or(0);
+        class_counts.insert(class.to_string(), json!(cur + 1));
+    }
+    class_counts.insert(
+        "classification_method".to_string(),
+        json!("heuristic_from_account_name_not_authoritative"),
+    );
+    let meta = &st.metadata;
+    let mut players: Vec<Value> = Vec::new();
+    for row in &rows {
+        let account = row.get("account").and_then(|v| v.as_str()).unwrap_or("");
+        let (account_class, account_class_basis) = classify_account(account);
+        if let Some(want) = class_filter {
+            if account_class != want {
+                continue;
+            }
+        }
+        players.push(json!({
+            "account": account,
+            "account_class": account_class,
+            "account_class_basis": account_class_basis,
+            "account_class_confidence": "heuristic",
+            "account_class_authoritative": false,
+            "account_id": row.get("account_id"),
+            "status": row.get("status"),
+            "role_id": row.get("role_id"),
+            "state_rev": row.get("state_rev"),
+            "existing_account": row.get("existing_account"),
+            "created_at_ms": row.get("created_at_ms"),
+            "updated_at_ms": row.get("updated_at_ms"),
+            "uid": row.get("role_id"),
+            "online": row.get("online"),
+            "online_sessions": row.get("online_sessions"),
+            "level": 0,
+            "level_label": meta.terminology_label("team_level", "Reputation Level"),
+            "world_level": 0,
+            "world_level_label": meta.terminology_label("world_level", "World Level"),
+            "team_exp": 0,
+            "map_id": 0,
+            "map_name": Value::Null,
+            "map_label": Value::Null,
+            "map_kind": Value::Null,
+            "map_kind_label": Value::Null,
+            "current_task": Value::Null,
+            "current_task_name": Value::Null,
+            "current_task_status": Value::Null,
+            "current_task_objective": Value::Null,
+            "active_task_name": Value::Null,
+            "active_task_id": Value::Null,
+            "active_quest": Value::Null,
+            "quests_active_count": 0,
+            "completed_tasks": 0,
+            "roster_count": 0,
+            "modified_ms": row.get("updated_at_ms"),
+            "synthetic": account_class == "synthetic",
+            "database_mode": true,
+            "source": "game.v_account_summary",
+        }));
+    }
+    let total = players.len();
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0);
+    let page: Vec<Value> = players.into_iter().skip(offset).take(limit).collect();
+    Ok(Json(json!({
+        "total": total,
+        "players": page,
+        "class_counts": class_counts,
+        "account_class_confidence": "heuristic",
+        "account_class_authoritative": false,
+        "database_mode": true,
+        "source": "game.v_account_summary+ops.v_online_sessions",
+        "note": "File-backed gameplay fields (level, quests, wallet, roster, inventory) are not read from local JSON in database mode.",
+    })))
+}
+
+async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let Some((account_id, base)) = crate::db::find_account(rt.pool(), account).await? else {
+        return Err(ApiError::not_found(format!("account '{account}' not found")));
+    };
+    let detail = crate::db::account_detail_json(rt.pool(), account_id, base).await?;
+    let meta = &st.metadata;
+    let (account_class, account_class_basis) = classify_account(account);
+    Ok(Json(json!({
+        "account": account,
+        "account_id": detail.get("account_id"),
+        "status": detail.get("status"),
+        "role_id": detail.get("role_id"),
+        "state_rev": detail.get("state_rev"),
+        "existing_account": detail.get("existing_account"),
+        "created_at_ms": detail.get("created_at_ms"),
+        "updated_at_ms": detail.get("updated_at_ms"),
+        "online_sessions_detail": detail.get("online_sessions_detail"),
+        "recent_admin_audit": detail.get("recent_admin_audit"),
+        "account_class": account_class,
+        "account_class_basis": account_class_basis,
+        "account_class_confidence": "heuristic",
+        "account_class_authoritative": false,
+        "uid": detail.get("role_id"),
+        "online": detail.get("online"),
+        "level": 0,
+        "level_label": meta.terminology_label("team_level", "Reputation Level"),
+        "world_level": 0,
+        "world_level_label": meta.terminology_label("world_level", "World Level"),
+        "team_exp": 0,
+        "team_exp_label": meta.terminology_label("team_exp", "Reputation EXP"),
+        "map_id": 0,
+        "map_name": Value::Null,
+        "map_label": Value::Null,
+        "map_kind": Value::Null,
+        "map_kind_label": Value::Null,
+        "location": Value::Null,
+        "active_task_name": Value::Null,
+        "current_task_name": Value::Null,
+        "current_task_status": Value::Null,
+        "stamina": Value::Null,
+        "stamina_label": meta.terminology_label("stamina", "Vitality"),
+        "characters": [],
+        "roster": [],
+        "wallet": [],
+        "currency_catalog": [],
+        "inventory": [],
+        "quests": {
+            "main": Value::Null,
+            "accepted_tasks": [],
+            "accepted_quests": [],
+            "side_tasks_active": [],
+            "active_quests": [],
+            "primary_active": Value::Null,
+            "tracked_quests": [],
+            "completed_count": 0,
+            "tracked_tasks": [],
+        },
+        "terminology": meta.terminology_json(),
+        "metadata": {
+            "loaded": meta.loaded,
+            "schema": meta.schema,
+            "coverage": meta.coverage,
+        },
+        "team": Value::Null,
+        "reactor": {"gems": []},
+        "mail": {"claimed_ids": [], "deleted_ids": [], "admin_mails": []},
+        "files": [],
+        "database_mode": true,
+        "persistence": detail.get("persistence"),
+        "note": "Database mode reads account identity/status/sessions only; local save files are never read or written.",
+    })))
+}
+
 // ---------------- Developer Mode offline edits ----------------
 
 #[derive(Deserialize)]
@@ -601,6 +791,11 @@ pub async fn dev_items(
     Json(body): Json<DevItemReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_dev()?;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "direct player save edits are disabled in database mode; game-state mutations are server-owned (use the server admin command/account API)",
+        ));
+    }
     if body.confirm != "EDIT PLAYER" {
         return Err(ApiError::bad_request("confirm must be \"EDIT PLAYER\""));
     }
@@ -757,6 +952,11 @@ pub async fn dev_wallet(
     Json(body): Json<DevWalletReq>,
 ) -> ApiResult<Json<Value>> {
     auth.require_dev()?;
+    if st.db.is_some() {
+        return Err(ApiError::unavailable(
+            "direct player wallet edits are disabled in database mode; game-state mutations are server-owned (use the server admin command/account API)",
+        ));
+    }
     if body.confirm != "EDIT PLAYER" {
         return Err(ApiError::bad_request("confirm must be \"EDIT PLAYER\""));
     }

@@ -1,9 +1,10 @@
 # Phase III G2 store contract (`tinsley-store`)
 
-Status: G2 implementation contract. Implemented by `crates/tinsley-store` (crate
-`tinsley-store`, binary `tinsley-db`). Schema version **3** at G2. This document is
-the interface contract for the later server integration (G3+); it does not wire the
-server or Blueprint to the database.
+Status: G2 implementation contract, extended by G3 gameplay persistence.
+Implemented by `crates/tinsley-store` (crate `tinsley-store`, binary `tinsley-db`).
+Schema version **4** after G3 migration `0004_g3_gameplay.sql` (the G2 baseline
+shipped schema version 3). This document is the interface contract for the later
+server integration (G3+); it does not wire the server or Blueprint to the database.
 
 Related design: `PHASE-III-DATABASE-DESIGN.md`, `PHASE-III-ACCOUNT-AND-AUTH-DESIGN.md`.
 
@@ -18,6 +19,7 @@ applied by the migration role only, verified at startup with
 | 1 | `0001_schema.sql` | schemas `game`, `access`, `admin`, `ops`; all G2 tables, constraints, indexes, `updated_at` triggers, `game.welcome_mail_id_seq` (START 900000001), `admin.admin_mail_id_seq` (START 1000), singleton seed rows |
 | 2 | `0002_views.sql` | `game.v_account_summary`, `game.v_player_list`, `game.v_mail_claims` (`security_invoker = true`), `ops.v_online_sessions`, `ops.schema_version()`, `admin.audit_append(...)` |
 | 3 | `0003_grants.sql` | least-privilege grants and PUBLIC revokes |
+| 4 | `0004_g3_gameplay.sql` | G3 relational gameplay tables/columns (`wallet_legacy`, `character_levels`, `team_state`/`team_members`, `quest_states`/`quest_accepted`/`quest_completions`, `achievement_state`, `account_operations`), constraints/indexes/triggers, `tinsley_server` DML grants, `ops.legacy_import_log` INSERT for operator import, server read-only `admin.mail_messages`/`mail_recipients` |
 
 `_sqlx_migrations` lives in `public` (owned by `tinsley_migrator`; runtime roles have
 no USAGE on `public`). Re-running `migrate` is a no-op (checked by tests). Migrations
@@ -273,12 +275,46 @@ OperatorOnly|InviteOnly|Open|Closed, actor, idempotency_key?, existing_account }
   AuditChainStatus { rows, linked, recomputed, first_broken_id }` recomputes the chain
   (requires SELECT on `admin.audit_log`: Blueprint or migrator).
 
+## 4.6 G3 gameplay persistence API (added in schema version 4; policy reads in 5)
+
+Re-exported from `tinsley_store` (`src/g3.rs`):
+
+```rust
+pub const G3_STATE_SCHEMA_VERSION: u32 = 1;
+pub struct G3WriteOptions { operation_kind, operation_key, request_hash, expected_revision }
+pub struct G3CommitResult { revision, operation_id, idempotent_replay, welcome_delivered, welcome_claimed }
+Store::load_account_state(account_id) -> Value
+Store::commit_account_state(lease, state, options) -> G3CommitResult
+Store::load_welcome_notices(account_id) -> Vec<Value>
+Store::deliver_welcome_notices(account_id) -> Vec<Value>
+Store::load_admin_mail_for_account(account_id) -> Vec<Value>
+Store::import_account_state(account_id, state, import_run_uuid, source_sha256, source_file)
+    -> Revision
+Store::load_active_reward_policy_doc() -> Option<Value>   // {version, policy}
+Store::load_active_economy_doc() -> Option<Value>         // active profile doc
+```
+
+`tinsley-db g3-import-state --account-id UUID --file envelope.json --import-run UUID
+--source-sha256 HEX [--source-file NAME]` prints a JSON summary (no secrets).
+Named progression documents in `game.account_documents` use domains
+`progression.profile`, `progression.activity`, `progression.gacha`,
+`progression.store`, `progression.shop`, `progression.house`, `progression.affinity`,
+`progression.constellation`, `progression.world_skill`, `progression.talents`,
+`progression.observe`, `progression.coffee`, `progression.intel`, `progression.case`,
+`progression.world_clock`, `progression.vitality`, `progression.buffs`,
+`progression.team_temp`, `progression.social`, `progression.quest_aux`,
+`progression.misc`, `progression.overflow`, `progression.meta`; helper documents use
+the eleven fixed keys from the G3 contract. See
+`PHASE-III-G3-PERSISTENCE-CONTRACT.md`.
+
 ## 5. CLI
 
 ```
 tinsley-db migrate        [--url URL] [--max-connections N]   # TINSLEY_MIGRATOR_DATABASE_URL or TINSLEY_DATABASE_URL
 tinsley-db health         [--url URL] [--max-connections N]   # TINSLEY_DATABASE_URL
 tinsley-db schema-version [--url URL]                         # TINSLEY_DATABASE_URL
+tinsley-db g3-import-state --account-id UUID --file envelope.json --import-run UUID \
+    --source-sha256 HEX [--source-file NAME]                  # TINSLEY_MIGRATOR_DATABASE_URL or TINSLEY_DATABASE_URL
 ```
 
 Each command prints one JSON line (`schema_version`, `expected_version`/`expected_schema_version`,

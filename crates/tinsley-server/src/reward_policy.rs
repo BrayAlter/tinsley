@@ -73,6 +73,29 @@ fn parse_policy_store(raw: &[u8]) -> Result<LoadedPolicy, String> {
 /// Load the active reward policy for `data_dir`, cached by path+mtime+size.
 /// Missing/corrupt/unsupported files resolve to the identity policy.
 fn load_policy(data_dir: &Path) -> LoadedPolicy {
+    if let Some(doc) = crate::g3::reward_policy_doc() {
+        let version = doc.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+        let parsed = doc
+            .get("policy")
+            .cloned()
+            .map(serde_json::from_value::<RewardPolicy>);
+        return match parsed {
+            Some(Ok(mut policy)) => {
+                policy.normalize();
+                LoadedPolicy {
+                    version,
+                    active: true,
+                    policy,
+                }
+            }
+            _ => {
+                tracing::warn!(
+                    "reward policy: active database row is corrupt; using identity policy (rewards unchanged)"
+                );
+                LoadedPolicy::identity()
+            }
+        };
+    }
     let path = data_dir.join("blueprint").join("reward_policy.json");
     let mut cache = policy_cache().lock().unwrap_or_else(|e| e.into_inner());
     let meta = std::fs::metadata(&path);

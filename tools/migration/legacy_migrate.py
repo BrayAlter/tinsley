@@ -2614,11 +2614,30 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     raise MigrationError("inspect requires --name <relative path> or --account <token>")
 
 
+def cmd_build_envelopes(args: argparse.Namespace) -> int:
+    import g3_envelope
+
+    return g3_envelope.cli_build_envelopes(args)
+
+
+def cmd_plan_import(args: argparse.Namespace) -> int:
+    import g3_envelope
+
+    return g3_envelope.cli_plan_import(args)
+
+
+def cmd_reconcile_state(args: argparse.Namespace) -> int:
+    import g3_envelope
+
+    return g3_envelope.cli_reconcile_state(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=(
-            "Non-destructive legacy migration inventory, dry-run and reconciliation "
-            "foundation (read-only source access; never imports into a database)."
+            "Non-destructive legacy migration inventory, dry-run, G3 envelope "
+            "building, import planning and reconciliation foundation (read-only "
+            "source access; never imports into a database)."
         )
     )
     sub = ap.add_subparsers(dest="command", required=True)
@@ -2672,14 +2691,58 @@ def build_parser() -> argparse.ArgumentParser:
     p_ins.add_argument("--name", default=None, help="relative path of an inventory entry")
     p_ins.add_argument("--account", default=None, help="account token")
     p_ins.set_defaults(func=cmd_inspect)
+
+    p_env = sub.add_parser(
+        "build-envelopes",
+        help="G3: build per-account schema_version 1 runtime envelopes + manifest",
+    )
+    add_common(p_env)
+    p_env.add_argument(
+        "--account-map",
+        default=None,
+        help="optional JSON mapping account_key -> account UUID string (or null)",
+    )
+    p_env.set_defaults(func=cmd_build_envelopes)
+
+    p_plan = sub.add_parser(
+        "plan-import",
+        help="G3: dry-run import plan listing tinsley-db g3-import-state commands",
+    )
+    add_common(p_plan)
+    p_plan.add_argument("--manifest", required=True, help="G3 envelope manifest.json path")
+    p_plan.add_argument(
+        "--account-map",
+        default=None,
+        help="optional JSON mapping account_key -> account UUID string (overrides manifest mapping)",
+    )
+    p_plan.set_defaults(func=cmd_plan_import)
+
+    p_rs = sub.add_parser(
+        "reconcile-state",
+        help="G3: reconcile envelope files against a destination state file/dir/DB export",
+    )
+    add_common(p_rs)
+    p_rs.add_argument("--manifest", required=True, help="G3 envelope manifest.json path")
+    p_rs.add_argument("--state-file", default=None, help="destination state/export JSON file")
+    p_rs.add_argument("--state-dir", default=None, help="destination per-account state directory")
+    p_rs.add_argument("--db-url", default=None, help="optional PostgreSQL URL for read-only psql export (never printed)")
+    p_rs.add_argument("--db-query-file", default=None, help="optional read-only SELECT/WITH SQL file for --db-url")
+    p_rs.add_argument("--account", default=None, help="account key for a single-envelope --state-file")
+    p_rs.set_defaults(func=cmd_reconcile_state)
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
-    if args.command in ("inventory", "dry-run", "reconcile") and not args.out_dir:
-        ap.error("--out-dir is required for inventory, dry-run and reconcile")
+    if args.command in (
+        "inventory",
+        "dry-run",
+        "reconcile",
+        "build-envelopes",
+        "plan-import",
+    ) and not args.out_dir:
+        ap.error("--out-dir is required for inventory, dry-run, reconcile, build-envelopes and plan-import")
     try:
         return int(args.func(args))
     except MigrationError as e:

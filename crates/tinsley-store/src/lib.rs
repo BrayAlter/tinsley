@@ -10,6 +10,7 @@
 pub mod accounts;
 pub mod audit;
 pub mod error;
+pub mod g3;
 pub mod id;
 pub mod password;
 pub mod session;
@@ -25,6 +26,9 @@ pub use accounts::{
 };
 pub use audit::{audit_append, verify_audit_chain, AuditChainStatus};
 pub use error::StoreError;
+pub use g3::{
+    G3CommitResult, G3WriteOptions, G3_STATE_SCHEMA_VERSION,
+};
 pub use id::{AccountId, Revision};
 pub use password::{
     hash_password, hash_password_blocking, validate_password, verify_dummy_password,

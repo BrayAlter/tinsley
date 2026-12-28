@@ -526,6 +526,20 @@ fn parse_economy_stamina_fields(raw: &[u8]) -> Result<BTreeMap<String, Value>, S
 /// Returns `(fields, fresh)` where fresh is true when the cache was refreshed
 /// from a new file state (callers log validation warnings only on fresh loads).
 fn load_economy_stamina_fields(data_dir: &Path) -> (BTreeMap<String, Value>, bool) {
+    if let Some(doc) = crate::g3::economy_profile_doc() {
+        let parsed = serde_json::to_vec(&doc)
+            .ok()
+            .and_then(|raw| parse_economy_stamina_fields(&raw).ok());
+        return match parsed {
+            Some(fields) => (fields, true),
+            None => {
+                tracing::warn!(
+                    "economy: active database profile is corrupt; using authored Vitality config"
+                );
+                (BTreeMap::new(), true)
+            }
+        };
+    }
     let path = data_dir.join("blueprint").join("economy_active.json");
     let mut cache = economy_stamina_cache().lock().unwrap_or_else(|e| e.into_inner());
     let meta = std::fs::metadata(&path);
@@ -1340,6 +1354,9 @@ pub fn state_file(data_dir: &Path, account: &str) -> PathBuf {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    if crate::g3::db_mode_active() && crate::g3::is_account_save_path(path) {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1563,8 +1580,16 @@ impl State {
         Some((after, fulltime))
     }
     pub fn load(data_dir: &Path, account: &str) -> Option<State> {
-        let raw = std::fs::read(state_file(data_dir, account)).ok()?;
-        let mut st: State = serde_json::from_slice(&raw).ok()?;
+        let mut st: State = if crate::g3::db_mode_active() {
+            let v = crate::g3::get_progression()?;
+            if v.is_null() {
+                return None;
+            }
+            serde_json::from_value(v).ok()?
+        } else {
+            let raw = std::fs::read(state_file(data_dir, account)).ok()?;
+            serde_json::from_slice(&raw).ok()?
+        };
         if st.team_level == 0 {
             st.team_level = 1;
         }
@@ -1587,6 +1612,17 @@ impl State {
         Some(st)
     }
     pub fn save(&self, data_dir: &Path, account: &str) -> std::io::Result<()> {
+        if crate::g3::db_mode_active() {
+            let v = serde_json::to_value(self)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            if crate::g3::set_progression(v) {
+                return Ok(());
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "database-mode game session context unavailable",
+            ));
+        }
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         write_atomic(&state_file(data_dir, account), &bytes)
@@ -1681,13 +1717,40 @@ pub fn load_or_migrate(
     roster: &mut Vec<u32>,
     legacy_team_level: u32,
 ) -> State {
-    let existed = state_file(data_dir, account).exists();
+    let db_mode = crate::g3::db_mode_active();
+    let existed = if db_mode {
+        crate::g3::get_progression()
+            .map(|v| !v.is_null())
+            .unwrap_or(false)
+    } else {
+        state_file(data_dir, account).exists()
+    };
     let mut st = State::load(data_dir, account).unwrap_or_else(|| {
         let mut s = State::default();
         s.team_level = legacy_team_level.max(1);
         s.team_exp = if s.team_level >= 6 { 100 } else { 0 };
         s.world_level = 1;
         s.world_level_max = 1;
+        if db_mode {
+            // Database mode: seed legacy scalar wallet / legacy char levels from
+            // the loaded G3 envelope, never from account files.
+            if let Some((wallet, chars)) = crate::g3::legacy_wallet_and_chars() {
+                if wallet > 0 {
+                    s.set_wallet(1, wallet);
+                }
+                for (inst, lvl, exp) in chars {
+                    s.chars.insert(
+                        inst.to_string(),
+                        CharState {
+                            level: lvl.max(1),
+                            exp,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            return s;
+        }
         // legacy wallet (money type 1)
         let safe: String = account.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
         if let Ok(raw) = std::fs::read(data_dir.join(format!("wallet_{safe}.json"))) {
@@ -1801,10 +1864,14 @@ pub fn load_or_migrate(
                                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                                 .collect();
                             let name = if safe.is_empty() { "progress".to_string() } else { format!("progress_{safe}") };
-                            let _ = std::fs::write(
-                                data_dir.join(format!("{name}_chars.json")),
-                                serde_json::to_vec(&*roster).unwrap_or_default(),
-                            );
+                            if crate::g3::db_mode_active() {
+                                let _ = crate::g3::set_roster_u32(roster);
+                            } else {
+                                let _ = std::fs::write(
+                                    data_dir.join(format!("{name}_chars.json")),
+                                    serde_json::to_vec(&*roster).unwrap_or_default(),
+                                );
+                            }
                             tracing::info!(
                                 "progression: reconciled tutorial first-single character 1004 for legacy account {account}"
                             );
@@ -1918,6 +1985,15 @@ pub fn roster_file(data_dir: &Path, account: &str) -> PathBuf {
 }
 
 pub fn save_roster_file(data_dir: &Path, account: &str, roster: &[u32]) -> std::io::Result<()> {
+    if crate::g3::db_mode_active() {
+        if crate::g3::set_roster_u32(roster) {
+            return Ok(());
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "database-mode game session context unavailable",
+        ));
+    }
     let path = roster_file(data_dir, account);
     let bytes = serde_json::to_vec(roster).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     write_atomic(&path, &bytes)
@@ -1925,6 +2001,19 @@ pub fn save_roster_file(data_dir: &Path, account: &str, roster: &[u32]) -> std::
 
 /// Persist the bag part of `progress_<account>.json` atomically.
 pub fn save_bag(data_dir: &Path, account: &str, items: &[(u32, u32)]) -> std::io::Result<()> {
+    if crate::g3::db_mode_active() {
+        let mut p = crate::progress::Progress::load_for(data_dir, account).unwrap_or_default();
+        p.items = items.to_vec();
+        let v = serde_json::to_value(&p)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        if crate::g3::set_progress(v) {
+            return Ok(());
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "database-mode game session context unavailable",
+        ));
+    }
     let mut p = crate::progress::Progress::load_for(data_dir, account).unwrap_or_default();
     p.items = items.to_vec();
     let bytes = serde_json::to_vec_pretty(&p).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;

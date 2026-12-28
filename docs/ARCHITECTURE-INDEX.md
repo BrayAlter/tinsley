@@ -231,4 +231,39 @@ outside the repository on loopback, schema version 3 is applied to `tinsley_dev`
 PostgreSQL account/session mode is gated behind explicit environment flags. Gameplay
 persistence, player saves, Blueprint production use, deployment and public exposure are
 unchanged; no protected save migration, service restart, deployment change, push or merge
-has been performed.
+has been performed at G2 closure.
+
+## Phase III G3 transactional gameplay persistence (isolated development environment)
+
+G2 baseline: `47c5ad7237b7ea75719f723782be942f6cf40d84`. G3 moves migrated mutable
+gameplay state into PostgreSQL behind the explicit database gate, with one
+account transaction and lease/revision fence per authenticated command; file mode
+remains the default and unchanged.
+
+- Schema: `crates/tinsley-store/migrations/0004_g3_gameplay.sql` (G3 relational
+  tables, named versioned documents, operation identity, constraints/grants;
+  schema version 4) and `0005_server_policy_reads.sql` (server read-only
+  SELECT on active Blueprint reward-policy/economy configuration; schema
+  version 5). Store API in `crates/tinsley-store/src/g3.rs`, CLI
+  `tinsley-db g3-import-state`.
+- Server runtime: `crates/tinsley-server/src/g3.rs` task-local session context,
+  helper redirection, pre-reply `commit_account_state` fence, DB-backed
+  Welcome/admin mail and DB policy/economy config reads; touched progress,
+  progression, achievements, affinity/story helpers, gateway and welcome mail.
+- Blueprint database mode (explicit gate): `crates/tinsley-blueprint/src/db.rs`,
+  `api_accounts.rs` and DB branches in players/welcome/rewards/economy/mail/
+  archive/misc, with fail-closed unsupported operations; docs in
+  `docs/operations/BLUEPRINT-DATABASE-MODE.md`.
+- Legacy G3 migration tooling: `tools/migration/g3_envelope.py`,
+  `legacy_migrate.py` commands `build-envelopes`, `plan-import`,
+  `reconcile-state`; docs in `docs/operations/LEGACY-MIGRATION-G3.md`.
+- G3 docs: `docs/architecture/PHASE-III-G3-PERSISTENCE-CONTRACT.md`,
+  `PHASE-III-G3-COVERAGE-MATRIX.md`, `PHASE-III-G3-ENGINEERING-REPORT.md`,
+  `docs/operations/G2-CLOSURE-CLARIFICATIONS.md`,
+  `docs/operations/SERVER-G3-DATABASE-MODE.md`,
+  `docs/operations/BLUEPRINT-DATABASE-MODE.md`,
+  `docs/operations/LEGACY-MIGRATION-G3.md`.
+- G3 is an isolated local engineering milestone only: no public deployment,
+  production migration/cutover, push, protected save migration or service
+  restart has been performed; the five protected-hold accounts and four
+  blocking unowned legacy records remain quarantined/protected.

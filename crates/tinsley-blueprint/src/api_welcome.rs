@@ -133,6 +133,7 @@ fn validate_attachments(
     st: &AppState,
     attachments: &[MailAttachment],
     account_for_ownership: Option<&str>,
+    protected: &std::collections::HashSet<String>,
 ) -> ApiResult<(Vec<Value>, Vec<String>, Vec<String>)> {
     let mut resolved = Vec::new();
     let mut warnings = Vec::new();
@@ -142,9 +143,6 @@ fn validate_attachments(
         return Ok((resolved, warnings, errors));
     }
     let cat = load_entities(&st.cfg);
-    let protected = crate::api_rewards::protected_item_ids(&st.store).map_err(|e| {
-        ApiError::internal(format!("reward_policy.json could not be read: {e}"))
-    })?;
     let mut seen = std::collections::HashSet::new();
     for a in attachments {
         if !seen.insert(a.item_id.clone()) {
@@ -156,7 +154,7 @@ fn validate_attachments(
             rarity: a.rarity,
             equipment_level: a.equipment_level,
         };
-        let check = validate_reward_item(&cat, &a.item_id, a.count, &exp, &protected);
+        let check = validate_reward_item(&cat, &a.item_id, a.count, &exp, protected);
         if cat.raw(&a.item_id).is_none() {
             errors.push(format!(
                 "attachment item {} does not exist in the canonical catalog",
@@ -166,7 +164,17 @@ fn validate_attachments(
         }
         errors.extend(check.errors.iter().cloned());
         warnings.extend(check.warnings.iter().cloned());
-        if let (Some(cid), Some(acct)) = (check.character_id.as_deref(), account_for_ownership) {
+        if st.db.is_some() {
+            // Blueprint has no SELECT grant on game.account_roster; refuse to
+            // claim an ownership check we cannot perform instead of silently
+            // weakening duplicate-character protection.
+            if check.character_id.is_some() && account_for_ownership.is_some() {
+                errors.push(format!(
+                    "attachment item {} is a character acquisition; character ownership cannot be verified in database mode and is refused",
+                    a.item_id
+                ));
+            }
+        } else if let (Some(cid), Some(acct)) = (check.character_id.as_deref(), account_for_ownership) {
             if let Ok(cid_num) = cid.parse::<u32>() {
                 if owned_roster(&st.cfg.data_dir, acct).contains(&cid_num) {
                     errors.push(format!(
@@ -343,6 +351,9 @@ fn state_value(
 
 pub async fn get_state(State(st): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
+    if st.db.is_some() {
+        return Ok(Json(db_welcome_state(&st).await?));
+    }
     Ok(Json(state_view(&st)?))
 }
 
@@ -365,13 +376,41 @@ pub async fn save_draft(
 ) -> ApiResult<Json<Value>> {
     auth.require_gm()?;
     let mut errors = validate_subject_body(&req.sender, &req.subject, &req.body);
-    let (resolved, warnings, aerrors) = validate_attachments(&st, &req.attachments, None)?;
+    let protected = crate::api_rewards::protected_item_ids_for_state(&st).await?;
+    let (resolved, warnings, aerrors) =
+        validate_attachments(&st, &req.attachments, None, &protected)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
             "welcome template validation failed: {}",
             errors.join("; ")
         )));
+    }
+    if let Some(rt) = &st.db {
+        let tpl = WelcomeTemplateBody {
+            sender: req.sender.trim().to_string(),
+            subject: req.subject.trim().to_string(),
+            body: req.body.clone(),
+            attachments: req.attachments.clone(),
+        };
+        rt.set_welcome_draft(json!(tpl), &auth.username);
+        st.store.append_audit(
+            &auth.username,
+            &auth.role_str,
+            "mail.welcome_draft",
+            "welcome-mail",
+            "ok",
+            &format!(
+                "draft saved in database mode (process-local) with {} attachment(s)",
+                req.attachments.len()
+            ),
+        );
+        return Ok(Json(json!({
+            "ok": true,
+            "state": db_welcome_state(&st).await?,
+            "preview": {"attachments_resolved": resolved, "warnings": warnings},
+            "database_mode": true,
+        })));
     }
     let _g = st.store.lock();
     validate_state_files(&st)?;
@@ -418,6 +457,10 @@ pub async fn activate(
             "confirm must be \"ACTIVATE WELCOME MAIL\"",
         ));
     }
+    if st.db.is_some() {
+        return db_activate(&st, &auth).await;
+    }
+    let protected = crate::api_rewards::protected_item_ids_for_state(&st).await?;
     let _g = st.store.lock();
     validate_state_files(&st)?;
     let mut doc = load_doc(&st)?;
@@ -425,7 +468,8 @@ pub async fn activate(
         return Err(ApiError::bad_request("no welcome mail draft to activate"));
     };
     let mut errors = validate_subject_body(&draft.sender, &draft.subject, &draft.body);
-    let (_resolved, _warnings, aerrors) = validate_attachments(&st, &draft.attachments, None)?;
+    let (_resolved, _warnings, aerrors) =
+        validate_attachments(&st, &draft.attachments, None, &protected)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -469,6 +513,9 @@ pub async fn disable(
             "confirm must be \"DISABLE WELCOME MAIL\"",
         ));
     }
+    if st.db.is_some() {
+        return db_disable(&st, &auth).await;
+    }
     let _g = st.store.lock();
     validate_state_files(&st)?;
     let mut doc = load_doc(&st)?;
@@ -502,6 +549,10 @@ pub async fn enable(
             "confirm must be \"ENABLE WELCOME MAIL\"",
         ));
     }
+    if st.db.is_some() {
+        return db_enable(&st, &auth).await;
+    }
+    let protected = crate::api_rewards::protected_item_ids_for_state(&st).await?;
     let _g = st.store.lock();
     validate_state_files(&st)?;
     let mut doc = load_doc(&st)?;
@@ -515,8 +566,12 @@ pub async fn enable(
         &active.template.subject,
         &active.template.body,
     );
-    let (_resolved, _warnings, aerrors) =
-        validate_attachments(&st, &active.template.attachments, None)?;
+    let (_resolved, _warnings, aerrors) = validate_attachments(
+        &st,
+        &active.template.attachments,
+        None,
+        &protected,
+    )?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -538,6 +593,499 @@ pub async fn enable(
         "automatic welcome mail enabled for active revision",
     );
     Ok(Json(json!({"ok": true, "state": state_view(&st)?})))
+}
+
+fn map_welcome_store_err(e: tinsley_store::StoreError, action: &str) -> ApiError {
+    match e {
+        tinsley_store::StoreError::Conflict(m) => {
+            ApiError::bad_request(format!("{action}: {m}"))
+        }
+        tinsley_store::StoreError::NotFound => {
+            ApiError::bad_request(format!("{action}: active template revision not found"))
+        }
+        tinsley_store::StoreError::Unauthorized(_) => {
+            ApiError::forbidden(format!("{action}: actor is required"))
+        }
+        tinsley_store::StoreError::Config(m) => {
+            ApiError::bad_request(format!("{action}: {m}"))
+        }
+        tinsley_store::StoreError::Database(_) => {
+            ApiError::internal(format!("{action}: database operation failed"))
+        }
+        other => ApiError::internal(format!("{action}: {other}")),
+    }
+}
+
+fn store_template_from_body(body: &WelcomeTemplateBody) -> tinsley_store::WelcomeTemplate {
+    let sender = if body.sender.trim().is_empty() {
+        "Sparrow Post".to_string()
+    } else {
+        body.sender.trim().to_string()
+    };
+    let attachments: Vec<Value> = body
+        .attachments
+        .iter()
+        .filter_map(|a| serde_json::to_value(a).ok())
+        .collect();
+    tinsley_store::WelcomeTemplate {
+        sender,
+        subject: body.subject.trim().to_string(),
+        body: body.body.clone(),
+        attachments,
+    }
+}
+
+fn body_from_store_template(tpl: &tinsley_store::WelcomeTemplate) -> ApiResult<WelcomeTemplateBody> {
+    let attachments_value = serde_json::to_value(&tpl.attachments).unwrap_or_else(|_| json!([]));
+    let attachments: Vec<MailAttachment> = serde_json::from_value(attachments_value)
+        .map_err(|_| ApiError::internal("welcome template attachments in the database are corrupt"))?;
+    Ok(WelcomeTemplateBody {
+        sender: tpl.sender.clone(),
+        subject: tpl.subject.clone(),
+        body: tpl.body.clone(),
+        attachments,
+    })
+}
+
+async fn db_revisions(rt: &crate::db::DbRuntime) -> ApiResult<Vec<WelcomeRevision>> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT revision, template, created_by, created_at \
+         FROM admin.welcome_template_revisions ORDER BY revision ASC LIMIT 500",
+    )
+    .fetch_all(rt.pool())
+    .await
+    .map_err(|_| ApiError::internal("welcome revision database read failed"))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let revision: i64 = row
+            .try_get("revision")
+            .map_err(|_| ApiError::internal("welcome revision decode failed"))?;
+        let template_value: Value = row
+            .try_get("template")
+            .map_err(|_| ApiError::internal("welcome revision decode failed"))?;
+        let created_by: String = row
+            .try_get("created_by")
+            .map_err(|_| ApiError::internal("welcome revision decode failed"))?;
+        let created_at: chrono::DateTime<chrono::Utc> = row
+            .try_get("created_at")
+            .map_err(|_| ApiError::internal("welcome revision decode failed"))?;
+        let stored: tinsley_store::WelcomeTemplate = serde_json::from_value(template_value)
+            .map_err(|_| ApiError::internal("welcome template revision is corrupt"))?;
+        let body = body_from_store_template(&stored)?;
+        out.push(WelcomeRevision {
+            revision: revision as u64,
+            template: body,
+            activated_at_ms: crate::db::ts_ms(created_at),
+            activated_by: created_by,
+        });
+    }
+    Ok(out)
+}
+
+async fn db_welcome_stats(rt: &crate::db::DbRuntime) -> ApiResult<Value> {
+    use sqlx::Row;
+    let automatic_total: i64 = sqlx::query_scalar(
+        "SELECT count(d.mail_id) FROM game.welcome_deliveries d WHERE d.mode = 'automatic'",
+    )
+    .fetch_one(rt.pool())
+    .await
+    .map_err(|_| ApiError::internal("welcome statistics query failed"))?;
+    let test_total: i64 = sqlx::query_scalar(
+        "SELECT count(d.mail_id) FROM game.welcome_deliveries d WHERE d.mode = 'test'",
+    )
+    .fetch_one(rt.pool())
+    .await
+    .map_err(|_| ApiError::internal("welcome statistics query failed"))?;
+    let automatic_claimed: i64 = sqlx::query_scalar(
+        "SELECT count(d.mail_id) FROM game.welcome_deliveries d \
+         JOIN game.account_mail m ON m.account_id = d.account_id AND m.mail_id = d.mail_id \
+         WHERE d.mode = 'automatic' AND m.claimed_at IS NOT NULL",
+    )
+    .fetch_one(rt.pool())
+    .await
+    .map_err(|_| ApiError::internal("welcome statistics query failed"))?;
+    let rows = sqlx::query(
+        "SELECT d.mail_id, d.account_id::text AS account_id, a.username_display, \
+                d.entitlement_key, d.mode, d.expires_at, \
+                m.delivered_at, m.claimed_at, m.read_at, m.deleted_at \
+         FROM game.welcome_deliveries d \
+         LEFT JOIN game.v_account_summary a ON a.account_id = d.account_id \
+         LEFT JOIN game.account_mail m ON m.account_id = d.account_id AND m.mail_id = d.mail_id \
+         ORDER BY d.mail_id DESC LIMIT 500",
+    )
+    .fetch_all(rt.pool())
+    .await
+    .map_err(|_| ApiError::internal("welcome ledger query failed"))?;
+    let mut automatic = Vec::new();
+    let mut tests = Vec::new();
+    for row in &rows {
+        let mode: String = row.try_get("mode").unwrap_or_default();
+        let mail_id: i64 = row.try_get("mail_id").unwrap_or(0);
+        let delivered_at: Option<chrono::DateTime<chrono::Utc>> =
+            row.try_get("delivered_at").ok().flatten();
+        let claimed_at: Option<chrono::DateTime<chrono::Utc>> =
+            row.try_get("claimed_at").ok().flatten();
+        let expires_at: Option<chrono::DateTime<chrono::Utc>> =
+            row.try_get("expires_at").ok().flatten();
+        let entry = json!({
+            "mail_id": mail_id,
+            "account_id": row.try_get::<String, _>("account_id").unwrap_or_default(),
+            "account": row.try_get::<Option<String>, _>("username_display").ok().flatten(),
+            "entitlement_key": row.try_get::<String, _>("entitlement_key").unwrap_or_default(),
+            "mode": mode,
+            "delivered_at_ms": delivered_at.map(crate::db::ts_ms),
+            "claimed_at_ms": claimed_at.map(crate::db::ts_ms),
+            "expires_at_ms": expires_at.map(crate::db::ts_ms),
+        });
+        if mode == "automatic" {
+            automatic.push(entry);
+        } else if mode == "test" {
+            tests.push(entry);
+        }
+    }
+    Ok(json!({
+        "automatic_delivered": automatic_total,
+        "automatic_claimed": automatic_claimed,
+        "automatic_unclaimed": automatic_total.saturating_sub(automatic_claimed),
+        "test_delivered": test_total,
+        "automatic": automatic,
+        "tests": tests,
+        "ledger_source": "game.welcome_deliveries LEFT JOIN game.account_mail (latest 500 per list)",
+    }))
+}
+
+async fn db_welcome_state(st: &Arc<AppState>) -> ApiResult<Value> {
+    let rt = st.db.as_ref().expect("db mode");
+    let active_state = rt
+        .store
+        .get_welcome_active()
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome active state read"))?;
+    let revisions = db_revisions(rt).await?;
+    let active_rev = active_state
+        .active_revision
+        .and_then(|r| revisions.iter().find(|x| x.revision == r as u64).cloned());
+    let max_rev = revisions.iter().map(|r| r.revision).max().unwrap_or(0);
+    let next_revision = max_rev + 1;
+    let draft = rt.get_welcome_draft();
+    let draft_value = draft
+        .as_ref()
+        .map(|d| d.template.clone())
+        .unwrap_or(Value::Null);
+    let updated_at_ms = active_state
+        .updated_at
+        .map(crate::db::ts_ms)
+        .or_else(|| draft.as_ref().map(|d| d.updated_at_ms))
+        .unwrap_or(0);
+    let updated_by = active_state
+        .updated_by
+        .clone()
+        .or_else(|| draft.as_ref().map(|d| d.updated_by.clone()))
+        .unwrap_or_default();
+    let stats = db_welcome_stats(rt).await?;
+    let audit = audit_recent(st, 30);
+    Ok(json!({
+        "schema": 1,
+        "enabled": active_state.enabled,
+        "active": active_rev,
+        "active_revision": active_state.active_revision,
+        "draft": draft_value,
+        "revisions": revisions,
+        "next_revision": next_revision,
+        "updated_at_ms": updated_at_ms,
+        "updated_by": updated_by,
+        "stats": stats,
+        "audit": audit,
+        "database_mode": true,
+        "persistence": {
+            "mode": "database",
+            "template_table": "admin.welcome_template_revisions",
+            "active_table": "admin.welcome_active",
+            "ledger_table": "game.welcome_deliveries",
+            "draft_boundary": "draft is process-local in database mode until activation publishes an immutable revision; no local welcome_mail.json is written",
+            "atomicity": "template publish/activate uses tinsley-store transactions; server registration/reconnect owns automatic delivery and claim timestamps",
+            "delivery_claim_boundary": "Blueprint configures the template and can issue distinguishable test mail rows; automatic delivery snapshot/entitlement creation and mailbox claim/read/delete state are server-owned (game.welcome_deliveries/game.account_mail).",
+        },
+    }))
+}
+
+async fn db_activate(st: &Arc<AppState>, auth: &AuthUser) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let Some(draft) = rt.get_welcome_draft() else {
+        return Err(ApiError::bad_request("no welcome mail draft to activate"));
+    };
+    let body: WelcomeTemplateBody = serde_json::from_value(draft.template)
+        .map_err(|_| ApiError::internal("welcome draft is corrupt"))?;
+    let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
+    let mut errors = validate_subject_body(&body.sender, &body.subject, &body.body);
+    let (_resolved, _warnings, aerrors) =
+        validate_attachments(st, &body.attachments, None, &protected)?;
+    errors.extend(aerrors);
+    if !errors.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "welcome template validation failed: {}",
+            errors.join("; ")
+        )));
+    }
+    let template = store_template_from_body(&body);
+    let rev = rt
+        .store
+        .publish_welcome_template(&template, &auth.username)
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome template publish"))?;
+    rt.store
+        .set_welcome_active(Some(rev.revision), true, &auth.username)
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome template activate"))?;
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "mail.welcome_activate",
+        "welcome-mail",
+        "ok",
+        &format!(
+            "revision {} published and activated in admin.welcome_template_revisions/admin.welcome_active",
+            rev.revision
+        ),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "state": db_welcome_state(st).await?,
+        "database_mode": true,
+    })))
+}
+
+async fn db_disable(st: &Arc<AppState>, auth: &AuthUser) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let active = rt
+        .store
+        .get_welcome_active()
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome active state read"))?;
+    if !active.enabled {
+        return Err(ApiError::bad_request("welcome mail is already disabled"));
+    }
+    rt.store
+        .disable_welcome(&auth.username)
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome disable"))?;
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "mail.welcome_disable",
+        "welcome-mail",
+        "ok",
+        "automatic welcome mail disabled in admin.welcome_active; previously delivered mail preserved",
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "state": db_welcome_state(st).await?,
+        "database_mode": true,
+    })))
+}
+
+async fn db_enable(st: &Arc<AppState>, auth: &AuthUser) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let active = rt
+        .store
+        .get_welcome_active()
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome active state read"))?;
+    let Some(rev) = active.active_revision else {
+        return Err(ApiError::bad_request(
+            "activate a welcome mail revision before enabling",
+        ));
+    };
+    let stored = rt
+        .store
+        .get_welcome_template(rev)
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome template read"))?;
+    let body = body_from_store_template(&stored.template)?;
+    let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
+    let mut errors = validate_subject_body(&body.sender, &body.subject, &body.body);
+    let (_resolved, _warnings, aerrors) =
+        validate_attachments(st, &body.attachments, None, &protected)?;
+    errors.extend(aerrors);
+    if !errors.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "active welcome template is invalid: {}",
+            errors.join("; ")
+        )));
+    }
+    rt.store
+        .set_welcome_active(Some(rev), true, &auth.username)
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome enable"))?;
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "mail.welcome_enable",
+        "welcome-mail",
+        "ok",
+        &format!("automatic welcome mail enabled for active revision {rev}"),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "state": db_welcome_state(st).await?,
+        "database_mode": true,
+    })))
+}
+
+async fn db_test_send(
+    st: &Arc<AppState>,
+    auth: &AuthUser,
+    req: &TestReq,
+) -> ApiResult<Json<Value>> {
+    let rt = st.db.as_ref().expect("db mode");
+    let Some((account_id, account_row)) = crate::db::find_account(rt.pool(), &req.account).await?
+    else {
+        return Err(ApiError::bad_request(format!(
+            "tester account '{}' was not found in the database",
+            req.account
+        )));
+    };
+    let account_label = account_row
+        .get("account")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&req.account)
+        .to_string();
+    let active_state = rt
+        .store
+        .get_welcome_active()
+        .await
+        .map_err(|e| map_welcome_store_err(e, "welcome active state read"))?;
+    let revisions = db_revisions(rt).await?;
+    let next_revision = revisions.iter().map(|r| r.revision).max().unwrap_or(0) + 1;
+    let source = req.source.as_deref().unwrap_or("");
+    let (source_label, tpl) = if source == "active" {
+        let Some(rev) = active_state.active_revision else {
+            return Err(ApiError::bad_request("no active welcome template to test"));
+        };
+        let stored = rt
+            .store
+            .get_welcome_template(rev)
+            .await
+            .map_err(|e| map_welcome_store_err(e, "welcome template read"))?;
+        (format!("active:r{rev}"), body_from_store_template(&stored.template)?)
+    } else if let Some(draft) = rt.get_welcome_draft() {
+        let body: WelcomeTemplateBody = serde_json::from_value(draft.template)
+            .map_err(|_| ApiError::internal("welcome draft is corrupt"))?;
+        (format!("draft:r{next_revision}"), body)
+    } else if let Some(rev) = active_state.active_revision {
+        let stored = rt
+            .store
+            .get_welcome_template(rev)
+            .await
+            .map_err(|e| map_welcome_store_err(e, "welcome template read"))?;
+        (format!("active:r{rev}"), body_from_store_template(&stored.template)?)
+    } else {
+        return Err(ApiError::bad_request(
+            "no welcome template draft or active revision",
+        ));
+    };
+    let protected = crate::api_rewards::protected_item_ids_for_state(st).await?;
+    let mut errors = validate_subject_body(&tpl.sender, &tpl.subject, &tpl.body);
+    let (resolved, warnings, aerrors) =
+        validate_attachments(st, &tpl.attachments, Some(&account_label), &protected)?;
+    errors.extend(aerrors);
+    if !errors.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "test welcome mail validation failed: {}",
+            errors.join("; ")
+        )));
+    }
+    let now = now_ms();
+    let batch_id = format!("welcome_test_{}_{}", now, random_hex(5));
+    let test_subject = format!("[Test] {}", tpl.subject.trim());
+    let sender = if tpl.sender.trim().is_empty() {
+        "Sparrow Post".to_string()
+    } else {
+        tpl.sender.trim().to_string()
+    };
+    let attachments_json = serde_json::to_value(&tpl.attachments).map_err(ApiError::from)?;
+    let mut tx = rt
+        .store
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("welcome test mail transaction failed"))?;
+    sqlx::query(
+        "INSERT INTO admin.mail_batches (batch_id, created_by, mode, note) \
+         VALUES ($1, $2, 'welcome_test', $3)",
+    )
+    .bind(&batch_id)
+    .bind(&auth.username)
+    .bind(format!("Welcome test mail source={source_label}"))
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("welcome test batch insert failed"))?;
+    // expires_at is NOT NULL bigint in admin.mail_messages; i64::MAX is the
+    // database-mode sentinel for "no expiry" (documented).
+    let mail_id: i64 = sqlx::query_scalar(
+        "INSERT INTO admin.mail_messages \
+         (batch_id, sender, subject, body, attachments, created_at_ms, expires_at, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING mail_id",
+    )
+    .bind(&batch_id)
+    .bind(&sender)
+    .bind(&test_subject)
+    .bind(&tpl.body)
+    .bind(&attachments_json)
+    .bind(now)
+    .bind(i64::MAX)
+    .bind(&auth.username)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("welcome test message insert failed"))?;
+    sqlx::query(
+        "INSERT INTO admin.mail_recipients (mail_id, account_id, account_label, delivered_at) \
+         VALUES ($1, $2, $3, NULL)",
+    )
+    .bind(mail_id)
+    .bind(account_id)
+    .bind(&account_label)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("welcome test recipient insert failed"))?;
+    crate::db::admin_audit_in_tx(
+        &mut tx,
+        &auth.username,
+        &auth.role_str,
+        "mail.welcome_test",
+        Some(&format!("account:{account_label}")),
+        json!({
+            "mail_id": mail_id,
+            "batch_id": batch_id,
+            "source": source_label,
+            "mode": "test",
+        }),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("welcome test mail commit failed"))?;
+    st.store.append_audit(
+        &auth.username,
+        &auth.role_str,
+        "mail.welcome_test",
+        &format!("account:{account_label}"),
+        "ok",
+        &format!(
+            "test welcome mail written to admin.mail_* mail_id={mail_id} batch={batch_id} source={source_label}"
+        ),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "test": true,
+        "database_mode": true,
+        "mail_id": mail_id,
+        "batch_id": batch_id,
+        "subject": test_subject,
+        "attachments_resolved": resolved,
+        "warnings": warnings,
+        "note": "Test mail is written to admin.mail_batches/mail_messages/mail_recipients with a [Test] prefix and welcome_test_ batch id; it never creates an automatic registration entitlement. Server DB-mode delivery/claim remains server-owned.",
+    })))
 }
 
 #[derive(Deserialize)]
@@ -562,6 +1110,9 @@ pub async fn test_send(
     }
     if !crate::util::is_safe_account(&req.account) {
         return Err(ApiError::bad_request("invalid tester account name"));
+    }
+    if st.db.is_some() {
+        return db_test_send(&st, &auth, &req).await;
     }
     let accounts: Vec<String> = data::discover_accounts(&st.cfg.data_dir)
         .into_iter()
@@ -589,9 +1140,10 @@ pub async fn test_send(
             "no welcome template draft or active revision",
         ));
     };
+    let protected = crate::api_rewards::protected_item_ids_for_state(&st).await?;
     let mut errors = validate_subject_body(&tpl.sender, &tpl.subject, &tpl.body);
     let (resolved, warnings, aerrors) =
-        validate_attachments(&st, &tpl.attachments, Some(&req.account))?;
+        validate_attachments(&st, &tpl.attachments, Some(&req.account), &protected)?;
     errors.extend(aerrors);
     if !errors.is_empty() {
         return Err(ApiError::bad_request(format!(

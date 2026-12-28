@@ -795,10 +795,14 @@ pub fn active_redpoints(
 const CONSTELLATION_REDPOINT_IDS: [u32; 6] = [11401, 11402, 11403, 11404, 11405, 11406];
 
 fn load_owned_roster(st: &State, data_dir: &std::path::Path, account: &str) -> Vec<u32> {
-    let from_file: Vec<u32> = std::fs::read(pg::roster_file(data_dir, account))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let from_file: Vec<u32> = if crate::g3::db_mode_active() {
+        crate::g3::get_roster_u32().unwrap_or_default()
+    } else {
+        std::fs::read(pg::roster_file(data_dir, account))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    };
     if !from_file.is_empty() {
         return from_file;
     }

@@ -36,6 +36,12 @@ impl ApiError {
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", message)
     }
+
+    /// Explicit database-mode unavailability. Used for operations intentionally
+    /// not implemented in database mode (never a silent local-file fallback).
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "DB_MODE_UNAVAILABLE", message)
+    }
 }
 
 impl std::fmt::Display for ApiError {

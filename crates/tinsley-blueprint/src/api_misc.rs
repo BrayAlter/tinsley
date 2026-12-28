@@ -13,16 +13,21 @@ use std::fs;
 use std::sync::Arc;
 
 pub fn capabilities_value() -> Value {
-    let features = vec![
+    capabilities_value_for_mode(false, false)
+}
+
+pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) -> Value {
+    let mut features = vec![
         json!({"id":"overview","label":"Overview command center","status":"implemented","note":"Real service/process/dataset status; unavailable metrics are reported as null."}),
-        json!({"id":"players","label":"Players list and detail","status":"implemented","note":"Read from real save files in the data directory."}),
+        json!({"id":"players","label":"Players list and detail","status":"implemented","note": if db_mode { "Database mode: read from game.v_account_summary and ops.v_online_sessions; local save JSON is never read." } else { "Read from real save files in the data directory." }}),
         json!({"id":"catalog","label":"Game catalog","status":"implemented","note":"Merged from progression.json/items.json plus optional catalog_enrichment.json and local assets."}),
-        json!({"id":"sparrow_post_mail","label":"Sparrow Post mail","status":"implemented","note":"Writes the shared admin mail file read by the game server (mail ids from 1000)."}),
-        json!({"id":"reward_policy","label":"Reward policy engine","status":"implemented","note":"Deterministic preview, protected items, versioned immutable history."}),
-        json!({"id":"economy_profiles","label":"Economy profiles","status":"partial","note":"Profiles are stored and activated in Blueprint state, but v1 has no server-side field application; unsupported_fields lists every stored field honestly."}),
+        json!({"id":"sparrow_post_mail","label":"Sparrow Post mail","status": if db_mode { "partial" } else { "implemented" }, "note": if db_mode { "Database mode: bulk file mail send fails closed (DB_MODE_UNAVAILABLE); Welcome test mail writes admin.mail_batches/mail_messages/mail_recipients." } else { "Writes the shared admin mail file read by the game server (mail ids from 1000)." }}),
+        json!({"id":"reward_policy","label":"Reward policy engine","status":"implemented","note": if db_mode { "Database mode: immutable versions in admin.reward_policy_versions with admin.reward_policy_active pointer." } else { "Deterministic preview, protected items, versioned immutable history." }}),
+        json!({"id":"economy_profiles","label":"Economy profiles","status":"partial","note": if db_mode { "Database mode: profiles in admin.economy_profiles with admin.economy_active pointer; v1 has no server-side field application and unsupported_fields lists stored fields honestly." } else { "Profiles are stored and activated in Blueprint state, but v1 has no server-side field application; unsupported_fields lists every stored field honestly." }}),
         json!({"id":"quest_inspector","label":"Quest inspector","status":"partial","note":"Read-only diagnostics over tasks.json and saves with static evidence-blocked predicates, resolved quest/objective names and locations from local authored tables where available."}),
         json!({"id":"monitoring","label":"Clockwork monitoring","status":"implemented","note":"Bounded log tails with secret redaction; native Win32 process/host telemetry without PowerShell or netstat subprocesses."}),
-        json!({"id":"archive_checkpoints","label":"Archive checkpoints","status":"implemented","note":"List/inspect/verify/create/clone/restore; restore/clone require gateways stopped and refuse protected names."}),
+        json!({"id":"archive_checkpoints","label":"Archive checkpoints","status": if db_mode { "partial" } else { "implemented" }, "note": if db_mode { "Database mode: local file checkpoint create/clone/restore fail closed (DB_MODE_UNAVAILABLE); read-only list/inspect/verify of existing checkpoints remain." } else { "List/inspect/verify/create/clone/restore; restore/clone require gateways stopped and refuse protected names." }}),
+        json!({"id":"welcome_mail","label":"Welcome Mail configuration","status": if db_mode { "implemented" } else { "implemented" }, "note": if db_mode { "Database mode: template draft (process-local) + immutable revisions admin.welcome_template_revisions + admin.welcome_active; test mail writes admin.mail_* tables; server owns automatic delivery/claim." } else { "File-backed template/ledger/test history under the canonical Blueprint shared directory." }}),
         json!({"id":"developer_mode","label":"Developer Mode offline edits","status":"implemented","note":"Owner/admin + password re-entry + confirm token + automatic pre-edit checkpoint; gateway must be stopped."}),
         json!({"id":"foundry","label":"Foundry diagnostics","status":"implemented","note":"Dataset hashes, blocker registry rows, recordings, compat report and redacted diagnostic bundle."}),
         json!({"id":"service_control","label":"Service control","status":"implemented","note":"Start/stop/restart for game_gateway and recorder_gateway with exact configured-binary and tracked-child ownership verification; Developer Mode required."}),
@@ -30,22 +35,35 @@ pub fn capabilities_value() -> Value {
         json!({"id":"builds","label":"Build information","status":"partial","note":"Read-only binary hashes; deployment/rollback actions are unavailable (P2)."}),
         json!({"id":"semantic_metadata","label":"Semantic metadata resolution","status":"implemented","note":"Centralized read-only resolution of quest names/objectives, currency names/icons, map locations and gameplay terminology from local authored tables and c_en localization; unresolved values keep technical-ID fallbacks."}),
         json!({"id":"account_creation","label":"Account creation","status":"unavailable","note":"No gateway integration exists for creating game accounts; Blueprint does not fake it."}),
-        json!({"id":"password_reset","label":"Player password reset","status":"unavailable","note":"No gateway integration exists for account credential reset."}),
-        json!({"id":"kick_player","label":"Kick player","status":"unavailable","note":"Gateway exposes no kick operation to Blueprint."}),
-        json!({"id":"ban_player","label":"Ban player","status":"unavailable","note":"Gateway exposes no ban operation to Blueprint."}),
-        json!({"id":"unban_player","label":"Unban player","status":"unavailable","note":"Gateway exposes no unban operation to Blueprint."}),
+        json!({"id":"password_reset","label":"Player password reset","status": if db_mode && account_api_configured { "implemented" } else { "unavailable" }, "note": if db_mode && account_api_configured { "Database mode: credential-reset enrollment ticket via the loopback server account API (scoped service token)." } else if db_mode { "Database mode requires TINSLEY_SERVER_ACCOUNT_API_URL and TINSLEY_SERVER_SERVICE_TOKEN for credential reset." } else { "No gateway integration exists for account credential reset." }}),
+        json!({"id":"kick_player","label":"Kick player","status": if db_mode && account_api_configured { "implemented" } else { "unavailable" }, "note": if db_mode && account_api_configured { "Database mode: active session revoke via the loopback server account API." } else if db_mode { "Database mode requires TINSLEY_SERVER_ACCOUNT_API_URL and TINSLEY_SERVER_SERVICE_TOKEN for session revoke." } else { "Gateway exposes no kick operation to Blueprint." }}),
+        json!({"id":"ban_player","label":"Ban player","status":"unavailable","note":"Status moderation is exposed as account status changes (suspend/disable/delete) in database mode; the legacy file-mode ban capability remains unavailable."}),
+        json!({"id":"unban_player","label":"Unban player","status":"unavailable","note":"Database mode exposes restore via account status; the legacy file-mode unban capability remains unavailable."}),
+        json!({"id":"account_status_management","label":"Account status management (database mode)","status": if db_mode && account_api_configured { "implemented" } else { "unavailable" }, "note": if db_mode && account_api_configured { "Owner/admin can suspend/restore/disable/delete accounts through the server account API with confirm echo; Blueprint never writes game tables." } else if db_mode { "Database mode account API URL/token not configured; status mutations fail closed (503 DB_MODE_UNAVAILABLE)." } else { "Only available in explicit database mode." }}),
         json!({"id":"economy_scheduling","label":"Economy scheduling","status":"unavailable","note":"Planned for P2/P3; not implemented."}),
         json!({"id":"deployment_rollback","label":"Build deployment/rollback","status":"unavailable","note":"Planned for P2; Blueprint only reports available binaries."}),
     ];
-    json!({"features": features})
+    if db_mode {
+        features.push(json!({"id":"database_mode","label":"Blueprint database mode","status":"implemented","note":"Explicit TINSLEY_BLUEPRINT_DB_MODE=1 gate; connects as tinsley_blueprint; read views + admin config tables; account mutations via loopback server account API; unsupported file mutations fail closed."}));
+    }
+    json!({ "features": features })
 }
 
 pub async fn capabilities(
-    State(_st): State<Arc<AppState>>,
+    State(st): State<Arc<AppState>>,
     auth: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let _ = auth;
-    Ok(Json(capabilities_value()))
+    let db_mode = st.db.is_some();
+    let account_api_configured = st
+        .db
+        .as_ref()
+        .map(|d| d.account_api_configured())
+        .unwrap_or(false);
+    Ok(Json(capabilities_value_for_mode(
+        db_mode,
+        account_api_configured,
+    )))
 }
 
 fn dataset_summary(cfg: &crate::config::Config) -> Value {

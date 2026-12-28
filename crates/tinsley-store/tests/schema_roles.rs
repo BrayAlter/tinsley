@@ -11,7 +11,7 @@ use tinsley_store::{expected_schema_version, run_migrations, StoreError};
 async fn migrations_apply_once_and_second_run_is_noop() {
     with_env(|env| async move {
         let expected = expected_schema_version();
-        assert_eq!(expected, 3, "G2 ships three forward-only migrations");
+        assert_eq!(expected, 5, "G3 ships five forward-only migrations");
 
         // Explicit second and third run through the public API.
         let first = run_migrations(&env.migrator_url)
@@ -40,7 +40,7 @@ async fn migrations_apply_once_and_second_run_is_noop() {
                 .fetch_all(env.migrator.pool())
                 .await
                 .expect("read migration ledger");
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 5);
         for (i, row) in rows.iter().enumerate() {
             let version: i64 = row.get("version");
             let success: bool = row.get("success");

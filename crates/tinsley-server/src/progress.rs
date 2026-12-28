@@ -62,17 +62,33 @@ impl Progress {
     }
 
     pub fn load_for(data_dir: &Path, account: &str) -> Option<Progress> {
+        if crate::g3::db_mode_active() {
+            let v = crate::g3::get_progress()?;
+            if v.is_null() {
+                return None;
+            }
+            return serde_json::from_value(v).ok();
+        }
         let data = std::fs::read(data_dir.join(Self::file_for(account))).ok()?;
         serde_json::from_slice(&data).ok()
     }
 
     pub fn save_for(&self, data_dir: &Path, account: &str) {
+        if crate::g3::db_mode_active() {
+            if let Ok(v) = serde_json::to_value(self) {
+                let _ = crate::g3::set_progress(v);
+            }
+            return;
+        }
         Self::save_path(self, &data_dir.join(Self::file_for(account)));
     }
 
     /// Serialize then atomically replace `path` (temp file + rename, `.bak`),
     /// preserving the existing warn-on-error behavior.
     fn save_path(&self, path: &Path) {
+        if crate::g3::db_mode_active() && crate::g3::is_account_save_path(path) {
+            return;
+        }
         match serde_json::to_vec_pretty(self) {
             Ok(bytes) => {
                 if let Err(e) = crate::progression::write_atomic(path, &bytes) {
@@ -84,11 +100,24 @@ impl Progress {
     }
 
     pub fn load(data_dir: &Path) -> Option<Progress> {
+        if crate::g3::db_mode_active() {
+            let v = crate::g3::get_progress()?;
+            if v.is_null() {
+                return None;
+            }
+            return serde_json::from_value(v).ok();
+        }
         let data = std::fs::read(data_dir.join(FILE)).ok()?;
         serde_json::from_slice(&data).ok()
     }
 
     pub fn save(&self, data_dir: &Path) {
+        if crate::g3::db_mode_active() {
+            if let Ok(v) = serde_json::to_value(self) {
+                let _ = crate::g3::set_progress(v);
+            }
+            return;
+        }
         Self::save_path(self, &data_dir.join(FILE));
     }
 }
