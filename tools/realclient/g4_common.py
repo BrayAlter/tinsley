@@ -601,7 +601,21 @@ def probe_binary_dir(bin_dir) -> dict:
         res["blueprint_db_mode"] = b"TINSLEY_BLUEPRINT_DB_MODE" in data
         if not res["blueprint_db_mode"]:
             res["reasons"].append("tinsley-blueprint lacks TINSLEY_BLUEPRINT_DB_MODE (pre-G3 build)")
-        res["embedded_commits"] = sorted({m.group(0).decode() for m in re.finditer(rb"\b(?=[0-9a-f]*[a-f])[0-9a-f]{40}\b", data)})
+        raw = sorted({m.group(0).decode() for m in re.finditer(rb"\b(?=[0-9a-f]*[a-f])[0-9a-f]{40}\b", data)})
+        # Binary data contains arbitrary 40-hex hashes (build IDs/checksums);
+        # keep only values that resolve to actual commits in this repository.
+        commits = []
+        for c in raw:
+            try:
+                r = subprocess.run(
+                    ["git", "-C", str(REPO), "cat-file", "-e", c + "^{commit}"],
+                    capture_output=True, timeout=10,
+                )
+                if r.returncode == 0:
+                    commits.append(c)
+            except Exception:
+                pass
+        res["embedded_commits"] = commits
     res["ok"] = not res["reasons"]
     return res
 

@@ -303,8 +303,8 @@ class Prep:
                 "Rebuild release binaries from the accepted commit (cargo build --release) before final "
                 "real-client acceptance; current stage uses the G3-capable debug build."
             )
-        if not chosen.get("embedded_commit_matches_head"):
-            embedded = chosen.get("embedded_commits") or []
+        embedded = chosen.get("embedded_commits") or []
+        if embedded and not chosen.get("embedded_commit_matches_head"):
             self.warn(
                 "staged binaries do not embed the current HEAD commit "
                 f"({self.report['repo'].get('head', '')[:12]}); embedded={embedded[:2] or 'none'}"
