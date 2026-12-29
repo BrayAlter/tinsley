@@ -132,6 +132,26 @@ fn login_outcome_uncertain_error() -> StoreError {
 /// - late `Err(e)`: no outcome/lease was returned, pass the store error through;
 /// - still pending after the commit-acknowledgement window: report the
 ///   conservative "uncertain" error without claiming rollback or retry.
+async fn reconcile_late_login_ok<R, RFut>(
+    outcome: LoginOutcome,
+    identity: AttemptIdentity,
+    reconcile_timeout: Duration,
+    release: R,
+) -> Result<LoginOutcome, StoreError>
+where
+    R: FnOnce(SessionLease) -> RFut,
+    RFut: std::future::Future<Output = Result<bool, StoreError>>,
+{
+    if !identity.matches(&outcome.lease) {
+        return Err(login_outcome_uncertain_error());
+    }
+    let lease = outcome.lease;
+    match tokio::time::timeout(reconcile_timeout, release(lease)).await {
+        Ok(Ok(_)) => Err(login_timed_out_error()),
+        Ok(Err(_)) | Err(_) => Err(login_outcome_uncertain_error()),
+    }
+}
+
 async fn run_login_attempt_with_timeout<F, R, RFut>(
     timeout: Duration,
     commit_ack_timeout: Duration,
@@ -146,18 +166,19 @@ where
     RFut: std::future::Future<Output = Result<bool, StoreError>>,
 {
     let mut attempt = Box::pin(attempt);
+    let started = tokio::time::Instant::now();
     match tokio::time::timeout(timeout, attempt.as_mut()).await {
-        Ok(result) => result,
+        // Tokio polls the future before checking the timer. If both become
+        // ready on the same poll after the deadline, the result must still be
+        // treated as a late outcome and reconciled, never granted as a session.
+        Ok(Ok(outcome)) if started.elapsed() < timeout => Ok(outcome),
+        Ok(Ok(outcome)) => {
+            reconcile_late_login_ok(outcome, identity, reconcile_timeout, release).await
+        }
+        Ok(Err(err)) => Err(err),
         Err(_) => match tokio::time::timeout(commit_ack_timeout, attempt.as_mut()).await {
             Ok(Ok(outcome)) => {
-                if !identity.matches(&outcome.lease) {
-                    return Err(login_outcome_uncertain_error());
-                }
-                let lease = outcome.lease;
-                match tokio::time::timeout(reconcile_timeout, release(lease)).await {
-                    Ok(Ok(_)) => Err(login_timed_out_error()),
-                    Ok(Err(_)) | Err(_) => Err(login_outcome_uncertain_error()),
-                }
+                reconcile_late_login_ok(outcome, identity, reconcile_timeout, release).await
             }
             Ok(Err(err)) => Err(err),
             Err(_) => Err(login_outcome_uncertain_error()),
@@ -440,6 +461,34 @@ mod tests {
         assert!(matches!(err, StoreError::InvalidCredentials));
         assert_eq!(safe_reason(&err), "invalid_credentials");
         assert_safe_error(&err);
+    }
+
+    #[tokio::test]
+    async fn ready_attempt_at_zero_deadline_is_reconciled_not_granted() {
+        let identity = test_identity(45);
+        let session_id = Uuid::now_v7();
+        let outcome = test_outcome(test_lease(identity, session_id));
+        let released = Arc::new(std::sync::Mutex::new(Vec::<SessionLease>::new()));
+        let released_for_closure = Arc::clone(&released);
+        let err = run_login_attempt_with_timeout(
+            Duration::ZERO,
+            Duration::from_millis(10),
+            Duration::from_millis(100),
+            async move { Ok(outcome) },
+            identity,
+            move |lease| {
+                let released = Arc::clone(&released_for_closure);
+                async move {
+                    released.lock().unwrap().push(lease);
+                    Ok(true)
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, StoreError::Conflict(_)));
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert_eq!(released.lock().unwrap().len(), 1);
     }
 
     #[derive(Default)]
