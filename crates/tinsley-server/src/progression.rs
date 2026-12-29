@@ -1749,16 +1749,29 @@ pub fn commit_state_bundle(
     }
 
     if let Some(fault) = bundle_test_point("journal_remove") {
-        return match fault {
+        match fault {
             #[cfg(test)]
             BundleFault::Fail | BundleFault::Crash => {
-                Err("simulated journal removal failure".to_string())
+                tracing::warn!(
+                    "bundle journal removal failed after applying all targets; commit remains durable"
+                );
+                return Ok(());
             }
             #[cfg(not(test))]
-            _ => Err("simulated journal removal failure".to_string()),
-        };
+            _ => {
+                tracing::warn!(
+                    "bundle journal removal failed after applying all targets; commit remains durable"
+                );
+                return Ok(());
+            }
+        }
     }
-    bundle_remove_journal(&journal_path)?;
+    if let Err(e) = bundle_remove_journal(&journal_path) {
+        // Every target replacement is already durable; leaving the idempotent
+        // journal behind must not report a failed commit and desynchronize
+        // in-memory gameplay state from disk. The next recovery removes it.
+        tracing::warn!("bundle journal removal failed after durable commit: {e}");
+    }
     Ok(())
 }
 
@@ -4540,6 +4553,33 @@ mod tests {
             Some(&serde_json::json!({"rows": [{"id": 9}]}))
         );
         assert_eq!(reloaded.extra.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_bundle_journal_returns_error_without_touching_targets() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_prog_badjournal_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = "corrupt_journal";
+        let state_path = state_file(&dir, account);
+        let baseline = b"{\"leave\":\"unchanged\"}";
+        std::fs::write(&state_path, baseline).unwrap();
+        std::fs::write(
+            bundle_journal_path(&dir, account),
+            b"{not valid json",
+        )
+        .unwrap();
+        let err = recover_pending_transaction(&dir, account).unwrap_err();
+        assert!(err.contains("parse"), "{err}");
+        assert_eq!(std::fs::read(&state_path).unwrap(), baseline);
+        assert!(bundle_journal_path(&dir, account).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

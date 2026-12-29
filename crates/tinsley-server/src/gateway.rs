@@ -7073,6 +7073,9 @@ async fn session(
                                                     // naming).
                                                     // Resolve any interrupted claim bundle before any
                                                     // bag/roster/state file is read for this login.
+                                                    // Recovery failure fails the login closed: continuing
+                                                    // would mix pre- and post-journal state and could let a
+                                                    // later replay mutate disk behind stale in-memory state.
                                                     if let Err(e) = crate::progression::recover_pending_transaction(
                                                         &cfg.data_dir,
                                                         &account,
@@ -7080,6 +7083,16 @@ async fn session(
                                                         warn!(
                                                             "#{n} pending save transaction recovery failed for '{account}': {e}"
                                                         );
+                                                        if let (Some(db), Some(lease)) = (
+                                                            db.as_ref(),
+                                                            pending_db_lease.take(),
+                                                        ) {
+                                                            let _ = db.release(&lease).await;
+                                                        }
+                                                        break 'login Some((
+                                                            proto::CMD_SC_ACCOUNT_LOGIN,
+                                                            proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
+                                                        ));
                                                     }
                                                     match progress::Progress::load_for(&cfg.data_dir, &account) {
                                                         Some(p) => {
