@@ -1636,6 +1636,16 @@ pub fn recover_pending_transaction(data_dir: &Path, account: &str) -> Result<boo
             return Err(format!("invalid journal file name: {}", entry.name));
         }
     }
+    if journal.phase == "done" {
+        // Targets were already durably applied; the marker is only awaiting
+        // cleanup. Never replay or roll back bytes from a completed journal.
+        bundle_remove_journal(&journal_path)?;
+        tracing::info!(
+            "cleaned completed save transaction journal for {account}: files={}",
+            journal.files.len()
+        );
+        return Ok(true);
+    }
     if journal.phase == "rollback" {
         bundle_restore_old(data_dir, &journal)?;
     } else {
@@ -1794,6 +1804,16 @@ pub fn commit_state_bundle(
         }
     }
 
+    // All targets are durably replaced. Mark the journal done before unlink so
+    // a deferred cleanup can never replay this transaction over newer saves,
+    // including the ABA case where a newer save returns a target to its exact
+    // pre-transaction bytes.
+    journal.phase = "done".to_string();
+    let done_bytes = serde_json::to_vec(&journal)
+        .map_err(|e| format!("serialize completed bundle journal: {e}"))?;
+    if let Err(e) = write_atomic(&journal_path, &done_bytes) {
+        tracing::warn!("failed to mark bundle journal done after durable commit: {e}");
+    }
     if let Some(fault) = bundle_test_point("journal_remove") {
         match fault {
             #[cfg(test)]
@@ -4643,6 +4663,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let account = "stale_journal";
         let state = State::default();
+        let state_path = state_file(&dir, account);
+        let extra_path = dir.join("encounter_x.json");
+        let prior_state = b"{\"pre\":true}";
+        let prior_extra = b"{\"old\":true}";
+        std::fs::write(&state_path, prior_state).unwrap();
+        std::fs::write(&extra_path, prior_extra).unwrap();
         set_bundle_test_hook(Some(Box::new(|point| {
             if point == "journal_remove" {
                 Some(BundleFault::Fail)
@@ -4656,24 +4682,21 @@ mod tests {
             &state,
             &[],
             &[1001],
-            &[("encounter_x.json".to_string(), b"{\"old\":true}".to_vec())],
+            &[("encounter_x.json".to_string(), b"{\"new\":true}".to_vec())],
         );
         set_bundle_test_hook(None);
         assert!(committed.is_ok(), "{committed:?}");
         let journal = bundle_journal_path(&dir, account);
         assert!(journal.exists(), "journal removal fault left journal behind");
 
-        // A newer save (e.g. another claim/state update) lands after the
-        // durable commit; the retained apply journal must not clobber it.
-        let state_path = state_file(&dir, account);
-        let newer_state = b"{\"newer\":true}";
-        std::fs::write(&state_path, newer_state).unwrap();
-        let extra_path = dir.join("encounter_x.json");
-        let newer_extra = b"{\"newer_extra\":true}";
-        std::fs::write(&extra_path, newer_extra).unwrap();
+        // ABA newer save: both targets end up byte-identical to their exact
+        // pre-transaction values. A completed journal must not replay its new
+        // bytes over them.
+        std::fs::write(&state_path, prior_state).unwrap();
+        std::fs::write(&extra_path, prior_extra).unwrap();
         assert!(recover_pending_transaction(&dir, account).unwrap());
-        assert_eq!(std::fs::read(&state_path).unwrap(), newer_state.to_vec());
-        assert_eq!(std::fs::read(&extra_path).unwrap(), newer_extra.to_vec());
+        assert_eq!(std::fs::read(&state_path).unwrap(), prior_state.to_vec());
+        assert_eq!(std::fs::read(&extra_path).unwrap(), prior_extra.to_vec());
         assert!(!journal.exists(), "recovery finishes journal cleanup");
         let _ = std::fs::remove_dir_all(&dir);
     }
