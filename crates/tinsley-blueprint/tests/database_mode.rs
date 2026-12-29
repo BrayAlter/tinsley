@@ -263,7 +263,7 @@ async fn file_mode_regressions_and_db_endpoints_unavailable() {
     let alice = ctx.get("/api/players/alice", &owner).await;
     assert_eq!(alice.status, StatusCode::OK, "{}", alice.raw);
     assert_eq!(alice.body["account"], "alice");
-    assert_eq!(alice.body["uid"], 12345);
+    assert_eq!(alice.body["uid"], "12345");
 
     let welcome = ctx.get("/api/mail/welcome", &owner).await;
     assert_eq!(welcome.status, StatusCode::OK, "{}", welcome.raw);

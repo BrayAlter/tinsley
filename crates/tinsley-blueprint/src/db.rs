@@ -217,7 +217,7 @@ fn summary_json_from_row(row: &sqlx::postgres::PgRow) -> ApiResult<(AccountId, V
             "account": username_display,
             "username_display": username_display,
             "status": status,
-            "role_id": role_id,
+            "role_id": role_id.to_string(),
             "state_rev": state_rev,
             "existing_account": existing_account,
             "created_at_ms": ts_ms(created_at),
@@ -748,10 +748,18 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
             "role_name": r.try_get::<Option<String>, _>("role_name").ok().flatten(),
             "second_role_name": r.try_get::<Option<String>, _>("second_role_name").ok().flatten(),
             "named": r.try_get::<bool, _>("named").unwrap_or(false),
-            "map_id": r.try_get::<Option<i64>, _>("map_id").ok().flatten(),
+            "map_id": r
+                .try_get::<Option<i64>, _>("map_id")
+                .ok()
+                .flatten()
+                .map(|v| v.to_string()),
             "main_task_id": r.try_get::<Option<i64>, _>("main_task_id").ok().flatten(),
             "main_task_doc": r.try_get::<Value, _>("main_task_doc").unwrap_or_else(|_| json!({})),
-            "role_id": r.try_get::<Option<i64>, _>("role_id").ok().flatten(),
+            "role_id": r
+                .try_get::<Option<i64>, _>("role_id")
+                .ok()
+                .flatten()
+                .map(|v| v.to_string()),
             "progress_present": progress_present,
             "progression_present": progression_present,
             "updated_at_ms": row_ts_ms(&updated_at),
@@ -826,10 +834,11 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         let item_id: i64 = r.try_get("item_id").unwrap_or(0);
         let count: i32 = r.try_get("count").unwrap_or(0);
         let updated_at: Option<DateTime<Utc>> = r.try_get("updated_at").ok();
-        legacy_items.push(json!([item_id, count]));
+        let item_id_s = item_id.to_string();
+        legacy_items.push(json!([item_id_s, count]));
         inventory.push(json!({
             "position": position,
-            "item_id": item_id,
+            "item_id": item_id_s,
             "count": count,
             "updated_at_ms": updated_at.as_ref().map(row_ts_ms),
         }));
@@ -859,27 +868,30 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         let motive_uniq_id: i64 = r.try_get("motive_uniq_id").unwrap_or(0);
         let skin_id: i64 = r.try_get("skin_id").unwrap_or(0);
         let updated_at: Option<DateTime<Utc>> = r.try_get("updated_at").ok();
+        let inst_id_s = inst_id.to_string();
+        let char_id_s = char_id.to_string();
+        let motive_uniq_s = motive_uniq_id.to_string();
         chars_map.insert(
-            inst_id.to_string(),
+            inst_id_s.clone(),
             json!({
                 "level": level,
                 "exp": exp,
                 "break_level": break_level,
                 "claimed_break_lvs": claimed_break_levels,
-                "motive_uniq_id": motive_uniq_id,
-                "skin_id": skin_id,
+                "motive_uniq_id": motive_uniq_s,
+                "skin_id": skin_id.to_string(),
             }),
         );
         characters.push(json!({
             "account_id": account_id.to_string(),
-            "inst_id": inst_id,
-            "char_id": char_id,
+            "inst_id": inst_id_s,
+            "char_id": char_id_s,
             "level": level,
             "exp": exp,
             "break_level": break_level,
             "claimed_break_levels": claimed_break_levels,
-            "motive_uniq_id": motive_uniq_id,
-            "skin_id": skin_id,
+            "motive_uniq_id": motive_uniq_s,
+            "skin_id": skin_id.to_string(),
             "updated_at_ms": updated_at.as_ref().map(row_ts_ms),
         }));
     }
@@ -899,10 +911,11 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         let position: i32 = r.try_get("position").unwrap_or(0);
         let char_id: i64 = r.try_get("char_id").unwrap_or(0);
         let updated_at: Option<DateTime<Utc>> = r.try_get("updated_at").ok();
-        roster_ids.push(json!(char_id));
+        let char_id_s = char_id.to_string();
+        roster_ids.push(json!(char_id_s));
         roster.push(json!({
             "position": position,
-            "char_id": char_id,
+            "char_id": char_id_s,
             "updated_at_ms": updated_at.as_ref().map(row_ts_ms),
         }));
     }
@@ -967,16 +980,17 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         let item_id: i64 = r.try_get("item_id").unwrap_or(0);
         let data: Value = r.try_get("data").unwrap_or_else(|_| json!({}));
         let updated_at: Option<DateTime<Utc>> = r.try_get("updated_at").ok();
+        let clean_data = crate::util::stringify_id_fields(&data);
         if kind == "motive" {
-            motives_map.insert(uniq_id.to_string(), data.clone());
+            motives_map.insert(uniq_id.to_string(), clean_data.clone());
         } else {
-            equipment_map.insert(uniq_id.to_string(), data.clone());
+            equipment_map.insert(uniq_id.to_string(), clean_data.clone());
         }
         unique_items.push(json!({
             "kind": kind,
-            "uniq_id": uniq_id,
-            "item_id": item_id,
-            "data": data,
+            "uniq_id": uniq_id.to_string(),
+            "item_id": item_id.to_string(),
+            "data": clean_data,
             "updated_at_ms": updated_at.as_ref().map(row_ts_ms),
         }));
     }
@@ -1086,17 +1100,20 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         let inst_id: i64 = r.try_get("inst_id").unwrap_or(0);
         let char_id: i64 = r.try_get("char_id").unwrap_or(0);
         let gems: Value = r.try_get("gems").unwrap_or_else(|_| json!([]));
+        let gems = crate::util::normalize_gems_value(&gems);
         let has_gems: bool = r.try_get("has_gems").unwrap_or(false);
         let updated_at: Option<DateTime<Utc>> = r.try_get("updated_at").ok();
+        let inst_id_s = inst_id.to_string();
+        let char_id_s = char_id.to_string();
         if has_gems {
-            legacy_members.push(json!([inst_id, char_id, gems.clone()]));
+            legacy_members.push(json!([inst_id_s, char_id_s, gems.clone()]));
         } else {
-            legacy_members.push(json!([inst_id, char_id]));
+            legacy_members.push(json!([inst_id_s, char_id_s]));
         }
         team_members.push(json!({
             "position": position,
-            "inst_id": inst_id,
-            "char_id": char_id,
+            "inst_id": inst_id_s,
+            "char_id": char_id_s,
             "gems": gems,
             "has_gems": has_gems,
             "updated_at_ms": updated_at.as_ref().map(row_ts_ms),
@@ -1116,12 +1133,12 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
             let named = r.try_get::<bool, _>("named").unwrap_or(false);
             let map_id = r.try_get::<Option<i64>, _>("map_id").ok().flatten();
             json!({
-                "role_id": role_id.unwrap_or(0),
+                "role_id": role_id.unwrap_or(0).to_string(),
                 "gender": gender.unwrap_or(1),
                 "role_name": role_name.unwrap_or_default(),
                 "second_role_name": second_role_name.unwrap_or_default(),
                 "named": named,
-                "map_id": map_id.unwrap_or(0),
+                "map_id": map_id.unwrap_or(0).to_string(),
                 "task": main_task.clone(),
                 "items": legacy_items,
             })

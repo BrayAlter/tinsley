@@ -1520,6 +1520,145 @@
   color: var(--faint);
 }
 
+/* G4-S02-007: resolved motive/equipment metadata + collapsible raw IDs.
+   Reuses the workshop palette/typography so the dossier keeps its Gilded look. */
+.players-page .roster-equip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.players-page .roster-equip-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-width: 0;
+}
+
+.players-page .roster-equip-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  flex: 0 0 auto;
+}
+
+.players-page .roster-equip-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ivory);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.players-page .roster-equip-meta {
+  font-size: 9px;
+  color: var(--slate);
+  white-space: nowrap;
+}
+
+.players-page .roster-equip-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 4px;
+  font-family: var(--font-sans);
+  font-size: 7.5px;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+
+.players-page .roster-equip-badge.is-verified {
+  border-color: var(--pl-gold-line);
+  color: var(--gold-bright);
+  background: rgba(198, 174, 125, 0.08);
+}
+
+.players-page .roster-equip-badge.is-unverified {
+  color: var(--faint);
+}
+
+.players-page .roster-equip-empty {
+  font-size: 10px;
+  color: var(--faint);
+  font-style: italic;
+}
+
+.players-page .roster-equipment {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--w-line-soft);
+}
+
+.players-page .roster-equipment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.players-page .roster-equip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 3px;
+  border: 1px solid var(--w-line-soft);
+  border-radius: 6px;
+  background: rgba(8, 15, 23, 0.42);
+  max-width: 100%;
+}
+
+.players-page .roster-equip-chip-name {
+  font-size: 10px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.players-page .roster-tech {
+  margin-top: 2px;
+  font-size: 9.5px;
+  color: var(--faint);
+}
+
+.players-page .roster-tech summary {
+  cursor: pointer;
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.players-page .roster-tech-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 8px;
+  margin: 5px 0 0;
+}
+
+.players-page .roster-tech-grid dt {
+  color: var(--faint);
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.players-page .roster-tech-grid dd {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
 .players-page .roster-chip {
   padding: 3px 8px 3px 4px;
   gap: 6px;

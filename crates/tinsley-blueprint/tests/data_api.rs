@@ -16,7 +16,7 @@ async fn players_list_and_detail_from_real_files() {
     let players = list.body["players"].as_array().unwrap();
     let alice = players.iter().find(|p| p["account"] == "alice").unwrap();
     assert_eq!(alice["synthetic"], false);
-    assert_eq!(alice["uid"], 12345);
+    assert_eq!(alice["uid"], "12345");
     assert_eq!(alice["level"], 12);
     assert_eq!(alice["world_level"], 2);
     assert_eq!(alice["team_exp"], 50);
@@ -39,18 +39,19 @@ async fn players_list_and_detail_from_real_files() {
     let d = ctx.get("/api/players/alice", &owner).await;
     assert_eq!(d.status, StatusCode::OK);
     assert_eq!(d.body["account"], "alice");
-    assert_eq!(d.body["uid"], 12345);
+    assert_eq!(d.body["uid"], "12345");
     assert_eq!(d.body["stamina"], 42);
+    assert_eq!(d.body["map_id"], "100001001001");
     assert_eq!(d.body["characters"][0]["inst_id"], "1234001001");
-    assert_eq!(d.body["characters"][0]["character_id"], 1001);
+    assert_eq!(d.body["characters"][0]["character_id"], "1001");
     assert_eq!(d.body["characters"][0]["level"], 10);
     assert_eq!(d.body["characters"][0]["break_level"], 2);
-    assert_eq!(d.body["characters"][0]["motive_uniq_id"], 7);
-    assert_eq!(d.body["roster"], json!([1001]));
+    assert_eq!(d.body["characters"][0]["motive_uniq_id"], "9007199254740993");
+    assert_eq!(d.body["roster"], json!(["1001"]));
     assert_eq!(d.body["wallet"][0]["money_type"], 1);
     assert_eq!(d.body["wallet"][0]["amount"], 1000);
     let inv = d.body["inventory"].as_array().unwrap();
-    let it = inv.iter().find(|x| x["item_id"] == 5001).unwrap();
+    let it = inv.iter().find(|x| x["item_id"] == "5001").unwrap();
     assert_eq!(it["count"], 2);
     assert_eq!(it["category"], "equipment");
     assert_eq!(it["name"], "Item 5001");
@@ -63,7 +64,7 @@ async fn players_list_and_detail_from_real_files() {
     assert_eq!(d.body["quests"]["side_tasks_active"][0]["step_id"], "2001");
     assert_eq!(d.body["team"]["slot"], 1);
     assert_eq!(d.body["team"]["members"][0]["inst_id"], "1234001001");
-    assert_eq!(d.body["team"]["members"][0]["gems"][0]["item_id"], 5001);
+    assert_eq!(d.body["team"]["members"][0]["gems"][0]["item_id"], "5001");
     assert_eq!(d.body["reactor"]["gems"], json!([]));
     assert_eq!(d.body["mail"]["claimed_ids"], json!([]));
     let file_names: Vec<&str> = d.body["files"]
@@ -233,10 +234,10 @@ async fn catalog_merge_filter_detail_and_provenance() {
 
     let meta = ctx.get("/api/catalog/meta", &owner).await;
     assert_eq!(meta.status, StatusCode::OK);
-    assert_eq!(meta.body["total"], 7);
+    assert_eq!(meta.body["total"], 9);
     assert_eq!(meta.body["rarities"], json!([1, 2, 3, 4, 5]));
     let cats = meta.body["categories"].as_array().unwrap();
-    assert!(cats.iter().any(|c| c["id"] == "equipment" && c["count"] == 2));
+    assert!(cats.iter().any(|c| c["id"] == "equipment" && c["count"] == 3));
     assert!(cats.iter().any(|c| c["id"] == "currencies" && c["count"] == 2));
     assert_eq!(meta.body["provenance"]["assets_extracted"], false);
     assert!(meta.body["provenance"]["source"]
@@ -258,9 +259,9 @@ async fn catalog_merge_filter_detail_and_provenance() {
     assert_eq!(item["provenance"]["icon_source"], "missing");
 
     let eq = ctx.get("/api/catalog?category=equipment", &owner).await;
-    assert_eq!(eq.body["total"], 2);
+    assert_eq!(eq.body["total"], 3);
     let r5 = ctx.get("/api/catalog?rarity=5", &owner).await;
-    assert_eq!(r5.body["total"], 2);
+    assert_eq!(r5.body["total"], 3);
     let sorted = ctx.get("/api/catalog?sort=rarity&limit=2&offset=0", &owner).await;
     assert_eq!(sorted.body["items"][0]["rarity"], 1);
 

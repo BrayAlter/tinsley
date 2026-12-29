@@ -299,14 +299,31 @@ export interface PlayerListResponse {
   account_class_authoritative?: boolean | null;
 }
 
+export interface ResolvedEquipment {
+  status: 'equipped' | 'not_equipped' | 'unresolved' | string;
+  uniq_id: string | null;
+  kind: string | null;
+  item_id: string | null;
+  name: string | null;
+  icon_url: string | null;
+  level: number | null;
+  rarity: number | null;
+  verified: boolean;
+  resolved: boolean;
+  source?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 export interface PlayerCharacter {
-  inst_id: Id;
-  character_id: Id;
+  inst_id: string;
+  character_id: string;
   name?: string | null;
   icon_url?: string | null;
   level: number | null;
   break_level: number | null;
-  motive_uniq_id: Id | null;
+  motive_uniq_id: string | null;
+  motive?: ResolvedEquipment | null;
+  equipment?: ResolvedEquipment[];
 }
 
 export interface PlayerWalletEntry {
@@ -334,7 +351,7 @@ export interface PlayerCurrencyMeta {
 }
 
 export interface PlayerInventoryEntry {
-  item_id: Id;
+  item_id: string;
   count: number;
   name: string | null;
   category: string | null;
@@ -374,13 +391,13 @@ export interface PlayerQuests {
 
 export interface PlayerGem {
   slot: Id;
-  item_id: Id;
+  item_id: string;
   state: unknown;
 }
 
 export interface PlayerTeamMember {
-  inst_id: Id;
-  character_id: Id;
+  inst_id: string;
+  character_id: string;
   name?: string | null;
   gems: PlayerGem[];
 }
@@ -391,9 +408,9 @@ export interface PlayerTeamSlot {
 }
 
 export interface ReactorGem {
-  inst_id: Id;
+  inst_id: string;
   slot: Id;
-  item_id: Id;
+  item_id: string;
   state: unknown;
 }
 
@@ -943,19 +960,21 @@ export interface DbRegistrationPolicyResponse {
 
 export interface DbCharacterRow {
   inst_id: string;
-  character_id: number;
+  character_id: string;
   name?: string | null;
   icon_url?: string | null;
   level: number;
   exp?: number;
   break_level: number;
-  motive_uniq_id: number;
+  motive_uniq_id: string;
+  motive?: ResolvedEquipment | null;
+  equipment?: ResolvedEquipment[];
   skin_id?: number;
   updated_at_ms?: number | null;
 }
 
 export interface DbInventoryRow {
-  item_id: number;
+  item_id: string;
   count: number;
   name: string;
   category?: string;
@@ -999,7 +1018,7 @@ export interface DbAccountSummary {
   account: string;
   username_display: string;
   status: string;
-  role_id: number | null;
+  role_id: string | null;
   state_rev: number | null;
   existing_account: boolean;
   created_at_ms: number | null;
@@ -1055,7 +1074,7 @@ export interface DbAccountDetail {
   account: string;
   username_display?: string;
   status: string;
-  role_id: number | null;
+  role_id: string | null;
   state_rev: number | null;
   existing_account: boolean;
   created_at_ms: number | null;
@@ -1125,7 +1144,7 @@ export interface DbDossier {
   map_label?: string | null;
   current_task_name?: string | null;
   characters?: DbCharacterRow[];
-  roster?: number[];
+  roster?: string[];
   wallet?: DbWalletRow[];
   inventory?: DbInventoryRow[];
   unique_items?: unknown[];

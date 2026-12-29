@@ -21,6 +21,7 @@ import { ItemIcon, rarityLabel, rarityTone } from '../components/CatalogBits';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Modal } from '../components/Modal';
 import { DataValue } from '../components/DataValue';
+import { CharacterEquipmentList, CharacterTechnicalDetails, EquipmentReference } from '../components/EquipmentBits';
 import { useToast } from '../components/Toast';
 import {
   CopyButton,
@@ -378,7 +379,7 @@ export function DatabaseAccountDetail({ id }: { id: string }) {
   const mainStatus = mainQuest?.status || player.current_task_status || null;
   const mainStatusLabel = mainStatus === 'completed' ? 'Completed' : mainStatus === 'active' ? 'In progress' : null;
 
-  const hasMapId = player.map_id !== null && player.map_id !== undefined && text(player.map_id) !== '' && Number(player.map_id) > 0;
+  const hasMapId = player.map_id !== null && player.map_id !== undefined && text(player.map_id) !== '' && text(player.map_id) !== '0';
   const mapDisplay =
     player.map_name ||
     player.map_label ||
@@ -973,11 +974,21 @@ export function DatabaseAccountDetail({ id }: { id: string }) {
                               <span className="mini-label">Break level</span>
                               <span className="mono">{fmtNumber(c.break_level, true)}</span>
                             </span>
-                            <span>
-                              <span className="mini-label">Motive stone</span>
-                              <span className="mono">{c.motive_uniq_id !== null ? text(c.motive_uniq_id) : '—'}</span>
-                            </span>
+                            <EquipmentReference
+                              label="Motive stone"
+                              reference={c.motive}
+                              rawId={c.motive_uniq_id}
+                              kind="motive"
+                            />
                           </div>
+                          <CharacterEquipmentList equipment={c.equipment} />
+                          <CharacterTechnicalDetails
+                            instId={c.inst_id}
+                            characterId={c.character_id}
+                            motiveUniqId={c.motive_uniq_id}
+                            motive={c.motive}
+                            equipment={c.equipment}
+                          />
                         </div>
                       </article>
                     );

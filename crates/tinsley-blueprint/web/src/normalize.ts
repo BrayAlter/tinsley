@@ -44,6 +44,7 @@ import type {
   ResolvedLocation,
   ResolvedQuest,
   RestoreResult,
+  ResolvedEquipment,
   ServiceStatus,
   ProcessSnapshot,
   OverviewTelemetry,
@@ -74,8 +75,47 @@ function idOrNull(value: unknown): Id | null {
   return null;
 }
 
+/**
+ * Opaque 64-bit identifiers are exact decimal strings. Numbers are converted
+ * defensively for legacy payloads, but the backend now emits strings so values
+ * above Number.MAX_SAFE_INTEGER never pass through a JS Number.
+ */
+function idStringOrNull(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Number.isInteger(value) ? String(value) : null;
+  }
+  if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  return null;
+}
+
+function idString(value: unknown, fallback = '—'): string {
+  return idStringOrNull(value) ?? fallback;
+}
+
 function idValue(value: unknown, fallback: Id = '—'): Id {
   return idOrNull(value) ?? fallback;
+}
+
+export function normalizeResolvedEquipment(raw: unknown): ResolvedEquipment | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = rec(raw);
+  const status = nullableStr(r.status) ?? 'unresolved';
+  return {
+    status,
+    uniq_id: idStringOrNull(r.uniq_id),
+    kind: nullableStr(r.kind),
+    item_id: idStringOrNull(r.item_id),
+    name: nullableStr(r.name),
+    icon_url: nullableStr(r.icon_url),
+    level: toNum(r.level),
+    rarity: toNum(r.rarity),
+    verified: Boolean(r.verified),
+    resolved: Boolean(r.resolved),
+    source: nullableStr(r.source),
+    metadata: r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata)
+      ? (r.metadata as Record<string, unknown>)
+      : null,
+  };
 }
 
 /* Capabilities */
@@ -501,12 +541,12 @@ export function normalizeTeam(team: unknown): PlayerTeamSlot[] {
         members: asArray<unknown>(r.members).map((m) => {
           const mr = rec(m);
           return {
-            inst_id: idValue(mr.inst_id, '—'),
-            character_id: idValue(mr.character_id, '—'),
+            inst_id: idString(mr.inst_id, '—'),
+            character_id: idString(mr.character_id, '—'),
             name: nullableStr(mr.name),
             gems: asArray<unknown>(mr.gems).map((g) => {
               const gr = rec(g);
-              return { slot: idValue(gr.slot, '—'), item_id: idValue(gr.item_id, '—'), state: gr.state ?? null };
+              return { slot: idValue(gr.slot, '—'), item_id: idString(gr.item_id, '—'), state: gr.state ?? null };
             }),
           };
         }),
@@ -548,16 +588,20 @@ export function normalizePlayerDetail(raw: unknown): PlayerDetail {
     characters: r.characters === undefined || r.characters === null ? null : asArray<unknown>(r.characters).map((c) => {
       const cr = rec(c);
       return {
-        inst_id: idValue(cr.inst_id, '—'),
-        character_id: idValue(cr.character_id, '—'),
+        inst_id: idString(cr.inst_id, '—'),
+        character_id: idString(cr.character_id, '—'),
         name: nullableStr(cr.name),
         icon_url: nullableStr(cr.icon_url),
         level: toNum(cr.level),
         break_level: toNum(cr.break_level),
-        motive_uniq_id: idOrNull(cr.motive_uniq_id),
+        motive_uniq_id: idStringOrNull(cr.motive_uniq_id),
+        motive: normalizeResolvedEquipment(cr.motive),
+        equipment: asArray<unknown>(cr.equipment)
+          .map(normalizeResolvedEquipment)
+          .filter((e): e is ResolvedEquipment => e !== null),
       };
     }),
-    roster: r.roster === undefined || r.roster === null ? null : asArray<unknown>(r.roster).map((v) => idValue(v)),
+    roster: r.roster === undefined || r.roster === null ? null : asArray<unknown>(r.roster).map((v) => idString(v)),
     wallet:
       r.wallet === undefined || r.wallet === null
         ? null
@@ -598,7 +642,7 @@ export function normalizePlayerDetail(raw: unknown): PlayerDetail {
         : asArray<unknown>(r.inventory).map((i) => {
             const ir = rec(i);
             return {
-              item_id: idValue(ir.item_id, '—'),
+              item_id: idString(ir.item_id, '—'),
               count: toNum(ir.count) ?? 0,
               name: nullableStr(ir.name),
               category: nullableStr(ir.category),
@@ -658,7 +702,7 @@ export function normalizePlayerDetail(raw: unknown): PlayerDetail {
       ? {
           gems: asArray<unknown>(reactorRaw.gems).map((g) => {
             const gr = rec(g);
-            return { inst_id: idValue(gr.inst_id, '—'), slot: idValue(gr.slot, '—'), item_id: idValue(gr.item_id, '—'), state: gr.state ?? null };
+            return { inst_id: idString(gr.inst_id, '—'), slot: idValue(gr.slot, '—'), item_id: idString(gr.item_id, '—'), state: gr.state ?? null };
           }),
         }
       : null,

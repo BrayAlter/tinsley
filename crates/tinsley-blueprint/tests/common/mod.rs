@@ -83,11 +83,13 @@ impl Fixture {
                 "5002": {"id":5002,"show_type":20,"use_type":0,"rare":2,"hold_limit":99},
                 "6001": {"id":6001,"show_type":4,"use_type":0,"rare":1,"hold_limit":99},
                 "6002": {"id":6002,"show_type":4,"use_type":0,"rare":2,"hold_limit":99},
+                "12053003": {"id":12053003,"show_type":7,"use_type":0,"rare":5,"hold_limit":99,"name":"Test Motive Stone"},
+                "72205015": {"id":72205015,"show_type":20,"use_type":0,"rare":4,"hold_limit":99,"name":"Test Equipment Blade"},
                 "770001": {"id":770001,"show_type":1,"use_type":9,"rare":5,"hold_limit":999999}
             },
             "money": {"1": {"money_type":1,"item_id":1,"premium":0}},
             "characters": {"101": {"id":101,"rare_type":4}},
-            "motives": {}
+            "motives": {"12053003": {"id":12053003}}
         });
         self.write_json(&self.data.join("progression.json"), &progression);
         let items = json!({
@@ -97,6 +99,8 @@ impl Fixture {
             "5002": {"show_type":20,"rare":2},
             "6001": {"show_type":4,"rare":1},
             "6002": {"show_type":4,"rare":2},
+            "12053003": {"show_type":7,"rare":5},
+            "72205015": {"show_type":20,"rare":4},
             "770001": {"show_type":1,"rare":5}
         });
         self.write_json(&self.data.join("items.json"), &items);
@@ -147,7 +151,33 @@ impl Fixture {
             "accepted_tasks": [200],
             "completed_tasks": [999],
             "side_tasks": {"200": {"task_id":200,"task_type":1,"step_idx":0,"progress":[],"finished":[],"subquest":false}},
-            "chars": {"1234001001": {"level":10,"exp":0,"break_level":2,"claimed_break_lvs":[],"motive_uniq_id":7,"skin_id":0}},
+            "chars": {"1234001001": {"level":10,"exp":0,"break_level":2,"claimed_break_lvs":[],"motive_uniq_id":9007199254740993u64,"skin_id":0}},
+            "motives": {
+                "9007199254740993": {
+                    "uniq_id": 9007199254740993u64,
+                    "motive_id": 12053003,
+                    "level": 20,
+                    "exp": 0,
+                    "refine": 5,
+                    "break_level": 1,
+                    "lock_state": false,
+                    "claim_time": 0,
+                    "skin_id": 0,
+                    "owner": 1234001001u64
+                }
+            },
+            "equipment": {
+                "9007199254740995": {
+                    "uid": 9007199254740995u64,
+                    "tid": 72205015,
+                    "owner_uid": 1234001001u64,
+                    "is_lock": false,
+                    "refine": [0, 0, 0],
+                    "enchant_slots": [],
+                    "enchant_candidate": 0,
+                    "total_enchant": 0
+                }
+            },
             "tracked_tasks": [[100, 1, 100]],
             "temp_team": {"allocations": {}},
             "profile": {"role_name": "Alice"}

@@ -339,6 +339,127 @@ pub fn json_id(v: &serde_json::Value) -> String {
     id_to_string(v)
 }
 
+/// Exact decimal string for an opaque JSON identifier (string or number).
+/// Returns `None` for absent, null, empty or non-scalar values.
+pub fn json_value_id_string(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Parse a JSON identifier that may arrive as a decimal string or a number
+/// back into an integer (for internal lookups only, never for re-serializing
+/// as a JSON number).
+pub fn json_value_to_u64(v: &serde_json::Value) -> Option<u64> {
+    match v {
+        serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+        serde_json::Value::Number(n) => n.as_u64(),
+        _ => None,
+    }
+}
+
+/// Parse a JSON identifier as i64 where negative values are possible in legacy
+/// tooling. Strings are parsed exactly.
+pub fn json_value_to_i64(v: &serde_json::Value) -> Option<i64> {
+    match v {
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
+        serde_json::Value::Number(n) => n.as_i64(),
+        _ => None,
+    }
+}
+
+const ID_FIELD_NAMES: &[&str] = &[
+    "uniq_id",
+    "uid",
+    "owner_uid",
+    "owner",
+    "item_id",
+    "tid",
+    "motive_id",
+    "motive_uniq_id",
+    "inst_id",
+    "char_id",
+    "character_id",
+    "equip_uid",
+    "owner_inst_id",
+    "skin_id",
+];
+
+/// Recursively convert known opaque identifier fields inside free-form JSONB
+/// payloads (unique item `data`, gem arrays, etc.) from JSON numbers into
+/// exact decimal strings so 64-bit values survive JavaScript parsing.
+pub fn stringify_id_fields(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, val) in map {
+                let converted = if ID_FIELD_NAMES.contains(&k.as_str()) {
+                    match val {
+                        serde_json::Value::Number(n) if n.is_i64() || n.is_u64() => {
+                            serde_json::Value::String(n.to_string())
+                        }
+                        serde_json::Value::String(s) if s.trim().is_empty() => {
+                            serde_json::Value::String(s.clone())
+                        }
+                        serde_json::Value::String(s) => {
+                            serde_json::Value::String(s.trim().to_string())
+                        }
+                        other => stringify_id_fields(other),
+                    }
+                } else {
+                    stringify_id_fields(val)
+                };
+                out.insert(k.clone(), converted);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(stringify_id_fields).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Normalize legacy gem arrays `[[slot, item_id, state], ...]` or object
+/// entries into a payload where item identifiers are exact decimal strings.
+pub fn normalize_gems_value(v: &serde_json::Value) -> serde_json::Value {
+    let Some(arr) = v.as_array() else {
+        return stringify_id_fields(v);
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        match entry {
+            serde_json::Value::Array(parts) => {
+                let mut row = Vec::with_capacity(parts.len());
+                for (idx, part) in parts.iter().enumerate() {
+                    if idx == 1 {
+                        match part {
+                            serde_json::Value::Number(n) if n.is_i64() || n.is_u64() => {
+                                row.push(serde_json::Value::String(n.to_string()));
+                            }
+                            other => row.push(other.clone()),
+                        }
+                    } else {
+                        row.push(part.clone());
+                    }
+                }
+                out.push(serde_json::Value::Array(row));
+            }
+            other => out.push(stringify_id_fields(other)),
+        }
+    }
+    serde_json::Value::Array(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

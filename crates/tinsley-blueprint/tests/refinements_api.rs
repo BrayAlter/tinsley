@@ -653,7 +653,7 @@ async fn players_classification_filter_and_names() {
     }
     // Existing fields remain present and unchanged.
     let alice = players.iter().find(|p| p["account"] == "alice").unwrap();
-    assert_eq!(alice["uid"], 12345);
+    assert_eq!(alice["uid"], "12345");
     assert_eq!(alice["synthetic"], false);
     assert_eq!(alice["current_task"]["task_id"], 100);
     assert!(alice.get("map_name").is_some());
@@ -701,7 +701,7 @@ async fn players_classification_filter_and_names() {
     assert_eq!(detail.status, StatusCode::OK);
     assert_eq!(detail.body["account_class"], "player");
     assert_eq!(detail.body["account_class_basis"], player_basis);
-    assert_eq!(detail.body["map_id"], 100001001001u64);
+    assert_eq!(detail.body["map_id"], "100001001001");
     assert_eq!(detail.body["map_name"], Value::Null);
     assert_eq!(detail.body["active_task_name"], Value::Null);
     assert_eq!(detail.body["quests"]["main"]["task_id"], 100);
@@ -725,7 +725,7 @@ async fn players_classification_filter_and_names() {
     let d2 = ctx2.get("/api/players/alice", &owner2).await;
     assert_eq!(d2.body["map_name"], "Old Quarter");
     assert_eq!(d2.body["active_task_name"], "First Steps");
-    assert_eq!(d2.body["map_id"], 100001001001u64);
+    assert_eq!(d2.body["map_id"], "100001001001");
     assert_eq!(d2.body["quests"]["main"]["task_id"], 100);
     let l2 = ctx2.get("/api/players?limit=500", &owner2).await;
     let a2 = l2.body["players"]

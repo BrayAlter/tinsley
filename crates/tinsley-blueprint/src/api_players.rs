@@ -2,10 +2,13 @@
 
 use crate::auth::AuthUser;
 use crate::catalog::load_catalog;
+use crate::equipment;
 use crate::semantic;
 use crate::data;
 use crate::error::{ApiError, ApiResult};
-use crate::util::{now_ms, read_json, read_json_checked};
+use crate::util::{
+    json_value_id_string, json_value_to_i64, json_value_to_u64, now_ms, read_json, read_json_checked,
+};
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::Json;
@@ -264,13 +267,13 @@ pub async fn list_players(
             "account_class_basis": account_class_basis,
             "account_class_confidence": "heuristic",
             "account_class_authoritative": false,
-            "uid": uid,
+            "uid": uid.to_string(),
             "online": online.contains(account),
             "level": prog.as_ref().and_then(|p| p.get("team_level")).and_then(|v| v.as_u64()).unwrap_or(0),
             "level_label": meta.terminology_label("team_level", "Reputation Level"),
             "world_level": prog.as_ref().and_then(|p| p.get("world_level")).and_then(|v| v.as_u64()).unwrap_or(0),
             "team_exp": prog.as_ref().and_then(|p| p.get("team_exp")).and_then(|v| v.as_i64()).unwrap_or(0),
-            "map_id": map_id,
+            "map_id": map_id.to_string(),
             "map_name": map_name,
             "map_label": map_label,
             "map_kind": map_kind,
@@ -328,6 +331,7 @@ pub async fn get_player(
     }
     let online = online_accounts(&st).await.contains(&account);
     let catalog = load_catalog(&st.cfg);
+    let unique_items = equipment::unique_items_from_prog(prog.as_ref());
     let tasks = data::load_tasks(&st.cfg.data_dir);
     let meta = &st.metadata;
 
@@ -341,7 +345,10 @@ pub async fn get_player(
         .and_then(|p| p.get("map_id"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let location = semantic::resolve_location(meta, map_id);
+    let mut location = semantic::resolve_location(meta, map_id);
+    if let Some(obj) = location.as_object_mut() {
+        obj.insert("map_id".into(), json!(map_id.to_string()));
+    }
     let map_name = location.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
     let map_label = location.get("display_name").and_then(|v| v.as_str()).map(|s| s.to_string());
     let map_kind = location.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -352,17 +359,21 @@ pub async fn get_player(
         .cloned()
         .unwrap_or(Value::Null);
 
-    let roster: Vec<u64> = data::load_roster(&st.cfg.data_dir, &account).unwrap_or_else(|| {
-        prog.as_ref()
-            .and_then(|p| p.get("chars"))
-            .and_then(|c| c.as_object())
-            .map(|m| {
-                let mut v: Vec<u64> = m.keys().filter_map(|k| k.parse::<u64>().ok()).collect();
-                v.sort_unstable();
-                v.into_iter().map(|inst| inst % 10000).collect()
-            })
-            .unwrap_or_default()
-    });
+    let roster: Vec<String> = data::load_roster(&st.cfg.data_dir, &account)
+        .unwrap_or_else(|| {
+            prog.as_ref()
+                .and_then(|p| p.get("chars"))
+                .and_then(|c| c.as_object())
+                .map(|m| {
+                    let mut v: Vec<u64> = m.keys().filter_map(|k| k.parse::<u64>().ok()).collect();
+                    v.sort_unstable();
+                    v.into_iter().map(|inst| inst % 10000).collect()
+                })
+                .unwrap_or_default()
+        })
+        .into_iter()
+        .map(|v| v.to_string())
+        .collect();
 
     let mut characters = Vec::new();
     if let Some(chars) = prog
@@ -378,20 +389,40 @@ pub async fn get_player(
         for (inst_id, v) in entries {
             let character_id = inst_id % 10000;
             let cid_s = character_id.to_string();
+            let inst_s = inst_id.to_string();
             let (char_name, char_icon) = catalog
                 .by_id
                 .get(&cid_s)
                 .map(|i| &catalog.items[*i])
                 .map(|c| (Some(c.name.clone()), c.icon_url.clone()))
                 .unwrap_or((None, None));
+            let motive_uniq_id = v
+                .get("motive_uniq_id")
+                .and_then(json_value_to_u64)
+                .unwrap_or(0);
+            let motive_uniq_s = motive_uniq_id.to_string();
+            let motive = equipment::resolve_motive(
+                &motive_uniq_s,
+                &unique_items,
+                &catalog,
+                equipment::FILE_UNIQUE_ITEM_SOURCE,
+            );
+            let gear = equipment::resolve_character_equipment(
+                &inst_s,
+                &unique_items,
+                &catalog,
+                equipment::FILE_UNIQUE_ITEM_SOURCE,
+            );
             characters.push(json!({
-                "inst_id": inst_id.to_string(),
-                "character_id": character_id,
+                "inst_id": inst_s,
+                "character_id": cid_s,
                 "name": char_name,
                 "icon_url": char_icon,
                 "level": v.get("level").and_then(|x| x.as_u64()).unwrap_or(0),
                 "break_level": v.get("break_level").and_then(|x| x.as_u64()).unwrap_or(0),
-                "motive_uniq_id": v.get("motive_uniq_id").and_then(|x| x.as_u64()).unwrap_or(0),
+                "motive_uniq_id": motive_uniq_s,
+                "motive": motive,
+                "equipment": gear,
             }));
         }
     }
@@ -423,7 +454,7 @@ pub async fn get_player(
                     None => (format!("Unknown item {id}"), "unknown".to_string(), None, None),
                 };
             inventory.push(json!({
-                "item_id": iid,
+                "item_id": id,
                 "count": count,
                 "name": name,
                 "category": category,
@@ -478,25 +509,34 @@ pub async fn get_player(
         if let Some(arr) = t.get("members").and_then(|m| m.as_array()) {
             for m in arr {
                 let Some(parts) = m.as_array() else { continue };
-                let inst_id = parts.first().and_then(|v| v.as_u64()).unwrap_or(0);
-                let character_id = parts.get(1).and_then(|v| v.as_u64()).unwrap_or(0);
+                let inst_id = parts
+                    .first()
+                    .and_then(json_value_id_string)
+                    .unwrap_or_else(|| "0".to_string());
+                let character_id = parts
+                    .get(1)
+                    .and_then(json_value_id_string)
+                    .unwrap_or_else(|| "0".to_string());
                 let mut gems = Vec::new();
                 if let Some(gs) = parts.get(2).and_then(|v| v.as_array()) {
                     for g in gs {
                         let Some(gp) = g.as_array() else { continue };
                         gems.push(json!({
                             "slot": gp.first().and_then(|v| v.as_u64()).unwrap_or(0),
-                            "item_id": gp.get(1).and_then(|v| v.as_u64()).unwrap_or(0),
+                            "item_id": gp
+                                .get(1)
+                                .and_then(json_value_id_string)
+                                .unwrap_or_else(|| "0".to_string()),
                             "state": gp.get(2).and_then(|v| v.as_u64()).unwrap_or(0),
                         }));
                     }
                 }
                 members.push(json!({
-                    "inst_id": inst_id.to_string(),
+                    "inst_id": inst_id,
                     "character_id": character_id,
                     "name": catalog
                         .by_id
-                        .get(&character_id.to_string())
+                        .get(&character_id)
                         .map(|i| catalog.items[*i].name.clone()),
                     "gems": gems,
                 }));
@@ -536,7 +576,7 @@ pub async fn get_player(
         "account_class_basis": account_class_basis,
         "account_class_confidence": "heuristic",
         "account_class_authoritative": false,
-        "uid": uid,
+        "uid": uid.to_string(),
         "online": online,
         "level": prog.as_ref().and_then(|p| p.get("team_level")).and_then(|v| v.as_u64()).unwrap_or(0),
         "level_label": meta.terminology_label("team_level", "Reputation Level"),
@@ -544,7 +584,7 @@ pub async fn get_player(
         "world_level_label": meta.terminology_label("world_level", "World Level"),
         "team_exp": prog.as_ref().and_then(|p| p.get("team_exp")).and_then(|v| v.as_i64()).unwrap_or(0),
         "team_exp_label": meta.terminology_label("team_exp", "Reputation EXP"),
-        "map_id": map_id,
+        "map_id": map_id.to_string(),
         "map_name": map_name,
         "map_label": map_label,
         "map_kind": map_kind,
@@ -670,6 +710,7 @@ async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Va
         } else {
             None
         };
+        let role_id_str = row.get("role_id").and_then(json_value_id_string);
         let current_task = if main_task_id != 0 {
             json!({
                 "task_id": main_task_id,
@@ -689,12 +730,12 @@ async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Va
             "account_class_authoritative": false,
             "account_id": row.get("account_id"),
             "status": row.get("status"),
-            "role_id": row.get("role_id"),
+            "role_id": role_id_str,
             "state_rev": row.get("state_rev"),
             "existing_account": row.get("existing_account"),
             "created_at_ms": row.get("created_at_ms"),
             "updated_at_ms": row.get("updated_at_ms"),
-            "uid": row.get("role_id"),
+            "uid": role_id_str,
             "online": row.get("online"),
             "online_sessions": row.get("online_sessions"),
             "level": level,
@@ -702,7 +743,7 @@ async fn db_list_players(st: &Arc<AppState>, q: &ListQuery) -> ApiResult<Json<Va
             "world_level": 0,
             "world_level_label": meta.terminology_label("world_level", "World Level"),
             "team_exp": team_exp,
-            "map_id": map_id,
+            "map_id": map_id.to_string(),
             "map_name": location.get("name").cloned().unwrap_or(Value::Null),
             "map_label": location.get("display_name").cloned().unwrap_or(Value::Null),
             "map_kind": location.get("kind").cloned().unwrap_or(Value::Null),
@@ -754,10 +795,16 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         .and_then(|v| v.as_str())
         .unwrap_or(account)
         .to_string();
-    let role_id = detail.get("role_id").and_then(|v| v.as_i64()).unwrap_or(0);
+    let role_id = detail.get("role_id").and_then(json_value_to_i64).unwrap_or(0);
+    let role_id_str = detail.get("role_id").and_then(json_value_id_string);
     let mail = crate::db::account_mail_summary(rt.pool(), account_id, &display, role_id).await?;
     let gameplay = crate::db::load_account_gameplay(rt.pool(), account_id).await?;
     let snapshots = crate::db::list_account_snapshots(rt.pool(), Some(account_id), 100).await?;
+    let unique_items: Vec<Value> = gameplay
+        .get("unique_items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
 
     let progress_legacy = gameplay
         .get("progress")
@@ -768,10 +815,12 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
     let team_state = gameplay.get("team_state");
     let map_id = progress_row
         .and_then(|r| r.get("map_id"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-        .max(0) as u64;
-    let location = semantic::resolve_location(meta, map_id);
+        .and_then(json_value_to_u64)
+        .unwrap_or(0);
+    let mut location = semantic::resolve_location(meta, map_id);
+    if let Some(obj) = location.as_object_mut() {
+        obj.insert("map_id".into(), json!(map_id.to_string()));
+    }
     let level = team_state
         .and_then(|t| t.get("team_level"))
         .and_then(|v| v.as_i64())
@@ -792,26 +841,49 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
     let mut characters = Vec::new();
     if let Some(rows) = gameplay.get("characters").and_then(|v| v.as_array()) {
         for c in rows {
-            let inst_id = c.get("inst_id").and_then(|v| v.as_i64()).unwrap_or(0);
-            let char_id = c.get("char_id").and_then(|v| v.as_i64()).unwrap_or(0);
-            let cid_s = char_id.to_string();
+            let inst_s = c
+                .get("inst_id")
+                .and_then(json_value_id_string)
+                .unwrap_or_else(|| "0".to_string());
+            let char_s = c
+                .get("char_id")
+                .and_then(json_value_id_string)
+                .unwrap_or_else(|| "0".to_string());
             let (char_name, char_icon) = catalog
                 .by_id
-                .get(&cid_s)
+                .get(&char_s)
                 .map(|i| &catalog.items[*i])
                 .map(|ci| (Some(ci.name.clone()), ci.icon_url.clone()))
                 .unwrap_or((None, None));
+            let motive_uniq_s = c
+                .get("motive_uniq_id")
+                .and_then(json_value_id_string)
+                .unwrap_or_else(|| "0".to_string());
+            let motive = equipment::resolve_motive(
+                &motive_uniq_s,
+                &unique_items,
+                &catalog,
+                equipment::DB_UNIQUE_ITEM_SOURCE,
+            );
+            let gear = equipment::resolve_character_equipment(
+                &inst_s,
+                &unique_items,
+                &catalog,
+                equipment::DB_UNIQUE_ITEM_SOURCE,
+            );
             characters.push(json!({
-                "inst_id": inst_id.to_string(),
-                "character_id": char_id,
+                "inst_id": inst_s,
+                "character_id": char_s,
                 "name": char_name,
                 "icon_url": char_icon,
                 "level": c.get("level").cloned().unwrap_or(json!(1)),
                 "exp": c.get("exp").cloned().unwrap_or(json!(0)),
                 "break_level": c.get("break_level").cloned().unwrap_or(json!(0)),
                 "claimed_break_levels": c.get("claimed_break_levels").cloned().unwrap_or_else(|| json!([])),
-                "motive_uniq_id": c.get("motive_uniq_id").cloned().unwrap_or(json!(0)),
-                "skin_id": c.get("skin_id").cloned().unwrap_or(json!(0)),
+                "motive_uniq_id": motive_uniq_s,
+                "motive": motive,
+                "equipment": gear,
+                "skin_id": c.get("skin_id").cloned().unwrap_or(json!("0")),
                 "updated_at_ms": c.get("updated_at_ms").cloned().unwrap_or(Value::Null),
             }));
         }
@@ -824,11 +896,10 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
     let mut inventory = Vec::new();
     if let Some(rows) = gameplay.get("inventory").and_then(|v| v.as_array()) {
         for entry in rows {
-            let Some(iid) = entry.get("item_id").and_then(|v| v.as_u64()) else {
+            let Some(id) = entry.get("item_id").and_then(json_value_id_string) else {
                 continue;
             };
             let count = entry.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
-            let id = iid.to_string();
             let (name, category, icon_url, rarity) =
                 match catalog.by_id.get(&id).map(|i| &catalog.items[*i]) {
                     Some(it) => (
@@ -840,7 +911,7 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
                     None => (format!("Unknown item {id}"), "unknown".to_string(), None, None),
                 };
             inventory.push(json!({
-                "item_id": iid,
+                "item_id": id,
                 "count": count,
                 "name": name,
                 "category": category,
@@ -987,7 +1058,7 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         "account": display,
         "account_id": detail.get("account_id"),
         "status": detail.get("status"),
-        "role_id": detail.get("role_id"),
+        "role_id": role_id_str,
         "state_rev": detail.get("state_rev"),
         "existing_account": detail.get("existing_account"),
         "created_at_ms": detail.get("created_at_ms"),
@@ -998,7 +1069,7 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         "account_class_basis": account_class_basis,
         "account_class_confidence": "heuristic",
         "account_class_authoritative": false,
-        "uid": detail.get("role_id"),
+        "uid": role_id_str,
         "online": detail.get("online"),
         "level": level,
         "level_label": meta.terminology_label("team_level", "Reputation Level"),
@@ -1006,7 +1077,7 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         "world_level_label": meta.terminology_label("world_level", "World Level"),
         "team_exp": team_exp,
         "team_exp_label": meta.terminology_label("team_exp", "Reputation EXP"),
-        "map_id": map_id,
+        "map_id": map_id.to_string(),
         "map_name": location.get("name"),
         "map_label": location.get("display_name"),
         "map_kind": location.get("kind"),
