@@ -332,3 +332,30 @@ manual testing; G4 remains open until that recorded session is reviewed.
 G4 is an isolated local engineering milestone only; no push, merge, deployment,
 production migration/cutover, protected save migration or service restart was
 performed.
+
+## Phase III G4 manual session 02 closeout (29DEC2026)
+
+- `G4-S02-CLOSEOUT-REPORT.md` is the consolidated Session 02 closeout and
+  hardening report: `g4-manual-02` evidence preservation (12 captures, 42,804
+  events, 397/397 matched responses, 0 anomalies), verified PostgreSQL backup
+  `a04d6967...` with isolated restore drill PASS, SHA-256 evidence manifest,
+  owner account preserved active at `state_rev=2473`.
+- Session 02 defect documentation: `G4-SESSION-02-ANALYSIS.md`,
+  `G4-S02-DEFECT-MATRIX.md`, `G4-S02-BROADER-AUDIT.md`,
+  `G4-S02-ARCHITECTURE-DECISIONS.md`, and
+  `G4-S02-007-MOTIVE-AND-ID-PRECISION.md`.
+- Integrated hardening commits: `6fb797f` (Blueprint motive/equipment display
+  and exact decimal string IDs > Number.MAX_SAFE_INTEGER), `f5db63b`
+  (authoritative protected-account enforcement + atomic credential reset),
+  `f6c4244` (bounded Argon2id auth), `4b969a9` (realclient directory safety +
+  protected env wiring), `70715f4` (City Property unlock/20519/24421 frames and
+  persisted encounter claim safety).
+- Automated verification: Rust workspace 592 passed in debug and release
+  profiles both with and without PostgreSQL env; Blueprint DB 13; realclient
+  74; affected Python 94; migration 56; frontend tsc/build pass; prepare 32
+  PASS READY; schema 7; owner account preserved at `state_rev=2473`.
+- Remaining evidence-blocked/authored-data items: G4-S02-002 client popup
+  queue, G4-S02-003 `100100201` reward mapping, G4-S02-004 timestamped repro,
+  G4-S02-005 missing attr 36002, G4-S02-006 missing rows 1106/1101/34001,
+  broader login-day/today_first_login follow-ups. G4 remains open; no push,
+  merge, deployment, protected-pin change or G5 advancement.
