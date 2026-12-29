@@ -1399,28 +1399,64 @@ class Prep:
 
     def _write_evidence(self) -> None:
         rep = self.report
+        # Validate every requested output path before creating any directory
+        # or opening any file (including on failure paths).
+        json_target = None
         if self.args.json_out:
+            json_path = Path(self.args.json_out)
+            json_issues = gc.workspace_path_issues(
+                json_path, self.root, allowed_roots=[self.evidence],
+                what="JSON report output path",
+            )
+            if json_issues:
+                self.warn(
+                    "could not write JSON report output: unsafe output path: "
+                    + "; ".join(gc._dedupe(json_issues))
+                )
+            else:
+                json_target = json_path
+        evidence_writes = None
+        if not self.args.no_evidence:
+            stamp = gc.stamp_utc()
+            hist = self.evidence / "history"
+            hist_file = hist / f"{self.mode}-{stamp}.json"
+            latest = self.evidence / "readiness-latest.json"
+            issues = list(gc.evidence_dir_issues(self.evidence))
+            if not issues:
+                for p in (hist_file, latest):
+                    issues.extend(gc.workspace_path_issues(
+                        p, self.root, allowed_roots=[self.evidence],
+                        what="evidence report path",
+                    ))
+            issues = gc._dedupe(issues)
+            if issues:
+                self.warn(
+                    "could not write evidence report: unsafe evidence path: "
+                    + "; ".join(issues)
+                )
+            else:
+                evidence_writes = (hist, hist_file, latest)
+        if json_target is not None:
             try:
                 gc.write_json(
-                    Path(self.args.json_out), rep, root=self.root,
+                    json_target, rep, root=self.root,
                     allowed_roots=[self.evidence], what="JSON report output path",
                 )
             except (OSError, gc.SafetyError) as e:
                 self.warn(f"could not write JSON report output: {e}")
-        if self.args.no_evidence:
+        if self.args.no_evidence or evidence_writes is None:
             return
+        hist, hist_file, latest = evidence_writes
         try:
             self.evidence.mkdir(parents=True, exist_ok=True)
-            stamp = gc.stamp_utc()
-            hist = self.evidence / "history"
             hist.mkdir(parents=True, exist_ok=True)
-            rep["artifacts"]["evidence_report"] = str(self.evidence / "readiness-latest.json")
+            rep["artifacts"]["evidence_report"] = str(latest)
             gc.write_json(
-                hist / f"{self.mode}-{stamp}.json", rep, root=self.root,
+                hist_file, rep, root=self.root,
                 allowed_roots=[self.evidence], what="evidence report path",
             )
             gc.write_json(
-                self.evidence / "readiness-latest.json", rep, root=self.root,
+                latest, rep, root=self.root,
                 allowed_roots=[self.evidence], what="evidence report path",
             )
         except (OSError, gc.SafetyError) as e:

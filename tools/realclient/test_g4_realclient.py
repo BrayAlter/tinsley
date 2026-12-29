@@ -260,6 +260,40 @@ class PathTests(unittest.TestCase):
         finally:
             _cleanup(root)
 
+    def test_evidence_root_refuses_client_saved_dirs(self):
+        root = _tmp_root()
+        try:
+            for bad in (SYNTH_OFFICIAL_SAVED, SYNTH_OFFICIAL_SAVED / "evidence",
+                        SYNTH_PS_SAVED, SYNTH_PS_SAVED / "evidence"):
+                self.assertTrue(gc.evidence_dir_issues(bad), bad)
+                self.assertTrue(gc.protected_path_issues(bad), bad)
+                self.assertTrue(gc.workspace_path_issues(bad / "x.json", root, allowed_roots=[root]), bad)
+            self.assertEqual(gc.evidence_dir_issues(root / "evidence"), [])
+        finally:
+            _cleanup(root)
+
+    def test_evidence_bundle_path_issues_require_strict_descendant(self):
+        root = _tmp_root()
+        try:
+            ev = root / "evidence"
+            sessions = ev / "sessions"
+            sessions.mkdir(parents=True)
+            self.assertEqual(gc.evidence_bundle_path_issues(ev, "bundle-1"), [])
+            self.assertTrue(gc.evidence_bundle_path_issues(ev, "../escape"))
+            self.assertTrue(gc.evidence_bundle_path_issues(ev, ""))
+            # A path equal to the sessions directory is not a strict descendant.
+            self.assertFalse(gc._strict_descendant(sessions, sessions))
+            self.assertTrue(gc._strict_descendant(sessions / "bundle-1", sessions))
+            self.assertTrue(gc.workspace_path_issues(root, root))
+            self.assertEqual(gc.redirected_path_issues(sessions), [])
+            other = _tmp_root()
+            try:
+                self.assertTrue(gc.workspace_path_issues(ev, other, allowed_roots=[ev]))
+            finally:
+                _cleanup(other)
+        finally:
+            _cleanup(root)
+
     def test_label_validation(self):
         for ok in ("01-before-login", "session_a", "Run.2026-12-28"):
             self.assertEqual(gc.validate_label(ok), ok)
@@ -322,9 +356,25 @@ class LocalConfigTests(unittest.TestCase):
             gc.parse_protected_account_ids(f"{extra}, {FIXTURE_OWNER_ACCOUNT_ID}"),
             [extra, FIXTURE_OWNER_ACCOUNT_ID],
         )
-        for bad in ([], "not-a-uuid", ["not-a-uuid"], [123], 42, None):
-            with self.assertRaises(gc.SafetyError):
+        # Store-compatible strict source validation: empty tokens and duplicates
+        # (case-insensitive) within one source are refused.
+        for bad in ([], "not-a-uuid", ["not-a-uuid"], [123], 42, None,
+                    "", "   ", f"{extra},", f",{extra}", f"{extra},,{FIXTURE_OWNER_ACCOUNT_ID}",
+                    [FIXTURE_OWNER_ACCOUNT_ID, FIXTURE_OWNER_ACCOUNT_ID],
+                    [FIXTURE_OWNER_ACCOUNT_ID.upper(), FIXTURE_OWNER_ACCOUNT_ID],
+                    f"{extra},{extra.upper()}", ["", extra]):
+            with self.assertRaises(gc.SafetyError, msg=f"expected refusal for {bad!r}"):
                 gc.parse_protected_account_ids(bad)
+        with self.assertRaises(gc.SafetyError):
+            gc.protected_account_ids(
+                rt={"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID, FIXTURE_OWNER_ACCOUNT_ID]},
+                local_config={"protected_account_ids": [extra]}, required=True,
+            )
+        with self.assertRaises(gc.SafetyError):
+            gc.protected_account_ids(
+                rt={"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID]},
+                local_config={"protected_account_ids": f"{extra},"}, required=True,
+            )
 
     def test_local_config_inside_repo_is_rejected(self):
         with self.assertRaises(gc.SafetyError):
@@ -611,6 +661,94 @@ class PrepareSafetyTests(unittest.TestCase):
         finally:
             _cleanup(root)
 
+    def test_failure_paths_create_nothing_under_client_or_protected_roots(self):
+        base = _tmp_root()
+        try:
+            root = base / "runtime"
+            client_saved = base / "client" / "Saved"
+            (client_saved / "Version").mkdir(parents=True)
+            (client_saved / "Version" / "Version.txt").write_text("1.0", encoding="utf-8")
+            official_saved = base / "official" / "Saved"
+            official_saved.mkdir(parents=True)
+            protected = base / "protected" / "sensitive"
+            protected.mkdir(parents=True)
+            cfg = base / "local.json"
+            gc.write_json(cfg, {
+                "protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID],
+                "protected_dirs": [str(protected)],
+            })
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(cfg)
+            env[gc.PS_SAVED_ENV] = str(client_saved)
+            env[gc.OFFICIAL_SAVED_ENV] = str(official_saved)
+            cases = (
+                (client_saved / "evidence", client_saved / "report.json", client_saved),
+                (protected / "evidence", protected / "report.json", protected),
+            )
+            for evidence, json_out, protected_root in cases:
+                before = sorted(str(p.relative_to(protected_root)) for p in protected_root.rglob("*"))
+                args = prep.build_parser().parse_args([
+                    "--prepare", "--root", str(root),
+                    "--evidence-dir", str(evidence),
+                    "--json-out", str(json_out),
+                ])
+                p = prep.Prep(args)
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    code = p.run()
+                self.assertEqual(code, 1)
+                self.assertFalse(evidence.exists())
+                self.assertFalse(json_out.exists())
+                self.assertEqual(
+                    sorted(str(p.relative_to(protected_root))
+                           for p in protected_root.rglob("*")),
+                    before,
+                )
+            self.assertFalse(root.exists())
+        finally:
+            _cleanup(base)
+
+    def test_write_evidence_validates_report_paths_before_mkdir(self):
+        base = _tmp_root()
+        try:
+            root = base / "runtime"
+            client_saved = base / "client" / "Saved"
+            client_saved.mkdir(parents=True)
+            official_saved = base / "official" / "Saved"
+            official_saved.mkdir(parents=True)
+            cfg = base / "local.json"
+            gc.write_json(cfg, {"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID]})
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(cfg)
+            env[gc.PS_SAVED_ENV] = str(client_saved)
+            env[gc.OFFICIAL_SAVED_ENV] = str(official_saved)
+            args = prep.build_parser().parse_args([
+                "--dry-run", "--root", str(root),
+                "--evidence-dir", str(client_saved / "evidence"),
+                "--json-out", str(client_saved / "report.json"),
+            ])
+            p = prep.Prep(args)
+            with mock.patch.dict(os.environ, env, clear=True):
+                p._write_evidence()
+            self.assertFalse((client_saved / "evidence").exists())
+            self.assertFalse((client_saved / "history").exists())
+            self.assertFalse((client_saved / "report.json").exists())
+            # Valid evidence with an invalid JSON output still writes no client/protected file.
+            evidence = base / "evidence"
+            args2 = prep.build_parser().parse_args([
+                "--dry-run", "--root", str(root),
+                "--evidence-dir", str(evidence),
+                "--json-out", str(client_saved / "report.json"),
+            ])
+            p2 = prep.Prep(args2)
+            with mock.patch.dict(os.environ, env, clear=True):
+                p2._write_evidence()
+            self.assertTrue((evidence / "readiness-latest.json").is_file())
+            self.assertTrue((evidence / "history").is_dir())
+            self.assertFalse((client_saved / "report.json").exists())
+        finally:
+            _cleanup(base)
+
 
 class RealclientTests(unittest.TestCase):
     def _runtime_fixture(self, root: Path, password: str = ACCOUNT_PW):
@@ -786,6 +924,141 @@ class RealclientTests(unittest.TestCase):
                 self.assertEqual(rc.cmd_analyze(args), 1)
         finally:
             _cleanup(root)
+
+    def _link_dir(self, link: Path, target: Path, *, junction: bool = False) -> bool:
+        if os.name == "nt" and junction:
+            r = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True, text=True, timeout=30,
+            )
+            return r.returncode == 0
+        try:
+            os.symlink(str(target), str(link), target_is_directory=True)
+            return True
+        except (OSError, NotImplementedError):
+            return False
+
+    def _unlink_dir(self, link: Path) -> None:
+        try:
+            os.unlink(link)
+        except OSError:
+            try:
+                os.rmdir(link)
+            except OSError:
+                pass
+
+    def _redirect_targets(self, base: Path):
+        root = base / "runtime"
+        rt, creds, _state, _run_dir = self._runtime_fixture(root)
+        (root / "marker.txt").write_text("keep\n", encoding="utf-8")
+        evidence = base / "evidence"
+        sibling = evidence / "keep"
+        external = base / "external"
+        for d in (sibling, external):
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "marker.txt").write_text("keep\n", encoding="utf-8")
+        (evidence / "sessions").mkdir(parents=True, exist_ok=True)
+        return rt, creds, evidence, {
+            "runtime": root, "evidence_sibling": sibling, "external": external,
+        }
+
+    def _assert_redirected_bundles_refused(self, *, junction: bool) -> None:
+        base = _tmp_root()
+        try:
+            rt, creds, evidence, targets = self._redirect_targets(base)
+            sessions = evidence / "sessions"
+            tested = 0
+            for kind, target in targets.items():
+                link = sessions / f"bundle-{kind}"
+                if not self._link_dir(link, target, junction=junction):
+                    if junction:
+                        self.fail(f"could not create redirect link for {kind}")
+                    continue
+                tested += 1
+                try:
+                    before = sorted(str(p.relative_to(target)) for p in target.rglob("*"))
+                    args = self._args(
+                        root=str(targets["runtime"]), bundle=f"bundle-{kind}",
+                        before=None, after=None, evidence_dir=str(evidence),
+                        run=None, force=True,
+                    )
+                    with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                            contextlib.redirect_stdout(io.StringIO()) as buf:
+                        code = rc.cmd_analyze(args)
+                    self.assertEqual(code, 2, f"{kind}: {buf.getvalue()}")
+                    self.assertTrue(target.is_dir(), kind)
+                    self.assertTrue((target / "marker.txt").is_file(), kind)
+                    self.assertEqual((target / "marker.txt").read_text(encoding="utf-8"), "keep\n")
+                    self.assertEqual(
+                        sorted(str(p.relative_to(target)) for p in target.rglob("*")), before, kind,
+                    )
+                finally:
+                    self._unlink_dir(link)
+            if not junction and tested == 0:
+                self.skipTest("cannot create directory symlink on this host")
+        finally:
+            _cleanup(base)
+
+    def test_analyze_force_refuses_junction_bundle_redirects(self):
+        self._assert_redirected_bundles_refused(junction=True)
+
+    def test_analyze_force_refuses_symlink_bundle_redirects(self):
+        self._assert_redirected_bundles_refused(junction=False)
+
+    def test_analyze_force_replaces_ordinary_bundle(self):
+        base = _tmp_root()
+        try:
+            root = base / "runtime"
+            rt, creds, _state, _run_dir = self._runtime_fixture(root)
+            evidence = base / "evidence"
+            bundle = evidence / "sessions" / "replace-me"
+            bundle.mkdir(parents=True)
+            (bundle / "old.txt").write_text("old\n", encoding="utf-8")
+            args = self._args(
+                root=str(root), bundle="replace-me", before=None, after=None,
+                evidence_dir=str(evidence), run=None, runs=None, all_runs=False,
+                force=True, allow_no_captures=True,
+            )
+            with mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    mock.patch.object(rc, "_run_tool", return_value=(0, "", "")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = rc.cmd_analyze(args)
+            self.assertEqual(code, 0)
+            self.assertFalse((bundle / "old.txt").exists())
+            self.assertTrue((bundle / "bundle.json").is_file())
+        finally:
+            _cleanup(base)
+
+    def test_analyze_refuses_evidence_inside_client_saved_and_creates_nothing(self):
+        base = _tmp_root()
+        try:
+            root = base / "runtime"
+            rt, creds, _state, _run_dir = self._runtime_fixture(root)
+            client_saved = base / "client" / "Saved"
+            (client_saved / "Version").mkdir(parents=True)
+            (client_saved / "Version" / "Version.txt").write_text("1.0", encoding="utf-8")
+            official = base / "official" / "Saved"
+            official.mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.PS_SAVED_ENV] = str(client_saved)
+            env[gc.OFFICIAL_SAVED_ENV] = str(official)
+            env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+            before = sorted(str(p.relative_to(client_saved)) for p in client_saved.rglob("*"))
+            args = self._args(
+                root=str(root), bundle="bundle-1", before=None, after=None,
+                evidence_dir=str(client_saved / "evidence"), run=None, force=True,
+            )
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, creds)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = rc.cmd_analyze(args)
+            self.assertEqual(code, 2)
+            self.assertFalse((client_saved / "evidence").exists())
+            self.assertEqual(
+                sorted(str(p.relative_to(client_saved)) for p in client_saved.rglob("*")), before,
+            )
+        finally:
+            _cleanup(base)
 
     def test_status_reports_runtime_without_side_effects(self):
         root = _tmp_root()
@@ -1882,11 +2155,20 @@ class ServerProtectedEnvTests(unittest.TestCase):
 
     def test_protected_ids_env_formatter_normalizes_and_validates(self):
         self.assertEqual(
-            gc.protected_account_ids_env_value([FIXTURE_OWNER_ACCOUNT_ID.upper(), FIXTURE_OWNER_ACCOUNT_ID]),
+            gc.protected_account_ids_env_value([FIXTURE_OWNER_ACCOUNT_ID.upper()]),
             FIXTURE_OWNER_ACCOUNT_ID,
         )
-        with self.assertRaises(gc.SafetyError):
-            gc.protected_account_ids_env_value(["bad"])
+        # Duplicates within the emitted list are rejected by the store parser,
+        # so the launcher must refuse them rather than silently de-duplicating.
+        for bad in (
+            ["bad"],
+            [FIXTURE_OWNER_ACCOUNT_ID.upper(), FIXTURE_OWNER_ACCOUNT_ID],
+            [FIXTURE_OWNER_ACCOUNT_ID, FIXTURE_OWNER_ACCOUNT_ID],
+            f"{FIXTURE_OWNER_ACCOUNT_ID},",
+            "",
+        ):
+            with self.assertRaises(gc.SafetyError, msg=f"expected refusal for {bad!r}"):
+                gc.protected_account_ids_env_value(bad)
         self.assertEqual(gc.SERVER_PROTECTED_ACCOUNT_IDS_ENV, "TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS")
 
 

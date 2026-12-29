@@ -1088,9 +1088,11 @@ def cmd_analyze(args) -> int:
             print(" - " + i)
         return 2
     bundle = evidence / "sessions" / bundle_name
-    bundle_issues = gc.workspace_path_issues(
-        bundle, root, allowed_roots=[evidence], what="evidence bundle path",
-    )
+    bundle_issues = gc.evidence_bundle_path_issues(evidence, bundle_name)
+    if not bundle_issues:
+        bundle_issues = gc.workspace_path_issues(
+            bundle, root, allowed_roots=[evidence], what="evidence bundle path",
+        )
     if bundle_issues:
         print("refusing evidence bundle path:")
         for i in bundle_issues:

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import urllib.parse
@@ -525,6 +526,32 @@ def _key_inside(child_key: str, parent_key: str) -> bool:
     return child_key.startswith(prefix)
 
 
+def _is_link_or_junction(path) -> bool:
+    """True when ``path`` itself is a symlink, junction or reparse point."""
+    try:
+        st = os.lstat(str(path))
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt":
+        attrs = getattr(st, "st_file_attributes", 0)
+        if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            return True
+    return False
+
+
+def redirected_path_issues(path, what: str = "path") -> list[str]:
+    """Refuse an existing symlink/junction/reparse point at ``path`` itself."""
+    syn = path_syntax_issues(path, what)
+    if syn:
+        return syn
+    p = Path(str(path).strip()).expanduser()
+    if _is_link_or_junction(p):
+        return [f"{what} must not be a symlink, junction or redirected path: {p}"]
+    return []
+
+
 def _paths_overlap(a, b) -> bool:
     pa = _canonical_or_raw(a)
     pb = _canonical_or_raw(b)
@@ -747,12 +774,16 @@ def workspace_path_issues(path, root, allowed_roots=(), what: str = "path") -> l
     if issues:
         return _dedupe(issues)
     key = _path_key(resolved)
-    if not any(_key_inside(key, _path_key(a)) for a in allowed):
+    if not any(
+        key != _path_key(a) and _key_inside(key, _path_key(a))
+        for a in allowed
+    ):
         issues.append(
             f"{what} is outside the authorized runtime/evidence workspace: {resolved} "
             f"(authorized roots: {', '.join(str(a) for a in allowed)})"
         )
     issues.extend(_protected_overlap_issues(resolved, what=what, include_evidence=True, allow_evidence=True))
+    issues.extend(_client_saved_overlap_issues(resolved, what))
     return _dedupe(issues)
 
 
@@ -768,6 +799,12 @@ def ensure_within_workspace(path, root, allowed_roots=(), what: str = "path") ->
     return validate_workspace_path(path, root, allowed_roots=allowed_roots, what=what)
 
 
+def _strict_descendant(child: Path, parent: Path) -> bool:
+    ck = _path_key(child)
+    pk = _path_key(parent)
+    return ck != pk and _key_inside(ck, pk)
+
+
 def evidence_dir_issues(evidence_dir) -> list[str]:
     """Refusals for the evidence output directory (authorized, outside guards)."""
     if not evidence_dir:
@@ -779,9 +816,48 @@ def evidence_dir_issues(evidence_dir) -> list[str]:
         resolved = canonical_path(evidence_dir)
     except SafetyError as e:
         return [str(e)]
-    return _dedupe(_protected_overlap_issues(
+    issues = _protected_overlap_issues(
         resolved, what="evidence dir", include_evidence=True, allow_evidence=True,
-    ))
+    )
+    issues.extend(_client_saved_overlap_issues(resolved, "evidence dir"))
+    return _dedupe(issues)
+
+
+def evidence_bundle_path_issues(evidence_dir, bundle_name) -> list[str]:
+    """Refusals for an evidence session bundle path.
+
+    The bundle must be a strict descendant of the canonical
+    ``<evidence>/sessions`` directory and neither the bundle entry nor the
+    sessions directory may be a pre-existing symlink/junction/reparse point
+    (which would otherwise redirect a forced replacement onto another
+    authorized directory).
+    """
+    issues = list(evidence_dir_issues(evidence_dir))
+    try:
+        label = validate_label(bundle_name, "bundle name")
+    except SafetyError as e:
+        return _dedupe(issues + [str(e)])
+    if issues:
+        return _dedupe(issues)
+    try:
+        ev = canonical_path(evidence_dir)
+    except SafetyError as e:
+        return [str(e)]
+    sessions = ev / "sessions"
+    issues.extend(redirected_path_issues(sessions, "evidence sessions directory"))
+    candidate = sessions / label
+    issues.extend(redirected_path_issues(candidate, "evidence bundle path"))
+    try:
+        resolved_sessions = canonical_path(sessions)
+        resolved_bundle = canonical_path(candidate)
+    except SafetyError as e:
+        return _dedupe(issues + [str(e)])
+    if not _strict_descendant(resolved_bundle, resolved_sessions):
+        issues.append(
+            f"evidence bundle path must be a strict descendant of the evidence "
+            f"sessions directory: {resolved_bundle}"
+        )
+    return _dedupe(issues)
 
 
 # ---------------------------------------------------------------------------
@@ -876,26 +952,69 @@ def _client_saved_dirs():
         return None, None, str(e)
 
 
+def _client_saved_overlap_issues(resolved: Path, what: str) -> list[str]:
+    """Refusals when an output/evidence path overlaps a client install."""
+    issues: list[str] = []
+    ps_saved, official_saved, cfg_issue = _client_saved_dirs()
+    if cfg_issue:
+        issues.append(cfg_issue)
+    if official_saved:
+        try:
+            off_resolved = canonical_path(official_saved)
+            if _paths_overlap(resolved, off_resolved):
+                issues.append(
+                    f"{what} must not be inside the official client Saved directory: {resolved}"
+                )
+        except SafetyError as e:
+            issues.append(f"official client Saved directory invalid: {e}")
+    if ps_saved:
+        try:
+            ps_resolved = canonical_path(ps_saved)
+            if _key_inside(_path_key(resolved), _path_key(ps_resolved)):
+                issues.append(f"{what} must not be inside a client Saved directory: {resolved}")
+        except SafetyError as e:
+            issues.append(f"private client Saved directory invalid: {e}")
+    return issues
+
+
 def parse_protected_account_ids(value, source: str = "protected_account_ids") -> list[str]:
-    """Validate a protected-account list (list or comma-separated UUID string)."""
+    """Validate a protected-account list (list or comma-separated UUID string).
+
+    Matches the authoritative store parser: each source is validated strictly
+    before merging (empty tokens and duplicates within one source are refused,
+    case-insensitively). Overlap between separate sources is resolved by the
+    caller's explicit union.
+    """
     if isinstance(value, str):
-        items = [part.strip() for part in value.split(",") if part.strip()]
+        raw = value.strip()
+        if not raw:
+            raise SafetyError(f"{source}: protected_account_ids must not be empty")
+        if len(raw) > 4096:
+            raise SafetyError(f"{source}: protected_account_ids is malformed (value too long)")
+        items = [part.strip() for part in raw.split(",")]
     elif isinstance(value, list):
         items = value
     else:
         raise SafetyError(f"{source}: protected_account_ids must be a list of UUIDs or a comma-separated string")
     if not items:
         raise SafetyError(f"{source}: protected_account_ids must not be empty")
-    out = []
-    for item in items:
+    out: list[str] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(items):
         if not isinstance(item, str) or not item.strip():
-            raise SafetyError(f"{source}: protected_account_ids entries must be UUID strings")
+            raise SafetyError(
+                f"{source}: protected_account_ids entry {idx + 1} is empty; entries must be UUID strings"
+            )
         val = item.strip()
         if not UUID_RE.match(val):
             raise SafetyError(f"{source}: invalid protected account UUID entry")
         low = val.lower()
-        if low not in out:
-            out.append(low)
+        if low in seen:
+            raise SafetyError(
+                f"{source}: protected_account_ids entry {idx + 1} duplicates an earlier UUID"
+            )
+        seen.add(low)
+        out.append(low)
     return out
 
 
@@ -913,20 +1032,23 @@ def protected_account_ids(
     required.
     """
     found: list[str] = []
+    rt_ids: list[str] = []
     if isinstance(rt, dict) and rt.get("protected_account_ids") is not None:
-        for val in parse_protected_account_ids(
+        rt_ids = parse_protected_account_ids(
             rt.get("protected_account_ids"), "runtime.json protected_account_ids"
-        ):
-            if val not in found:
-                found.append(val)
+        )
     cfg = local_config if local_config is not None else load_local_config(config_path)
+    cfg_ids: list[str] = []
     if isinstance(cfg, dict) and cfg.get("protected_account_ids") is not None:
-        for val in parse_protected_account_ids(
+        cfg_ids = parse_protected_account_ids(
             cfg.get("protected_account_ids"),
             f"local config {config_path or local_config_path()} protected_account_ids",
-        ):
-            if val not in found:
-                found.append(val)
+        )
+    # Explicit union: valid overlap across separate sources is allowed and
+    # deduplicated so the child env list contains no duplicate entries.
+    for val in (*rt_ids, *cfg_ids):
+        if val not in found:
+            found.append(val)
     if required and not found:
         raise SafetyError(
             "protected_account_ids is not configured: set protected_account_ids in runtime.json "
@@ -1084,23 +1206,7 @@ def protected_path_issues(path) -> list[str]:
     issues = _protected_overlap_issues(
         resolved, what="path", include_evidence=True, allow_evidence=True,
     )
-    ps_saved, official_saved, cfg_issue = _client_saved_dirs()
-    if cfg_issue:
-        issues.append(cfg_issue)
-    if official_saved:
-        try:
-            off_resolved = canonical_path(official_saved)
-            if _paths_overlap(resolved, off_resolved):
-                issues.append(f"path must not be inside the official client Saved directory: {resolved}")
-        except SafetyError as e:
-            issues.append(f"official client Saved directory invalid: {e}")
-    if ps_saved:
-        try:
-            ps_resolved = canonical_path(ps_saved)
-            if _key_inside(_path_key(resolved), _path_key(ps_resolved)):
-                issues.append(f"path must not be inside a client Saved directory: {resolved}")
-        except SafetyError as e:
-            issues.append(f"private client Saved directory invalid: {e}")
+    issues.extend(_client_saved_overlap_issues(resolved, "path"))
     return _dedupe(issues)
 
 
