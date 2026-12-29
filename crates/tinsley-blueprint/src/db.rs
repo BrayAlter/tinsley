@@ -720,6 +720,17 @@ fn row_ts_ms(dt: &DateTime<Utc>) -> i64 {
 /// both a legacy-compatible `{progress, prog}` pair for the shared semantic
 /// resolvers and raw view rows for the dossier. No local save files are read.
 pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiResult<Value> {
+    // One read-only REPEATABLE READ snapshot keeps every gameplay view in a
+    // dossier response on the same persisted revision, so a concurrent
+    // character/equipment transfer cannot mix pre- and post-transfer rows.
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("gameplay read transaction failed"))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("gameplay read snapshot setup failed"))?;
     // --- account_progress / v_player_progress ---
     let progress_row = sqlx::query(
         "SELECT gender, role_name, second_role_name, named, map_id, main_task_id, \
@@ -727,7 +738,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          FROM game.v_player_progress WHERE account_id = $1",
     )
     .bind(account_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay progress query failed"))?;
 
@@ -774,7 +785,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          ORDER BY scope, slot, task_key",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay quest state query failed"))?;
     let mut quest_states = Vec::with_capacity(qs_rows.len());
@@ -824,7 +835,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          WHERE account_id = $1 ORDER BY position, item_id",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay inventory query failed"))?;
     let mut inventory = Vec::with_capacity(inv_rows.len());
@@ -851,7 +862,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          FROM game.v_player_characters WHERE account_id = $1 ORDER BY inst_id",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay character query failed"))?;
     let mut characters = Vec::with_capacity(ch_rows.len());
@@ -871,6 +882,9 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         let inst_id_s = inst_id.to_string();
         let char_id_s = char_id.to_string();
         let motive_uniq_s = motive_uniq_id.to_string();
+        // Keep the wire type aligned with the string serializer on both the
+        // legacy-compatible map and the dossier row.
+        let skin_id_s = skin_id.to_string();
         chars_map.insert(
             inst_id_s.clone(),
             json!({
@@ -879,7 +893,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
                 "break_level": break_level,
                 "claimed_break_lvs": claimed_break_levels,
                 "motive_uniq_id": motive_uniq_s,
-                "skin_id": skin_id.to_string(),
+                "skin_id": skin_id_s,
             }),
         );
         characters.push(json!({
@@ -891,7 +905,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
             "break_level": break_level,
             "claimed_break_levels": claimed_break_levels,
             "motive_uniq_id": motive_uniq_s,
-            "skin_id": skin_id.to_string(),
+            "skin_id": skin_id_s,
             "updated_at_ms": updated_at.as_ref().map(row_ts_ms),
         }));
     }
@@ -902,7 +916,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          WHERE account_id = $1 ORDER BY position, char_id",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay roster query failed"))?;
     let mut roster = Vec::with_capacity(roster_rows.len());
@@ -926,7 +940,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          WHERE account_id = $1 ORDER BY money_type",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay wallet query failed"))?;
     let mut wallets = Vec::with_capacity(wallet_rows.len());
@@ -947,7 +961,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         "SELECT amount, updated_at FROM game.v_player_wallet_legacy WHERE account_id = $1",
     )
     .bind(account_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay legacy wallet query failed"))?;
     let wallet_legacy = wallet_legacy_row
@@ -968,7 +982,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          WHERE account_id = $1 ORDER BY kind, uniq_id",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay unique item query failed"))?;
     let mut unique_items = Vec::with_capacity(uniq_rows.len());
@@ -1001,7 +1015,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          WHERE account_id = $1 ORDER BY position, task_id",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay accepted quest query failed"))?;
     let mut accepted_tasks = Vec::with_capacity(acc_rows.len());
@@ -1025,7 +1039,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          FROM game.v_player_quest_completions WHERE account_id = $1 ORDER BY task_id",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay quest completion query failed"))?;
     let mut quest_completions = Vec::with_capacity(comp_rows.len());
@@ -1067,7 +1081,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          FROM game.v_player_team_state WHERE account_id = $1",
     )
     .bind(account_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay team state query failed"))?;
     let team_state = team_state_row
@@ -1090,7 +1104,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
          FROM game.v_player_team_members WHERE account_id = $1 ORDER BY position, inst_id",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("gameplay team member query failed"))?;
     let mut team_members = Vec::with_capacity(member_rows.len());
@@ -1188,6 +1202,10 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
     } else {
         Value::Null
     };
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("gameplay read commit failed"))?;
 
     Ok(json!({
         "progress": progress_legacy,

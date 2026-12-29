@@ -324,6 +324,7 @@ export interface PlayerCharacter {
   motive_uniq_id: string | null;
   motive?: ResolvedEquipment | null;
   equipment?: ResolvedEquipment[];
+  skin_id?: string | null;
 }
 
 export interface PlayerWalletEntry {
@@ -969,7 +970,7 @@ export interface DbCharacterRow {
   motive_uniq_id: string;
   motive?: ResolvedEquipment | null;
   equipment?: ResolvedEquipment[];
-  skin_id?: number;
+  skin_id?: string;
   updated_at_ms?: number | null;
 }
 

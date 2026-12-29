@@ -5,6 +5,7 @@
 use crate::catalog::Catalog;
 use crate::util::json_value_id_string;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 pub const DB_UNIQUE_ITEM_SOURCE: &str = "game.v_player_unique_items";
 pub const FILE_UNIQUE_ITEM_SOURCE: &str = "prog_*.json motives/equipment";
@@ -68,7 +69,21 @@ fn catalog_item<'a>(catalog: &'a Catalog, item_id: &str) -> Option<&'a crate::ca
     catalog.by_id.get(item_id).map(|i| &catalog.items[*i])
 }
 
-fn resolve_entry(entry: &Value, catalog: &Catalog, source: &str, status: &str) -> Value {
+fn expected_catalog_category(kind: &str) -> Option<&'static str> {
+    match kind {
+        "motive" => Some("motives"),
+        "equipment" => Some("equipment"),
+        _ => None,
+    }
+}
+
+fn resolve_entry(
+    entry: &Value,
+    catalog: &Catalog,
+    source: &str,
+    status: &str,
+    expected_kind: &str,
+) -> Value {
     let kind = entry
         .get("kind")
         .and_then(|v| v.as_str())
@@ -76,11 +91,42 @@ fn resolve_entry(entry: &Value, catalog: &Catalog, source: &str, status: &str) -
         .to_string();
     let uniq_id = entry_id(entry, "uniq_id").unwrap_or_default();
     let item_id = entry_id(entry, "item_id").unwrap_or_else(|| "0".to_string());
+    if kind != expected_kind {
+        return unresolved_reference(
+            &uniq_id,
+            expected_kind,
+            Some(item_id.as_str()),
+            source,
+            &format!("unique item kind mismatch: expected {expected_kind}, found {kind}"),
+        );
+    }
     let data = entry.get("data").cloned().unwrap_or_else(|| json!({}));
-    let cat = catalog_item(catalog, &item_id);
-    let name = cat.map(|c| c.name.clone());
-    let icon_url = cat.and_then(|c| c.icon_url.clone());
-    let catalog_rarity = cat.and_then(|c| c.rarity);
+    let Some(cat) = catalog_item(catalog, &item_id) else {
+        return unresolved_reference(
+            &uniq_id,
+            expected_kind,
+            Some(item_id.as_str()),
+            source,
+            &format!("catalog item {item_id} not found"),
+        );
+    };
+    if let Some(expected_category) = expected_catalog_category(expected_kind) {
+        if cat.category != expected_category {
+            return unresolved_reference(
+                &uniq_id,
+                expected_kind,
+                Some(item_id.as_str()),
+                source,
+                &format!(
+                    "catalog item {item_id} category '{}' does not match expected {expected_kind}",
+                    cat.category
+                ),
+            );
+        }
+    }
+    let name = Some(cat.name.clone());
+    let icon_url = cat.icon_url.clone();
+    let catalog_rarity = cat.rarity;
     let data_rarity = data.get("rarity").and_then(|v| v.as_u64()).map(|v| v as u32);
     let rarity = catalog_rarity.or(data_rarity);
     let rarity_source = if catalog_rarity.is_some() {
@@ -96,7 +142,7 @@ fn resolve_entry(entry: &Value, catalog: &Catalog, source: &str, status: &str) -
     } else {
         None
     };
-    let catalog_found = cat.is_some();
+    let catalog_found = true;
     let owner_uid = entry_owner_id(entry);
     let refine = data.get("refine").cloned().unwrap_or(Value::Null);
     let break_level = data.get("break_level").cloned().unwrap_or(Value::Null);
@@ -115,11 +161,11 @@ fn resolve_entry(entry: &Value, catalog: &Catalog, source: &str, status: &str) -
         "metadata": {
             "source": source,
             "catalog_item_found": catalog_found,
-            "catalog_category": cat.map(|c| c.category.clone()),
-            "catalog_name_source": cat.map(|c| c.provenance.name_source.clone()),
-            "catalog_icon_source": cat.map(|c| c.provenance.icon_source.clone()),
-            "catalog_item_source": cat.map(|c| c.provenance.source.clone()),
-            "catalog_enriched": cat.map(|c| c.provenance.enriched).unwrap_or(false),
+            "catalog_category": Some(cat.category.clone()),
+            "catalog_name_source": Some(cat.provenance.name_source.clone()),
+            "catalog_icon_source": Some(cat.provenance.icon_source.clone()),
+            "catalog_item_source": Some(cat.provenance.source.clone()),
+            "catalog_enriched": cat.provenance.enriched,
             "level_source": level_source,
             "rarity_source": rarity_source,
             "unique_item_kind": kind,
@@ -130,12 +176,18 @@ fn resolve_entry(entry: &Value, catalog: &Catalog, source: &str, status: &str) -
     })
 }
 
-fn unresolved_reference(uniq_id: &str, kind: &str, source: &str, reason: &str) -> Value {
+fn unresolved_reference(
+    uniq_id: &str,
+    kind: &str,
+    item_id: Option<&str>,
+    source: &str,
+    reason: &str,
+) -> Value {
     json!({
         "status": "unresolved",
         "uniq_id": uniq_id,
         "kind": kind,
-        "item_id": null,
+        "item_id": item_id,
         "name": null,
         "icon_url": null,
         "level": null,
@@ -156,6 +208,19 @@ fn unresolved_reference(uniq_id: &str, kind: &str, source: &str, reason: &str) -
 /// explicitly reported as `not_equipped` so the UI can render "Not equipped".
 pub fn resolve_motive(
     motive_uniq_id: &str,
+    unique_items: &[Value],
+    catalog: &Catalog,
+    source: &str,
+) -> Value {
+    resolve_motive_for_character(motive_uniq_id, None, unique_items, catalog, source)
+}
+
+/// Resolve a character's `motive_uniq_id` against motive-kind unique items
+/// only. When a character instance ID is supplied, an entry owned by a
+/// different character is reported as unresolved instead of being verified.
+pub fn resolve_motive_for_character(
+    motive_uniq_id: &str,
+    owner_inst_id: Option<&str>,
     unique_items: &[Value],
     catalog: &Catalog,
     source: &str,
@@ -181,21 +246,62 @@ pub fn resolve_motive(
             },
         });
     }
-    let found = unique_items
+    let same_id: Vec<&Value> = unique_items
         .iter()
-        .find(|e| {
-            e.get("kind").and_then(|v| v.as_str()) == Some("motive")
-                && entry_id(e, "uniq_id").as_deref() == Some(id)
-        })
-        .or_else(|| {
-            unique_items
-                .iter()
-                .find(|e| entry_id(e, "uniq_id").as_deref() == Some(id))
-        });
-    match found {
-        Some(entry) => resolve_entry(entry, catalog, source, "equipped"),
-        None => unresolved_reference(id, "motive", source, "no matching unique item entry"),
+        .filter(|e| entry_id(e, "uniq_id").as_deref() == Some(id))
+        .collect();
+    let motive_entries: Vec<&Value> = same_id
+        .iter()
+        .copied()
+        .filter(|e| e.get("kind").and_then(|v| v.as_str()) == Some("motive"))
+        .collect();
+    if motive_entries.is_empty() {
+        if let Some(other) = same_id.first() {
+            let other_kind = other
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let item_id = entry_id(other, "item_id");
+            return unresolved_reference(
+                id,
+                "motive",
+                item_id.as_deref(),
+                source,
+                &format!("unique item kind mismatch: expected motive, found {other_kind}"),
+            );
+        }
+        return unresolved_reference(id, "motive", None, source, "no matching unique item entry");
     }
+    if motive_entries.len() > 1 {
+        return unresolved_reference(
+            id,
+            "motive",
+            None,
+            source,
+            "conflicting duplicate motive entries",
+        );
+    }
+    let entry = motive_entries[0];
+    if let Some(expected_owner) = owner_inst_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0")
+    {
+        if let Some(owner) = entry_owner_id(entry) {
+            if owner != expected_owner {
+                let item_id = entry_id(entry, "item_id");
+                return unresolved_reference(
+                    id,
+                    "motive",
+                    item_id.as_deref(),
+                    source,
+                    &format!(
+                        "conflicting ownership: motive owner {owner} does not match character {expected_owner}"
+                    ),
+                );
+            }
+        }
+    }
+    resolve_entry(entry, catalog, source, "equipped", "motive")
 }
 
 /// Resolve every equipment unique item whose `owner_uid` matches this
@@ -210,14 +316,50 @@ pub fn resolve_character_equipment(
     if inst.is_empty() || inst == "0" {
         return Vec::new();
     }
-    let mut out: Vec<Value> = unique_items
-        .iter()
-        .filter(|e| {
-            e.get("kind").and_then(|v| v.as_str()) == Some("equipment")
-                && entry_owner_id(e).as_deref() == Some(inst)
-        })
-        .map(|e| resolve_entry(e, catalog, source, "equipped"))
-        .collect();
+    let mut groups: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for entry in unique_items {
+        if entry.get("kind").and_then(|v| v.as_str()) != Some("equipment") {
+            continue;
+        }
+        if let Some(uniq_id) = entry_id(entry, "uniq_id") {
+            groups.entry(uniq_id).or_default().push(entry);
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for (uniq_id, entries) in groups {
+        let matching: Vec<&Value> = entries
+            .iter()
+            .copied()
+            .filter(|e| entry_owner_id(e).as_deref() == Some(inst))
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        let mut owners = std::collections::BTreeSet::new();
+        for entry in &entries {
+            if let Some(owner) = entry_owner_id(entry) {
+                owners.insert(owner);
+            }
+        }
+        if matching.len() > 1 || owners.len() > 1 {
+            let item_id = entry_id(matching[0], "item_id");
+            out.push(unresolved_reference(
+                &uniq_id,
+                "equipment",
+                item_id.as_deref(),
+                source,
+                "conflicting ownership: equipment instance is claimed by multiple owners",
+            ));
+        } else {
+            out.push(resolve_entry(
+                matching[0],
+                catalog,
+                source,
+                "equipped",
+                "equipment",
+            ));
+        }
+    }
     out.sort_by(|a, b| {
         let ai = a.get("uniq_id").and_then(|v| v.as_str()).unwrap_or("");
         let bi = b.get("uniq_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -333,5 +475,193 @@ mod tests {
 
         let none = resolve_motive("0", &unique_items, &catalog, DB_UNIQUE_ITEM_SOURCE);
         assert_eq!(none["status"], "not_equipped");
+    }
+
+    fn test_catalog() -> Catalog {
+        use crate::catalog::{Catalog, CatalogItem, CatalogProvenance, ItemProvenance};
+        use std::collections::{BTreeMap, HashMap};
+
+        let mk = |id: &str, name: &str, category: &str, rarity: u32| CatalogItem {
+            id: id.to_string(),
+            name: name.to_string(),
+            category: category.to_string(),
+            rarity: Some(rarity),
+            show_type: None,
+            use_type: None,
+            icon_url: Some(format!("/api/catalog/assets/{id}.png")),
+            description: None,
+            hold_limit: None,
+            provenance: ItemProvenance {
+                source: "test".to_string(),
+                enriched: false,
+                name_source: "test".to_string(),
+                category_source: "test".to_string(),
+                icon_source: "test".to_string(),
+            },
+        };
+        let items = vec![
+            mk("12053003", "Motive A", "motives", 5),
+            mk("12053004", "Motive B", "motives", 4),
+            mk("72205015", "Blade A", "equipment", 4),
+            mk("72205016", "Blade B", "equipment", 3),
+        ];
+        let mut by_id = HashMap::new();
+        for (i, it) in items.iter().enumerate() {
+            by_id.insert(it.id.clone(), i);
+        }
+        Catalog {
+            items,
+            by_id,
+            raw: HashMap::new(),
+            rarities: vec![3, 4, 5],
+            category_counts: BTreeMap::new(),
+            provenance: CatalogProvenance {
+                source: "test".to_string(),
+                generated_at_ms: 0,
+                assets_extracted: false,
+                notes: vec![],
+            },
+            assets_dirs: vec![],
+            enriched_count: 0,
+        }
+    }
+
+    #[test]
+    fn motive_id_colliding_with_equipment_only_is_unresolved_not_verified() {
+        let catalog = test_catalog();
+        let unique_items = vec![json!({
+            "kind": "equipment",
+            "uniq_id": "9007199254740995",
+            "item_id": "72205015",
+            "data": {"owner_uid": "1234001001", "refine": [0, 0, 0]}
+        })];
+        let resolved = resolve_motive_for_character(
+            "9007199254740995",
+            Some("1234001001"),
+            &unique_items,
+            &catalog,
+            DB_UNIQUE_ITEM_SOURCE,
+        );
+        assert_eq!(resolved["status"], "unresolved");
+        assert_eq!(resolved["kind"], "motive");
+        assert_eq!(resolved["uniq_id"], "9007199254740995");
+        assert_eq!(resolved["name"], Value::Null);
+        assert_eq!(resolved["verified"], false);
+        assert_eq!(resolved["resolved"], false);
+        let reason = resolved["metadata"]["reason"].as_str().unwrap_or("");
+        assert!(reason.contains("kind mismatch"), "reason was {reason:?}");
+        assert!(reason.contains("equipment"), "reason was {reason:?}");
+    }
+
+    #[test]
+    fn valid_same_id_cross_kind_pair_resolves_by_expected_kind() {
+        let catalog = test_catalog();
+        let unique_items = vec![
+            json!({
+                "kind": "motive",
+                "uniq_id": "9007199254740995",
+                "item_id": "12053003",
+                "data": {"level": 12, "owner": "1234001001"}
+            }),
+            json!({
+                "kind": "equipment",
+                "uniq_id": "9007199254740995",
+                "item_id": "72205015",
+                "data": {"owner_uid": "1234001001", "refine": [1, 0, 0]}
+            }),
+        ];
+        let motive = resolve_motive_for_character(
+            "9007199254740995",
+            Some("1234001001"),
+            &unique_items,
+            &catalog,
+            DB_UNIQUE_ITEM_SOURCE,
+        );
+        assert_eq!(motive["status"], "equipped");
+        assert_eq!(motive["kind"], "motive");
+        assert_eq!(motive["name"], "Motive A");
+        assert_eq!(motive["item_id"], "12053003");
+        assert_eq!(motive["verified"], true);
+
+        let equipment = resolve_character_equipment(
+            "1234001001",
+            &unique_items,
+            &catalog,
+            DB_UNIQUE_ITEM_SOURCE,
+        );
+        assert_eq!(equipment.len(), 1);
+        assert_eq!(equipment[0]["status"], "equipped");
+        assert_eq!(equipment[0]["kind"], "equipment");
+        assert_eq!(equipment[0]["name"], "Blade A");
+        assert_eq!(equipment[0]["item_id"], "72205015");
+        assert_eq!(equipment[0]["uniq_id"], "9007199254740995");
+        assert_eq!(equipment[0]["verified"], true);
+    }
+
+    #[test]
+    fn conflicting_owner_and_missing_or_mismatched_catalog_rows_are_unresolved() {
+        let catalog = test_catalog();
+        let unique_items = vec![
+            json!({
+                "kind": "motive",
+                "uniq_id": "9007199254740995",
+                "item_id": "12053003",
+                "data": {"level": 12, "owner": "1234001002"}
+            }),
+            json!({
+                "kind": "motive",
+                "uniq_id": "9007199254740997",
+                "item_id": "99999999",
+                "data": {"level": 12, "owner": "1234001001"}
+            }),
+            json!({
+                "kind": "motive",
+                "uniq_id": "9007199254740999",
+                "item_id": "72205015",
+                "data": {"level": 12, "owner": "1234001001"}
+            }),
+        ];
+
+        let owner_conflict = resolve_motive_for_character(
+            "9007199254740995",
+            Some("1234001001"),
+            &unique_items,
+            &catalog,
+            DB_UNIQUE_ITEM_SOURCE,
+        );
+        assert_eq!(owner_conflict["status"], "unresolved");
+        assert_eq!(owner_conflict["verified"], false);
+        assert!(owner_conflict["metadata"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("conflicting ownership"));
+
+        let missing_catalog = resolve_motive_for_character(
+            "9007199254740997",
+            Some("1234001001"),
+            &unique_items,
+            &catalog,
+            DB_UNIQUE_ITEM_SOURCE,
+        );
+        assert_eq!(missing_catalog["status"], "unresolved");
+        assert_eq!(missing_catalog["verified"], false);
+        assert!(missing_catalog["metadata"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not found"));
+
+        let wrong_catalog_kind = resolve_motive_for_character(
+            "9007199254740999",
+            Some("1234001001"),
+            &unique_items,
+            &catalog,
+            DB_UNIQUE_ITEM_SOURCE,
+        );
+        assert_eq!(wrong_catalog_kind["status"], "unresolved");
+        assert_eq!(wrong_catalog_kind["verified"], false);
+        assert!(wrong_catalog_kind["metadata"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("category"));
     }
 }

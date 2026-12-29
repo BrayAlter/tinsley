@@ -2669,3 +2669,412 @@ async fn db_g4_authorization_and_fail_closed_posture() {
     }
     assert!(ctx.fixture.bp.join("admins.json").is_file());
 }
+
+// ---------------------------------------------------------------------------
+// G4-S02 follow-up: PostgreSQL dossier precision fixture and concurrent
+// character/equipment transfer snapshot consistency
+// ---------------------------------------------------------------------------
+
+async fn seed_bp_dossier_account(
+    server: &tinsley_store::Store,
+    tag: &str,
+) -> (sqlx::types::Uuid, String) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let low = (tinsley_blueprint::util::now_ms() as u64)
+        .wrapping_mul(4096)
+        .wrapping_add(seq)
+        & 0xffff_ffff_ffff;
+    let account_id = sqlx::types::Uuid::parse_str(&format!(
+        "00000000-0000-4000-8000-{low:012x}"
+    ))
+    .expect("valid disposable account uuid");
+    let username = format!(
+        "bpfx{tag}{}",
+        tinsley_blueprint::util::now_ms() % 1_000_000_000
+    );
+    let role_id = 1_000_000_000i64 + (low % 900_000_000) as i64;
+    sqlx::query(
+        "INSERT INTO game.accounts (account_id, username_norm, username_display, role_id) \
+         VALUES ($1, $2, $2, $3)",
+    )
+    .bind(account_id)
+    .bind(&username)
+    .bind(role_id)
+    .execute(server.pool())
+    .await
+    .expect("insert disposable account");
+    sqlx::query(
+        "INSERT INTO game.account_progress \
+         (account_id, gender, role_name, named, map_id, progress_present, progression_present) \
+         VALUES ($1, 1, $2, true, 100, true, true)",
+    )
+    .bind(account_id)
+    .bind(&username)
+    .execute(server.pool())
+    .await
+    .expect("insert disposable account progress");
+    (account_id, username)
+}
+
+async fn cleanup_bp_dossier_account(server: &tinsley_store::Store, account_id: sqlx::types::Uuid) {
+    for sql in [
+        "DELETE FROM game.unique_items WHERE account_id = $1",
+        "DELETE FROM game.characters WHERE account_id = $1",
+        "DELETE FROM game.account_progress WHERE account_id = $1",
+        "DELETE FROM game.accounts WHERE account_id = $1",
+    ] {
+        let _ = sqlx::query(sql)
+            .bind(account_id)
+            .execute(server.pool())
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn db_dossier_true_collision_pair_ids_are_exact_and_unchanged() {
+    let Some(url) = db_url() else { return };
+    let Some(server_url) = server_database_url() else {
+        eprintln!("SKIP: set TINSLEY_TEST_SERVER_URL to run the PostgreSQL dossier precision fixture");
+        return;
+    };
+    let _guard = db_lock().lock().await;
+    use sqlx::Row;
+    use tinsley_store::{Store, StoreConfig};
+
+    let ctx = start_db(Fixture::new(), &url, None, None).await;
+    let owner = ctx.owner().await;
+    let server = Store::connect(&server_url, StoreConfig::default())
+        .await
+        .expect("connect as tinsley_server");
+    let (account_id, username) = seed_bp_dossier_account(&server, "p").await;
+
+    // True JavaScript Number collision pair: 9007199254740995 and
+    // 9007199254740997 both round to 9007199254740996 in JSON.parse. Both are
+    // used cross-kind for two characters, and skin_id uses the same exact ID.
+    for (inst_id, char_id, motive_id, skin_id) in [
+        (1234001001i64, 1001i64, 9007199254740995i64, 9007199254740997i64),
+        (1234001002i64, 1002i64, 9007199254740997i64, 9007199254740995i64),
+    ] {
+        sqlx::query(
+            "INSERT INTO game.characters \
+             (account_id, inst_id, char_id, level, exp, break_level, claimed_break_levels, \
+              motive_uniq_id, skin_id) \
+             VALUES ($1, $2, $3, 10, 50, 2, '[]'::jsonb, $4, $5)",
+        )
+        .bind(account_id)
+        .bind(inst_id)
+        .bind(char_id)
+        .bind(motive_id)
+        .bind(skin_id)
+        .execute(server.pool())
+        .await
+        .expect("insert disposable character");
+    }
+    for (kind, uniq_id, item_id, owner) in [
+        ("motive", 9007199254740995i64, 12053003i64, 1234001001i64),
+        ("equipment", 9007199254740995i64, 72205015i64, 1234001002i64),
+        ("motive", 9007199254740997i64, 12053003i64, 1234001002i64),
+        ("equipment", 9007199254740997i64, 72205015i64, 1234001001i64),
+    ] {
+        let data = if kind == "motive" {
+            json!({"level": 20, "owner": owner})
+        } else {
+            json!({"owner_uid": owner, "refine": [0, 0, 0]})
+        };
+        sqlx::query(
+            "INSERT INTO game.unique_items (account_id, kind, uniq_id, item_id, data) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(account_id)
+        .bind(kind)
+        .bind(uniq_id)
+        .bind(item_id)
+        .bind(data)
+        .execute(server.pool())
+        .await
+        .expect("insert disposable unique item");
+    }
+
+    let snapshot_rows = |rows: &[sqlx::postgres::PgRow]| -> Vec<serde_json::Value> {
+        rows.iter()
+            .map(|r| {
+                json!([
+                    r.get::<i64, _>("inst_id"),
+                    r.get::<i64, _>("motive_uniq_id"),
+                    r.get::<i64, _>("skin_id")
+                ])
+            })
+            .collect()
+    };
+    let chars_before_rows = sqlx::query(
+        "SELECT inst_id, motive_uniq_id, skin_id FROM game.characters \
+         WHERE account_id = $1 ORDER BY inst_id",
+    )
+    .bind(account_id)
+    .fetch_all(server.pool())
+    .await
+    .unwrap();
+    let chars_before = snapshot_rows(&chars_before_rows);
+    let items_before = sqlx::query(
+        "SELECT kind, uniq_id, item_id, data FROM game.unique_items \
+         WHERE account_id = $1 ORDER BY kind, uniq_id",
+    )
+    .bind(account_id)
+    .fetch_all(server.pool())
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| {
+        json!([
+            r.get::<String, _>("kind"),
+            r.get::<i64, _>("uniq_id"),
+            r.get::<i64, _>("item_id"),
+            r.get::<serde_json::Value, _>("data")
+        ])
+    })
+    .collect::<Vec<_>>();
+
+    let d = ctx.get(&format!("/api/players/{username}"), &owner).await;
+    assert_eq!(d.status, StatusCode::OK, "{}", d.raw);
+    assert_eq!(d.body["database_mode"], true);
+    let chars = d.body["characters"].as_array().expect("characters array");
+    assert_eq!(chars.len(), 2);
+    let first = chars
+        .iter()
+        .find(|c| c["inst_id"] == "1234001001")
+        .expect("first character");
+    let second = chars
+        .iter()
+        .find(|c| c["inst_id"] == "1234001002")
+        .expect("second character");
+
+    assert_eq!(first["motive_uniq_id"], "9007199254740995");
+    assert_eq!(first["motive"]["uniq_id"], "9007199254740995");
+    assert_eq!(first["motive"]["item_id"], "12053003");
+    assert_eq!(first["motive"]["name"], "Test Motive Stone");
+    assert_eq!(first["motive"]["verified"], true);
+    assert_eq!(first["equipment"][0]["uniq_id"], "9007199254740997");
+    assert_eq!(first["equipment"][0]["item_id"], "72205015");
+    assert_eq!(first["equipment"][0]["name"], "Test Equipment Blade");
+    assert_eq!(first["equipment"][0]["verified"], true);
+    assert_eq!(first["skin_id"], "9007199254740997");
+
+    assert_eq!(second["motive_uniq_id"], "9007199254740997");
+    assert_eq!(second["motive"]["uniq_id"], "9007199254740997");
+    assert_eq!(second["motive"]["name"], "Test Motive Stone");
+    assert_eq!(second["motive"]["verified"], true);
+    assert_eq!(second["equipment"][0]["uniq_id"], "9007199254740995");
+    assert_eq!(second["equipment"][0]["name"], "Test Equipment Blade");
+    assert_eq!(second["equipment"][0]["verified"], true);
+    assert_eq!(second["skin_id"], "9007199254740995");
+
+    // Every wire identifier must be an exact string, never rounded JSON numbers.
+    for ch in [first, second] {
+        for ptr in [
+            "/motive_uniq_id",
+            "/skin_id",
+            "/motive/uniq_id",
+            "/motive/item_id",
+            "/equipment/0/uniq_id",
+            "/equipment/0/item_id",
+        ] {
+            let v = ch.pointer(ptr).unwrap_or(&serde_json::Value::Null);
+            assert!(v.is_string(), "{ptr} must be a string, got {v:?}");
+        }
+    }
+    assert_eq!(d.body["gameplay"]["unique_items"].as_array().unwrap().len(), 4);
+    assert_eq!(d.body["gameplay"]["characters"].as_array().unwrap().len(), 2);
+
+    // Read-only dossier resolution never mutates persisted assignments.
+    let chars_after = snapshot_rows(
+        &sqlx::query(
+            "SELECT inst_id, motive_uniq_id, skin_id FROM game.characters \
+             WHERE account_id = $1 ORDER BY inst_id",
+        )
+        .bind(account_id)
+        .fetch_all(server.pool())
+        .await
+        .unwrap(),
+    );
+    let items_after = sqlx::query(
+        "SELECT kind, uniq_id, item_id, data FROM game.unique_items \
+         WHERE account_id = $1 ORDER BY kind, uniq_id",
+    )
+    .bind(account_id)
+    .fetch_all(server.pool())
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| {
+        json!([
+            r.get::<String, _>("kind"),
+            r.get::<i64, _>("uniq_id"),
+            r.get::<i64, _>("item_id"),
+            r.get::<serde_json::Value, _>("data")
+        ])
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(chars_after, chars_before);
+    assert_eq!(items_after, items_before);
+
+    cleanup_bp_dossier_account(&server, account_id).await;
+}
+
+#[tokio::test]
+async fn db_dossier_is_internally_consistent_across_concurrent_transfer() {
+    let Some(url) = db_url() else { return };
+    let Some(server_url) = server_database_url() else {
+        eprintln!("SKIP: set TINSLEY_TEST_SERVER_URL to run the concurrent transfer fixture");
+        return;
+    };
+    let _guard = db_lock().lock().await;
+    use tinsley_store::{Store, StoreConfig};
+
+    const INST_A: i64 = 1234001001;
+    const INST_B: i64 = 1234001002;
+    const MOTIVE_A: i64 = 8000000000000000001;
+    const MOTIVE_B: i64 = 8000000000000000002;
+    const EQUIP_A: i64 = 8000000000000000011;
+    const EQUIP_B: i64 = 8000000000000000012;
+
+    let ctx = start_db(Fixture::new(), &url, None, None).await;
+    let owner = ctx.owner().await;
+    let server = Store::connect(&server_url, StoreConfig::default())
+        .await
+        .expect("connect as tinsley_server");
+    let (account_id, username) = seed_bp_dossier_account(&server, "t").await;
+
+    for (inst_id, char_id, motive_uniq) in [
+        (INST_A, 1001i64, MOTIVE_A),
+        (INST_B, 1002i64, MOTIVE_B),
+    ] {
+        sqlx::query(
+            "INSERT INTO game.characters \
+             (account_id, inst_id, char_id, level, exp, break_level, claimed_break_levels, \
+              motive_uniq_id, skin_id) \
+             VALUES ($1, $2, $3, 10, 0, 0, '[]'::jsonb, $4, 0)",
+        )
+        .bind(account_id)
+        .bind(inst_id)
+        .bind(char_id)
+        .bind(motive_uniq)
+        .execute(server.pool())
+        .await
+        .expect("insert transfer character");
+    }
+    for (kind, uniq_id, item_id, owner_data) in [
+        ("motive", MOTIVE_A, 12053003i64, INST_A),
+        ("motive", MOTIVE_B, 12053003i64, INST_B),
+        ("equipment", EQUIP_A, 72205015i64, INST_A),
+        ("equipment", EQUIP_B, 72205015i64, INST_B),
+    ] {
+        let data = if kind == "motive" {
+            json!({"level": 20, "owner": owner_data})
+        } else {
+            json!({"owner_uid": owner_data, "refine": [0, 0, 0]})
+        };
+        sqlx::query(
+            "INSERT INTO game.unique_items (account_id, kind, uniq_id, item_id, data) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(account_id)
+        .bind(kind)
+        .bind(uniq_id)
+        .bind(item_id)
+        .bind(data)
+        .execute(server.pool())
+        .await
+        .expect("insert transfer unique item");
+    }
+
+    let updater = {
+        let pool = server.pool().clone();
+        tokio::spawn(async move {
+            for i in 0..240usize {
+                let swapped = i % 2 == 0;
+                let (a_motive, b_motive, m_a_owner, m_b_owner, e_a_owner, e_b_owner) = if swapped {
+                    (MOTIVE_B, MOTIVE_A, INST_B, INST_A, INST_B, INST_A)
+                } else {
+                    (MOTIVE_A, MOTIVE_B, INST_A, INST_B, INST_A, INST_B)
+                };
+                let mut tx = pool.begin().await.expect("begin transfer tx");
+                sqlx::query(
+                    "UPDATE game.characters SET motive_uniq_id = \
+                     CASE inst_id WHEN $1 THEN $2 WHEN $3 THEN $4 END \
+                     WHERE account_id = $5 AND inst_id IN ($1, $3)",
+                )
+                .bind(INST_A)
+                .bind(a_motive)
+                .bind(INST_B)
+                .bind(b_motive)
+                .bind(account_id)
+                .execute(&mut *tx)
+                .await
+                .expect("update character motive refs");
+                for (uniq_id, owner) in [(MOTIVE_A, m_a_owner), (MOTIVE_B, m_b_owner)] {
+                    sqlx::query(
+                        "UPDATE game.unique_items \
+                         SET data = data || jsonb_build_object('owner', $1::bigint) \
+                         WHERE account_id = $2 AND kind = 'motive' AND uniq_id = $3",
+                    )
+                    .bind(owner)
+                    .bind(account_id)
+                    .bind(uniq_id)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("update motive ownership");
+                }
+                for (uniq_id, owner) in [(EQUIP_A, e_a_owner), (EQUIP_B, e_b_owner)] {
+                    sqlx::query(
+                        "UPDATE game.unique_items \
+                         SET data = data || jsonb_build_object('owner_uid', $1::bigint) \
+                         WHERE account_id = $2 AND kind = 'equipment' AND uniq_id = $3",
+                    )
+                    .bind(owner)
+                    .bind(account_id)
+                    .bind(uniq_id)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("update equipment ownership");
+                }
+                tx.commit().await.expect("commit transfer tx");
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+
+    for _ in 0..40 {
+        let d = ctx.get(&format!("/api/players/{username}"), &owner).await;
+        assert_eq!(d.status, StatusCode::OK, "{}", d.raw);
+        let chars = d.body["characters"].as_array().expect("characters array");
+        assert_eq!(chars.len(), 2, "{}", d.raw);
+        for ch in chars {
+            let inst = ch["inst_id"].as_str().expect("inst_id string");
+            let motive = &ch["motive"];
+            assert_eq!(
+                motive["status"], "equipped",
+                "inconsistent dossier motive snapshot: {}",
+                d.raw
+            );
+            assert_eq!(motive["verified"], true, "{}", d.raw);
+            assert_eq!(
+                motive["metadata"]["owner_uid"], inst,
+                "motive owner disagrees with character revision: {}",
+                d.raw
+            );
+            let gear = ch["equipment"].as_array().expect("equipment array");
+            assert_eq!(gear.len(), 1, "{}", d.raw);
+            assert_eq!(gear[0]["status"], "equipped", "{}", d.raw);
+            assert_eq!(gear[0]["verified"], true, "{}", d.raw);
+            assert_eq!(
+                gear[0]["metadata"]["owner_uid"], inst,
+                "equipment owner disagrees with character revision: {}",
+                d.raw
+            );
+        }
+    }
+    updater.await.expect("transfer updater task");
+    cleanup_bp_dossier_account(&server, account_id).await;
+}

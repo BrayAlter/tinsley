@@ -70,19 +70,20 @@ function nullableStr(value: unknown): string | null {
 }
 
 function idOrNull(value: unknown): Id | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
   if (typeof value === 'string' && value !== '') return value;
   return null;
 }
 
 /**
- * Opaque 64-bit identifiers are exact decimal strings. Numbers are converted
- * defensively for legacy payloads, but the backend now emits strings so values
- * above Number.MAX_SAFE_INTEGER never pass through a JS Number.
+ * Opaque 64-bit identifiers are exact decimal strings. Legacy numeric payloads
+ * are accepted only while the parsed number is still a safe integer; unsafe
+ * numbers have already been rounded by JSON.parse and are rejected rather than
+ * silently rendered as a different identifier.
  */
 function idStringOrNull(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Number.isInteger(value) ? String(value) : null;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) ? String(value) : null;
   }
   if (typeof value === 'string' && value.trim() !== '') return value.trim();
   return null;
@@ -599,6 +600,7 @@ export function normalizePlayerDetail(raw: unknown): PlayerDetail {
         equipment: asArray<unknown>(cr.equipment)
           .map(normalizeResolvedEquipment)
           .filter((e): e is ResolvedEquipment => e !== null),
+        skin_id: idStringOrNull(cr.skin_id),
       };
     }),
     roster: r.roster === undefined || r.roster === null ? null : asArray<unknown>(r.roster).map((v) => idString(v)),

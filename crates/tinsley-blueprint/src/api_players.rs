@@ -401,8 +401,9 @@ pub async fn get_player(
                 .and_then(json_value_to_u64)
                 .unwrap_or(0);
             let motive_uniq_s = motive_uniq_id.to_string();
-            let motive = equipment::resolve_motive(
+            let motive = equipment::resolve_motive_for_character(
                 &motive_uniq_s,
+                Some(&inst_s),
                 &unique_items,
                 &catalog,
                 equipment::FILE_UNIQUE_ITEM_SOURCE,
@@ -413,6 +414,10 @@ pub async fn get_player(
                 &catalog,
                 equipment::FILE_UNIQUE_ITEM_SOURCE,
             );
+            let skin_id_s = v
+                .get("skin_id")
+                .and_then(json_value_id_string)
+                .unwrap_or_else(|| "0".to_string());
             characters.push(json!({
                 "inst_id": inst_s,
                 "character_id": cid_s,
@@ -423,6 +428,7 @@ pub async fn get_player(
                 "motive_uniq_id": motive_uniq_s,
                 "motive": motive,
                 "equipment": gear,
+                "skin_id": skin_id_s,
             }));
         }
     }
@@ -859,8 +865,9 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
                 .get("motive_uniq_id")
                 .and_then(json_value_id_string)
                 .unwrap_or_else(|| "0".to_string());
-            let motive = equipment::resolve_motive(
+            let motive = equipment::resolve_motive_for_character(
                 &motive_uniq_s,
+                Some(&inst_s),
                 &unique_items,
                 &catalog,
                 equipment::DB_UNIQUE_ITEM_SOURCE,
@@ -871,6 +878,10 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
                 &catalog,
                 equipment::DB_UNIQUE_ITEM_SOURCE,
             );
+            let skin_id_s = c
+                .get("skin_id")
+                .and_then(json_value_id_string)
+                .unwrap_or_else(|| "0".to_string());
             characters.push(json!({
                 "inst_id": inst_s,
                 "character_id": char_s,
@@ -883,7 +894,7 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
                 "motive_uniq_id": motive_uniq_s,
                 "motive": motive,
                 "equipment": gear,
-                "skin_id": c.get("skin_id").cloned().unwrap_or(json!("0")),
+                "skin_id": skin_id_s,
                 "updated_at_ms": c.get("updated_at_ms").cloned().unwrap_or(Value::Null),
             }));
         }
