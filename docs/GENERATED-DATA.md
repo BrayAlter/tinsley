@@ -44,7 +44,7 @@ Version provenance: base tables come from local authorized `BaseSpecial-1.0.0.17
 
 `validate_gameplay_data.py` and the Rust startup gate now require 16 datasets (adding `tmp_teams.json`, `temporary_characters.json`, `battle_attributes.json`, `unlock.json`), reject empty roots and zero-row required gameplay tables, and check first task `10001` plus nonempty task/progression maps. Replay-utility startup (`TINSLEY_REPLAY_ACTIONS`) is not blocked by gameplay dataset validation. Hashes of the added files:
 ```
-51f8e09e7713dd55249a1daa7ea888bbf367d8b528edae8509ee0c120650ab90  battle_attributes.json
+21de4c5a54424287dd4f22ef7400d9221de19ba875b8d5fee405f081f74b17ff  battle_attributes.json  # current 41-row dataset (2026-12-29 provenance audit; historical 18-row hash was 51f8e09e7713dd55...)
 c1bab7710ff983fa286579d31e7ed9ff846415111c706c7fd4d6118836e53354  temporary_characters.json
 2515adf0a760449b77c94f6e857955511a44ce9809978c2576c6e88bc87c5358  tmp_teams.json
 d421787a489e40ae88ed83831c13f72d4cf1ec5eb183c21b4c5987ee40007e30  unlock.json

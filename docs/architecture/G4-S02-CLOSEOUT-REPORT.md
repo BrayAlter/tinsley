@@ -62,7 +62,9 @@ Full disposition matrix: `G4-S02-DEFECT-MATRIX.md`.
 - **G4-S02-005 Doctor's Orders empty encounter** — authored exact attribute row
   `36002` is missing; server rejected `20909` battle data (result 1) then still
   accepted battle entry. Validation gap remains pending; authored content is
-  unavailable and must not be invented.
+  unavailable and must not be invented. Dataset provenance audit clarifies that
+  historical commit `46da4ca` promoted `36001`, not `36002` (documentation
+  conflation; no dataset rollback). See `G4-S02-DATASET-PROVENANCE-AUDIT.md`.
 - **G4-S02-006 Combat Approaches partial functionality** — Basic `320000`
   missing attr `1106`; Custom/dungeon `301001`/`301501` missing `1101`/`34001`;
   menus, arena, and combo UI work but enemy data is absent. Authored content

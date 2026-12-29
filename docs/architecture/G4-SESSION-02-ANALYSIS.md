@@ -96,7 +96,9 @@ local-only and is not committed to this repository.
   `20909` result 1 empty; entered battle at `987216ms`, left result 4. Missing
   authored exact attribute row `36002`. Server rejected battle data and then
   accepted entry; failed data requests must be carried to entry/start
-  validation; spawning requires authored data.
+  validation; spawning requires authored data. Provenance audit: historical
+  commit `46da4ca` promoted `36001`, not `36002` (documentation conflation; no
+  dataset rollback); see `G4-S02-DATASET-PROVENANCE-AUDIT.md`.
 - **G4-S02-006 Combat Approaches:** Basic `320000` missing attr `1106`; dungeon
   `301001`/`301501` missing `1101`/`34001`; `20909` result 1 empty. Menus,
   arena and combo UI pass but no enemy; needs validation and authored data;

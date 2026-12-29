@@ -342,8 +342,9 @@ performed.
   owner account preserved active at `state_rev=2473`.
 - Session 02 defect documentation: `G4-SESSION-02-ANALYSIS.md`,
   `G4-S02-DEFECT-MATRIX.md`, `G4-S02-BROADER-AUDIT.md`,
-  `G4-S02-ARCHITECTURE-DECISIONS.md`, and
-  `G4-S02-007-MOTIVE-AND-ID-PRECISION.md`.
+  `G4-S02-ARCHITECTURE-DECISIONS.md`, `G4-S02-007-MOTIVE-AND-ID-PRECISION.md`,
+  and dataset provenance audit `G4-S02-DATASET-PROVENANCE-AUDIT.md` (36002 vs
+  promoted 36001; current battle dataset hash `21de4c5a...`).
 - Integrated hardening commits: `6fb797f` (Blueprint motive/equipment display
   and exact decimal string IDs > Number.MAX_SAFE_INTEGER), `f5db63b`
   (authoritative protected-account enforcement + atomic credential reset),
