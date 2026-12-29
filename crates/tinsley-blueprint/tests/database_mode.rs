@@ -2989,6 +2989,12 @@ async fn db_dossier_is_internally_consistent_across_concurrent_transfer() {
         .expect("insert transfer unique item");
     }
 
+    let base_rev: i64 = sqlx::query_scalar("SELECT state_rev FROM game.accounts WHERE account_id = $1")
+        .bind(account_id)
+        .fetch_one(server.pool())
+        .await
+        .expect("initial state_rev");
+
     let updater = {
         let pool = server.pool().clone();
         tokio::spawn(async move {
@@ -3000,6 +3006,14 @@ async fn db_dossier_is_internally_consistent_across_concurrent_transfer() {
                     (MOTIVE_A, MOTIVE_B, INST_A, INST_B, INST_A, INST_B)
                 };
                 let mut tx = pool.begin().await.expect("begin transfer tx");
+                sqlx::query(
+                    "UPDATE game.accounts SET state_rev = state_rev + 1 \
+                     WHERE account_id = $1",
+                )
+                .bind(account_id)
+                .execute(&mut *tx)
+                .await
+                .expect("update account state_rev");
                 sqlx::query(
                     "UPDATE game.characters SET motive_uniq_id = \
                      CASE inst_id WHEN $1 THEN $2 WHEN $3 THEN $4 END \
@@ -3050,6 +3064,10 @@ async fn db_dossier_is_internally_consistent_across_concurrent_transfer() {
         assert_eq!(d.status, StatusCode::OK, "{}", d.raw);
         let chars = d.body["characters"].as_array().expect("characters array");
         assert_eq!(chars.len(), 2, "{}", d.raw);
+        let response_rev = d.body["state_rev"].as_i64().expect("state_rev integer");
+        let delta = response_rev - base_rev;
+        assert!(delta >= 0, "state_rev regressed: {}", d.raw);
+        let swapped_snapshot = delta % 2 == 1;
         for ch in chars {
             let inst = ch["inst_id"].as_str().expect("inst_id string");
             let motive = &ch["motive"];
@@ -3071,6 +3089,16 @@ async fn db_dossier_is_internally_consistent_across_concurrent_transfer() {
             assert_eq!(
                 gear[0]["metadata"]["owner_uid"], inst,
                 "equipment owner disagrees with character revision: {}",
+                d.raw
+            );
+            let expected_motive = if (inst == "1234001001") != swapped_snapshot {
+                MOTIVE_A.to_string()
+            } else {
+                MOTIVE_B.to_string()
+            };
+            assert_eq!(
+                ch["motive_uniq_id"], expected_motive,
+                "character motive disagrees with emitted state_rev snapshot: {}",
                 d.raw
             );
         }

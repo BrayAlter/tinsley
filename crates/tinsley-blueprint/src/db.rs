@@ -732,6 +732,14 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         .await
         .map_err(|_| ApiError::internal("gameplay read snapshot setup failed"))?;
     // --- account_progress / v_player_progress ---
+    let state_rev: i64 = sqlx::query_scalar(
+        "SELECT state_rev FROM game.v_account_summary WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("gameplay account revision query failed"))?
+    .unwrap_or(0);
     let progress_row = sqlx::query(
         "SELECT gender, role_name, second_role_name, named, map_id, main_task_id, \
                 main_task_doc, role_id, progress_present, progression_present, updated_at \
@@ -1208,6 +1216,7 @@ pub async fn load_account_gameplay(pool: &PgPool, account_id: AccountId) -> ApiR
         .map_err(|_| ApiError::internal("gameplay read commit failed"))?;
 
     Ok(json!({
+        "state_rev": state_rev,
         "progress": progress_legacy,
         "prog": prog_legacy,
         "progress_row": progress_json,

@@ -1070,7 +1070,7 @@ async fn db_get_player(st: &Arc<AppState>, account: &str) -> ApiResult<Json<Valu
         "account_id": detail.get("account_id"),
         "status": detail.get("status"),
         "role_id": role_id_str,
-        "state_rev": detail.get("state_rev"),
+        "state_rev": gameplay.get("state_rev").cloned().unwrap_or_else(|| detail.get("state_rev").cloned().unwrap_or(Value::Null)),
         "existing_account": detail.get("existing_account"),
         "created_at_ms": detail.get("created_at_ms"),
         "updated_at_ms": detail.get("updated_at_ms"),
