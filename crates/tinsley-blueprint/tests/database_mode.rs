@@ -56,9 +56,9 @@ async fn start_db_with_protected(
 ) -> TestCtx {
     let mut cfg = fixture.config();
     cfg.db = DbModeConfig::enabled_for_test(url, api_url, token).expect("valid DB config");
-    if let Some(protected) = protected_accounts {
-        cfg.protected_accounts = protected;
-    }
+    cfg.protected_accounts = protected_accounts.unwrap_or_else(|| {
+        ProtectedAccountsConfig::from_raw(Some(SYNTHETIC_PROTECTED_A))
+    });
     let state = AppState::new(cfg)
         .await
         .expect("database-mode AppState::new must connect and pass schema check");
