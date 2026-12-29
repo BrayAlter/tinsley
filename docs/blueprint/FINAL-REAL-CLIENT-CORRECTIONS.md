@@ -107,7 +107,7 @@ Measured geometry from the final browser QA run:
 - `preflight_isolated_env.py` live run: 15 of 15 checks PASS, including real
   `10031` to `10032` probe. Manifest `1.0.1.16`, files 1881, zipinfo 117,
   encrypted paks 463. Report:
-  `<USER_HOME>\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\preflight-final.json`.
+  `$HOME\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\preflight-final.json`.
 - `check_resource_service.py`: `RESOURCE CHECK PASS`, manifest `1.0.1.16`, local
   files 1881 of 1881, missing probe HTTP `404`.
 - `recording_preflight.py --mode prestart`: `PRESTART PASS`, listeners on 41000,
@@ -117,14 +117,14 @@ Measured geometry from the final browser QA run:
   attachment categories with no errors, catalog counts present, set resolve
   returns 4 attachments, no mail or Welcome ledger files created by preview, no
   probe accounts left. Log:
-  `<USER_HOME>\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\readiness-final.log`.
+  `$HOME\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\readiness-final.log`.
 - Protected player saves: 2,135 baseline entries, 0 missing, 0 changed.
 - Browser QA (`retest_browser_qa_final.js`): 21 checks passed,
   `BROWSER QA FAILURES 0 []`, no page errors. Covers SP-010 desktop/tablet/mobile
   layout, SP-005 pagination (36, 72, 74 of 74), raw-ID search, SP-006 stale
   selection clearing, SP-009 set resolution and four-piece composer, and mobile
   overflow. Results:
-  `<USER_HOME>\AppData\Local\hermes\cache\scratch\real-client-corrections\final-browser-qa-final\browser-qa-results.json`.
+  `$HOME\AppData\Local\hermes\cache\scratch\real-client-corrections\final-browser-qa-final\browser-qa-results.json`.
 
 Release binary SHA-256 values at implementation commit `b574497`:
 
@@ -142,11 +142,11 @@ staging tool. The previous real-client evidence is preserved untouched at
 `...\scratch\tinsley-real-client-acceptance-20261228\real-client-acceptance-evidence-20261228-034549`.
 
 - Stage:
-  `<USER_HOME>\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\env2`
+  `$HOME\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\env2`
 - Blueprint URL: `http://127.0.0.1:18798/`
 - Blueprint user: `owner`
 - Password file (credential not reproduced here):
-  `<USER_HOME>\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\env2\data\blueprint\bootstrap-owner-password.txt`
+  `$HOME\AppData\Local\hermes\cache\scratch\tinsley-final-acceptance-20261228\env2\data\blueprint\bootstrap-owner-password.txt`
 - Game connection: use the existing private Silver Palace PS client patch
   pointing at `127.0.0.1:8080` with advertised public gate `40000`. Do not use
   the official client, official account, or official services.
@@ -170,7 +170,7 @@ staging tool. The previous real-client evidence is preserved untouched at
 - Service records: `...\env2\service-info.json`; accounts:
   `...\env2\accounts.json`; provenance: `...\env2\provenance.json`.
 - Stop/setup helper:
-  `python <USER_HOME>\AppData\Local\hermes\cache\scratch\final_acceptance_ops.py stop`
+  `python $HOME\AppData\Local\hermes\cache\scratch\final_acceptance_ops.py stop`
   (or `start`, `setup`, `status`).
 - Test account notes: private-server client uses account/password mode
   (`IsAuth=False`); the offline server identifies accounts by username, and any

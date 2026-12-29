@@ -54,10 +54,43 @@ fn capability(
 }
 
 pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) -> Value {
+    capabilities_value_for_config(db_mode, account_api_configured, true, None)
+}
+
+pub fn capabilities_value_for_config(
+    db_mode: bool,
+    account_api_configured: bool,
+    protected_configured: bool,
+    protected_error: Option<&str>,
+) -> Value {
     let mode = if db_mode { "database" } else { "file" };
-    let api_ready = db_mode && account_api_configured;
+    let protection_ok = !db_mode || protected_configured;
+    let protection_error = protected_error.unwrap_or(
+        "TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS is not configured; account mutations fail closed",
+    );
+    let protection_blocker_owned = format!(
+        "Account mutation protection is misconfigured: {protection_error}; all account mutations fail closed with 503 PROTECTED_ACCOUNT_CONFIG_INVALID"
+    );
+    let protection_blocker = protection_blocker_owned.as_str();
+    let api_ready = db_mode && account_api_configured && protection_ok;
     let api_blocker = "Server account API is not configured (requires loopback TINSLEY_SERVER_ACCOUNT_API_URL and a scoped TINSLEY_SERVER_SERVICE_TOKEN); mutation fails closed with 503 DB_MODE_UNAVAILABLE";
-    let api_blockers: [&str; 1] = [api_blocker];
+    let mut api_blockers: Vec<&str> = Vec::new();
+    if db_mode && !protection_ok {
+        api_blockers.push(protection_blocker);
+    }
+    if !account_api_configured {
+        api_blockers.push(api_blocker);
+    }
+    let protection_disabled_note = |action: &str| {
+        format!(
+            "Account mutation protection is misconfigured (TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS missing or malformed); {action} fails closed with 503 PROTECTED_ACCOUNT_CONFIG_INVALID."
+        )
+    };
+    let account_creation_protection_note = protection_disabled_note("account creation");
+    let password_reset_protection_note = protection_disabled_note("credential reset");
+    let kick_protection_note = protection_disabled_note("session revocation");
+    let invite_protection_note = protection_disabled_note("invite creation");
+    let status_protection_note = protection_disabled_note("status changes");
     let mut features = vec![
         capability(
             "overview",
@@ -271,7 +304,7 @@ pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) 
             "account_creation",
             "Account creation",
             if api_ready { "implemented" } else { "unavailable" },
-            if api_ready { "Database mode: account creation is available through the server account API with owner/admin confirmation; passwords are sent only to the server and never logged." } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; account creation fails closed." } else { "Account creation is unavailable in file mode because the game server exposes no file-based account integration." },
+            if api_ready { "Database mode: account creation is available through the server account API with owner/admin confirmation; passwords are sent only to the server and never logged." } else if db_mode && !protection_ok { account_creation_protection_note.as_str() } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; account creation fails closed." } else { "Account creation is unavailable in file mode because the game server exposes no file-based account integration." },
             mode,
             &["POST /api/accounts"],
             &["game.accounts (server-owned)", "admin.audit_log"],
@@ -284,7 +317,7 @@ pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) 
             "password_reset",
             "Player password reset",
             if api_ready { "implemented" } else { "unavailable" },
-            if api_ready { "Database mode: password reset issues a one-time enrollment ticket and revokes sessions through the server account API." } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; credential reset fails closed." } else { "Password reset is unavailable in file mode because the game server exposes no integration for it." },
+            if api_ready { "Database mode: password reset issues a one-time enrollment ticket and revokes sessions through the server account API." } else if db_mode && !protection_ok { password_reset_protection_note.as_str() } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; credential reset fails closed." } else { "Password reset is unavailable in file mode because the game server exposes no integration for it." },
             mode,
             &["POST /api/accounts/{id}/credential-reset"],
             &["access.enrollment_tickets (server-owned)", "admin.audit_log"],
@@ -297,7 +330,7 @@ pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) 
             "kick_player",
             "Kick player",
             if api_ready { "implemented" } else { "unavailable" },
-            if api_ready { "Database mode: active session revocation is available through the server account API and invalidates the session lease." } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; session revocation fails closed." } else { "Kick is unavailable in file mode because the game server exposes no kick operation to Blueprint." },
+            if api_ready { "Database mode: active session revocation is available through the server account API and invalidates the session lease." } else if db_mode && !protection_ok { kick_protection_note.as_str() } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; session revocation fails closed." } else { "Kick is unavailable in file mode because the game server exposes no kick operation to Blueprint." },
             mode,
             &["POST /api/accounts/{id}/sessions/revoke"],
             &["ops.account_sessions (server-owned)", "admin.audit_log"],
@@ -323,7 +356,7 @@ pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) 
             "invite_creation",
             "Invite code creation (database mode)",
             if api_ready { "implemented" } else { "unavailable" },
-            if api_ready { "Database mode: invite codes are created through the server account API with owner/admin confirmation; the one-time code is returned once and never logged or audited." } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; invite creation fails closed (503 DB_MODE_UNAVAILABLE)." } else { "Invite creation is unavailable in file mode because the game server exposes no file-based account integration." },
+            if api_ready { "Database mode: invite codes are created through the server account API with owner/admin confirmation; the one-time code is returned once and never logged or audited." } else if db_mode && !protection_ok { invite_protection_note.as_str() } else if db_mode { "Database mode requires the loopback server account API URL and scoped service token; invite creation fails closed (503 DB_MODE_UNAVAILABLE)." } else { "Invite creation is unavailable in file mode because the game server exposes no file-based account integration." },
             mode,
             &["POST /api/accounts/invites"],
             &["access.invite_codes (server-owned)", "access.service_clients", "admin.audit_log"],
@@ -362,7 +395,7 @@ pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) 
             "account_status_management",
             "Account status management (database mode)",
             if api_ready { "implemented" } else { "unavailable" },
-            if api_ready { "Owner/admin can suspend, restore, disable or delete accounts through the server account API with confirmation echo and audit; Blueprint never writes game tables, and protected accounts are refused." } else if db_mode { "Database mode account API URL/token not configured; status mutations fail closed (503 DB_MODE_UNAVAILABLE)." } else { "Only available in explicit database mode." },
+            if api_ready { "Owner/admin can suspend, restore, disable or delete accounts through the server account API with confirmation echo and audit; Blueprint never writes game tables, and protected accounts are refused." } else if db_mode && !protection_ok { status_protection_note.as_str() } else if db_mode { "Database mode account API URL/token not configured; status mutations fail closed (503 DB_MODE_UNAVAILABLE)." } else { "Only available in explicit database mode." },
             mode,
             &["POST /api/accounts/{id}/status"],
             &["game.accounts (server-owned)", "ops.account_sessions (server-owned)", "admin.audit_log"],
@@ -470,6 +503,12 @@ pub fn capabilities_value_for_mode(db_mode: bool, account_api_configured: bool) 
         "mode": mode,
         "database_mode": db_mode,
         "account_api_configured": account_api_configured,
+        "protected_account_config": {
+            "valid": protection_ok,
+            "configured": protected_configured,
+            "env_var": crate::config::ProtectedAccountsConfig::ENV_VAR,
+            "error": if db_mode && !protection_ok { Some(protection_error) } else { None },
+        },
         "product": "BLUEPRINT",
         "phase": "Phase III",
         "stage": "G4",
@@ -495,9 +534,19 @@ pub async fn capabilities(
         .as_ref()
         .map(|d| d.account_api_configured())
         .unwrap_or(false);
-    Ok(Json(capabilities_value_for_mode(
+    let (protected_configured, protected_error) = if db_mode {
+        (
+            st.cfg.protected_accounts.is_valid(),
+            st.cfg.protected_account_config_error().map(str::to_string),
+        )
+    } else {
+        (true, None)
+    };
+    Ok(Json(capabilities_value_for_config(
         db_mode,
         account_api_configured,
+        protected_configured,
+        protected_error.as_deref(),
     )))
 }
 

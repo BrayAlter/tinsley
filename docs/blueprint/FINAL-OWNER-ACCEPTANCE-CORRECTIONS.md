@@ -621,16 +621,16 @@ verification, not real-client verification.
 
 - URL: `http://127.0.0.1:18798/`
 - Login: username `owner`; password is in
-  `<USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
+  `$HOME\AppData\Local\hermes\cache\scratch\blueprint-owner-preview\bp\bootstrap-owner-password.txt`
   (staged isolated preview credential, never committed).
 - Preview PID: `8708`; Blueprint port `18798`; reserved service ports
   `49100, 49101, 49102, 49103`.
 - State directory:
-  `<USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-owner-preview`
+  `$HOME\AppData\Local\hermes\cache\scratch\blueprint-owner-preview`
   (isolated; 20 datasets, 1,011 save files staged, tester5 supplemental state
   copied; protected originals unchanged).
 - Shutdown:
-  `python <USER_HOME>\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
+  `python $HOME\AppData\Local\hermes\cache\scratch\blueprint-preview-tools\stop_preview.py`
   (fallback `taskkill /PID 8708 /T /F`).
 - Binary: `d75246a2...` built from `023b119`; metadata `73714d2a...`,
   canonical entities `3f7e4dfe...`.

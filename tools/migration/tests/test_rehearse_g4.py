@@ -233,7 +233,7 @@ class SyntheticFixtureTests(unittest.TestCase):
             "status": "active",
             "existing_account": True,
             "username_norm": "synth_alpha",
-            "role_id": <ROLE_ID_REDACTED>,
+            "role_id": 1122000001,
         }
         actual["legacy_import_log"] = [
             {
@@ -285,7 +285,7 @@ class StateChangeSummaryTests(unittest.TestCase):
         state = {
             "accounts": {
                 "state_rev": 1, "next_motive_id": 8100000000000000010,
-                "next_equip_id": 9100000000000000010, "role_id": <ROLE_ID_REDACTED>,
+                "next_equip_id": 9100000000000000010, "role_id": 1122000001,
                 "status": "active", "existing_account": True, "username_norm": "synth_alpha",
             },
             "account_documents": [

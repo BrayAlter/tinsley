@@ -1,6 +1,6 @@
 # Batch D / Batch E Evidence Report (worker)
 
-Read-only investigation of `<USER_HOME>/silver-palace-ps` on `feature/official-gameplay-systems`.
+Read-only investigation of `$HOME/silver-palace-ps` on `feature/official-gameplay-systems`.
 No source, data, recording or git state was changed. Timestamps quoted in UTC come from the
 reconstruction/audit docs; everything else was re-read from the files named below.
 

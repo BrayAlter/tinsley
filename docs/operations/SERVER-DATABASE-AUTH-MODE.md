@@ -233,7 +233,7 @@ sends `CS_Account_Login` (10001) with field 1 = username and field 2 =
 password, then reads `SC_Account_Login` (10002) and prints one JSON line:
 
 ```json
-{"ok":true,"command":10002,"accepted":true,"result":0,"world_id":976,"role_id":<ROLE_ID_REDACTED>,"username_echo_matches":true,"response_bytes":34}
+{"ok":true,"command":10002,"accepted":true,"result":0,"world_id":976,"role_id":<auth-smoke-role-id>,"username_echo_matches":true,"response_bytes":34}
 ```
 
 It never prints the password, hashes or raw login body. A refusal reports

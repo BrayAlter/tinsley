@@ -7,6 +7,12 @@ merge, deployment, protected-save migration or production cutover performed.
 All work used DeepSeek Official V4.1 Flash via the primary agent and parallel
 subagents.
 
+Sanitization note: private account identifiers are shown as angle-bracket
+placeholders (`<session01-account>`, `<session01-account-uuid>`). The
+verification results below are historical results from the recorded
+session-01 data; they are not a verification performed against a sanitized
+environment.
+
 ## A. Session 01 reconstruction and preservation
 
 - Finalized bundle `g4-fresh-play-01`: 17 capture files (5 handshakes incl. one
@@ -16,8 +22,8 @@ subagents.
   manifest at `$HOME/tinsley-dev/g4-evidence/session-01-preserved/`.
 - PostgreSQL `tinsley_g4_client` backed up before remediation to
   `$HOME/tinsley-dev/backups/g4-session01` with restore drill PASS (44/44
-  tables, verification_diffs empty). Owner account `<SESSION01_ACCOUNT>` /
-  `<SESSION01_ACCOUNT_UUID>` remains untouched, active,
+  tables, verification_diffs empty). Owner account `<session01-account>` /
+  `<session01-account-uuid>` remains untouched, active,
   `state_rev=1195`, main progression Constabulary.
 - Reconstructed timeline and findings: `docs/architecture/G4-SESSION-01-ANALYSIS.md`.
   Key observed systems: 30 quest finalizations, 54 gacha pulls, 3 shop buys,
@@ -137,6 +143,6 @@ admin audit is captured.
   healthy, account API token configured (restricted file), Welcome template
   rev2 active, ownership lease probe clean, log secret scan clean.
 - Next session is ready for the owner to resume Constabulary with existing
-  account `<SESSION01_ACCOUNT>`. No owner recording session was launched. Manual
+  account `<session01-account>`. No owner recording session was launched. Manual
   client acceptance of GAME-001/002/003/004/005/006 and Blueprint visuals
   remains required before G4 acceptance; do not advance to G5.

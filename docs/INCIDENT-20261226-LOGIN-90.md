@@ -3,7 +3,7 @@
 ## Evidence preserved
 
 Failed session preserved read-only under `recordings/backups/incidents/20261226-0241-login90/` (29 files, manifest.json with SHA-256):
-- Real client install folder is `<PATCHED_SAVED_DIR>\Logs\`; first-session log is `PS_SilverPalace-backup-2026.12.26-02.41.06.log` (15,404 lines), second launch log `PS_SilverPalace.log` (9,362 lines), plus netsilver/SDK logs.
+- Real client install folder is `<patched-client-saved-dir>\Logs\`; first-session log is `PS_SilverPalace-backup-2026.12.26-02.41.06.log` (15,404 lines), second launch log `PS_SilverPalace.log` (9,362 lines), plus netsilver/SDK logs.
 - Recorder backend capture `mitm-1798252787-1.log` (98,799 B, 233 lines, connection 02:39:47-02:41:01) and `app.log`/`data.log`/`gate.bin`.
 - Server `recon/server_ps.log` and recorder `data/recorder.log`.
 - Tester4 state files copied from `data/` to the backup folder; originals untouched.

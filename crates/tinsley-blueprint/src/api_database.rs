@@ -189,7 +189,23 @@ pub async fn health(
         (String::new(), String::new(), None)
     };
     let role_ok = role == "tinsley_blueprint";
-    let ok = connected && schema_ok && role_ok && all_readable && all_recommended && !write_privilege;
+    let protected_config = &st.cfg.protected_accounts;
+    let protected_ok = protected_config.is_valid();
+    let protected_note = if protected_ok {
+        format!(
+            "{} protected account UUID(s) configured via TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS; protected mutations are refused with 409",
+            protected_config.ids().len()
+        )
+    } else {
+        format!(
+            "{}; all account mutations fail closed with 503 PROTECTED_ACCOUNT_CONFIG_INVALID",
+            protected_config
+                .error()
+                .unwrap_or("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS is not configured")
+        )
+    };
+    let ok =
+        connected && schema_ok && role_ok && all_readable && all_recommended && !write_privilege && protected_ok;
     let status = if ok {
         "ok"
     } else if connected {
@@ -201,6 +217,7 @@ pub async fn health(
         json!({"id":"connectivity","ok":connected,"label":"PostgreSQL connection","note": if connected { "connected through tinsley-store pool" } else { "health probe failed; database unreachable" }}),
         json!({"id":"schema_version","ok":schema_ok,"label":"Schema version","note": if schema_ok { format!("database schema {schema_version} matches binary expectation") } else { format!("database schema {schema_version} differs from expected {expected}") }}),
         json!({"id":"role","ok":role_ok,"label":"Least-privilege role","note": if role_ok { "connected as tinsley_blueprint".to_string() } else if role.is_empty() { "role unavailable".to_string() } else { format!("expected tinsley_blueprint role, got {role}") }}),
+        json!({"id":"protected_account_config","ok":protected_ok,"label":"Protected account configuration","note":protected_note}),
         json!({"id":"read_models","ok":all_readable,"label":"Read views and admin tables","note": if all_readable { "all required Blueprint read relations are selectable" } else { "one or more Blueprint read relations are not selectable" }}),
         json!({"id":"read_grants","ok":all_recommended,"label":"Required read view grants","note": if all_recommended { "all required gameplay/snapshot/access read views are granted".to_string() } else { format!("missing required read view grant(s): {}", missing_grants.join(", ")) }}),
         json!({"id":"game_write_privileges","ok":!write_privilege,"label":"No game-table write privilege","note": if write_privilege { "Blueprint role unexpectedly holds INSERT/UPDATE/DELETE on a game/access table" } else { "Blueprint holds no write privilege on game or access tables" }}),
@@ -225,6 +242,7 @@ pub async fn health(
             "max_connections": 8,
         },
         "account_api_configured": rt.account_api_configured(),
+        "protected_account_config": protected_config.to_diagnostic_json(),
         "game_write_privilege": write_privilege,
         "readable": readable,
         "recommended_grants": recommended,

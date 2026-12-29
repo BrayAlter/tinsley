@@ -204,7 +204,7 @@ per-domain reconciliations passed (`7/7`):
 
 - Two separate server processes (stop/restart) logged in `synth_alpha` through
   the gate protocol (`auth-smoke`): both accepted (`result = 0`), username echo
-  matched, `role_id = <ROLE_ID_REDACTED>` matched.
+  matched, `role_id = <synth-alpha-role-id>` matched.
 - Both logs contain:
   - `account 'synth_alpha' progress loaded: named=true gender=1 map=11001 task=Some((1001, 1))`
   - `account 'synth_alpha' progression loaded: wallet1=500 chars=3 motives=1 equipment=1 roster=[1002, 1001, 1006]`

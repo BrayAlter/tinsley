@@ -104,16 +104,20 @@ never kills foreign processes.
 
 ```bash
 python tools/realclient/g4_realclient.py credentials --label primary --copy-password
-# prints only: password copied to clipboard for primary (username=<TEST_ACCOUNT_1>)
+# prints only: password copied to clipboard for primary (username=<primary-account>)
 ```
 
-Paste into the client login as username `<TEST_ACCOUNT_1>`, then clear the
+Paste into the client login as username `<primary-account>`, then clear the
 clipboard. `credentials --label secondary --copy-password` works the same for
-`<TEST_ACCOUNT_2>` (e.g. second-instance / refusal checks). Without
+`<secondary-account>` (e.g. second-instance / refusal checks). Without
 `--copy-password` it prints only the username/account id. If the clipboard
 helper is unavailable, open
 `$HOME\tinsley-dev\g4-realclient\secrets\g4-accounts.json`
 in a local editor and read it privately; never share the file.
+
+`<primary-account>` and `<secondary-account>` are placeholders for the
+per-run disposable account names reported by the credentials helper; never
+type the literal angle-bracket text into the client.
 
 Optional live path check while the client is connected (in another terminal):
 

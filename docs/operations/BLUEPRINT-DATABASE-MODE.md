@@ -42,11 +42,28 @@ Optional account-management settings:
 |---|---|---|
 | `TINSLEY_SERVER_ACCOUNT_API_URL` | unset (account mutations unavailable) | Must be loopback `http://` (also accepts `https://`/`localhost`/`[::1]` validation; Blueprint's built-in client currently uses loopback HTTP). Non-loopback or credentials in the URL fail startup. |
 | `TINSLEY_SERVER_SERVICE_TOKEN` | unset (account mutations unavailable) | Scoped service bearer token for the server account API. Providing a token without an account API URL fails startup; token ≤ 512 chars with no whitespace/control chars. Never logged or audited. |
-| `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` | owner UUID only | Optional comma-separated extra account UUIDs that database-mode account mutations must refuse (`409 PROTECTED_ACCOUNT`). Entries are trimmed/lower-cased and accepted only when ≤ 64 ASCII hex/hyphen chars; the default owner UUID is always protected and cannot be removed. |
+| `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` | **required in database mode; no hardcoded default** | Installation-specific, non-empty comma-separated list of canonical UUIDs (8-4-4-4-12 lowercase/uppercase hex; trimmed and normalized to lowercase; duplicates, empty entries and malformed entries are rejected). This is the only source of protected-account identity: source, tests and docs contain no real owner UUID. Missing, empty or malformed configuration fails closed — Blueprint still starts so diagnostics are visible, but every account mutation (`POST /api/accounts`, `/api/accounts/invites`, `/status`, `/sessions/revoke`, `/credential-reset`) is refused with `503 PROTECTED_ACCOUNT_CONFIG_INVALID`, and capabilities/health report the configuration error. There is no silent unprotection. |
 
 `account_api_configured` is true only when both the account API URL and service
 token are configured. With only the URL present, mutations fail closed with a
 `TINSLEY_SERVER_SERVICE_TOKEN is not configured` `503`.
+
+**Protected-account runtime configuration.** `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS`
+must be supplied by the trusted local runtime/launcher configuration outside
+the repository (for example the restricted runtime config/secrets directory
+used for the service token), never committed to the repository and never
+derived from account listings or untrusted input. Each installation supplies
+its own owner account UUID(s); tests use synthetic UUIDs only. The real-client
+tooling (`tools/realclient/prepare_g4_realclient.py` / `g4_realclient.py
+blueprint`) must pass this variable from trusted local runtime configuration
+outside the repo so the protected owner is configured in the same way as the
+account API URL/token. If the variable is absent or malformed, `GET
+/api/capabilities` and `GET /api/database/health` expose
+`protected_account_config: {valid:false, error:"..."}`, health degrades, the
+account mutation capabilities become `unavailable`, and all account mutations
+fail closed with `503 PROTECTED_ACCOUNT_CONFIG_INVALID`. Ordinary configured
+or disposable accounts remain administrable when the list is valid; only the
+configured protected UUIDs return `409 PROTECTED_ACCOUNT`.
 
 Least-privilege service client configuration (G4 real-client tooling):
 `tools/realclient/prepare_g4_realclient.py --prepare` provisions service client
@@ -127,10 +144,13 @@ Stored error messages never include database URLs or tokens.
 - Account status/session/credential/account-creation/invite mutations are
   server-owned: Blueprint calls the loopback server account API with the scoped
   service token and never writes `game`/`access` tables. Protected account IDs
-  (default owner `<SESSION01_ACCOUNT_UUID>` plus configured extras)
-  are refused with `409 PROTECTED_ACCOUNT` before any server API request, audit
-  write or state change. The 14 G4 account/gameplay/archive routes are enumerated
-  in `docs/architecture/G4-BLUEPRINT-FUNCTIONAL-PARITY.md`.
+  come only from the installation-specific
+  `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` list and are refused with `409
+  PROTECTED_ACCOUNT` before any server API request, audit write or state
+  change; when that configuration is missing or malformed every account
+  mutation fails closed with `503 PROTECTED_ACCOUNT_CONFIG_INVALID`. The 14 G4
+  account/gameplay/archive routes are enumerated in
+  `docs/architecture/G4-BLUEPRINT-FUNCTIONAL-PARITY.md`.
 - Blueprint local admin authentication (`admins.json`, `audit.jsonl`) remains in
   the Blueprint private state directory (`bp_dir`) and is unchanged.
 
@@ -227,14 +247,19 @@ Stored error messages never include database URLs or tokens.
 
 All account endpoints return `503` with `{"error":{"code":"DB_MODE_UNAVAILABLE",...}}`
 (HTTP status 503) in default file mode after authentication. In database mode
-reads come from the read views; mutations require owner/admin plus a configured
-loopback account API and service token (otherwise fail closed with `503
-DB_MODE_UNAVAILABLE`). Protected account IDs (`<SESSION01_ACCOUNT_UUID>`
-plus `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS`) are refused with `409
-PROTECTED_ACCOUNT` before confirm validation, server API calls, audit or state
-changes; list rows carry `protected`/`mutation_gate`, list response carries
-`protected_accounts`, and detail carries `protected` plus `mutation_gate` when
-protected.
+reads come from the read views; mutations require owner/admin plus a valid
+installation-specific protected-account configuration
+(`TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS`) and a configured loopback account
+API and service token. If protection configuration is missing, empty or
+malformed, every account mutation fails closed with `503
+PROTECTED_ACCOUNT_CONFIG_INVALID` before validation, server API calls, audit or
+state changes (no silent unprotection); otherwise account API configuration
+errors fail closed with `503 DB_MODE_UNAVAILABLE`. Configured protected account
+IDs are refused with `409 PROTECTED_ACCOUNT` before confirm validation, server
+API calls, audit or state changes; list rows carry
+`protected`/`mutation_gate`, list response carries `protected_accounts` and
+`protected_account_config`, and detail carries `protected` plus `mutation_gate`
+when protected and `protected_account_config`.
 
 | Method & path | Role / behavior |
 |---|---|
@@ -492,8 +517,11 @@ migrations `0001`–`0007`):
 cargo test -p tinsley-blueprint
 
 # database_mode.rs against a fresh disposable schema-7 database
-# (tinsley_g4_blueprint_closure; credentials injected without printing them)
+# (tinsley_g4_blueprint_closure; credentials injected without printing them).
+# The protected-account list must come from trusted local runtime config
+# outside the repo; use synthetic UUIDs for disposable tests, never a real owner.
 python $HOME/AppData/Local/hermes/cache/scratch/db_env.py setup tinsley_g4_blueprint_closure
+TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS=<synthetic-or-installation-owner-uuid-list> \
 python $HOME/AppData/Local/hermes/cache/scratch/db_env.py test tinsley_g4_blueprint_closure \
   test -p tinsley-blueprint --test database_mode
 
@@ -532,9 +560,12 @@ DB URL still pass.
   exercises: explicit gate/schema-check startup; real read models
   (`game.v_account_summary`, `ops.v_online_sessions`, `admin.audit_log`);
   account list/detail and mock server-API account management (bearer token,
-  confirm tokens, audit redaction); protected owner refusal across status/
-  sessions-revoke/credential-reset with `409 PROTECTED_ACCOUNT` and no API
-  call/audit/state change; account creation proxy with `CREATE ACCOUNT`
+  confirm tokens, audit redaction); configured protected-account refusal across
+  status/sessions-revoke/credential-reset with `409 PROTECTED_ACCOUNT` and no
+  API call/audit/state change; fail-closed `503
+  PROTECTED_ACCOUNT_CONFIG_INVALID` behavior for missing/empty/malformed
+  protected-account configuration with capability/health diagnostics; account
+  creation proxy with `CREATE ACCOUNT`
   confirmation, `Idempotency-Key` forwarding, password never audited and GM
   forbidden (`POST /api/accounts`); invite history and creation and
   registration-policy read views (`access.v_invite_codes` /
@@ -603,12 +634,17 @@ DB URL still pass.
   invite history and registration-policy reads use the read-only
   `access.v_invite_codes` / `access.v_registration_settings` views granted by
   `0006` (never `code_hash`).
-- **Protected owner**: account UUID `<SESSION01_ACCOUNT_UUID>` is
-  always protected, plus optional UUIDs from
-  `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS`. Status, session-revoke and
+- **Protected accounts (installation-specific)**: `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS`
+  is the sole source of protected UUIDs and has no hardcoded default. Missing,
+  empty or malformed configuration fails closed: all account mutations return
+  `503 PROTECTED_ACCOUNT_CONFIG_INVALID`, capabilities/health report
+  `protected_account_config.valid=false` with the configuration error, and
+  health status degrades. With a valid list, status, session-revoke and
   credential-reset return `409 PROTECTED_ACCOUNT` before confirm/API/audit/state
-  changes; list/detail expose `protected` (and `mutation_gate`). Live
-  verification confirmed the owner row was unchanged after refused attempts.
+  changes; list/detail expose `protected` (and `mutation_gate`). Ordinary
+  configured/disposable accounts remain administrable. Tests use synthetic
+  UUIDs only and the real-client launcher must pass the installation's owner
+  UUID from trusted local runtime configuration outside the repository.
 - **Read views granted, mutations server-owned**: migration `0006` grants
   `tinsley_blueprint` SELECT on the `security_invoker` gameplay/roster/team,
   snapshot-metadata and access read views plus the narrow base-column SELECT

@@ -1,11 +1,17 @@
 # G4 Manual Session 01 Reconstruction and Conformance Audit
 
 Status: independent reconstruction from finalized bundle `g4-fresh-play-01`
-(account `<SESSION01_ACCOUNT>` / `<SESSION01_ACCOUNT_UUID>`).
+(account `<session01-account>` / `<session01-account-uuid>`).
 Read-only analysis; owner account was not modified. Evidence root:
 `$HOME/tinsley-dev/g4-evidence/realclient/sessions/g4-fresh-play-01`,
 immutable copy `$HOME/tinsley-dev/g4-evidence/session-01-preserved/g4-fresh-play-01`,
 intermediate timeline `$HOME/tinsley-dev/g4-evidence/session-01-analysis/`.
+
+Sanitization note: private account identifiers are shown as angle-bracket
+placeholders (`<session01-account>`, `<session01-account-uuid>`). The
+reconstruction and verification results below are historical results from
+the preserved session-01 bundle; they are not a verification performed
+against a sanitized environment.
 
 ## 1. Recording, backup and preservation
 

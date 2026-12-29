@@ -7,7 +7,7 @@ architecture refactor and Blueprint dashboard work.
 
 ## 1. Tested environment (as found, before any modification)
 
-- Tested account: `tester5`, UID `<ROLE_ID_REDACTED>`, client build 1.0.1.16, savepoint
+- Tested account: `tester5`, UID `<tester5-role-id>`, client build 1.0.1.16, savepoint
   17020017, gender/role as persisted.
 - Deployed private server binary at session time: `a6efc94` (running on the shared
   local listener). Repository baseline when work started: `0fd4d7f` (clean), with
@@ -128,7 +128,7 @@ times: `docs/qa/QA-session-timeline.md`. Headline path:
 
 Completed 2026-12-27 (pinned job `proc_d37f30d8a01a`; detached worktree with copied
 `data/`, loopback ports 49021/16021; artifacts under
-`<USER_HOME>/AppData/Local/hermes/cache/scratch/alpha-777993596d9bdf1e4ecab8505f15b014859e396b-run/`).
+`$HOME/AppData/Local/hermes/cache/scratch/alpha-777993596d9bdf1e4ecab8505f15b014859e396b-run/`).
 
 | Stage | Result |
 |---|---|
@@ -177,7 +177,7 @@ real-client acceptance session for `7779935` is recorded in §9.
 ## 9. Real-client acceptance result (2026-12-27)
 
 Targeted real-client smoke test on the deployed candidate `7779935` (binary SHA-256
-`de527f7a…`, code `a115068`), account `tester5` UID `<ROLE_ID_REDACTED>`, client 1.0.1.16, run
+`de527f7a…`, code `a115068`), account `tester5` UID `<tester5-role-id>`, client 1.0.1.16, run
 by the user from 14:32:33 +08 onward. Five screenshots on the user's side are the visual
 evidence (not committed). Server and recorder logs were reviewed to corroborate:
 `data/logs/mitm-1798353153-2.log` (recorder capture, reviewed through 14:43 +08),

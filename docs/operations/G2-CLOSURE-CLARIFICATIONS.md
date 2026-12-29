@@ -99,8 +99,9 @@ G3 verification evidence:
 
 ## 5. Quarantine and protected-hold inventory (sanitized)
 
-Identifiers below are short SHA-256 prefixes of the legacy account key.
-Actual account names, role ids and file contents are not reproduced here.
+Identifiers below are placeholders for short SHA-256 prefixes of the legacy
+account key. Actual prefixes, account names, role ids and file contents are
+not reproduced here.
 These items remain quarantined or protected; no deletion, repair,
 reinterpretation, migration or credential generation is authorized without
 explicit owner approval.
@@ -109,11 +110,11 @@ explicit owner approval.
 
 | Sanitized id | Legacy files | Source families | Existing marker | Recommendation |
 |---|---:|---|---|---|
-| P-01 `<PROTECTED_HASH_REDACTED>` | 11 | ach, events, guide, mail, newbie, prog, progress, progress_chars, progress_team, wallet, world | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
-| P-02 `<PROTECTED_HASH_REDACTED>` | 12 | P-01 families plus unlock_read | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
-| P-03 `<PROTECTED_HASH_REDACTED>` | 13 | P-02 families plus collect, interact (minus wallet) | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
-| P-04 `<PROTECTED_HASH_REDACTED>` | 15 | ach, affinity_quest, collect, events, guide, interact, mail, newbie, prog, progress, progress_chars, progress_team, story_letters, unlock_read, world | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
-| P-05 `<PROTECTED_HASH_REDACTED>` | 15 | Same family set as P-04 | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
+| P-01 `<protected-hash-prefix-P01>` | 11 | ach, events, guide, mail, newbie, prog, progress, progress_chars, progress_team, wallet, world | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
+| P-02 `<protected-hash-prefix-P02>` | 12 | P-01 families plus unlock_read | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
+| P-03 `<protected-hash-prefix-P03>` | 13 | P-02 families plus collect, interact (minus wallet) | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
+| P-04 `<protected-hash-prefix-P04>` | 15 | ach, affinity_quest, collect, events, guide, interact, mail, newbie, prog, progress, progress_chars, progress_team, story_letters, unlock_read, world | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
+| P-05 `<protected-hash-prefix-P05>` | 15 | Same family set as P-04 | yes | Keep protected hold; operator review before any future migration and enrollment ticket |
 
 Common classification reasons: unified protected naming rule, existing
 account marker, non-synthetic legacy owner cohort, candidate status

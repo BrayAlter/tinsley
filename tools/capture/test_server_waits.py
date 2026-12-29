@@ -27,7 +27,7 @@ Never touches tester1..tester4.
 Usage:
   python tools/capture/test_server_waits.py \
       --port 41002 --http-port 8082 \
-      --data-dir <USER_HOME>/AppData/Local/hermes/cache/scratch/tinsley-w2-data \
+      --data-dir <scratch>/tinsley-w2-data \
       [--tools-exe target/release/tinsley-tools.exe]
 """
 import argparse

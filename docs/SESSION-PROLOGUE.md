@@ -1011,7 +1011,7 @@ first seen at 419.6s, 1 times
 first seen at 419.6s, 1 times
 
 ```json
-{"profile_data#2": {"achievement_low_count#17": 4, "character_unlock_count#13": 1, "decoration_id#8": 22240001, "gender#22": 1, "head_frame_id#6": 22220001, "head_icon_id#5": 22210012, "intel_center_level#15": 1, "level#4": 3, "name#2": "<redacted>", "name_code#3": "<redacted>", "platform_data#20": {"channel_name#2": "<redacted>", "channel_uid#3": "<redacted>", "plat_id#1": 3}, "realty_level#16": 1, "uid#1": <ROLE_ID_REDACTED>, "world_level#12": 1}, "unlocked_decoration_list#7": ["81b6cd0a"], "unlocked_head_frame_list#5": ["e199cc0a"], "unlocked_head_icon_list#4": ["dccbcb0ad1cbcb0a"]}
+{"profile_data#2": {"achievement_low_count#17": 4, "character_unlock_count#13": 1, "decoration_id#8": 22240001, "gender#22": 1, "head_frame_id#6": 22220001, "head_icon_id#5": 22210012, "intel_center_level#15": 1, "level#4": 3, "name#2": "<redacted>", "name_code#3": "<redacted>", "platform_data#20": {"channel_name#2": "<redacted>", "channel_uid#3": "<redacted>", "plat_id#1": 3}, "realty_level#16": 1, "uid#1": <recorded-session-role-id>, "world_level#12": 1}, "unlocked_decoration_list#7": ["81b6cd0a"], "unlocked_head_frame_list#5": ["e199cc0a"], "unlocked_head_icon_list#4": ["dccbcb0ad1cbcb0a"]}
 ```
 
 ### 10913 `SC_Unlock_Feature_Update_Ntf`
@@ -1075,6 +1075,6 @@ first seen at 478.5s, 4 times
 first seen at 494.0s, 2 times
 
 ```json
-{"query_result_list#2": [{"profile_data#2": {"achievement_low_count#17": 4, "character_unlock_count#13": 1, "decoration_id#8": 22240001, "gender#22": 1, "head_frame_id#6": 22220001, "head_icon_id#5": 22210012, "intel_center_level#15": 1, "level#4": 3, "name#2": "<redacted>", "name_code#3": "<redacted>", "platform_data#20": {"channel_name#2": "<redacted>", "channel_uid#3": "<redacted>", "plat_id#1": 3}, "realty_level#16": 1, "uid#1": <ROLE_ID_REDACTED>, "world_level#12": 1}}]}
+{"query_result_list#2": [{"profile_data#2": {"achievement_low_count#17": 4, "character_unlock_count#13": 1, "decoration_id#8": 22240001, "gender#22": 1, "head_frame_id#6": 22220001, "head_icon_id#5": 22210012, "intel_center_level#15": 1, "level#4": 3, "name#2": "<redacted>", "name_code#3": "<redacted>", "platform_data#20": {"channel_name#2": "<redacted>", "channel_uid#3": "<redacted>", "plat_id#1": 3}, "realty_level#16": 1, "uid#1": <recorded-session-role-id>, "world_level#12": 1}}]}
 ```
 

@@ -119,11 +119,22 @@ def cmd_start(args) -> int:
         return 1
 
     # saved dir: required, must be the patched private client, never official
-    if not args.saved_dir:
+    saved_value = args.saved_dir
+    if not saved_value:
+        try:
+            configured_saved = gc.ps_saved_dir()
+        except gc.SafetyError:
+            configured_saved = None
+        if configured_saved is not None:
+            saved_value = str(configured_saved)
+    if not saved_value:
         print("--saved-dir is required: the DB-mode PS refuses to serve the manifest without TINSLEY_SAVED_DIR")
-        print(f"pass the patched private client Saved dir (e.g. {gc.PS_SAVED})")
+        print(
+            "pass the patched private client Saved dir or configure "
+            f"{gc.PS_SAVED_ENV}/ps_saved_dir in {gc.local_config_path()}"
+        )
         return 2
-    saved = Path(args.saved_dir).expanduser()
+    saved = Path(saved_value).expanduser()
     issues = gc.saved_dir_issues(saved)
     if not saved.is_dir():
         issues.append(f"saved dir does not exist: {saved}")
@@ -1883,10 +1894,35 @@ def _bp_state_path(root) -> Path:
     return Path(root) / "run" / "blueprint.json"
 
 
+def _blueprint_env(rt, paths, ports, port, sec, service_token_doc, protected_ids) -> dict:
+    """Environment for Blueprint; protected account IDs come from trusted config."""
+    bp_env = {
+        "TINSLEY_DATA_DIR": paths["data"],
+        "TINSLEY_BLUEPRINT_DB_MODE": "1",
+        "TINSLEY_BLUEPRINT_DATABASE_URL": gc.role_url(sec, "blueprint", rt["database"]),
+        "TINSLEY_BLUEPRINT_ENVIRONMENT": "isolated",
+        "TINSLEY_BLUEPRINT_HOST": "127.0.0.1",
+        "TINSLEY_BLUEPRINT_PORT": str(port),
+        "TINSLEY_BLUEPRINT_REPO_ROOT": str(gc.REPO),
+        "TINSLEY_BLUEPRINT_WEB_DIR": str(gc.REPO / "crates" / "tinsley-blueprint" / "web" / "dist"),
+        "TINSLEY_BLUEPRINT_GATEWAY_BIN": str(Path(paths["bin"]) / "tinsley-server.exe"),
+        "TINSLEY_BLUEPRINT_RECORDER_BIN": str(Path(paths["bin"]) / "tinsley-server.exe"),
+        "TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE": "1",
+        "TINSLEY_SERVER_ACCOUNT_API_URL": f"http://127.0.0.1:{ports['account_api']}",
+        "RUST_LOG": "info",
+    }
+    if service_token_doc is not None:
+        bp_env["TINSLEY_SERVER_SERVICE_TOKEN"] = service_token_doc["token"]
+    if protected_ids:
+        bp_env[gc.PROTECTED_ACCOUNT_IDS_ENV] = ",".join(protected_ids)
+    return bp_env
+
+
 def cmd_blueprint(args) -> int:
     root = Path(args.root).expanduser()
     rt, sec, _creds = _load_all(root)
     paths = rt["paths"]
+    ports = rt["ports"]
     bp_exe = Path(paths["bin"]) / "tinsley-blueprint.exe"
     state_path = _bp_state_path(root)
     if args.action == "status":
@@ -1944,6 +1980,14 @@ def cmd_blueprint(args) -> int:
     run_dir = Path(paths["root"]) / "logs" / "blueprint"
     run_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / f"blueprint-{gc.stamp_utc()}.log"
+    # Protected account UUIDs are part of the trusted local config (runtime.json
+    # field or realclient-local.json). Refuse to start Blueprint fail-closed if
+    # they are missing or invalid so no unconfigured owner safeguard can run.
+    try:
+        protected_ids = gc.protected_account_ids(rt=rt, required=True)
+    except gc.SafetyError as e:
+        print(f"blueprint: refusing to start fail-closed: {e}")
+        return 2
     # Account API configuration (G4-BP-003): Blueprint must be started with the
     # loopback account API URL and the least-privilege service token, otherwise
     # every account mutation fails closed with "server account API unavailable".
@@ -1955,25 +1999,9 @@ def cmd_blueprint(args) -> int:
         service_token_doc = gc.load_blueprint_service_token(root)
     except gc.SafetyError as e:
         service_token_error = str(e)
-    extra_secrets = gc.blueprint_service_token_secrets(service_token_doc or {})
+    extra_secrets = gc.blueprint_service_token_secrets(service_token_doc or {}) + tuple(protected_ids)
     account_api_url = f"http://127.0.0.1:{ports['account_api']}"
-    bp_env = {
-        "TINSLEY_DATA_DIR": paths["data"],
-        "TINSLEY_BLUEPRINT_DB_MODE": "1",
-        "TINSLEY_BLUEPRINT_DATABASE_URL": gc.role_url(sec, "blueprint", rt["database"]),
-        "TINSLEY_BLUEPRINT_ENVIRONMENT": "isolated",
-        "TINSLEY_BLUEPRINT_HOST": "127.0.0.1",
-        "TINSLEY_BLUEPRINT_PORT": str(port),
-        "TINSLEY_BLUEPRINT_REPO_ROOT": str(gc.REPO),
-        "TINSLEY_BLUEPRINT_WEB_DIR": str(gc.REPO / "crates" / "tinsley-blueprint" / "web" / "dist"),
-        "TINSLEY_BLUEPRINT_GATEWAY_BIN": str(Path(paths["bin"]) / "tinsley-server.exe"),
-        "TINSLEY_BLUEPRINT_RECORDER_BIN": str(Path(paths["bin"]) / "tinsley-server.exe"),
-        "TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE": "1",
-        "TINSLEY_SERVER_ACCOUNT_API_URL": account_api_url,
-        "RUST_LOG": "info",
-    }
-    if service_token_doc is not None:
-        bp_env["TINSLEY_SERVER_SERVICE_TOKEN"] = service_token_doc["token"]
+    bp_env = _blueprint_env(rt, paths, ports, port, sec, service_token_doc, protected_ids)
     env = gc.clean_env(bp_env)
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     logf = open(log_path, "w", encoding="utf-8", errors="replace")
@@ -2000,11 +2028,13 @@ def cmd_blueprint(args) -> int:
         "account_api_configured": bool(service_token_doc),
         "service_client_id": (service_token_doc or {}).get("client_id"),
         "service_token_file": str(gc.blueprint_service_token_path(root)),
+        "protected_accounts_count": len(protected_ids),
     })
     print(f"blueprint DB mode started: pid={proc.pid} url=http://127.0.0.1:{port}/")
     print(f"  database: {rt['database']} (role tinsley_blueprint, schema {rt.get('schema_version')})")
     print(f"  shared dir: {Path(paths['data']) / 'blueprint'}")
     print(f"  log: {log_path}")
+    print(f"  protected accounts: {len(protected_ids)} configured (values not shown)")
     print(f"  account API: {account_api_url} configured={bool(service_token_doc)}"
           + (f" client={service_token_doc['client_id']} scopes={','.join(service_token_doc.get('scopes') or [])}" if service_token_doc else ""))
     if service_token_doc is None:

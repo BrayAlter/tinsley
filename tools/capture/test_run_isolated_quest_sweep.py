@@ -257,7 +257,7 @@ class PortTests(unittest.TestCase):
 
     def test_server_env_has_loopback_only_and_no_official_vars(self):
         with mock.patch.dict(os.environ, {
-            "TINSLEY_SAVED_DIR": "<GAME_INSTALL_PATH> Palace/SilverPalace/Saved",
+            "TINSLEY_SAVED_DIR": "C:/synthetic/client/Saved",
             "TINSLEY_MANIFEST": "data/manifest.json",
             "TINSLEY_GATE_FORWARD": "127.0.0.1:41000",
             "TINSLEY_RECORD_PROFILE": "official",

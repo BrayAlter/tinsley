@@ -19,8 +19,24 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PS_SAVED = Path(r"<PATCHED_SAVED_DIR>")
-OFFICIAL_SAVED = Path(r"<OFFICIAL_SAVED_DIR>")
+
+
+def _ps_saved_dir() -> Path:
+    raw = os.environ.get("TINSLEY_PS_SAVED_DIR")
+    if not raw:
+        print(
+            "TINSLEY_PS_SAVED_DIR is required: set it to the patched private client Saved directory",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return Path(raw).expanduser()
+
+
+def _official_saved_dir() -> Path | None:
+    raw = os.environ.get("TINSLEY_OFFICIAL_SAVED_DIR")
+    return Path(raw).expanduser() if raw else None
+
+
 MANIFEST = ROOT / "data/manifest.json"
 SERVER_EXE = ROOT / "target/release/tinsley-server.exe"
 DATA_DIR = ROOT / "data"
@@ -57,15 +73,17 @@ def kill_port(port):
 
 def check_config():
     errs = []
-    if not PS_SAVED.exists():
-        errs.append(f"private Saved dir missing: {PS_SAVED}")
+    ps_saved = _ps_saved_dir()
+    official_saved = _official_saved_dir()
+    if not ps_saved.exists():
+        errs.append(f"private Saved dir missing: {ps_saved}")
     if not MANIFEST.is_file():
         errs.append(f"manifest missing: {MANIFEST}")
     if not SERVER_EXE.is_file():
         errs.append(f"release binary missing: {SERVER_EXE} (run cargo build --release -p tinsley-server -p tinsley-tools)")
-    if not (PS_SAVED / "_tinsley_backup/PersistentDownloadDir/Paks").is_dir():
+    if not (ps_saved / "_tinsley_backup/PersistentDownloadDir/Paks").is_dir():
         errs.append("private client package backup mirror missing; preserve _tinsley_backup")
-    if OFFICIAL_SAVED.exists() and PS_SAVED.resolve() == OFFICIAL_SAVED.resolve():
+    if official_saved is not None and official_saved.exists() and ps_saved.resolve() == official_saved.resolve():
         errs.append("refusing to use the official client Saved directory")
     if errs:
         print("DEPLOY CHECK FAILED:\n - " + "\n - ".join(errs), file=sys.stderr)
@@ -76,7 +94,7 @@ def check_config():
         raise SystemExit(2)
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))["Data"][0]
     fi = {x["filename"]: x["size"] for x in manifest.get("fileinfo", [])}
-    paks = PS_SAVED / "PersistentDownloadDir/Paks"
+    paks = ps_saved / "PersistentDownloadDir/Paks"
     local = {f.name: f.stat().st_size for d in paks.iterdir() if d.is_dir() for f in d.iterdir() if f.is_file()} if paks.is_dir() else {}
     missing = sorted(set(fi) - set(local))
     extra = sorted(set(local) - set(fi))
@@ -84,7 +102,7 @@ def check_config():
     if missing or extra or bad:
         print(f"DEPLOY CHECK FAILED: resource files mismatch manifest (missing={len(missing)} extra={len(extra)} bad_size={len(bad)})", file=sys.stderr)
         raise SystemExit(2)
-    backup = PS_SAVED / "_tinsley_backup/PersistentDownloadDir/Paks"
+    backup = ps_saved / "_tinsley_backup/PersistentDownloadDir/Paks"
     backup_count = sum(1 for d in backup.iterdir() if d.is_dir() for f in d.iterdir() if f.is_file())
     if backup_count < len(fi):
         print(f"DEPLOY CHECK FAILED: package backup incomplete ({backup_count}/{len(fi)})", file=sys.stderr)
@@ -111,6 +129,7 @@ def check_runtime():
 
 def start():
     check_config()
+    ps_saved = _ps_saved_dir()
     for port in PORTS.values():
         kill_port(port)
     time.sleep(1)
@@ -118,7 +137,7 @@ def start():
     base_env.update({
         "TINSLEY_DATA_DIR": str(DATA_DIR),
         "TINSLEY_MANIFEST": str(MANIFEST),
-        "TINSLEY_SAVED_DIR": str(PS_SAVED),
+        "TINSLEY_SAVED_DIR": str(ps_saved),
         "TINSLEY_GATE_HOST": "127.0.0.1",
         "TINSLEY_PUBLIC_HOST": "127.0.0.1",
         "TINSLEY_HTTP_HOST": "127.0.0.1",

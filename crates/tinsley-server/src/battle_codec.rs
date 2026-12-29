@@ -314,9 +314,9 @@ mod tests {
     }
 
     /// The recovered rows must decrypt the rows captured from the official
-    /// server (role <ROLE_ID_REDACTED>, world 976) and re-encrypt byte for byte.
+    /// server (role <recorded-role-id>, world 976) and re-encrypt byte for byte.
     /// The recovered rows must decrypt the rows captured from the official
-    /// server (role <ROLE_ID_REDACTED>, world 976) and re-encrypt byte for byte.
+    /// server (role <recorded-role-id>, world 976) and re-encrypt byte for byte.
     #[test]
     fn debug_vectors() {
         let c = context(0x539, 1, 15).unwrap();

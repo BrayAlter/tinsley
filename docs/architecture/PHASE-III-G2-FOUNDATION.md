@@ -124,7 +124,7 @@ Verified in the live database by `crates/tinsley-store/tests/` (31 tests):
   and Welcome template commands, plus protocol-level `auth-smoke` using the
   stock gate handshake and encrypted envelope.
 - Live isolated DB-mode smoke results (disposable account
-  `<G2_ACCOUNT_UUID>`, role id `<G2_ROLE_ID>`): correct
+  `<smoke-account-uuid>`, role id `<smoke-role-id>`): correct
   password accepted with `result=0, world_id=976` and matching role id;
   wrong password `result=1805`; unknown user `result=1805`; takeover allowed
   the second login and the old connection released nothing (owned=false);

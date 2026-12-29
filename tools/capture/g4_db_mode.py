@@ -587,8 +587,13 @@ def schema_version_check(
 # DB-mode provisioning helpers (secrets file, psql, migrate, health, policy)
 # ---------------------------------------------------------------------------
 
-DEFAULT_PG_BIN = "<USER_HOME>/tinsley-dev/postgresql/pgsql/bin"
-DEFAULT_SECRETS_FILE = "<USER_HOME>/tinsley-dev/secrets/dev-secrets.json"
+_DEV_DIR = Path(os.environ.get("TINSLEY_DEV_DIR") or (Path.home() / "tinsley-dev")).expanduser()
+DEFAULT_PG_BIN = str(
+    Path(os.environ.get("TINSLEY_PG_BIN") or (_DEV_DIR / "postgresql" / "pgsql" / "bin")).expanduser()
+)
+DEFAULT_SECRETS_FILE = str(
+    Path(os.environ.get("TINSLEY_SECRETS_FILE") or (_DEV_DIR / "secrets" / "dev-secrets.json")).expanduser()
+)
 DEFAULT_SWEEP_DATABASE = "tinsley_g4_sweep"
 DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,63}$")
 RESERVED_DATABASES = frozenset({"tinsley_dev", "postgres", "template0", "template1"})

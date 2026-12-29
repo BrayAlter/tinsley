@@ -3,8 +3,15 @@
 Status: analysis closed. Evidence: preserved G4 manual session 01 bundle
 `$HOME/tinsley-dev/g4-evidence/realclient/sessions/g4-fresh-play-01` and
 `$HOME/tinsley-dev/g4-evidence/session-01-analysis/session01-db-tables.json`
-(account `<SESSION01_ACCOUNT>` / `<SESSION01_ACCOUNT_UUID>`).
+(account `<session01-account>` / `<session01-account-uuid>`).
 Read-only analysis; the owner account/database was not modified.
+
+Sanitization note: private account identifiers are shown as angle-bracket
+placeholders (`<session01-account>`, `<session01-account-uuid>`,
+`<primary-account>`, `<secondary-account>`, `<disposable-account>`). The
+timeline and results below are historical results from the recorded
+session-01 data; they are not a verification performed against a sanitized
+environment.
 
 ## 1. Finding
 
@@ -28,11 +35,11 @@ All timestamps are UTC from `admin.audit_log`, `admin.welcome_active`,
 | `2026-12-28T15:00:34.226303Z` | Revision 1 row created (empty attachments, `created_by=operator:g4-realclient`) | `admin.welcome_template_revisions.created_at` |
 | `2026-12-28T15:00:34.231110Z` | `welcome.template.publish` audit for revision 1 | `admin.audit_log` |
 | `2026-12-28T15:00:34.239811Z` | `welcome.active.set` audit / active pointer set to revision 1, `enabled=true` | `admin.audit_log`; `admin.welcome_active.updated_at` |
-| `2026-12-28T15:00:34.411879Z` | `<TEST_ACCOUNT_1>` registered; Welcome `900000001`, rev 1, `[]` | `game.welcome_deliveries` |
-| `2026-12-28T15:00:34.553979Z` | `<TEST_ACCOUNT_2>` registered; Welcome `900000002`, rev 1, `[]` | `game.welcome_deliveries` |
-| `2026-12-28T16:36:49.376199Z` | `<UNUSED_ACCOUNT>` registered; Welcome `900000003`, rev 1, `[]` | `game.welcome_deliveries` |
-| `2026-12-28T16:36:58.647625Z` | Session account `<SESSION01_ACCOUNT>` created; credential and Welcome `900000004` row created with `template_revision=1`, `attachments=[]`, `delivered_at=16:36:58.647625Z` | `game.accounts`, `game.account_credentials`, `game.welcome_deliveries` |
-| `2026-12-28T16:36:58.658023Z` | `account.register` audit: `username_norm=<SESSION01_ACCOUNT>`, `welcome_mail_id=900000004`, `welcome_template_revision=1` | `admin.audit_log` |
+| `2026-12-28T15:00:34.411879Z` | `<primary-account>` registered; Welcome `900000001`, rev 1, `[]` | `game.welcome_deliveries` |
+| `2026-12-28T15:00:34.553979Z` | `<secondary-account>` registered; Welcome `900000002`, rev 1, `[]` | `game.welcome_deliveries` |
+| `2026-12-28T16:36:49.376199Z` | `<disposable-account>` registered; Welcome `900000003`, rev 1, `[]` | `game.welcome_deliveries` |
+| `2026-12-28T16:36:58.647625Z` | Session account `<session01-account>` created; credential and Welcome `900000004` row created with `template_revision=1`, `attachments=[]`, `delivered_at=16:36:58.647625Z` | `game.accounts`, `game.account_credentials`, `game.welcome_deliveries` |
+| `2026-12-28T16:36:58.658023Z` | `account.register` audit: `username_norm=<session01-account>`, `welcome_mail_id=900000004`, `welcome_template_revision=1` | `admin.audit_log` |
 | `2026-12-28T16:44:53.244438Z` | Revision 2 row created with five attachments (`created_by=owner`) | `admin.welcome_template_revisions.created_at` |
 | `2026-12-28T16:44:53.252010Z` | `welcome.template.publish` audit for revision 2 | `admin.audit_log` |
 | `2026-12-28T16:44:53.259316Z` | `admin.welcome_active.updated_at` after active pointer moved to revision 2 | `admin.welcome_active` |

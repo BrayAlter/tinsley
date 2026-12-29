@@ -47,9 +47,15 @@ BIN_DIR = Path(
 TOOLS = BIN_DIR / "tinsley-tools.exe"
 SERVER = BIN_DIR / "tinsley-server.exe"
 DB_EXE = BIN_DIR / "tinsley-db.exe"
-PSQL = Path(r"<USER_HOME>/tinsley-dev/postgresql/pgsql/bin/psql.exe")
-SECRETS_PATH = Path(r"<USER_HOME>/tinsley-dev/secrets/dev-secrets.json")
-DEFAULT_EVIDENCE = Path(r"<USER_HOME>/tinsley-dev/g4-evidence/live")
+_DEV_DIR = Path(os.environ.get("TINSLEY_DEV_DIR") or (Path.home() / "tinsley-dev")).expanduser()
+_PG_BIN = Path(os.environ.get("TINSLEY_PG_BIN") or (_DEV_DIR / "postgresql" / "pgsql" / "bin")).expanduser()
+PSQL = _PG_BIN / ("psql.exe" if os.name == "nt" else "psql")
+SECRETS_PATH = Path(
+    os.environ.get("TINSLEY_SECRETS_FILE") or (_DEV_DIR / "secrets" / "dev-secrets.json")
+).expanduser()
+DEFAULT_EVIDENCE = Path(
+    os.environ.get("TINSLEY_EVIDENCE_DIR") or (_DEV_DIR / "g4-evidence" / "live")
+).expanduser()
 DEFAULT_DATABASE = "tinsley_g4_live"
 RESERVED_DATABASES = frozenset({"tinsley_dev", "postgres", "template0", "template1"})
 

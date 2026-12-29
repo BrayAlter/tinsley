@@ -59,7 +59,7 @@ processes and rebuilding release).
 ## Commands
 
 ```bash
-cd <USER_HOME>/silver-palace-ps
+cd $HOME/silver-palace-ps
 
 # rebuild current debug binaries if needed
 cargo build -p tinsley-server -p tinsley-tools -p tinsley-store

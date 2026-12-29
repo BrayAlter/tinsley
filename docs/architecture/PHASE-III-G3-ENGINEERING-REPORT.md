@@ -62,8 +62,8 @@ Runtime operations: `docs/operations/SERVER-G3-DATABASE-MODE.md`,
   session id and `state_rev == lease.revision_seen` in the same transaction as
   gameplay writes; gateway commits before success frames and closes without a
   success frame on rejection. Evidence is recorded in section 3.
-- The five protected-hold accounts (`<PROTECTED_HASH_REDACTED>`, `<PROTECTED_HASH_REDACTED>`, `<PROTECTED_HASH_REDACTED>`,
-  `<PROTECTED_HASH_REDACTED>`, `<PROTECTED_HASH_REDACTED>`) and four blocking unowned records (`ach_.json`,
+- The five protected-hold accounts (`<protected-hash-prefix-P01>`, `<protected-hash-prefix-P02>`, `<protected-hash-prefix-P03>`,
+  `<protected-hash-prefix-P04>`, `<protected-hash-prefix-P05>`) and four blocking unowned records (`ach_.json`,
   `newbie_.json`, `prog_.json`, `progress.json`) remain protected/quarantined
   with sanitized inventory and recommended operator disposition in
   `docs/operations/G2-CLOSURE-CLARIFICATIONS.md`; none was deleted, repaired,

@@ -11,6 +11,7 @@ Verifies:
 """
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -23,10 +24,16 @@ ROOT = Path(__file__).resolve().parents[2]
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--http-port", type=int, default=8080)
-    ap.add_argument("--saved-dir", default=r"<PATCHED_SAVED_DIR>")
+    ap.add_argument("--saved-dir", default=os.environ.get("TINSLEY_PS_SAVED_DIR"))
     ap.add_argument("--manifest", default=str(ROOT / "data/manifest.json"))
     args = ap.parse_args()
-    saved = Path(args.saved_dir)
+    if not args.saved_dir:
+        print(
+            "--saved-dir or TINSLEY_PS_SAVED_DIR is required (patched private client Saved directory)",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    saved = Path(args.saved_dir).expanduser()
     manifest_path = Path(args.manifest)
     failures = []
 

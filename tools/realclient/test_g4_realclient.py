@@ -46,6 +46,42 @@ FAKE_SECRETS = {
 }
 ACCOUNT_PW = "G4-TestAccountPass-07"
 
+# Synthetic client paths for tests only (never a real game install).
+SYNTH_CLIENT_ROOT = Path(tempfile.gettempdir()) / "g4-synthetic-client"
+SYNTH_PS_SAVED = SYNTH_CLIENT_ROOT / "private" / "SilverPalace" / "Saved"
+SYNTH_OFFICIAL_SAVED = SYNTH_CLIENT_ROOT / "official" / "SilverPalace" / "Saved"
+
+# Consistent synthetic account fixture identities.
+FIXTURE_USERNAME = "<FIXTURE_ACCOUNT_1>"
+FIXTURE_SECONDARY_USERNAME = "<FIXTURE_ACCOUNT_2>"
+FIXTURE_PROBE_USERNAME = "<FIXTURE_ACCOUNT_PROBE>"
+FIXTURE_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001"
+FIXTURE_SECONDARY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000002"
+FIXTURE_OWNER_ACCOUNT_ID = "00000000-0000-4000-8000-0000000000ff"
+
+# Isolate unit tests from any real machine-local config/env on this host.
+_TEST_ENV_PATCH = None
+_TEST_NONEXISTENT_CONFIG = Path(tempfile.gettempdir()) / "g4-test-no-such-local-config.json"
+
+
+def setUpModule():
+    global _TEST_ENV_PATCH
+    _TEST_ENV_PATCH = mock.patch.dict(
+        os.environ,
+        {
+            gc.LOCAL_CONFIG_ENV: str(_TEST_NONEXISTENT_CONFIG),
+            gc.PS_SAVED_ENV: str(SYNTH_PS_SAVED),
+            gc.OFFICIAL_SAVED_ENV: str(SYNTH_OFFICIAL_SAVED),
+        },
+        clear=False,
+    )
+    _TEST_ENV_PATCH.start()
+
+
+def tearDownModule():
+    if _TEST_ENV_PATCH is not None:
+        _TEST_ENV_PATCH.stop()
+
 
 def _tmp_root() -> Path:
     d = Path(tempfile.mkdtemp(prefix="g4test-"))
@@ -113,8 +149,8 @@ class RedactionTests(unittest.TestCase):
             self.assertNotIn(username.lower(), pw.lower())
 
     def test_cluster_key_is_deterministic(self):
-        self.assertEqual(prep.cluster_key("g4c_a_1"), prep.cluster_key("g4c_a_1"))
-        self.assertNotEqual(prep.cluster_key("g4c_a_1"), prep.cluster_key("<FIXTURE_ACCOUNT_B>"))
+        self.assertEqual(prep.cluster_key(FIXTURE_USERNAME), prep.cluster_key(FIXTURE_USERNAME))
+        self.assertNotEqual(prep.cluster_key(FIXTURE_USERNAME), prep.cluster_key("<FIXTURE_ACCOUNT_B>"))
 
 
 class DatabaseNameTests(unittest.TestCase):
@@ -193,8 +229,8 @@ class PathTests(unittest.TestCase):
     def test_root_must_be_outside_repo_and_client_saved(self):
         repo_root = gc.REPO / "tools" / "realclient" / "runtime-root"
         self.assertTrue(any("outside the repository" in i for i in gc.root_path_issues(repo_root)))
-        self.assertTrue(gc.root_path_issues(gc.OFFICIAL_SAVED / "child"))
-        self.assertTrue(gc.root_path_issues(gc.PS_SAVED))
+        self.assertTrue(gc.root_path_issues(SYNTH_OFFICIAL_SAVED / "child"))
+        self.assertTrue(gc.root_path_issues(SYNTH_PS_SAVED))
         self.assertTrue(gc.root_path_issues(Path(gc.REPO.anchor) / "g4"))
 
     def test_root_accepts_isolated_workspace(self):
@@ -205,18 +241,18 @@ class PathTests(unittest.TestCase):
             _cleanup(root)
 
     def test_saved_dir_refusals(self):
-        issues = gc.saved_dir_issues(gc.OFFICIAL_SAVED)
+        issues = gc.saved_dir_issues(SYNTH_OFFICIAL_SAVED)
         self.assertTrue(any("official" in i for i in issues))
-        self.assertTrue(gc.saved_dir_issues(gc.OFFICIAL_SAVED / "nested"))
+        self.assertTrue(gc.saved_dir_issues(SYNTH_OFFICIAL_SAVED / "nested"))
         self.assertTrue(gc.saved_dir_issues(""))
-        self.assertEqual(gc.saved_dir_issues(gc.PS_SAVED), [])
-        self.assertTrue(gc.saved_dir_issues(Path("<OFFICIAL_SAVED_DIR>")))
-        self.assertTrue(gc.saved_dir_issues(Path("<OFFICIAL_GAME_ROOT>")))
+        self.assertEqual(gc.saved_dir_issues(SYNTH_PS_SAVED), [])
+        self.assertTrue(gc.saved_dir_issues(SYNTH_OFFICIAL_SAVED))
+        self.assertTrue(gc.saved_dir_issues(SYNTH_OFFICIAL_SAVED.parent))
 
     def test_protected_output_paths(self):
         self.assertTrue(gc.protected_path_issues(gc.REPO / "docs" / "x.json"))
-        self.assertTrue(gc.protected_path_issues(gc.OFFICIAL_SAVED / "x.json"))
-        self.assertTrue(gc.protected_path_issues(gc.PS_SAVED / "x.json"))
+        self.assertTrue(gc.protected_path_issues(SYNTH_OFFICIAL_SAVED / "x.json"))
+        self.assertTrue(gc.protected_path_issues(SYNTH_PS_SAVED / "x.json"))
         root = _tmp_root()
         try:
             self.assertEqual(gc.protected_path_issues(root / "out.json"), [])
@@ -236,6 +272,139 @@ class PathTests(unittest.TestCase):
         for bad in ("", "not-a-uuid", "123e4567-e89b-12d3-a456-42661417400'; DROP TABLE game.accounts;--", 123):
             with self.assertRaises(gc.SafetyError):
                 gc.validate_uuid(bad)
+
+
+class LocalConfigTests(unittest.TestCase):
+    def test_local_config_supplies_saved_dirs_and_protected_ids(self):
+        root = _tmp_root()
+        try:
+            cfg = root / "realclient-local.json"
+            gc.write_json(cfg, {
+                "ps_saved_dir": str(root / "client-private" / "Saved"),
+                "official_saved_dir": str(root / "client-official" / "Saved"),
+                "protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID],
+            })
+            env = {k: v for k, v in os.environ.items()
+                   if k not in (gc.PS_SAVED_ENV, gc.OFFICIAL_SAVED_ENV)}
+            env[gc.LOCAL_CONFIG_ENV] = str(cfg)
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(gc.ps_saved_dir(), root / "client-private" / "Saved")
+                self.assertEqual(gc.official_saved_dir(), root / "client-official" / "Saved")
+                self.assertEqual(gc.protected_account_ids(required=True), [FIXTURE_OWNER_ACCOUNT_ID])
+                self.assertTrue(gc.saved_dir_issues(root / "client-official" / "Saved"))
+                self.assertEqual(gc.saved_dir_issues(root / "client-private" / "Saved"), [])
+        finally:
+            _cleanup(root)
+
+    def test_missing_saved_config_fails_closed_with_clear_error(self):
+        env = {k: v for k, v in os.environ.items()
+               if k not in (gc.PS_SAVED_ENV, gc.OFFICIAL_SAVED_ENV)}
+        env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(gc.ps_saved_dir())
+            self.assertIsNone(gc.official_saved_dir())
+            issues = gc.saved_dir_issues(Path(tempfile.gettempdir()) / "anywhere" / "Saved")
+            self.assertTrue(any("not configured" in i for i in issues), issues)
+            with self.assertRaises(gc.SafetyError) as ctx:
+                gc.protected_account_ids(required=True)
+            self.assertIn("protected_account_ids", str(ctx.exception))
+
+    def test_protected_account_ids_validate_and_union_sources(self):
+        extra = "00000000-0000-4000-8000-000000000003"
+        ids = gc.protected_account_ids(
+            rt={"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID]},
+            local_config={"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID.upper(), extra]},
+            required=True,
+        )
+        self.assertEqual(ids, [FIXTURE_OWNER_ACCOUNT_ID, extra])
+        self.assertEqual(
+            gc.parse_protected_account_ids(f"{extra}, {FIXTURE_OWNER_ACCOUNT_ID}"),
+            [extra, FIXTURE_OWNER_ACCOUNT_ID],
+        )
+        for bad in ([], "not-a-uuid", ["not-a-uuid"], [123], 42, None):
+            with self.assertRaises(gc.SafetyError):
+                gc.parse_protected_account_ids(bad)
+
+    def test_local_config_inside_repo_is_rejected(self):
+        with self.assertRaises(gc.SafetyError):
+            gc.load_local_config(gc.REPO / "realclient-local.json")
+
+
+class BlueprintConfigTests(unittest.TestCase):
+    def _fixture(self, root: Path, protected=None):
+        paths = gc.runtime_paths(root)
+        for d in (paths["stage"], paths["data"], paths["bin"], paths["logs"], paths["run"], paths["snapshots"]):
+            Path(d).mkdir(parents=True, exist_ok=True)
+        bp_exe = Path(paths["bin"]) / "tinsley-blueprint.exe"
+        bp_exe.write_text("placeholder", encoding="utf-8")
+        rt = {
+            "paths": paths,
+            "ports": dict(gc.DEFAULT_PORTS),
+            "database": gc.G4_DATABASE,
+            "schema_version": 1,
+            "root": paths["root"],
+        }
+        if protected is not None:
+            rt["protected_account_ids"] = protected
+        gc.write_json(paths["runtime_json"], rt)
+        return rt
+
+    def test_blueprint_env_passes_protected_ids(self):
+        root = _tmp_root()
+        try:
+            rt = self._fixture(root, protected=[FIXTURE_OWNER_ACCOUNT_ID])
+            paths = rt["paths"]
+            env = rc._blueprint_env(rt, paths, rt["ports"], 8787, FAKE_SECRETS, None,
+                                    [FIXTURE_OWNER_ACCOUNT_ID])
+            self.assertEqual(env[gc.PROTECTED_ACCOUNT_IDS_ENV], FIXTURE_OWNER_ACCOUNT_ID)
+            self.assertNotIn(ACCOUNT_PW, json.dumps(env))
+        finally:
+            _cleanup(root)
+
+    def test_blueprint_start_fails_closed_without_protected_ids(self):
+        root = _tmp_root()
+        try:
+            rt = self._fixture(root)
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+            env.pop(gc.PROTECTED_ACCOUNT_IDS_ENV, None)
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, {})), \
+                    mock.patch.object(gc, "port_in_use", return_value=False), \
+                    mock.patch.object(rc.subprocess, "Popen") as popen, \
+                    contextlib.redirect_stdout(io.StringIO()) as buf:
+                code = rc.cmd_blueprint(mock.Mock(root=str(root), action="start", port=None))
+            self.assertEqual(code, 2)
+            popen.assert_not_called()
+            self.assertIn("protected_account_ids", buf.getvalue())
+        finally:
+            _cleanup(root)
+
+    def test_blueprint_start_passes_protected_env_from_runtime(self):
+        root = _tmp_root()
+        try:
+            rt = self._fixture(root, protected=[FIXTURE_OWNER_ACCOUNT_ID])
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+            env.pop(gc.PROTECTED_ACCOUNT_IDS_ENV, None)
+            proc = mock.Mock(pid=4321)
+            proc.poll.return_value = None
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, {})), \
+                    mock.patch.object(gc, "port_in_use", return_value=False), \
+                    mock.patch.object(rc, "_wait_ports", return_value=True), \
+                    mock.patch.object(rc.subprocess, "Popen", return_value=proc) as popen, \
+                    contextlib.redirect_stdout(io.StringIO()) as buf:
+                code = rc.cmd_blueprint(mock.Mock(root=str(root), action="start", port=None))
+            self.assertEqual(code, 0)
+            child_env = popen.call_args.kwargs["env"]
+            self.assertEqual(child_env[gc.PROTECTED_ACCOUNT_IDS_ENV], FIXTURE_OWNER_ACCOUNT_ID)
+            state = json.loads((root / "run" / "blueprint.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["protected_accounts_count"], 1)
+            self.assertNotIn(FIXTURE_OWNER_ACCOUNT_ID, buf.getvalue())
+            self.assertNotIn(FIXTURE_OWNER_ACCOUNT_ID, json.dumps(state))
+        finally:
+            _cleanup(root)
 
 
 class RuntimeTests(unittest.TestCase):
@@ -322,13 +491,13 @@ class PrepareSafetyTests(unittest.TestCase):
             cred_root = root / "secrets"
             cred_root.mkdir(parents=True)
             good = {
-                "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
-                "account_id": "11111111-1111-1111-1111-111111111111",
+                "label": "primary", "username": FIXTURE_USERNAME,
+                "account_id": FIXTURE_ACCOUNT_ID,
                 "role_id": 1001, "status": "active", "password": ACCOUNT_PW,
             }
             stale = {
-                "label": "secondary", "username": "<DISPOSABLE_ACCOUNT>",
-                "account_id": "22222222-2222-2222-2222-222222222222",
+                "label": "secondary", "username": FIXTURE_SECONDARY_USERNAME,
+                "account_id": FIXTURE_SECONDARY_ACCOUNT_ID,
                 "role_id": 1002, "status": "active", "password": ACCOUNT_PW,
             }
             bad = {"label": "tertiary", "username": "x", "account_id": "../bad", "password": ACCOUNT_PW}
@@ -341,9 +510,9 @@ class PrepareSafetyTests(unittest.TestCase):
                 calls.append(argv)
                 aid = argv[-1]
                 if aid == good["account_id"]:
-                    return 0, {"account_id": aid, "username_norm": "<DISPOSABLE_ACCOUNT>", "status": "active", "role_id": 1001}, "", ""
+                    return 0, {"account_id": aid, "username_norm": FIXTURE_USERNAME, "status": "active", "role_id": 1001}, "", ""
                 if aid == stale["account_id"]:
-                    return 0, {"account_id": aid, "username_norm": "<DISPOSABLE_ACCOUNT>", "status": "disabled", "role_id": 1002}, "", ""
+                    return 0, {"account_id": aid, "username_norm": FIXTURE_SECONDARY_USERNAME, "status": "disabled", "role_id": 1002}, "", ""
                 return 1, None, "", "error"
 
             with mock.patch.object(p, "_tools_run", side_effect=fake_tools):
@@ -392,6 +561,43 @@ class PrepareSafetyTests(unittest.TestCase):
         finally:
             _cleanup(root)
 
+    def test_protected_accounts_fail_closed_without_config(self):
+        root = _tmp_root()
+        try:
+            p = self._prep(root)
+            with mock.patch.dict(os.environ, {gc.LOCAL_CONFIG_ENV: str(_TEST_NONEXISTENT_CONFIG)}, clear=False):
+                os.environ.pop(gc.PROTECTED_ACCOUNT_IDS_ENV, None)
+                p._resolve_protected_accounts()
+            self.assertTrue(p.report["blockers"])
+            chk = next(c for c in p.report["checks"] if c["name"] == "protected_account_ids")
+            self.assertFalse(chk["ok"])
+            self.assertIn("protected_account_ids", chk["detail"])
+        finally:
+            _cleanup(root)
+
+    def test_protected_accounts_loaded_and_written_to_runtime(self):
+        root = _tmp_root()
+        try:
+            cfg = root / "local.json"
+            gc.write_json(cfg, {"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID]})
+            args = prep.build_parser().parse_args(["--prepare", "--root", str(root), "--no-evidence"])
+            p = prep.Prep(args)
+            p.sec = FAKE_SECRETS
+            with mock.patch.dict(os.environ, {gc.LOCAL_CONFIG_ENV: str(cfg)}, clear=False):
+                p._resolve_protected_accounts()
+                self.assertEqual(p._protected_account_ids, [FIXTURE_OWNER_ACCOUNT_ID])
+                self.assertTrue(next(c for c in p.report["checks"]
+                                     if c["name"] == "protected_account_ids")["ok"])
+                # Protected UUIDs are scrubbed from report text/evidence.
+                self.assertNotIn(FIXTURE_OWNER_ACCOUNT_ID, p.scrub(f"owner={FIXTURE_OWNER_ACCOUNT_ID}"))
+                bins = {"chosen": {"dir": "target/debug", "hashes": {}, "embedded_commits": []}, "probes": []}
+                rt = p._read_or_expected_runtime(bins, dict(gc.DEFAULT_PORTS))
+            self.assertEqual(rt["protected_account_ids"], [FIXTURE_OWNER_ACCOUNT_ID])
+            saved = json.loads((root / "runtime.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["protected_account_ids"], [FIXTURE_OWNER_ACCOUNT_ID])
+        finally:
+            _cleanup(root)
+
     def test_restrict_file_leaves_file_readable(self):
         root = _tmp_root()
         try:
@@ -427,13 +633,13 @@ class RealclientTests(unittest.TestCase):
             "binaries": {"source_bin_dir": "target/debug"},
             "stage": {"manifest_ver": "1.0.1.16"},
             "evidence_dir": str(root / "evidence"),
-            "accounts": [{"label": "primary", "username": "<DISPOSABLE_ACCOUNT>"}],
+            "accounts": [{"label": "primary", "username": FIXTURE_USERNAME}],
             "secrets_file": str(root / "secrets" / "dev-secrets.json"),
         }
         gc.write_json(paths["runtime_json"], rt)
         creds = {"accounts": [{
-            "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
-            "account_id": "11111111-1111-1111-1111-111111111111",
+            "label": "primary", "username": FIXTURE_USERNAME,
+            "account_id": FIXTURE_ACCOUNT_ID,
             "role_id": 1001, "status": "active", "password": password,
         }]}
         gc.write_json(paths["credentials"], creds)
@@ -442,7 +648,7 @@ class RealclientTests(unittest.TestCase):
             "started_epoch": time.time() - 1, "pids": {"ps": 1, "recorder": 2},
             "ports": dict(gc.DEFAULT_PORTS), "run_dir": str(run_dir),
             "logs": {"ps": str(run_dir / "ps.log"), "recorder": str(run_dir / "recorder.log")},
-            "saved_dir": str(gc.PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
+            "saved_dir": str(SYNTH_PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
         }
         gc.write_json(Path(paths["run"]) / "current.json", state)
         return rt, creds, state, run_dir
@@ -599,7 +805,7 @@ class SessionReconstructionTests(unittest.TestCase):
     def test_build_reconstruction_extracts_pairs_quests_rewards_and_segments(self):
         cap1 = [
             self._ev(0, "sys", 0, "mitm #1 from 127.0.0.1:50000 -> 127.0.0.1:41000", kind="state"),
-            self._ev(100, "c2s", 10001, {"username": "g4c_a_1"}),
+            self._ev(100, "c2s", 10001, {"username": FIXTURE_USERNAME}),
             self._ev(110, "s2c", 10002, {"result": 0}),
             self._ev(200, "c2s", 10311, {"task_id": 101}),
             self._ev(210, "s2c", 10312, {"result": 0}),
@@ -607,7 +813,7 @@ class SessionReconstructionTests(unittest.TestCase):
             self._ev(230, "s2c", 10212, {"id#1": 1001, "num#2": 3}),
             self._ev(240, "s2c", 10212, {"item_id": 1001, "num": -1}),
             self._ev(250, "s2c", 10404, {"money_type": 1, "value": -50}),
-            self._ev(300, "c2s", 10001, {"username": "g4c_a_1"}),
+            self._ev(300, "c2s", 10001, {"username": FIXTURE_USERNAME}),
             self._ev(310, "s2c", 10002, {"result": 0}),
         ]
         cap2 = [
@@ -734,7 +940,7 @@ class SnapshotEnhancementTests(unittest.TestCase):
                 return {"amount": 50}
             raise AssertionError(f"unexpected SQL: {sql[:120]}")
 
-        acct = {"label": "primary", "username": "g4c_a_1", "account_id": "11111111-1111-1111-1111-111111111111"}
+        acct = {"label": "primary", "username": FIXTURE_USERNAME, "account_id": FIXTURE_ACCOUNT_ID}
         with mock.patch.object(gc, "psql_json", side_effect=fake_json), \
                 mock.patch.object(gc, "psql_value", return_value=""):
             a = rc.snapshot_account(FAKE_SECRETS, gc.G4_DATABASE, acct)
@@ -889,13 +1095,13 @@ class RecordingTests(unittest.TestCase):
             "repo_branch": "feature/phase-iii-persistence",
             "binaries": {"source_bin_dir": "target/debug"}, "stage": {"manifest_ver": "1.0.1.16"},
             "evidence_dir": str(root / "evidence"),
-            "accounts": [{"label": "primary", "username": "<DISPOSABLE_ACCOUNT>"}],
+            "accounts": [{"label": "primary", "username": FIXTURE_USERNAME}],
             "secrets_file": str(root / "secrets" / "dev-secrets.json"),
         }
         gc.write_json(paths["runtime_json"], rt)
         creds = {"accounts": [{
-            "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
-            "account_id": "11111111-1111-1111-1111-111111111111",
+            "label": "primary", "username": FIXTURE_USERNAME,
+            "account_id": FIXTURE_ACCOUNT_ID,
             "role_id": 1001, "status": "active", "password": password,
         }]}
         gc.write_json(paths["credentials"], creds)
@@ -904,7 +1110,7 @@ class RecordingTests(unittest.TestCase):
             "pids": {"ps": 1, "recorder": 2}, "ports": dict(gc.DEFAULT_PORTS),
             "run_dir": str(run_dir),
             "logs": {"ps": str(run_dir / "ps.log"), "recorder": str(run_dir / "recorder.log")},
-            "saved_dir": str(gc.PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
+            "saved_dir": str(SYNTH_PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
         }
         gc.write_json(Path(paths["run"]) / "current.json", state)
         return rt, creds, state, run_dir
@@ -1024,8 +1230,8 @@ class CredentialHelperTests(unittest.TestCase):
         rt = {"paths": paths, "database": gc.G4_DATABASE, "ports": dict(gc.DEFAULT_PORTS)}
         gc.write_json(paths["runtime_json"], rt)
         creds = {"accounts": [{
-            "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
-            "account_id": "11111111-1111-1111-1111-111111111111", "password": ACCOUNT_PW,
+            "label": "primary", "username": FIXTURE_USERNAME,
+            "account_id": FIXTURE_ACCOUNT_ID, "password": ACCOUNT_PW,
         }]}
         gc.write_json(paths["credentials"], creds)
         return rt, creds
@@ -1050,7 +1256,7 @@ class CredentialHelperTests(unittest.TestCase):
                 self.assertEqual(rc.cmd_credentials(mock.Mock(root=str(root), label="primary",
                                                               blueprint_owner=False, copy_password=False)), 0)
             self.assertNotIn(ACCOUNT_PW, buf2.getvalue())
-            self.assertIn("<DISPOSABLE_ACCOUNT>", buf2.getvalue())
+            self.assertIn(FIXTURE_USERNAME, buf2.getvalue())
         finally:
             _cleanup(root)
 
@@ -1095,13 +1301,13 @@ class AnalyzeEnhancedTests(unittest.TestCase):
             "database": gc.G4_DATABASE, "repo_commit": "deadbeef" * 5,
             "repo_branch": "feature/phase-iii-persistence", "binaries": {"source_bin_dir": "target/debug"},
             "stage": {"manifest_ver": "1.0.1.16"}, "evidence_dir": str(root / "evidence"),
-            "accounts": [{"label": "primary", "username": "<DISPOSABLE_ACCOUNT>"}],
+            "accounts": [{"label": "primary", "username": FIXTURE_USERNAME}],
             "secrets_file": str(root / "secrets" / "dev-secrets.json"),
         }
         gc.write_json(paths["runtime_json"], rt)
         creds = {"accounts": [{
-            "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
-            "account_id": "11111111-1111-1111-1111-111111111111",
+            "label": "primary", "username": FIXTURE_USERNAME,
+            "account_id": FIXTURE_ACCOUNT_ID,
             "role_id": 1001, "status": "active", "password": ACCOUNT_PW,
         }]}
         gc.write_json(paths["credentials"], creds)
@@ -1109,7 +1315,7 @@ class AnalyzeEnhancedTests(unittest.TestCase):
             "schema_version": 1, "run_id": run_id, "started_utc": gc.iso_utc(), "started_epoch": time.time() - 1,
             "pids": {"ps": 1, "recorder": 2}, "ports": dict(gc.DEFAULT_PORTS), "run_dir": str(run_dir),
             "logs": {"ps": str(run_dir / "ps.log"), "recorder": str(run_dir / "recorder.log")},
-            "saved_dir": str(gc.PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
+            "saved_dir": str(SYNTH_PS_SAVED), "second_login_policy": "takeover", "lease_secs": 300,
         }
         gc.write_json(Path(paths["run"]) / "current.json", state)
         return rt, creds, state, run_dir
@@ -1119,8 +1325,8 @@ class AnalyzeEnhancedTests(unittest.TestCase):
             "schema_version": 1, "kind": "g4-realclient-db-snapshot", "label": "before", "database": gc.G4_DATABASE,
             "captured_utc": "2026-12-28T00:00:00Z",
             "accounts": {"primary": {
-                "label": "primary", "username": "<DISPOSABLE_ACCOUNT>",
-                "account_id": "11111111-1111-1111-1111-111111111111",
+                "label": "primary", "username": FIXTURE_USERNAME,
+                "account_id": FIXTURE_ACCOUNT_ID,
                 "account": {"state_rev": 3, "status": "active"},
                 "documents": [{"domain": "progress", "doc_rev": 1, "md5": "aa", "doc": {"map": 1}}],
                 "table_counts": {"bag_items": 0, "quest_states": 0, "account_operations": 0},
@@ -1223,7 +1429,7 @@ class AnalyzeEnhancedTests(unittest.TestCase):
                         for ev in raws:
                             cmd = ev["cmd"]
                             if cmd == 10001:
-                                body = {"username": "<DISPOSABLE_ACCOUNT>", "password": ACCOUNT_PW}
+                                body = {"username": FIXTURE_USERNAME, "password": ACCOUNT_PW}
                             elif cmd == 10002:
                                 body = {"result": 0}
                             elif cmd == 10311:

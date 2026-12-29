@@ -35,9 +35,9 @@ verification are:
 | 4 | `POST /api/accounts/invites` | Implemented proxy to `POST /account-api/v1/invites` (`accounts:invite`) |
 | 5 | `GET /api/accounts/registration-policy` | Implemented read-only view `access.v_registration_settings` |
 | 6 | `GET /api/accounts/{id}` | Implemented detail read model + sessions + recent admin audit |
-| 7 | `POST /api/accounts/{id}/status` | Implemented proxy (`accounts:moderate`), protected owner refused |
-| 8 | `POST /api/accounts/{id}/sessions/revoke` | Implemented proxy (`sessions:revoke`), protected owner refused |
-| 9 | `POST /api/accounts/{id}/credential-reset` | Implemented proxy (`accounts:reset`), protected owner refused |
+| 7 | `POST /api/accounts/{id}/status` | Implemented proxy (`accounts:moderate`), configured protected accounts refused |
+| 8 | `POST /api/accounts/{id}/sessions/revoke` | Implemented proxy (`sessions:revoke`), configured protected accounts refused |
+| 9 | `POST /api/accounts/{id}/credential-reset` | Implemented proxy (`accounts:reset`), configured protected accounts refused |
 | 10 | `POST /api/players/{account}/dev/items` | Fail closed `503 DB_MODE_UNAVAILABLE` (server-owned gameplay) |
 | 11 | `POST /api/players/{account}/dev/wallet` | Fail closed `503 DB_MODE_UNAVAILABLE` (server-owned gameplay) |
 | 12 | `POST /api/archive/checkpoints` | Fail closed `503 DB_MODE_UNAVAILABLE` (snapshot create server-owned) |
@@ -66,7 +66,7 @@ Parity boundary:
   create/clone/restore, legacy file-mode ban/unban, economy scheduling and
   deployment/rollback. See §6 for exact blockers.
 
-## 2. Authority, protected owner and audit boundary
+## 2. Authority, protected accounts and audit boundary
 
 Blueprint local admin authentication is unchanged (`admins.json`/`audit.jsonl`
 under the Blueprint private state directory). Roles: `owner`, `admin`, `gm`,
@@ -82,25 +82,43 @@ under the Blueprint private state directory). Roles: `owner`, `admin`, `gm`,
 | Developer Mode item/wallet edits | `owner` or `admin` **and** session Developer Mode enabled; in DB mode still `503` |
 | `POST /api/auth/developer-mode` | `owner` or `admin` plus password re-check |
 
-**Protected owner account.** `DEFAULT_PROTECTED_ACCOUNT_ID` is
-`<SESSION01_ACCOUNT_UUID>`. Extra protected UUIDs can be added with
-`TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` (comma-separated; entries are trimmed,
-lower-cased and accepted only when at most 64 ASCII hex/hyphen characters; the
-default owner UUID is always included and cannot be removed).
+**Protected accounts (installation-specific).** Protected-account identity is
+never hardcoded in source, tests or docs. The sole source is
+`TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS`, a non-empty comma-separated list of
+canonical UUIDs (8-4-4-4-12 hex, trimmed and lower-cased; empty entries,
+duplicates and malformed values are rejected). Each installation supplies its
+own owner account UUID(s) from trusted local runtime/launcher configuration
+outside the repository; tests use synthetic UUIDs only. The real-client tooling
+(`prepare_g4_realclient.py` / `g4_realclient.py blueprint`) must pass this
+variable from trusted local runtime configuration outside the repo alongside
+the account API URL/token.
 
+- **Fail closed when misconfigured:** missing, empty or malformed
+  `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` does not silently unprotect
+  accounts. Blueprint still starts for diagnostics, but every account mutation
+  (`POST /api/accounts`, `POST /api/accounts/invites`, `status`,
+  `sessions/revoke`, `credential-reset`) returns `503` with code
+  `PROTECTED_ACCOUNT_CONFIG_INVALID` before input validation, server API calls,
+  audit writes or state changes. `GET /api/capabilities` exposes
+  `protected_account_config: {valid:false, configured:true|false, count:0,
+  env_var, error}` and marks account mutation capabilities `unavailable`;
+  `GET /api/database/health` adds a failing `protected_account_config` check,
+  reports the same block and degrades (`ok:false`).
 - Account mutations (`status`, `sessions/revoke`, `credential-reset`) check the
   protected list **before** confirm validation, server API calls, audit writes
   or any state change, returning `409` with code `PROTECTED_ACCOUNT` and
   message `account '<id>' is protected and cannot be modified by Blueprint; no
-  state change was attempted`.
-- `GET /api/accounts` returns `protected_accounts` and annotates each account
-  with `protected: true|false`; protected rows also include
+  state change was attempted`. Ordinary configured/disposable accounts remain
+  administrable.
+- `GET /api/accounts` returns `protected_accounts` plus
+  `protected_account_config` and annotates each account with
+  `protected: true|false`; protected rows also include
   `mutation_gate: "protected_account: Blueprint refuses status/session/credential mutations"`.
 - `GET /api/accounts/{id}` annotates `protected` (and `mutation_gate` when
-  protected).
+  protected) and includes `protected_account_config`.
 - Refused protected mutations never reach the server account API and never
-  append a success audit row. Live verification confirmed the seeded owner row
-  stayed `status=active, state_rev=1195` after all four refused attempts.
+  append a success audit row. Tests cover synthetic protected IDs, ordinary
+  account administration, and the missing/empty/malformed fail-closed paths.
 
 **Audit.**
 
@@ -140,7 +158,8 @@ echoes the token.
 - Source: `game.v_account_summary` with online count correlated from
   `ops.v_online_sessions`; ordered by `created_at ASC, account_id ASC`.
 - Response: `{total, limit, offset, accounts, database_mode:true,
-  source:"game.v_account_summary", account_api_configured, protected_accounts}`.
+  source:"game.v_account_summary", account_api_configured, protected_accounts,
+  protected_account_config}`.
   Each account row: `account_id`, `account`, `username_display`, `status`,
   `role_id`, `state_rev`, `existing_account`, `created_at_ms`,
   `updated_at_ms`, `online`, `online_sessions`, `account_class`,
@@ -334,7 +353,7 @@ Routes: `POST /api/archive/checkpoints`, `POST /api/archive/clone`,
 | `TINSLEY_BLUEPRINT_DATABASE_URL` | `postgresql://tinsley_blueprint:...@host:port/db...`; wrong role/malformed/empty fails startup; never logged. |
 | `TINSLEY_SERVER_ACCOUNT_API_URL` | Optional; loopback `http://` or `https://` (`127.0.0.1`, `localhost`, `[::1]`), no credentials, valid port. The built-in client uses loopback HTTP. |
 | `TINSLEY_SERVER_SERVICE_TOKEN` | Optional, but a token without the URL fails startup; token ≤ 512 chars with no whitespace/control chars. Auth header `Authorization: Bearer <token>`. Never logged, echoed in errors or audited. |
-| `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` | Optional comma-separated extra protected account UUIDs; default owner UUID always included. |
+| `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` | Required in database mode; installation-specific non-empty comma-separated canonical UUIDs from trusted local runtime config outside the repo. Missing/empty/malformed fails closed with `503 PROTECTED_ACCOUNT_CONFIG_INVALID`; no hardcoded default owner UUID. |
 
 `account_api_configured` is true only when both the account API URL and service
 token are configured. With only the URL set, mutations fail closed with a
@@ -407,10 +426,10 @@ configured unless noted):
 |---|---|---|
 | `account_directory` | `implemented` | Reads list/detail/invites/registration policy; endpoints all four GET routes |
 | `account_creation` | `implemented` / `unavailable` | Implemented only with DB mode + configured API; otherwise unavailable with API-config blocker |
-| `password_reset` | `implemented` / `unavailable` | Credential reset proxy; protected owner refused |
-| `kick_player` | `implemented` / `unavailable` | Session revoke proxy; protected owner refused |
+| `password_reset` | `implemented` / `unavailable` | Credential reset proxy; configured protected accounts refused |
+| `kick_player` | `implemented` / `unavailable` | Session revoke proxy; configured protected accounts refused |
 | `invite_creation` | `implemented` / `unavailable` | Invite creation proxy; one-time code |
-| `account_status_management` | `implemented` / `unavailable` | Suspend/restore/disable/delete proxy; protected owner refused |
+| `account_status_management` | `implemented` / `unavailable` | Suspend/restore/disable/delete proxy; configured protected accounts refused |
 | `developer_mode` | `unavailable` | Fail-closed with exact server-API and no-write-grant blockers |
 | `admin_gameplay_commands` | `unavailable` | DB-only feature; lists account API routes and no-write blocker |
 | `archive_checkpoints` | `partial` | Legacy reads + snapshot metadata; create/clone/restore 503 |

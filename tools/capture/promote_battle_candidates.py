@@ -5,7 +5,7 @@ Candidate provenance is an official decoded 20909 timeline; only rows that
 decrypt to a well-formed 40-field official object with matching AttributeID
 and growth 101 are eligible. Existing rows are never overwritten.
 """
-import json, shutil, sys
+import json, os, shutil, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +14,11 @@ EXPECTED_KEYS = 40
 
 
 def main():
-    cand_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("<USER_HOME>/AppData/Local/hermes/cache/scratch/official_candidates12.json")
+    default_cand = Path(
+        os.environ.get("TINSLEY_CANDIDATES_FILE")
+        or (Path.home() / "tinsley-dev" / "official_candidates12.json")
+    ).expanduser()
+    cand_path = Path(sys.argv[1]) if len(sys.argv) > 1 else default_cand
     cand = json.loads(cand_path.read_text(encoding="utf-8"))
     d = json.loads(DATA.read_text(encoding="utf-8"))
     have = {int(r["AttributeID"]) for r in d["rows"]}

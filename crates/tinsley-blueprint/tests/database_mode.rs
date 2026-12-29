@@ -9,8 +9,11 @@ use axum::{Json, Router};
 use common::{Fixture, TestCtx};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, OnceLock};
-use tinsley_blueprint::config::DbModeConfig;
+use tinsley_blueprint::config::{DbModeConfig, ProtectedAccountsConfig};
 use tinsley_blueprint::{build_router, AppState};
+
+const SYNTHETIC_PROTECTED_A: &str = "00000000-0000-4000-8000-0000000000a1";
+const SYNTHETIC_PROTECTED_B: &str = "00000000-0000-4000-8000-0000000000b2";
 
 fn db_url() -> Option<String> {
     for key in [
@@ -41,8 +44,21 @@ async fn start_db(
     api_url: Option<&str>,
     token: Option<&str>,
 ) -> TestCtx {
+    start_db_with_protected(fixture, url, api_url, token, None).await
+}
+
+async fn start_db_with_protected(
+    fixture: Fixture,
+    url: &str,
+    api_url: Option<&str>,
+    token: Option<&str>,
+    protected_accounts: Option<ProtectedAccountsConfig>,
+) -> TestCtx {
     let mut cfg = fixture.config();
     cfg.db = DbModeConfig::enabled_for_test(url, api_url, token).expect("valid DB config");
+    if let Some(protected) = protected_accounts {
+        cfg.protected_accounts = protected;
+    }
     let state = AppState::new(cfg)
         .await
         .expect("database-mode AppState::new must connect and pass schema check");
@@ -388,10 +404,9 @@ async fn db_read_models_and_account_management_with_server_api() {
         eprintln!("NOTE: database has no accounts; account detail/mutation assertions skipped");
         return;
     }
-    let protected_id = "<SESSION01_ACCOUNT_UUID>";
     let first = accounts
         .iter()
-        .find(|a| a["account_id"].as_str() != Some(protected_id))
+        .find(|a| a["protected"] != true)
         .unwrap_or(&accounts[0]);
     let account_id = first["account_id"].as_str().unwrap().to_string();
     let display = first["account"].as_str().unwrap().to_string();
@@ -574,7 +589,7 @@ async fn db_read_models_and_account_management_with_server_api() {
 }
 
 #[tokio::test]
-async fn db_protected_owner_account_and_account_creation_and_capability_metadata() {
+async fn db_protected_account_and_account_creation_and_capability_metadata() {
     let Some(url) = db_url() else { return };
     let _guard = db_lock().lock().await;
     let (api_url, requests) = start_mock_api().await;
@@ -586,10 +601,17 @@ async fn db_protected_owner_account_and_account_creation_and_capability_metadata
     )
     .await;
     let owner = ctx.owner().await;
-    let protected_id = "<SESSION01_ACCOUNT_UUID>";
+    let protected_id = ctx
+        .state
+        .cfg
+        .protected_accounts
+        .ids()
+        .first()
+        .cloned()
+        .expect("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS must be configured for DB-mode tests");
 
-    // Protected owner account: every mutation is refused before any server API
-    // call or audit write (409 PROTECTED_ACCOUNT).
+    // Configured protected account: every mutation is refused before any server
+    // API call or audit write (409 PROTECTED_ACCOUNT).
     for (path, body) in [
         (
             format!("/api/accounts/{protected_id}/status"),
@@ -617,7 +639,10 @@ async fn db_protected_owner_account_and_account_creation_and_capability_metadata
         "protected account refusal must not reach the server account API"
     );
     let audit_text = std::fs::read_to_string(ctx.fixture.bp.join("audit.jsonl")).unwrap_or_default();
-    assert!(!audit_text.contains(protected_id), "refused mutation must not audit as success");
+    assert!(
+        !audit_text.contains(protected_id.as_str()),
+        "refused mutation must not audit as success"
+    );
 
     // Account list/detail annotate the protected account.
     let list = ctx.get("/api/accounts?limit=500", &owner).await;
@@ -625,11 +650,12 @@ async fn db_protected_owner_account_and_account_creation_and_capability_metadata
     let protected_accounts = list.body["protected_accounts"].as_array().unwrap();
     assert!(protected_accounts
         .iter()
-        .any(|v| v.as_str() == Some(protected_id)));
+        .any(|v| v.as_str() == Some(protected_id.as_str())));
+    assert_eq!(list.body["protected_account_config"]["valid"], true);
     for account in list.body["accounts"].as_array().unwrap() {
         if let Some(obj) = account.as_object() {
             assert!(obj.get("protected").is_some(), "missing protected flag: {account}");
-            if account["account_id"] == protected_id {
+            if account["account_id"].as_str() == Some(protected_id.as_str()) {
                 assert_eq!(account["protected"], true);
                 assert!(account.get("mutation_gate").is_some());
             }
@@ -821,6 +847,262 @@ async fn db_protected_owner_account_and_account_creation_and_capability_metadata
     }
 }
 
+#[tokio::test]
+async fn db_synthetic_protected_account_refusal_and_normal_admin() {
+    let Some(url) = db_url() else { return };
+    let _guard = db_lock().lock().await;
+    let (api_url, requests) = start_mock_api().await;
+    let protected = ProtectedAccountsConfig::from_raw(Some(&format!(
+        "{SYNTHETIC_PROTECTED_A},{SYNTHETIC_PROTECTED_B}"
+    )));
+    let ctx = start_db_with_protected(
+        Fixture::new(),
+        &url,
+        Some(&api_url),
+        Some("tsvc_test_token_123"),
+        Some(protected),
+    )
+    .await;
+    let owner = ctx.owner().await;
+
+    let list = ctx.get("/api/accounts?limit=500", &owner).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.raw);
+    assert_eq!(
+        list.body["protected_accounts"],
+        json!([SYNTHETIC_PROTECTED_A, SYNTHETIC_PROTECTED_B])
+    );
+    assert_eq!(list.body["protected_account_config"]["valid"], true);
+    assert_eq!(list.body["protected_account_config"]["count"], 2);
+    assert!(list.body["protected_account_config"]["error"].is_null());
+
+    // Every mutation of a configured protected UUID is refused with 409 before
+    // any server API request, audit write or state change.
+    for (path, body) in [
+        (
+            format!("/api/accounts/{SYNTHETIC_PROTECTED_A}/status"),
+            json!({"action": "suspend", "reason": "synthetic refusal", "confirm": SYNTHETIC_PROTECTED_A}),
+        ),
+        (
+            format!("/api/accounts/{SYNTHETIC_PROTECTED_B}/status"),
+            json!({"action": "delete", "confirm": SYNTHETIC_PROTECTED_B}),
+        ),
+        (
+            format!("/api/accounts/{SYNTHETIC_PROTECTED_A}/sessions/revoke"),
+            json!({"confirm": "REVOKE SESSIONS"}),
+        ),
+        (
+            format!("/api/accounts/{SYNTHETIC_PROTECTED_B}/credential-reset"),
+            json!({"confirm": "RESET CREDENTIAL"}),
+        ),
+    ] {
+        let resp = ctx.send("POST", &path, body, &owner).await;
+        assert_eq!(resp.status, StatusCode::CONFLICT, "{}: {}", path, resp.raw);
+        assert_eq!(
+            resp.error_code().as_deref(),
+            Some("PROTECTED_ACCOUNT"),
+            "{}",
+            resp.raw
+        );
+    }
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "synthetic protected refusal must not reach the server account API"
+    );
+    let audit_text = std::fs::read_to_string(ctx.fixture.bp.join("audit.jsonl")).unwrap_or_default();
+    assert!(!audit_text.contains(SYNTHETIC_PROTECTED_A));
+    assert!(!audit_text.contains(SYNTHETIC_PROTECTED_B));
+
+    // Ordinary accounts remain administrable through the server account API.
+    let created = ctx
+        .send(
+            "POST",
+            "/api/accounts",
+            json!({
+                "username": "g4_synthetic_probe",
+                "password": "Disposable-Pass-2026!",
+                "confirm": "CREATE ACCOUNT"
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.raw);
+    let disposable_id = created.body["result"]["account_id"]
+        .as_str()
+        .expect("mock created account id")
+        .to_string();
+    let status = ctx
+        .send(
+            "POST",
+            &format!("/api/accounts/{disposable_id}/status"),
+            json!({"action": "suspend", "reason": "synthetic admin probe", "confirm": disposable_id}),
+            &owner,
+        )
+        .await;
+    assert_eq!(status.status, StatusCode::OK, "{}", status.raw);
+    assert_eq!(status.body["via"], "server_account_api");
+
+    let invite = ctx
+        .send(
+            "POST",
+            "/api/accounts/invites",
+            json!({"confirm": "CREATE INVITE CODE", "max_uses": 1}),
+            &owner,
+        )
+        .await;
+    assert_eq!(invite.status, StatusCode::OK, "{}", invite.raw);
+}
+
+#[tokio::test]
+async fn db_missing_or_malformed_protected_config_fails_closed() {
+    let Some(url) = db_url() else { return };
+    let _guard = db_lock().lock().await;
+    let (api_url, requests) = start_mock_api().await;
+    let target = "00000000-0000-4000-8000-0000000000c3";
+
+    for (label, protected) in [
+        ("missing", ProtectedAccountsConfig::from_raw(None)),
+        (
+            "malformed",
+            ProtectedAccountsConfig::from_raw(Some("not-a-uuid")),
+        ),
+        ("empty", ProtectedAccountsConfig::from_raw(Some("  "))),
+    ] {
+        let ctx = start_db_with_protected(
+            Fixture::new(),
+            &url,
+            Some(&api_url),
+            Some("tsvc_test_token_123"),
+            Some(protected),
+        )
+        .await;
+        let owner = ctx.owner().await;
+
+        let list = ctx.get("/api/accounts?limit=10", &owner).await;
+        assert_eq!(list.status, StatusCode::OK, "{label}: {}", list.raw);
+        assert_eq!(list.body["protected_account_config"]["valid"], false, "{label}");
+        assert_eq!(list.body["protected_account_config"]["count"], 0, "{label}");
+        let config_error = list.body["protected_account_config"]["error"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            config_error.contains("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"),
+            "{label}: {config_error}"
+        );
+        assert!(config_error.contains("fail closed"), "{label}: {config_error}");
+
+        for (path, body) in [
+            (
+                format!("/api/accounts/{target}/status"),
+                json!({"action": "suspend", "reason": "must fail closed", "confirm": target}),
+            ),
+            (
+                format!("/api/accounts/{target}/status"),
+                json!({"action": "delete", "confirm": target}),
+            ),
+            (
+                format!("/api/accounts/{target}/sessions/revoke"),
+                json!({"confirm": "REVOKE SESSIONS"}),
+            ),
+            (
+                format!("/api/accounts/{target}/credential-reset"),
+                json!({"confirm": "RESET CREDENTIAL"}),
+            ),
+            (
+                "/api/accounts".to_string(),
+                json!({
+                    "username": "g4_should_not_exist",
+                    "password": "Disposable-Pass-2026!",
+                    "confirm": "CREATE ACCOUNT"
+                }),
+            ),
+            (
+                "/api/accounts/invites".to_string(),
+                json!({"confirm": "CREATE INVITE CODE", "max_uses": 1}),
+            ),
+        ] {
+            let resp = ctx.send("POST", &path, body, &owner).await;
+            assert_eq!(
+                resp.status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{label} {}: {}",
+                path,
+                resp.raw
+            );
+            assert_eq!(
+                resp.error_code().as_deref(),
+                Some("PROTECTED_ACCOUNT_CONFIG_INVALID"),
+                "{label} {}: {}",
+                path,
+                resp.raw
+            );
+            let msg = resp.body["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                msg.contains("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"),
+                "{label}: {msg}"
+            );
+            assert!(msg.contains("fail closed"), "{label}: {msg}");
+        }
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "{label}: misconfigured protection must not reach the server account API"
+        );
+        let audit_text =
+            std::fs::read_to_string(ctx.fixture.bp.join("audit.jsonl")).unwrap_or_default();
+        assert!(
+            !audit_text.contains("accounts."),
+            "{label}: refused mutations must not audit as success"
+        );
+
+        let caps = ctx.get("/api/capabilities", &owner).await;
+        assert_eq!(caps.status, StatusCode::OK, "{label}: {}", caps.raw);
+        assert_eq!(caps.body["protected_account_config"]["valid"], false, "{label}");
+        let error = caps.body["protected_account_config"]["error"]
+            .as_str()
+            .unwrap_or("");
+        assert!(error.contains("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"), "{label}: {error}");
+        let features = caps.body["features"].as_array().unwrap();
+        for id in [
+            "account_creation",
+            "account_status_management",
+            "password_reset",
+            "kick_player",
+            "invite_creation",
+        ] {
+            let feature = features
+                .iter()
+                .find(|f| f["id"] == id)
+                .unwrap_or_else(|| panic!("{label}: missing capability {id}"));
+            assert_eq!(feature["status"], "unavailable", "{label}: {id}");
+            let note = feature["note"].as_str().unwrap_or("");
+            assert!(
+                note.contains("PROTECTED_ACCOUNT_CONFIG_INVALID"),
+                "{label}: {id} note: {note}"
+            );
+        }
+
+        let health = ctx.get("/api/database/health", &owner).await;
+        assert_eq!(health.status, StatusCode::OK, "{label}: {}", health.raw);
+        assert_eq!(health.body["ok"], false, "{label}");
+        assert_ne!(health.body["status"], "ok", "{label}");
+        assert_eq!(health.body["protected_account_config"]["valid"], false, "{label}");
+        let check = health.body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "protected_account_config")
+            .unwrap_or_else(|| panic!("{label}: missing protected_account_config health check"));
+        assert_eq!(check["ok"], false, "{label}");
+        assert!(
+            check["note"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PROTECTED_ACCOUNT_CONFIG_INVALID"),
+            "{label}: {}",
+            check["note"]
+        );
+    }
+}
+
 fn urlencoding(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -842,9 +1124,9 @@ async fn db_account_mutations_fail_closed_when_server_api_not_configured() {
     let list = ctx.get("/api/accounts?limit=500", &owner).await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.raw);
     assert_eq!(list.body["account_api_configured"], false);
-    // Choose a non-protected account: the seeded protected owner is refused with
-    // 409 PROTECTED_ACCOUNT before the account-API configuration check, which is
-    // covered separately by db_protected_owner_account_and_account_creation*.
+    // Choose a non-protected account: configured protected accounts are refused
+    // with 409 PROTECTED_ACCOUNT before the account-API configuration check,
+    // which is covered separately by db_protected_account_and_account_creation*.
     let Some(account) = list.body["accounts"]
         .as_array()
         .and_then(|a| a.iter().find(|account| account["protected"] != true))

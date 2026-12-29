@@ -23,22 +23,32 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 CAPTURE_DIR = REPO / "tools" / "capture"
 HOME = Path.home()
-DEV_DIR = HOME / "tinsley-dev"
+DEV_DIR = Path(os.environ.get("TINSLEY_DEV_DIR") or (HOME / "tinsley-dev")).expanduser()
 DEFAULT_ROOT = DEV_DIR / "g4-realclient"
 DEFAULT_EVIDENCE = DEV_DIR / "g4-evidence" / "realclient"
 DEFAULT_SECRETS = DEV_DIR / "secrets" / "dev-secrets.json"
 PG_BIN = DEV_DIR / "postgresql" / "pgsql" / "bin"
 PSQL = PG_BIN / "psql.exe"
 
+# Machine-local, untracked configuration outside the repository. Optional
+# environment overrides keep tests synthetic and allow non-default layouts.
+LOCAL_CONFIG_ENV = "TINSLEY_REALCLIENT_LOCAL_CONFIG"
+LOCAL_CONFIG_NAME = "realclient-local.json"
+DEFAULT_LOCAL_CONFIG = DEV_DIR / LOCAL_CONFIG_NAME
+PS_SAVED_ENV = "TINSLEY_PS_SAVED_DIR"
+OFFICIAL_SAVED_ENV = "TINSLEY_OFFICIAL_SAVED_DIR"
+PROTECTED_ACCOUNT_IDS_ENV = "TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"
+
 # Dedicated disposable database for real-client acceptance. Never tinsley_dev
 # and never any production database.
 G4_DATABASE = "tinsley_g4_client"
 G4_DB_PREFIX = "tinsley_g4_"
 
-# Client installs. The official Saved directory is protected and must never be
-# used as a source, target or TINSLEY_SAVED_DIR value.
-PS_SAVED = Path(r"<PATCHED_SAVED_DIR>")
-OFFICIAL_SAVED = Path(r"<OFFICIAL_SAVED_DIR>")
+# Client install locations are machine-local configuration, not tracked
+# defaults. Resolve them through PS_SAVED_ENV / OFFICIAL_SAVED_ENV or the
+# trusted local config file (ps_saved_dir / official_saved_dir). The official
+# Saved directory must never be used as a source, target or TINSLEY_SAVED_DIR
+# value; callers fail closed when the locations are not configured.
 
 # Default ports. ps_http is baked into the patched client BaseVersion.ini and
 # the recorder port is advertised to the client through server_info; the other
@@ -362,6 +372,148 @@ def _inside(child: Path, parent: Path) -> bool:
     return c == p or p in c.parents
 
 
+# ---------------------------------------------------------------------------
+# trusted local config / client install locations
+# ---------------------------------------------------------------------------
+
+def local_config_path() -> Path:
+    """Path to the untracked machine-local config (env override or dev dir)."""
+    raw = os.environ.get(LOCAL_CONFIG_ENV)
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw.strip()).expanduser()
+    return DEFAULT_LOCAL_CONFIG
+
+
+def load_local_config(path=None, required: bool = False) -> dict:
+    """Load the trusted local config outside the repository.
+
+    Missing config is returned as ``{}`` unless ``required``; malformed or
+    in-repo config always raises SafetyError (fail closed).
+    """
+    p = Path(path).expanduser() if path else local_config_path()
+    if _inside(p, REPO):
+        raise SafetyError(f"trusted local config must live outside the repository: {p}")
+    if not p.is_file():
+        if required:
+            raise SafetyError(
+                f"trusted local config missing: {p} "
+                f"(set {LOCAL_CONFIG_ENV} or create {LOCAL_CONFIG_NAME} under {DEV_DIR})"
+            )
+        return {}
+    try:
+        doc = read_json(p)
+    except Exception as e:
+        raise SafetyError(f"trusted local config unreadable: {p} ({type(e).__name__})")
+    if not isinstance(doc, dict):
+        raise SafetyError(f"trusted local config must be a JSON object: {p}")
+    return doc
+
+
+def _configured_path(config_key: str, env_var: str, what: str, required: bool = False) -> Path | None:
+    raw = None
+    source = None
+    env_val = os.environ.get(env_var)
+    if isinstance(env_val, str) and env_val.strip():
+        raw = env_val.strip()
+        source = env_var
+    if raw is None:
+        cfg = load_local_config()
+        val = cfg.get(config_key)
+        if isinstance(val, str) and val.strip():
+            raw = val.strip()
+            source = f"{config_key} in {local_config_path()}"
+        elif val is not None:
+            raise SafetyError(f"{config_key} in {local_config_path()} must be a path string")
+    if raw is None:
+        if required:
+            raise SafetyError(
+                f"{what} is not configured: set {env_var} or {config_key} in {local_config_path()}"
+            )
+        return None
+    return Path(raw).expanduser()
+
+
+def ps_saved_dir(required: bool = False) -> Path | None:
+    """Patched private-client Saved directory (allowed) or None if unset."""
+    return _configured_path("ps_saved_dir", PS_SAVED_ENV, "private client Saved directory", required)
+
+
+def official_saved_dir(required: bool = False) -> Path | None:
+    """Official-client Saved directory (protected/refused) or None if unset."""
+    return _configured_path("official_saved_dir", OFFICIAL_SAVED_ENV, "official client Saved directory", required)
+
+
+def _client_saved_dirs():
+    """Return (ps, official, issue) and fail closed when unconfigured."""
+    try:
+        return (
+            ps_saved_dir(required=True),
+            official_saved_dir(required=True),
+            None,
+        )
+    except SafetyError as e:
+        return None, None, str(e)
+
+
+def parse_protected_account_ids(value, source: str = "protected_account_ids") -> list[str]:
+    """Validate a protected-account list (list or comma-separated UUID string)."""
+    if isinstance(value, str):
+        items = [part.strip() for part in value.split(",") if part.strip()]
+    elif isinstance(value, list):
+        items = value
+    else:
+        raise SafetyError(f"{source}: protected_account_ids must be a list of UUIDs or a comma-separated string")
+    if not items:
+        raise SafetyError(f"{source}: protected_account_ids must not be empty")
+    out = []
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            raise SafetyError(f"{source}: protected_account_ids entries must be UUID strings")
+        val = item.strip()
+        if not UUID_RE.match(val):
+            raise SafetyError(f"{source}: invalid protected account UUID entry")
+        low = val.lower()
+        if low not in out:
+            out.append(low)
+    return out
+
+
+def protected_account_ids(
+    rt: dict | None = None,
+    *,
+    required: bool = False,
+    local_config: dict | None = None,
+    config_path=None,
+) -> list[str]:
+    """Union protected account UUIDs from runtime.json and the local config.
+
+    IDs are non-secret but are never printed by callers; the union is returned
+    lowercase/deduplicated. Missing or invalid config fails closed when
+    required.
+    """
+    found: list[str] = []
+    if isinstance(rt, dict) and rt.get("protected_account_ids") is not None:
+        for val in parse_protected_account_ids(
+            rt.get("protected_account_ids"), "runtime.json protected_account_ids"
+        ):
+            if val not in found:
+                found.append(val)
+    cfg = local_config if local_config is not None else load_local_config(config_path)
+    if isinstance(cfg, dict) and cfg.get("protected_account_ids") is not None:
+        for val in parse_protected_account_ids(
+            cfg.get("protected_account_ids"),
+            f"local config {config_path or local_config_path()} protected_account_ids",
+        ):
+            if val not in found:
+                found.append(val)
+    if required and not found:
+        raise SafetyError(
+            "protected_account_ids is not configured: set protected_account_ids in runtime.json "
+            f"or in {local_config_path()} (refusing to start fail-closed)"
+        )
+    return found
+
+
 def root_path_issues(root) -> list:
     """Refusals for an isolated G4 real-client runtime root."""
     issues = []
@@ -372,16 +524,16 @@ def root_path_issues(root) -> list:
         return [f"cannot resolve root: {e}"]
     if _inside(resolved, REPO):
         issues.append(f"runtime root must be outside the repository: {resolved}")
-    if _inside(resolved, OFFICIAL_SAVED) or _inside(resolved, PS_SAVED.parent):
+    ps_saved, official_saved, cfg_issue = _client_saved_dirs()
+    if cfg_issue:
+        issues.append(cfg_issue)
+    if official_saved and _inside(resolved, official_saved):
+        issues.append(f"runtime root must not live inside the official client Saved directory: {resolved}")
+    if ps_saved and _inside(resolved, ps_saved.parent):
         issues.append(f"runtime root must not live inside a client install: {resolved}")
-    low = str(resolved).lower().replace("\\", "/")
     parts = [p.lower() for p in Path(resolved).parts]
-    if (
-        "silverpalacelauncherglobal" in low
-        or "silver palace" in low
-        or any(p in {"saved", "persistentdownloaddir"} for p in parts)
-    ):
-        issues.append(f"runtime root looks like a client Saved/official directory: {resolved}")
+    if any(p in {"saved", "persistentdownloaddir"} for p in parts):
+        issues.append(f"runtime root looks like a client Saved directory: {resolved}")
     if resolved.parent == Path(resolved.anchor) or len(parts) < 3:
         issues.append(f"runtime root is too shallow to be an isolated workspace: {resolved}")
     return issues
@@ -397,11 +549,13 @@ def saved_dir_issues(saved_dir) -> list:
         resolved = sd.resolve()
     except OSError as e:
         return [f"cannot resolve saved dir: {e}"]
-    if _inside(resolved, OFFICIAL_SAVED) or _inside(OFFICIAL_SAVED, resolved):
+    _ps_saved, official_saved, cfg_issue = _client_saved_dirs()
+    if cfg_issue:
+        issues.append(cfg_issue)
+    if official_saved and (
+        _inside(resolved, official_saved) or _inside(official_saved, resolved)
+    ):
         issues.append(f"official client Saved directory is protected and refused: {resolved}")
-    low = str(resolved).lower().replace("\\", "/")
-    if "silverpalacelauncherglobal/silver palace/silverpalace" in low and "silver palace ps" not in low:
-        issues.append(f"saved dir resolves to the official client tree: {resolved}")
     return issues
 
 
@@ -466,11 +620,13 @@ def protected_path_issues(path) -> list[str]:
         return [f"cannot resolve path: {e}"]
     if _inside(resolved, REPO):
         issues.append(f"path must be outside the repository: {resolved}")
-    if _inside(resolved, OFFICIAL_SAVED) or _inside(resolved, PS_SAVED):
+    ps_saved, official_saved, cfg_issue = _client_saved_dirs()
+    if cfg_issue:
+        issues.append(cfg_issue)
+    if official_saved and _inside(resolved, official_saved):
+        issues.append(f"path must not be inside the official client Saved directory: {resolved}")
+    if ps_saved and _inside(resolved, ps_saved):
         issues.append(f"path must not be inside a client Saved directory: {resolved}")
-    low = str(resolved).lower().replace("\\", "/")
-    if "silverpalacelauncherglobal" in low and "silver palace ps/silverpalace/saved" not in low:
-        issues.append(f"path looks like the official client tree: {resolved}")
     return issues
 
 

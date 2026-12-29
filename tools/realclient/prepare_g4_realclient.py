@@ -130,6 +130,8 @@ class Prep:
         self.root = Path(args.root).expanduser()
         self.evidence = Path(args.evidence_dir).expanduser()
         self.sec = None
+        self._protected_account_ids: list[str] = []
+        self._protected_config_ok = False
         self.report = {
             "schema_version": 1,
             "kind": "g4-realclient-prepare-report",
@@ -150,9 +152,35 @@ class Prep:
 
     # -- report helpers ----------------------------------------------------
     def scrub(self, text) -> str:
-        return gc.redact(str(text), self.sec or {}, self._extra_secrets)
+        extra = tuple(self._extra_secrets) + tuple(self._protected_account_ids)
+        return gc.redact(str(text), self.sec or {}, extra)
 
     _extra_secrets: tuple = ()
+
+    def _resolve_protected_accounts(self) -> None:
+        """Load protected account UUIDs from runtime.json/local config, fail closed."""
+        rt_doc = None
+        rt_path = self.root / "runtime.json"
+        if rt_path.is_file():
+            try:
+                rt_doc = json.loads(rt_path.read_text(encoding="utf-8"))
+            except Exception:
+                rt_doc = None
+        try:
+            ids = gc.protected_account_ids(rt=rt_doc, required=True)
+        except gc.SafetyError as e:
+            self._protected_account_ids = []
+            self._protected_config_ok = False
+            self.check("protected_account_ids", False, str(e))
+            return
+        self._protected_account_ids = ids
+        self._protected_config_ok = True
+        self.check(
+            "protected_account_ids",
+            True,
+            f"{len(ids)} protected account id(s) configured (values not shown; "
+            f"passed to Blueprint through {gc.PROTECTED_ACCOUNT_IDS_ENV})",
+        )
 
     def warn(self, msg: str) -> None:
         self.report["warnings"].append(self.scrub(msg))
@@ -183,6 +211,11 @@ class Prep:
         self.sec = sec
 
         self._check_repo()
+        self._resolve_protected_accounts()
+        if not self._protected_config_ok:
+            # Fail closed before any stage/database/account mutation.
+            self._finish({}, {"chosen": None, "probes": []}, {})
+            return 1
         self._check_paths()
         if sec is not None:
             self._check_secrets(sec)
@@ -453,12 +486,22 @@ class Prep:
             pres = {"ok": False, "failures": [f"pak key analysis failed: {e}"], "valid_key_count": 0}
         saved_ok = None
         saved_detail = {}
-        if gc.PS_SAVED.is_dir():
-            vres = ae.check_version_compat(data_dir, mres, saved_dir=str(gc.PS_SAVED))
-            pkg = ae.check_saved_packages(str(gc.PS_SAVED), mres)
+        try:
+            ps_saved = gc.ps_saved_dir()
+        except gc.SafetyError as e:
+            ps_saved = None
+            self.warn(f"client Saved dir configuration invalid: {e}")
+        try:
+            official_saved = gc.official_saved_dir()
+        except gc.SafetyError as e:
+            official_saved = None
+            self.warn(f"official client Saved dir configuration invalid: {e}")
+        if ps_saved is not None and ps_saved.is_dir():
+            vres = ae.check_version_compat(data_dir, mres, saved_dir=str(ps_saved))
+            pkg = ae.check_saved_packages(str(ps_saved), mres)
             saved_ok = bool(vres["ok"] and pkg["ok"])
             saved_detail = {
-                "saved_dir": str(gc.PS_SAVED),
+                "saved_dir": str(ps_saved),
                 "client_version": vres.get("client_version"),
                 "content_generation": vres.get("content_generation"),
                 "package_files_local": pkg.get("local_count"),
@@ -469,8 +512,15 @@ class Prep:
                 self.warn("private client Saved dir inspected read-only; prepare does not write to it")
             else:
                 self.check("client_saved_compat", False, "; ".join(saved_detail["failures"])[:500])
+        elif ps_saved is None:
+            self.warn(
+                "private client Saved dir is not configured "
+                f"(set {gc.PS_SAVED_ENV} or ps_saved_dir in {gc.local_config_path()}); "
+                "client compatibility with an installed build not verified"
+            )
+            self.remaining("Configure the patched private client Saved directory and run the live resource check.")
         else:
-            self.warn(f"private client Saved dir not found ({gc.PS_SAVED}); client compatibility with an installed build not verified")
+            self.warn(f"private client Saved dir not found ({ps_saved}); client compatibility with an installed build not verified")
             self.remaining("Confirm the client build that will be launched (patched private client, not the official launcher) and run the live resource check.")
         ok = bool(mres.get("ok") and pres.get("ok") and (saved_ok is None or saved_ok))
         self.report["client_compat"] = {
@@ -484,7 +534,7 @@ class Prep:
             "manifest_failures": (mres.get("failures") or [])[:6],
             "pak_key_failures": (pres.get("failures") or [])[:6],
             "saved_dir": saved_detail,
-            "official_saved_present": gc.OFFICIAL_SAVED.exists(),
+            "official_saved_present": bool(official_saved and official_saved.exists()),
             "official_saved_used": False,
         }
         self.check(
@@ -1043,6 +1093,8 @@ class Prep:
                 "welcome_template": self.report.get("welcome_template"),
                 "schema_version": (self.report.get("db_health") or {}).get("schema_version"),
             }
+        if self._protected_account_ids:
+            rt["protected_account_ids"] = list(self._protected_account_ids)
         if self.mode == "prepare":
             # Rewrite the non-secret runtime file for the freshly prepared layout.
             rt["updated_utc"] = gc.iso_utc()

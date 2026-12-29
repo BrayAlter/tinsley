@@ -313,7 +313,9 @@ def validate_full_limits(
 # ---------------------------------------------------------------------------
 
 DEFAULT_DB_EXE = ROOT / "target/debug/tinsley-db.exe"
-DEFAULT_BASELINE_RESULT = "<USER_HOME>/tinsley-dev/g2-evidence/alpha-g1-sweep-result-2.json"
+DEFAULT_BASELINE_RESULT = os.environ.get("TINSLEY_BASELINE_RESULT") or str(
+    Path.home() / "tinsley-dev" / "g2-evidence" / "alpha-g1-sweep-result-2.json"
+)
 DB_POLICY = "operator_only"
 DB_ACTOR = "operator:g4-sweep"
 DB_SECOND_LOGIN_POLICIES = ("takeover", "reject")

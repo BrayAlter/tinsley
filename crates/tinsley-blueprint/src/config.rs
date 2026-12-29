@@ -266,27 +266,135 @@ pub struct Config {
     pub bootstrap_password: Option<String>,
     /// Explicit database-mode gate (disabled by default; default file mode unchanged).
     pub db: DbModeConfig,
-    /// Account UUIDs that database-mode account mutations must never target.
-    /// Always includes the protected owner account; extra UUIDs can be added
-    /// through `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` (comma-separated).
-    pub protected_account_ids: Vec<String>,
+    /// Installation-specific account UUIDs that database-mode account mutations
+    /// must never target. Loaded from `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS`;
+    /// missing or malformed configuration is recorded as a fail-closed error.
+    pub protected_accounts: ProtectedAccountsConfig,
 }
 
-/// Owner account UUID that database-mode account mutations must never modify.
-pub const DEFAULT_PROTECTED_ACCOUNT_ID: &str = "<SESSION01_ACCOUNT_UUID>";
+/// Installation-specific protected-account configuration.
+///
+/// Protected owner identity is never hardcoded in source. The list is supplied
+/// at runtime through `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` as a non-empty,
+/// comma-separated list of canonical UUIDs. Missing, empty or malformed values
+/// put the configuration into an error state; account mutations then fail
+/// closed instead of silently running without owner protection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProtectedAccountsConfig {
+    ids: Vec<String>,
+    error: Option<String>,
+}
 
-fn parse_protected_account_ids(raw: Option<&str>) -> Vec<String> {
-    let mut ids = vec![DEFAULT_PROTECTED_ACCOUNT_ID.to_string()];
-    for part in raw.unwrap_or("").split(',') {
-        let v = part.trim().to_ascii_lowercase();
-        if v.is_empty() || v.len() > 64 || v.chars().any(|c| !c.is_ascii_hexdigit() && c != '-') {
-            continue;
-        }
-        if !ids.contains(&v) {
-            ids.push(v);
+impl ProtectedAccountsConfig {
+    pub const ENV_VAR: &'static str = "TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS";
+
+    /// Parse and validate raw environment input. Never echoes the raw value in
+    /// the error so arbitrary process environment content is not logged.
+    pub fn from_raw(raw: Option<&str>) -> Self {
+        match parse_protected_account_ids(raw) {
+            Ok(ids) => Self { ids, error: None },
+            Err(error) => Self {
+                ids: Vec::new(),
+                error: Some(error),
+            },
         }
     }
-    ids
+
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// True only when a valid non-empty protected-account list is configured.
+    pub fn is_valid(&self) -> bool {
+        self.error.is_none() && !self.ids.is_empty()
+    }
+
+    pub fn contains(&self, account_id: &str) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
+        let id = account_id.trim().to_ascii_lowercase();
+        !id.is_empty() && self.ids.iter().any(|p| p == &id)
+    }
+
+    pub fn to_diagnostic_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "valid": self.is_valid(),
+            "configured": self.error.is_none(),
+            "count": self.ids.len(),
+            "env_var": Self::ENV_VAR,
+            "error": self.error,
+        })
+    }
+}
+
+fn is_canonical_uuid(value: &str) -> bool {
+    if value.len() != 36 {
+        return false;
+    }
+    value.char_indices().all(|(idx, ch)| match idx {
+        8 | 13 | 18 | 23 => ch == '-',
+        _ => ch.is_ascii_hexdigit(),
+    })
+}
+
+fn parse_protected_account_ids(raw: Option<&str>) -> Result<Vec<String>, String> {
+    let raw = raw.ok_or_else(|| {
+        format!(
+            "{} is not configured; set it to the installation owner account UUID (or a comma-separated list of canonical UUIDs); account mutations fail closed",
+            ProtectedAccountsConfig::ENV_VAR
+        )
+    })?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(format!(
+            "{} is empty; set it to the installation owner account UUID (or a comma-separated list of canonical UUIDs); account mutations fail closed",
+            ProtectedAccountsConfig::ENV_VAR
+        ));
+    }
+    if raw.len() > 4096 {
+        return Err(format!(
+            "{} is malformed (value too long); account mutations fail closed",
+            ProtectedAccountsConfig::ENV_VAR
+        ));
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for (index, part) in raw.split(',').enumerate() {
+        let value = part.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            return Err(format!(
+                "{} is malformed (entry {} is empty); expected a comma-separated list of canonical UUIDs; account mutations fail closed",
+                ProtectedAccountsConfig::ENV_VAR,
+                index + 1
+            ));
+        }
+        if !is_canonical_uuid(&value) {
+            return Err(format!(
+                "{} is malformed (entry {} is not a canonical UUID); account mutations fail closed",
+                ProtectedAccountsConfig::ENV_VAR,
+                index + 1
+            ));
+        }
+        if ids.contains(&value) {
+            return Err(format!(
+                "{} is malformed (entry {} duplicates an earlier UUID); account mutations fail closed",
+                ProtectedAccountsConfig::ENV_VAR,
+                index + 1
+            ));
+        }
+        ids.push(value);
+    }
+    if ids.is_empty() {
+        return Err(format!(
+            "{} is empty; account mutations fail closed",
+            ProtectedAccountsConfig::ENV_VAR
+        ));
+    }
+    Ok(ids)
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -404,6 +512,18 @@ impl Config {
             );
         }
 
+        let protected_accounts = ProtectedAccountsConfig::from_raw(
+            env::var(ProtectedAccountsConfig::ENV_VAR).ok().as_deref(),
+        );
+        if db.enabled {
+            if let Some(error) = protected_accounts.error() {
+                tracing::warn!(
+                    %error,
+                    "Blueprint protected-account configuration is invalid; database-mode account mutations fail closed"
+                );
+            }
+        }
+
         Ok(Self {
             environment,
             host: var("TINSLEY_BLUEPRINT_HOST", "127.0.0.1"),
@@ -431,16 +551,20 @@ impl Config {
             probe_system: var_opt("TINSLEY_BLUEPRINT_DISABLE_SYS_PROBE").is_none(),
             bootstrap_password: var_opt("TINSLEY_BLUEPRINT_OWNER_PASSWORD"),
             db,
-            protected_account_ids: parse_protected_account_ids(
-                var_opt("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS").as_deref(),
-            ),
+            protected_accounts,
         })
     }
 
     /// True when database-mode account mutations must refuse this account id.
+    /// Returns false when the protected-account configuration is invalid; callers
+    /// must check `protected_account_config_error()` first so mutations fail closed.
     pub fn is_protected_account(&self, account_id: &str) -> bool {
-        let id = account_id.trim().to_ascii_lowercase();
-        !id.is_empty() && self.protected_account_ids.iter().any(|p| p == &id)
+        self.protected_accounts.contains(account_id)
+    }
+
+    /// Configuration error for protected-account mutations, if any.
+    pub fn protected_account_config_error(&self) -> Option<&str> {
+        self.protected_accounts.error()
     }
 
     pub fn from_env() -> Self {
@@ -471,7 +595,9 @@ impl Config {
             probe_system: false,
             bootstrap_password: var_opt("TINSLEY_BLUEPRINT_OWNER_PASSWORD"),
             db: DbModeConfig::default(),
-            protected_account_ids: vec![DEFAULT_PROTECTED_ACCOUNT_ID.to_string()],
+            protected_accounts: ProtectedAccountsConfig::from_raw(
+                env::var(ProtectedAccountsConfig::ENV_VAR).ok().as_deref(),
+            ),
         }
     }
 
@@ -701,5 +827,79 @@ mod tests {
         let err = Config::resolve_bp_dir(&data, Some(&other)).unwrap_err();
         assert!(err.contains("TINSLEY_BLUEPRINT_DATA_DIR"), "error: {err}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_account_config_missing_or_empty_fails_closed() {
+        let missing = ProtectedAccountsConfig::from_raw(None);
+        assert!(!missing.is_valid());
+        assert!(missing.ids().is_empty());
+        let err = missing.error().expect("missing config error");
+        assert!(err.contains("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"), "{err}");
+        assert!(err.contains("not configured"), "{err}");
+        assert!(err.contains("fail closed"), "{err}");
+        assert!(!missing.contains("00000000-0000-4000-8000-000000000001"));
+
+        for raw in [Some(""), Some("   "), Some("\t\n")] {
+            let empty = ProtectedAccountsConfig::from_raw(raw);
+            assert!(!empty.is_valid(), "raw {raw:?}");
+            assert!(empty.ids().is_empty());
+            let err = empty.error().expect("empty config error");
+            assert!(err.contains("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"), "{err}");
+            assert!(err.contains("empty"), "{err}");
+            assert!(err.contains("fail closed"), "{err}");
+        }
+    }
+
+    #[test]
+    fn protected_account_config_rejects_malformed_entries_strictly() {
+        let malformed = [
+            "not-a-uuid",
+            "00000000-0000-4000-8000-000000000001,",
+            ",00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000001,,00000000-0000-4000-8000-000000000002",
+            "00000000000040008000000000000001",
+            "00000000-0000-4000-8000-00000000000g",
+            "00000000-0000-4000-8000-000000000001-extra",
+            "00000000-0000-4000-8000-000000000001,not-a-uuid",
+            "00000000-0000-4000-8000-000000000001,00000000-0000-4000-8000-000000000001",
+        ];
+        for raw in malformed {
+            let cfg = ProtectedAccountsConfig::from_raw(Some(raw));
+            assert!(!cfg.is_valid(), "must reject {raw:?}");
+            assert!(cfg.ids().is_empty(), "must expose no ids on error: {raw:?}");
+            let err = cfg.error().expect("malformed error");
+            assert!(err.contains("TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"), "{err}");
+            assert!(err.contains("fail closed"), "{err}");
+            // Raw environment content is never echoed back.
+            assert!(!err.contains("not-a-uuid"), "{err}");
+        }
+    }
+
+    #[test]
+    fn protected_account_config_accepts_multiple_canonical_uuids_and_normalizes() {
+        let first = "00000000-0000-4000-8000-000000000001";
+        let second = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
+        let raw = format!("  {first} , {second}  ");
+        let cfg = ProtectedAccountsConfig::from_raw(Some(&raw));
+        assert!(cfg.is_valid(), "{:?}", cfg.error());
+        assert!(cfg.error().is_none());
+        assert_eq!(
+            cfg.ids(),
+            &[
+                first.to_string(),
+                second.to_ascii_lowercase(),
+            ]
+        );
+        assert!(cfg.contains(first));
+        assert!(cfg.contains(&first.to_ascii_uppercase()));
+        assert!(cfg.contains(&second.to_ascii_lowercase()));
+        assert!(!cfg.contains("00000000-0000-4000-8000-000000000003"));
+        assert!(!cfg.contains(""));
+        let diag = cfg.to_diagnostic_json();
+        assert_eq!(diag["valid"], true);
+        assert_eq!(diag["count"], 2);
+        assert_eq!(diag["env_var"], "TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS");
+        assert!(diag["error"].is_null());
     }
 }

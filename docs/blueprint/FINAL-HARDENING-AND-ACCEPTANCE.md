@@ -462,7 +462,7 @@ after verification.
 - To recreate an isolated preview, use the staged QA data directory and ports
   18798/49100–49103 with `TINSLEY_BLUEPRINT_ENVIRONMENT=isolated`; an example launcher
   and evidence scripts live in local scratch
-  `<USER_HOME>/AppData/Local/hermes/cache/scratch/blueprint-final/`
+  `$HOME/AppData/Local/hermes/cache/scratch/blueprint-final/`
   (`start_qa.py` builds the staged copy and starts with `DETACHED_PROCESS`; `stop_qa.py`
   terminates only the recorded QA PID/tree).
 - Branch: `feature/phase-ii-blueprint`. Implementation commit: `04a837b`

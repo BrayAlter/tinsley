@@ -46,10 +46,25 @@ fn require_account_api<'a>(rt: &'a db::DbRuntime) -> ApiResult<&'a db::AccountAp
     Ok(api)
 }
 
-/// Fail closed when a mutation targets a protected account (the owner account
-/// is always protected; extra UUIDs can be configured). This check runs before
-/// any server API request, audit write or state change.
+/// Fail closed when the installation-specific protected-account configuration
+/// is missing or malformed. No account mutation is allowed to proceed in that
+/// state, so a misconfigured runtime can never silently run without owner
+/// protection.
+fn require_protection_config(st: &AppState) -> ApiResult<()> {
+    if let Some(error) = st.cfg.protected_account_config_error() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "PROTECTED_ACCOUNT_CONFIG_INVALID",
+            format!("account mutation protection is misconfigured: {error}; account mutations fail closed"),
+        ));
+    }
+    Ok(())
+}
+
+/// Fail closed when a mutation targets a configured protected account. This
+/// check runs before any server API request, audit write or state change.
 fn require_mutable_account(st: &AppState, account_id: &str) -> ApiResult<()> {
+    require_protection_config(st)?;
     if st.cfg.is_protected_account(account_id) {
         return Err(ApiError::new(
             axum::http::StatusCode::CONFLICT,
@@ -122,7 +137,8 @@ pub async fn list(
         "database_mode": true,
         "source": "game.v_account_summary",
         "account_api_configured": rt.account_api_configured(),
-        "protected_accounts": st.cfg.protected_account_ids,
+        "protected_accounts": st.cfg.protected_accounts.ids(),
+        "protected_account_config": st.cfg.protected_accounts.to_diagnostic_json(),
     })))
 }
 
@@ -138,6 +154,12 @@ pub async fn detail(
     };
     let mut out = db::account_detail_json(rt.pool(), account_id, base).await?;
     annotate_protected(&st, &mut out);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "protected_account_config".into(),
+            st.cfg.protected_accounts.to_diagnostic_json(),
+        );
+    }
     Ok(Json(out))
 }
 
@@ -157,6 +179,7 @@ pub async fn set_status(
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
     let rt = require_db(&st)?;
+    require_protection_config(&st)?;
     let account_id = parse_account_id(&id)?;
     let action = req.action.trim().to_ascii_lowercase();
     if !matches!(action.as_str(), "suspend" | "restore" | "disable" | "delete") {
@@ -215,6 +238,7 @@ pub async fn revoke_sessions(
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
     let rt = require_db(&st)?;
+    require_protection_config(&st)?;
     let account_id = parse_account_id(&id)?;
     require_mutable_account(&st, &account_id)?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
@@ -259,6 +283,7 @@ pub async fn credential_reset(
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
     let rt = require_db(&st)?;
+    require_protection_config(&st)?;
     let account_id = parse_account_id(&id)?;
     require_mutable_account(&st, &account_id)?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
@@ -329,6 +354,7 @@ pub async fn create_account(
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
     let rt = require_db(&st)?;
+    require_protection_config(&st)?;
     if req.confirm != "CREATE ACCOUNT" {
         return Err(ApiError::bad_request("confirm must be \"CREATE ACCOUNT\""));
     }
@@ -434,6 +460,7 @@ pub async fn create_invite(
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
     let rt = require_db(&st)?;
+    require_protection_config(&st)?;
     if req.confirm != "CREATE INVITE CODE" {
         return Err(ApiError::bad_request(
             "confirm must be \"CREATE INVITE CODE\"",

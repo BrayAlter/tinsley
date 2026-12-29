@@ -23,20 +23,20 @@ Run from the repository root (Python 3.14, standard library only):
 # Read-only inventory (no database import).
 python tools/migration/legacy_migrate.py inventory \
   --data-dir data \
-  --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy
+  --out-dir $HOME/tinsley-dev/g2-evidence/legacy
 
 # Full dry-run: inventory + normalized candidate manifest + quarantine +
 # reconciliation checks. Writes only under --out-dir.
 python tools/migration/legacy_migrate.py dry-run \
   --data-dir data \
-  --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy
+  --out-dir $HOME/tinsley-dev/g2-evidence/legacy
 
 # Re-scan and reconcile, comparing hashes against a prior report. If
 # --report is omitted, <out-dir>/dry-run-report.json is used when present.
 python tools/migration/legacy_migrate.py reconcile \
   --data-dir data \
-  --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy \
-  --report <USER_HOME>/tinsley-dev/g2-evidence/legacy/dry-run-report.json
+  --out-dir $HOME/tinsley-dev/g2-evidence/legacy \
+  --report $HOME/tinsley-dev/g2-evidence/legacy/dry-run-report.json
 
 # Read-only inspection of one entry or account (prints JSON, writes nothing).
 python tools/migration/legacy_migrate.py inspect --data-dir data --name prog_.json
@@ -204,20 +204,20 @@ tooling; the G2 commands above are unchanged.
 ```bash
 # Build per-account schema_version 1 runtime envelopes + manifest.
 python tools/migration/legacy_migrate.py build-envelopes \
-  --data-dir data --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3 \
+  --data-dir data --out-dir $HOME/tinsley-dev/g2-evidence/legacy-g3 \
   [--account-map account-map.json] [--strict]
 
 # Dry-run only: list tinsley-db g3-import-state commands (never executed).
 python tools/migration/legacy_migrate.py plan-import \
-  --manifest <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/manifest.json \
-  --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/plan
+  --manifest $HOME/tinsley-dev/g2-evidence/legacy-g3/manifest.json \
+  --out-dir $HOME/tinsley-dev/g2-evidence/legacy-g3/plan
 
 # Reconcile source envelopes against state files/dir/export (no DB or secrets
 # required); optional --db-url uses read-only psql.
 python tools/migration/legacy_migrate.py reconcile-state \
-  --manifest <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/manifest.json \
-  --state-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3 \
-  --out-dir <USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/reconcile
+  --manifest $HOME/tinsley-dev/g2-evidence/legacy-g3/manifest.json \
+  --state-dir $HOME/tinsley-dev/g2-evidence/legacy-g3 \
+  --out-dir $HOME/tinsley-dev/g2-evidence/legacy-g3/reconcile
 ```
 
 `build-envelopes` writes `envelopes/<account_key>.json`, `manifest.json` and

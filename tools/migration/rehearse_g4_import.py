@@ -79,10 +79,12 @@ import legacy_migrate as lm  # noqa: E402
 
 REPORT_SCHEMA = "g4-migration-rehearsal-report-v1"
 DEFAULT_DATABASE = "tinsley_g4_rehearsal"
-DEFAULT_EVIDENCE_DIR = "<USER_HOME>/tinsley-dev/g4-evidence/migration"
-DEFAULT_SECRETS_FILE = "<USER_HOME>/tinsley-dev/secrets/dev-secrets.json"
-DEFAULT_PG_BIN = "<USER_HOME>/tinsley-dev/postgresql/pgsql/bin"
-DEFAULT_ISOLATED_MANIFEST = "<USER_HOME>/tinsley-dev/g2-evidence/legacy-g3/manifest.json"
+TINSLEY_DEV_DIR = Path(os.environ.get("TINSLEY_DEV_DIR") or (Path.home() / "tinsley-dev")).expanduser()
+DEFAULT_EVIDENCE_DIR = str(TINSLEY_DEV_DIR / "g4-evidence" / "migration")
+DEFAULT_SECRETS_FILE = str(TINSLEY_DEV_DIR / "secrets" / "dev-secrets.json")
+DEFAULT_PG_BIN = str(TINSLEY_DEV_DIR / "postgresql" / "pgsql" / "bin")
+DEFAULT_ISOLATED_MANIFEST = str(TINSLEY_DEV_DIR / "g2-evidence" / "legacy-g3" / "manifest.json")
+DEFAULT_BACKUP_DIR = str(TINSLEY_DEV_DIR / "backups" / "g4-rehearsal")
 RESERVED_DATABASES = frozenset({"tinsley_dev", "postgres", "template0", "template1"})
 RECREATE_PREFIX = "tinsley_g4_rehearsal"
 DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,63}$")
@@ -3043,7 +3045,7 @@ def build_parser() -> argparse.ArgumentParser:
              "starting with tinsley_g4_rehearsal (DROP DATABASE ... WITH (FORCE))",
     )
     ap.add_argument("--evidence-dir", default=DEFAULT_EVIDENCE_DIR)
-    ap.add_argument("--backup-dir", default="<USER_HOME>/tinsley-dev/backups/g4-rehearsal")
+    ap.add_argument("--backup-dir", default=DEFAULT_BACKUP_DIR)
     ap.add_argument("--pg-bin", default=DEFAULT_PG_BIN)
     ap.add_argument("--tinsley-db", default=str(REPO_ROOT / "target" / "debug" / "tinsley-db.exe"))
     ap.add_argument("--tinsley-tools", default=str(REPO_ROOT / "target" / "debug" / "tinsley-tools.exe"))

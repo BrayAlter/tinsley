@@ -89,8 +89,8 @@ def process_map():
 
 
 def client_pids(procs):
-    # SilverPalaceClient.exe and SilverPalaceClient-Win64-Shipping.exe; not
-    # <GAME_INSTALL_ROOT> / SilverPalaceMonitorGlobal.
+    # SilverPalaceClient.exe and SilverPalaceClient-Win64-Shipping.exe; never
+    # the launcher or monitor helper processes.
     return sorted(pid for pid, name in procs.items() if name.lower().startswith("silverpalaceclient"))
 
 

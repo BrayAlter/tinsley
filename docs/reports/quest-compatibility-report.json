@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "sources": {
-    "data_dir": "<USER_HOME>\\silver-palace-ps\\data",
-    "src_dir": "<USER_HOME>\\silver-palace-ps\\crates\\tinsley-server\\src",
-    "matrix": "<USER_HOME>\\silver-palace-ps\\tools\\capture\\quest_support_matrix.json"
+    "data_dir": "$HOME/silver-palace-ps/data",
+    "src_dir": "$HOME/silver-palace-ps/crates/tinsley-server/src",
+    "matrix": "$HOME/silver-palace-ps/tools/capture/quest_support_matrix.json"
   },
   "counts": {
     "tasks": 910,

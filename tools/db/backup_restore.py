@@ -84,7 +84,10 @@ SCRATCH_PREFIX = "tinsley_g2_restore_"
 SCRATCH_RE = re.compile(r"^tinsley_g2_restore_[a-z0-9_]{1,40}$")
 DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,63}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-DEFAULT_PG_BIN = Path("<USER_HOME>/tinsley-dev/postgresql/pgsql/bin")
+DEFAULT_PG_BIN = Path(
+    os.environ.get("TINSLEY_PG_BIN")
+    or (Path.home() / "tinsley-dev" / "postgresql" / "pgsql" / "bin")
+).expanduser()
 
 # The dev cluster's tinsley_backup role is created NOINHERIT, so membership in
 # the predefined pg_read_all_data role is not inherited automatically. Backup

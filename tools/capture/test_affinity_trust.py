@@ -5,7 +5,7 @@ Run against an isolated local test server built from the same commit with an
 isolated data directory copy (never point this at the public data directory):
 
   python tools/capture/test_affinity_trust.py --port 41123 --http-port 8123 \
-      --data-dir <USER_HOME>/AppData/Local/hermes/cache/scratch/tinsley-w6-data
+      --data-dir <scratch>/tinsley-w6-data
 
 Coverage:
   * eligible claim grants the unlocked P_AffinityLevel.Reward row and returns

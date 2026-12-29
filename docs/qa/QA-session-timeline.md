@@ -2,7 +2,7 @@
 
 Evidence: `captures/mitm-1798344133-2.timeline.json` (main), `captures/mitm-1798344016-1.timeline.json`
 (pre-session), `captures/mitm-1798347086-3.timeline.json` (reconnect), `data/recorder.log`,
-`data/tasks.json`, `data/collection.json`. Account tester5 UID <ROLE_ID_REDACTED>; client 1.0.1.16.
+`data/tasks.json`, `data/collection.json`. Account tester5 UID <tester5-role-id>; client 1.0.1.16.
 
 ## Session envelope (wall clock +08, from recorder.log epoch tags)
 
