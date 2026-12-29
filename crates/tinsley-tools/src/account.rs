@@ -416,12 +416,8 @@ async fn run_db(cmd: AccountCmd) -> Result<(), String> {
             if !(1..=7 * 24 * 3600).contains(&expires_in_seconds) {
                 return Err("--expires-in-seconds must be in 1..=604800".into());
             }
-            let revoked = store
-                .revoke_account_sessions(id, &actor)
-                .await
-                .map_err(|e| store_err(&e))?;
-            let ticket = store
-                .issue_enrollment_ticket(
+            let outcome = store
+                .credential_reset(
                     &actor,
                     id,
                     Duration::from_secs(expires_in_seconds),
@@ -429,13 +425,14 @@ async fn run_db(cmd: AccountCmd) -> Result<(), String> {
                 )
                 .await
                 .map_err(|e| store_err(&e))?;
+            let ticket = outcome.ticket;
             json!({
                 "account_id": ticket.account_id.to_string(),
                 "ticket_id": ticket.ticket_id,
                 "ticket": ticket.token,
                 "expires_at": ticket.expires_at,
                 "must_change": ticket.must_change,
-                "sessions_revoked": revoked,
+                "sessions_revoked": outcome.sessions_revoked,
                 "ticket_shown_once": true,
             })
         }
