@@ -4,11 +4,14 @@
 //! salt, 32-byte output. Passwords are never logged, formatted or returned in
 //! errors; only the PHC string is stored.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
+use tokio::sync::Semaphore;
 
 use crate::error::StoreError;
 
@@ -19,6 +22,106 @@ pub const ARGON2_T_COST: u32 = 3;
 pub const ARGON2_P_COST: u32 = 1;
 pub const ARGON2_SALT_LEN: usize = 16;
 pub const ARGON2_OUTPUT_LEN: usize = 32;
+
+/// Process-wide cap on concurrently executing expensive password operations
+/// (hash, verify and dummy-verify). Each Argon2id call allocates ~64 MiB, so
+/// this bounds both CPU and peak memory during authentication bursts.
+pub const PASSWORD_MAX_CONCURRENT_OPS: usize = 4;
+/// Maximum time a caller waits for a password-operation permit before the
+/// operation fails closed (hash: retryable conflict; verify: false).
+pub const PASSWORD_OP_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Internal failure modes for a bounded password operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PasswordOpError {
+    /// No permit became available within the gate timeout.
+    CapacityTimeout,
+    /// The blocking worker failed (e.g. panicked/cancelled).
+    WorkerFailed,
+}
+
+/// Bounded semaphore + timeout gate around blocking password operations.
+/// A permit is held until the blocking closure finishes, so queued work is
+/// bounded rather than piling up inside `spawn_blocking`.
+pub(crate) struct PasswordGate {
+    semaphore: Arc<Semaphore>,
+    acquire_timeout: Duration,
+    limit: usize,
+    in_flight: Arc<AtomicUsize>,
+    max_in_flight: Arc<AtomicUsize>,
+}
+
+struct InFlightGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl PasswordGate {
+    pub(crate) fn new(limit: usize, acquire_timeout: Duration) -> Self {
+        let limit = limit.max(1);
+        Self {
+            semaphore: Arc::new(Semaphore::new(limit)),
+            acquire_timeout,
+            limit,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            max_in_flight: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn max_in_flight(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn run<T, F>(&self, op: F) -> Result<T, PasswordOpError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let permit = match tokio::time::timeout(
+            self.acquire_timeout,
+            Arc::clone(&self.semaphore).acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => return Err(PasswordOpError::WorkerFailed),
+            Err(_) => return Err(PasswordOpError::CapacityTimeout),
+        };
+        let in_flight = Arc::clone(&self.in_flight);
+        let max_in_flight = Arc::clone(&self.max_in_flight);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            max_in_flight.fetch_max(now, Ordering::SeqCst);
+            let _guard = InFlightGuard {
+                counter: Arc::clone(&in_flight),
+            };
+            op()
+        })
+        .await
+        .map_err(|_| PasswordOpError::WorkerFailed)
+    }
+}
+
+fn password_gate() -> &'static PasswordGate {
+    static GATE: OnceLock<PasswordGate> = OnceLock::new();
+    GATE.get_or_init(|| PasswordGate::new(PASSWORD_MAX_CONCURRENT_OPS, PASSWORD_OP_ACQUIRE_TIMEOUT))
+}
 
 /// A small deny-list; policy is length-first, not composition rules.
 const COMMON_PASSWORDS: &[&str] = &[
@@ -83,10 +186,24 @@ pub fn hash_password_blocking(password: &str) -> Result<String, StoreError> {
 
 /// Hash a password off the async runtime.
 pub async fn hash_password(password: &str) -> Result<String, StoreError> {
+    hash_password_with_gate(password_gate(), password).await
+}
+
+async fn hash_password_with_gate(
+    gate: &PasswordGate,
+    password: &str,
+) -> Result<String, StoreError> {
     let owned = password.to_owned();
-    tokio::task::spawn_blocking(move || hash_password_blocking(&owned))
-        .await
-        .map_err(|e| StoreError::Config(format!("password hashing task failed: {e}")))?
+    match gate.run(move || hash_password_blocking(&owned)).await {
+        Ok(Ok(phc)) => Ok(phc),
+        Ok(Err(e)) => Err(e),
+        Err(PasswordOpError::CapacityTimeout) => Err(StoreError::Conflict(
+            "password operation capacity exhausted; retry".into(),
+        )),
+        Err(PasswordOpError::WorkerFailed) => {
+            Err(StoreError::Config("password hashing task failed".into()))
+        }
+    }
 }
 
 /// Synchronous constant-time verify against a stored PHC string.
@@ -99,11 +216,16 @@ pub fn verify_password_blocking(password: &str, phc: &str) -> bool {
     }
 }
 
-/// Verify a password off the async runtime.
+/// Verify a password off the async runtime. Capacity timeouts fail closed
+/// (`false`, i.e. indistinguishable from invalid credentials).
 pub async fn verify_password(password: &str, phc: &str) -> bool {
+    verify_password_with_gate(password_gate(), password, phc).await
+}
+
+async fn verify_password_with_gate(gate: &PasswordGate, password: &str, phc: &str) -> bool {
     let pw = password.to_owned();
     let phc = phc.to_owned();
-    tokio::task::spawn_blocking(move || verify_password_blocking(&pw, &phc))
+    gate.run(move || verify_password_blocking(&pw, &phc))
         .await
         .unwrap_or(false)
 }
@@ -125,11 +247,16 @@ fn dummy_phc() -> &'static str {
 }
 
 /// Verify against the fixed dummy hash with the same parameters and cost, so
-/// unknown usernames and wrong passwords have comparable timing.
+/// unknown usernames and wrong passwords have comparable timing. The dummy
+/// hash is built lazily inside the bounded blocking worker (never on an async
+/// runtime thread) and consumes the same permit as a real verification.
 pub async fn verify_dummy_password(password: &str) -> bool {
+    verify_dummy_password_with_gate(password_gate(), password).await
+}
+
+async fn verify_dummy_password_with_gate(gate: &PasswordGate, password: &str) -> bool {
     let pw = password.to_owned();
-    let phc = dummy_phc().to_owned();
-    tokio::task::spawn_blocking(move || verify_password_blocking(&pw, &phc))
+    gate.run(move || verify_password_blocking(&pw, dummy_phc()))
         .await
         .unwrap_or(false)
 }
@@ -196,5 +323,142 @@ mod tests {
     fn malformed_phc_fails_closed() {
         assert!(!verify_password_blocking("whatever", "not-a-phc"));
         assert!(!verify_password_blocking("whatever", ""));
+    }
+
+    #[test]
+    fn password_gate_defaults_and_argon2_parameters_are_fixed() {
+        assert_eq!(PASSWORD_MAX_CONCURRENT_OPS, 4);
+        assert_eq!(PASSWORD_OP_ACQUIRE_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(password_gate().limit(), PASSWORD_MAX_CONCURRENT_OPS);
+        assert_eq!(ARGON2_M_COST_KIB, 65_536);
+        assert_eq!(ARGON2_T_COST, 3);
+        assert_eq!(ARGON2_P_COST, 1);
+        assert_eq!(ARGON2_SALT_LEN, 16);
+        assert_eq!(ARGON2_OUTPUT_LEN, 32);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn password_gate_bounds_in_flight_ops_without_deadlock() {
+        use std::sync::{Condvar, Mutex};
+
+        let gate = Arc::new(PasswordGate::new(2, Duration::from_secs(5)));
+        let started = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let released = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let gate = Arc::clone(&gate);
+            let started = Arc::clone(&started);
+            let released = Arc::clone(&released);
+            handles.push(tokio::spawn(async move {
+                gate.run(move || {
+                    let (lock, cv) = &*started;
+                    {
+                        let mut n = lock.lock().unwrap();
+                        *n += 1;
+                        cv.notify_all();
+                    }
+                    let (lock, cv) = &*released;
+                    let mut done = lock.lock().unwrap();
+                    while !*done {
+                        done = cv.wait(done).unwrap();
+                    }
+                    "ok"
+                })
+                .await
+            }));
+        }
+
+        // Wait until both permits are demonstrably occupied by blocked work.
+        let (lock, cv) = &*started;
+        let mut n = lock.lock().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while *n < 2 {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "gate did not start two operations");
+            let (guard, _) = cv.wait_timeout(n, remaining).unwrap();
+            n = guard;
+        }
+        drop(n);
+        assert_eq!(gate.in_flight(), 2);
+        assert_eq!(gate.max_in_flight(), 2);
+
+        // Release the blockers; queued operations must drain and finish.
+        {
+            let (lock, cv) = &*released;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        for h in handles {
+            let res = tokio::time::timeout(Duration::from_secs(5), h)
+                .await
+                .expect("password gate deadlocked")
+                .unwrap();
+            assert_eq!(res, Ok("ok"));
+        }
+        assert_eq!(gate.max_in_flight(), 2);
+        assert_eq!(gate.in_flight(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saturated_gate_times_out_and_fails_closed_with_safe_errors() {
+        let phc = hash_password_blocking("correct horse battery staple").unwrap();
+        let gate = Arc::new(PasswordGate::new(1, Duration::from_millis(75)));
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let holder_gate = Arc::clone(&gate);
+        let holder = tokio::spawn(async move {
+            holder_gate
+                .run(move || {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.blocking_recv();
+                    "released"
+                })
+                .await
+        });
+        started_rx.await.unwrap();
+        assert_eq!(gate.in_flight(), 1);
+
+        let secret = "CAPACITY-TIMEOUT-SECRET-123";
+        let err = hash_password_with_gate(&gate, secret)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Conflict(_)));
+        assert!(!err.to_string().contains(secret));
+        assert!(!format!("{err:?}").contains(secret));
+
+        // Verification fails closed (false), indistinguishable from bad creds.
+        assert!(!verify_password_with_gate(&gate, "correct horse battery staple", &phc).await);
+        assert!(!verify_dummy_password_with_gate(&gate, secret).await);
+
+        let _ = release_tx.send(());
+        assert_eq!(holder.await.unwrap(), Ok("released"));
+        assert_eq!(gate.in_flight(), 0);
+        // Capacity returns after the permit is released.
+        assert!(verify_password_with_gate(&gate, "correct horse battery staple", &phc).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simultaneous_legitimate_password_ops_complete_under_limit() {
+        let gate = Arc::new(PasswordGate::new(2, Duration::from_secs(10)));
+        let mut handles = Vec::new();
+        for i in 0..4 {
+            let gate = Arc::clone(&gate);
+            handles.push(tokio::spawn(async move {
+                let pw = format!("legit-password-{i}-x");
+                let phc = hash_password_with_gate(&gate, &pw).await?;
+                assert!(phc.starts_with("$argon2id$v=19$m=65536,t=3,p=1$"));
+                assert!(verify_password_with_gate(&gate, &pw, &phc).await);
+                Ok::<(), StoreError>(())
+            }));
+        }
+        for h in handles {
+            tokio::time::timeout(Duration::from_secs(20), h)
+                .await
+                .expect("simultaneous password op timed out")
+                .unwrap()
+                .unwrap();
+        }
+        assert!(gate.max_in_flight() <= 2);
+        assert_eq!(gate.in_flight(), 0);
     }
 }
