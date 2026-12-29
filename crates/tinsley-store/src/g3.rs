@@ -67,6 +67,19 @@ const HELPER_DOC_KEYS: [&str; 11] = [
     "story_letters",
 ];
 
+const ENCOUNTER_DOC_PREFIX: &str = "encounter_rewards:";
+
+fn is_encounter_doc_key(key: &str) -> bool {
+    let Some(suffix) = key.strip_prefix(ENCOUNTER_DOC_PREFIX) else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.len() <= 128
+        && suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 const OWNED_INST_BASE: i64 = 7_362_406_472_674_000_000;
 
 fn invalid(msg: impl Into<String>) -> StoreError {
@@ -1093,7 +1106,7 @@ fn parse_envelope(state: &Value) -> Result<ParsedState, StoreError> {
         if !dv.is_null() {
             let dobj = as_obj(dv, "documents")?;
             for k in dobj.keys() {
-                if !HELPER_DOC_KEYS.contains(&k.as_str()) {
+                if !HELPER_DOC_KEYS.contains(&k.as_str()) && !is_encounter_doc_key(k) {
                     return Err(invalid(format!("unknown document key documents.{k}")));
                 }
             }
@@ -1104,6 +1117,9 @@ fn parse_envelope(state: &Value) -> Result<ParsedState, StoreError> {
                     }
                     "events" => {
                         as_i64_nonneg(v, &format!("documents.{k}"))?;
+                    }
+                    _ if is_encounter_doc_key(k) => {
+                        as_obj(v, &format!("documents.{k}"))?;
                     }
                     _ => {
                         as_obj(v, &format!("documents.{k}"))?;
@@ -1753,6 +1769,16 @@ async fn apply_state(
     )
     .bind(account_id)
     .bind(&helper_all)
+    .bind(&helper_desired)
+    .execute(&mut *conn)
+    .await
+    .map_err(StoreError::from_sqlx)?;
+    sqlx::query(
+        "DELETE FROM game.account_documents \
+         WHERE account_id = $1 AND domain LIKE 'encounter_rewards:%' \
+           AND NOT (domain = ANY($2::text[]))",
+    )
+    .bind(account_id)
     .bind(&helper_desired)
     .execute(&mut *conn)
     .await
@@ -2472,7 +2498,7 @@ impl Store {
             }
         };
 
-        // --- helper documents ---
+        // --- helper documents and dynamic encounter-reward documents ---
         let mut documents = Map::new();
         for key in HELPER_DOC_KEYS {
             let val = match docs_map.get(key) {
@@ -2480,6 +2506,11 @@ impl Store {
                 None => default_helper_doc(key),
             };
             documents.insert(key.to_string(), val);
+        }
+        for (key, doc) in &docs_map {
+            if is_encounter_doc_key(key) {
+                documents.insert(key.clone(), doc.clone());
+            }
         }
 
         let out = json!({

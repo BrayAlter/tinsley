@@ -1955,3 +1955,67 @@ async fn active_policy_and_economy_snapshot_reads_current_admin_rows() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn encounter_rewards_document_roundtrips_through_g3_commit_and_reload() {
+    with_env(|env| async move {
+        baseline(&env).await;
+        let (account_id, _, mut lease) =
+            register_and_login(&env, SecondLoginPolicy::Takeover, 60).await;
+        let key = "encounter_rewards:g3-acct_1";
+        let doc = json!({
+            "objects": [{"uniq": 1000000005, "status": 1, "rewarded": false}],
+            "risk": {"value": 9}
+        });
+        let mut envelope = sample_envelope("encdoc");
+        envelope["documents"][key] = doc.clone();
+        let r1 = env
+            .server
+            .commit_account_state(&lease, &envelope, &G3WriteOptions::default())
+            .await
+            .expect("commit dynamic encounter doc");
+        lease.revision_seen = r1.revision;
+        let loaded = env.server.load_account_state(account_id).await.unwrap();
+        assert_eq!(loaded["documents"][key], doc, "dynamic encounter doc loads after commit");
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM game.account_documents WHERE account_id = $1 AND domain = $2",
+        )
+        .bind(account_id)
+        .bind(key)
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "dynamic encounter doc stored in account_documents");
+
+        let mut removed = loaded.clone();
+        removed["documents"].as_object_mut().unwrap().remove(key);
+        let r2 = env
+            .server
+            .commit_account_state(&lease, &removed, &G3WriteOptions::default())
+            .await
+            .expect("commit removal of dynamic encounter doc");
+        lease.revision_seen = r2.revision;
+        let loaded2 = env.server.load_account_state(account_id).await.unwrap();
+        assert!(loaded2["documents"].get(key).is_none(), "removed dynamic doc no longer loads");
+        let count2: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM game.account_documents WHERE account_id = $1 AND domain = $2",
+        )
+        .bind(account_id)
+        .bind(key)
+        .fetch_one(env.migrator.pool())
+        .await
+        .unwrap();
+        assert_eq!(count2, 0, "orphaned dynamic doc deleted on commit");
+
+        let mut bad = removed.clone();
+        bad["documents"]["encounter_rewards:../bad"] = json!({});
+        let err = env
+            .server
+            .commit_account_state(&lease, &bad, &G3WriteOptions::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Conflict(_)), "unsafe dynamic key rejected: {err:?}");
+        assert_eq!(state_rev(&env, account_id).await, r2.revision.0);
+    })
+    .await;
+}

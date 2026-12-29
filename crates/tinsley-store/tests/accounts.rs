@@ -129,8 +129,20 @@ async fn registration_operator_only_creates_account_credential_and_initial_rows(
             .await
             .unwrap();
         assert_eq!(by_name.account_id, resp.account_id);
-        let list = env.server.list_accounts(1000, 0).await.unwrap();
-        assert!(list.iter().any(|a| a.account_id == resp.account_id));
+        let mut found = false;
+        let mut offset = 0i64;
+        loop {
+            let list = env.server.list_accounts(1000, offset).await.unwrap();
+            if list.iter().any(|a| a.account_id == resp.account_id) {
+                found = true;
+                break;
+            }
+            if list.len() < 1000 {
+                break;
+            }
+            offset += 1000;
+        }
+        assert!(found, "registered account appears in paginated account listing");
 
         // Duplicate normalized username is rejected.
         let dup = register_operator(&env, &uname).await;

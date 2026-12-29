@@ -748,6 +748,11 @@ fn cache_snapshot() -> Option<(Value, Value)> {
             let val = docs.get(key).cloned().unwrap_or_else(|| default_doc(key));
             documents.insert(key.to_string(), val);
         }
+        for (key, val) in docs {
+            if key.starts_with("encounter_rewards:") {
+                documents.insert(key, val);
+            }
+        }
         (mail_state, Value::Object(documents))
     })
 }
@@ -1176,6 +1181,7 @@ mod tests {
         });
         env["documents"]["unlock_read"] = json!([11, 12]);
         env["documents"]["events"] = json!(3);
+        env["documents"]["encounter_rewards:acct_1"] = json!({"objects": [{"uniq": 5}], "risk": {"value": 9}});
         let handle = new_handle();
         run_with_handle(handle, async move {
             begin_cache_only_for_test(env);
@@ -1237,6 +1243,10 @@ mod tests {
             assert_eq!(v["documents"]["unlock_read"], json!([11, 12]));
             assert_eq!(v["documents"]["events"], 3);
             assert_eq!(v["documents"]["collect"], json!({}));
+            assert_eq!(
+                v["documents"]["encounter_rewards:acct_1"],
+                json!({"objects": [{"uniq": 5}], "risk": {"value": 9}})
+            );
         })
         .await;
     }
