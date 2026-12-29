@@ -162,6 +162,21 @@ async fn init_database_mode(
         .await
         .map_err(|e| format!("schema check failed (fail closed): {}", safe_startup_error(&e)))?;
 
+    // Protected-account mutation protection is read from
+    // TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS by every authoritative store
+    // mutation. Report its state without echoing the raw value.
+    let protected = tinsley_store::accounts::ProtectedAccountsConfig::from_env();
+    if let Some(error) = protected.error() {
+        tracing::warn!(
+            "protected account mutation protection fail-closed: {error}"
+        );
+    } else {
+        tracing::info!(
+            "protected account mutation protection active: count={}",
+            protected.ids().len()
+        );
+    }
+
     let pid = std::process::id() as i32;
     let binary_sha = std::env::var("TINSLEY_BINARY_SHA256")
         .ok()

@@ -25,6 +25,150 @@ use crate::username::{display_name_for, normalize_username};
 use crate::welcome::{RegistrationPolicy, WelcomeTemplate};
 
 // ---------------------------------------------------------------------------
+// protected-account mutation gate
+// ---------------------------------------------------------------------------
+
+/// Installation-specific protected-account configuration.
+///
+/// Protected owner identity is never hardcoded in source. The list is supplied
+/// at runtime through `TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS` as a non-empty,
+/// comma-separated list of canonical UUIDs. Missing, empty, malformed or
+/// duplicate values put the configuration into an error state; every
+/// administrative/credential account mutation then fails closed instead of
+/// silently running without owner protection.
+pub const PROTECTED_ACCOUNT_IDS_ENV: &str = "TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS";
+const PROTECTED_ACCOUNT_ERR_PREFIX: &str = "protected_account:";
+const PROTECTED_ACCOUNT_CONFIG_ERR_PREFIX: &str = "protected_account_config:";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProtectedAccountsConfig {
+    ids: Vec<String>,
+    error: Option<String>,
+}
+
+impl ProtectedAccountsConfig {
+    /// Parse and validate raw environment input. Never echoes the raw value in
+    /// the error so arbitrary process environment content is not logged.
+    pub fn from_raw(raw: Option<&str>) -> Self {
+        match parse_protected_account_ids(raw) {
+            Ok(ids) => Self { ids, error: None },
+            Err(error) => Self {
+                ids: Vec::new(),
+                error: Some(error),
+            },
+        }
+    }
+
+    /// Read the process environment (`TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS`).
+    pub fn from_env() -> Self {
+        let raw = std::env::var(PROTECTED_ACCOUNT_IDS_ENV).ok();
+        Self::from_raw(raw.as_deref())
+    }
+
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// True only when a valid non-empty protected-account list is configured.
+    pub fn is_valid(&self) -> bool {
+        self.error.is_none() && !self.ids.is_empty()
+    }
+
+    pub fn contains(&self, account_id: AccountId) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
+        let id = account_id.to_string().to_ascii_lowercase();
+        !id.is_empty() && self.ids.iter().any(|p| p == &id)
+    }
+}
+
+fn is_canonical_uuid(value: &str) -> bool {
+    if value.len() != 36 {
+        return false;
+    }
+    value.char_indices().all(|(idx, ch)| match idx {
+        8 | 13 | 18 | 23 => ch == '-',
+        _ => ch.is_ascii_hexdigit(),
+    })
+}
+
+fn parse_protected_account_ids(raw: Option<&str>) -> Result<Vec<String>, String> {
+    let raw = raw.ok_or_else(|| {
+        format!(
+            "{PROTECTED_ACCOUNT_IDS_ENV} is not configured; set it to a comma-separated list of canonical protected account UUIDs; administrative account mutations fail closed"
+        )
+    })?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(format!(
+            "{PROTECTED_ACCOUNT_IDS_ENV} is empty; set it to a comma-separated list of canonical protected account UUIDs; administrative account mutations fail closed"
+        ));
+    }
+    if raw.len() > 4096 {
+        return Err(format!(
+            "{PROTECTED_ACCOUNT_IDS_ENV} is malformed (value too long); administrative account mutations fail closed"
+        ));
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for (index, part) in raw.split(',').enumerate() {
+        let value = part.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            return Err(format!(
+                "{PROTECTED_ACCOUNT_IDS_ENV} is malformed (entry {} is empty); expected a comma-separated list of canonical UUIDs; administrative account mutations fail closed",
+                index + 1
+            ));
+        }
+        if !is_canonical_uuid(&value) {
+            return Err(format!(
+                "{PROTECTED_ACCOUNT_IDS_ENV} is malformed (entry {} is not a canonical UUID); administrative account mutations fail closed",
+                index + 1
+            ));
+        }
+        if ids.contains(&value) {
+            return Err(format!(
+                "{PROTECTED_ACCOUNT_IDS_ENV} is malformed (entry {} duplicates an earlier UUID); administrative account mutations fail closed",
+                index + 1
+            ));
+        }
+        ids.push(value);
+    }
+    if ids.is_empty() {
+        return Err(format!(
+            "{PROTECTED_ACCOUNT_IDS_ENV} is empty; administrative account mutations fail closed"
+        ));
+    }
+    Ok(ids)
+}
+
+/// Refuse an administrative/credential mutation targeting `account_id` before
+/// any state or audit write. Missing/malformed/duplicate configuration fails
+/// closed for every account. Ordinary accounts continue to be administrable.
+fn protect_account_mutation(account_id: AccountId) -> Result<(), StoreError> {
+    let cfg = ProtectedAccountsConfig::from_env();
+    if let Some(error) = cfg.error() {
+        return Err(StoreError::Config(format!(
+            "{PROTECTED_ACCOUNT_CONFIG_ERR_PREFIX} {error}"
+        )));
+    }
+    if !cfg.is_valid() {
+        return Err(StoreError::Config(format!(
+            "{PROTECTED_ACCOUNT_CONFIG_ERR_PREFIX} {PROTECTED_ACCOUNT_IDS_ENV} is not valid; administrative account mutations fail closed"
+        )));
+    }
+    if cfg.contains(account_id) {
+        return Err(StoreError::Unauthorized(format!(
+            "{PROTECTED_ACCOUNT_ERR_PREFIX} account is protected from administrative mutation"
+        )));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // role_id: protocol-compatible deterministic 10-digit id
 // ---------------------------------------------------------------------------
 
@@ -675,6 +819,7 @@ impl Store {
         actor: &str,
         reason: Option<&str>,
     ) -> Result<AccountSummary, StoreError> {
+        protect_account_mutation(account_id)?;
         let actor = actor.trim();
         if actor.is_empty() {
             return Err(StoreError::Unauthorized("actor is required".into()));
@@ -773,6 +918,7 @@ impl Store {
         account_id: AccountId,
         actor: &str,
     ) -> Result<u64, StoreError> {
+        protect_account_mutation(account_id)?;
         let actor = actor.trim();
         if actor.is_empty() {
             return Err(StoreError::Unauthorized("actor is required".into()));
@@ -816,6 +962,111 @@ impl Store {
         .await?;
         tx.commit().await.map_err(StoreError::from_sqlx)?;
         Ok(revoked)
+    }
+
+    /// Atomically revoke active session leases, bump `state_rev` and issue a
+    /// single-use enrollment ticket for an account in ONE transaction/commit.
+    ///
+    /// All or nothing: if any step fails (for example the ticket insert or the
+    /// audit append), the whole transaction rolls back, leaving session leases,
+    /// `state_rev`, audit rows and tickets untouched. Protected accounts are
+    /// refused before any write; missing/malformed protected-account
+    /// configuration fails closed.
+    pub async fn credential_reset(
+        &self,
+        actor: &str,
+        account_id: AccountId,
+        ttl: Duration,
+        must_change: bool,
+    ) -> Result<CredentialResetOutcome, StoreError> {
+        protect_account_mutation(account_id)?;
+        let actor = actor.trim();
+        if actor.is_empty() {
+            return Err(StoreError::Unauthorized("actor is required".into()));
+        }
+        let secs = ttl.as_secs();
+        if secs == 0 || secs > 7 * 24 * 3600 {
+            return Err(StoreError::Config(
+                "enrollment ticket ttl must be 1s..=7d".into(),
+            ));
+        }
+        let expires_at = Utc::now() + chrono::Duration::seconds(secs as i64);
+        let token = random_token(ENROLLMENT_TOKEN_PREFIX);
+        let ticket_hash = hash_token(&token);
+        let ticket_id = Uuid::now_v7();
+
+        let mut tx = self.begin().await?;
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM game.accounts WHERE account_id = $1 FOR UPDATE")
+                .bind(account_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(StoreError::from_sqlx)?;
+        let status = status.ok_or(StoreError::NotFound)?;
+        if matches!(status.as_str(), "disabled" | "deleted") {
+            return Err(StoreError::AccountInactive);
+        }
+        let revoked = sqlx::query(
+            "UPDATE ops.account_sessions SET state = 'revoked' \
+             WHERE account_id = $1 AND state = 'active'",
+        )
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::from_sqlx)?
+        .rows_affected();
+        let new_rev: i64 = sqlx::query_scalar(
+            "UPDATE game.accounts SET state_rev = state_rev + 1 \
+             WHERE account_id = $1 RETURNING state_rev",
+        )
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        sqlx::query(
+            "INSERT INTO access.enrollment_tickets \
+             (ticket_id, account_id, ticket_hash, expires_at, created_by, must_change) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(ticket_id)
+        .bind(account_id)
+        .bind(&ticket_hash)
+        .bind(expires_at)
+        .bind(actor)
+        .bind(must_change)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        audit_append(
+            &mut tx,
+            actor,
+            "operator",
+            "account_api",
+            "account.credential_reset",
+            Some(&account_id.to_string()),
+            "ok",
+            json!({
+                "ticket_id": ticket_id,
+                "expires_at": expires_at,
+                "must_change": must_change,
+                "sessions_revoked": revoked,
+                "state_rev": new_rev,
+            }),
+            None,
+        )
+        .await?;
+        tx.commit().await.map_err(StoreError::from_sqlx)?;
+        Ok(CredentialResetOutcome {
+            sessions_revoked: revoked,
+            state_rev: Revision(new_rev),
+            ticket: IssuedEnrollmentTicket {
+                ticket_id,
+                account_id,
+                token,
+                expires_at,
+                must_change,
+            },
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -1063,6 +1314,7 @@ impl Store {
         ttl: Duration,
         must_change: bool,
     ) -> Result<IssuedEnrollmentTicket, StoreError> {
+        protect_account_mutation(account_id)?;
         let actor = actor.trim();
         if actor.is_empty() {
             return Err(StoreError::Unauthorized("actor is required".into()));
@@ -1160,6 +1412,7 @@ impl Store {
         .map_err(StoreError::from_sqlx)?;
         let (ticket_id, account_id, expires_at, used_at, must_change, status_s, username_norm) =
             row.ok_or(StoreError::EnrollmentInvalid)?;
+        protect_account_mutation(account_id)?;
         if used_at.is_some() {
             return Err(StoreError::EnrollmentUsed);
         }
@@ -1307,6 +1560,14 @@ pub struct IssuedEnrollmentTicket {
     pub token: String,
     pub expires_at: DateTime<Utc>,
     pub must_change: bool,
+}
+
+/// Result of the atomic credential reset (session revocation + ticket issue).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialResetOutcome {
+    pub ticket: IssuedEnrollmentTicket,
+    pub sessions_revoked: u64,
+    pub state_rev: Revision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

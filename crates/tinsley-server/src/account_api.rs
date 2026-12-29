@@ -22,8 +22,8 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tinsley_store::{
-    AccountId, AccountStatus, AccountStatusChange, AccountSummary, RegisterAccountRequest,
-    RegistrationPolicy, ServicePrincipal, Store, StoreError,
+    AccountId, AccountStatusChange, AccountSummary, RegisterAccountRequest, RegistrationPolicy,
+    ServicePrincipal, Store, StoreError,
 };
 use tracing::{info, warn};
 
@@ -114,6 +114,13 @@ fn store_error_response(err: StoreError) -> Response {
         StoreError::EnrollmentInvalid => (StatusCode::BAD_REQUEST, "enrollment_invalid"),
         StoreError::EnrollmentExpired => (StatusCode::BAD_REQUEST, "enrollment_expired"),
         StoreError::EnrollmentUsed => (StatusCode::CONFLICT, "enrollment_used"),
+        StoreError::Unauthorized(m) if m.starts_with("protected_account:") => {
+            (StatusCode::CONFLICT, "protected_account")
+        }
+        StoreError::Config(m) if m.starts_with("protected_account_config:") => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "protected_account_config_invalid",
+        ),
         StoreError::Unauthorized(_) => (StatusCode::FORBIDDEN, "forbidden"),
         StoreError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
         StoreError::Config(_) => (StatusCode::BAD_REQUEST, "bad_request"),
@@ -417,24 +424,9 @@ async fn credential_reset(
         return bad_request("invalid_request");
     }
     let must_change = req.must_change.unwrap_or(true);
-    let account = match state.store.get_account(account_id).await {
-        Ok(a) => a,
-        Err(e) => return store_error_response(e),
-    };
-    if matches!(account.status, AccountStatus::Disabled | AccountStatus::Deleted) {
-        return json_error(StatusCode::FORBIDDEN, "account_inactive");
-    }
-    let revoked = match state
-        .store
-        .revoke_account_sessions(account_id, &principal.client_id)
-        .await
-    {
-        Ok(n) => n,
-        Err(e) => return store_error_response(e),
-    };
     match state
         .store
-        .issue_enrollment_ticket(
+        .credential_reset(
             &principal.client_id,
             account_id,
             Duration::from_secs(ttl_secs),
@@ -442,10 +434,15 @@ async fn credential_reset(
         )
         .await
     {
-        Ok(ticket) => {
+        Ok(outcome) => {
+            let ticket = outcome.ticket;
             info!(
-                "account API credential reset: actor={} account_id={} ticket_id={} sessions_revoked={}",
-                principal.client_id, account_id, ticket.ticket_id, revoked
+                "account API credential reset: actor={} account_id={} ticket_id={} sessions_revoked={} state_rev={}",
+                principal.client_id,
+                account_id,
+                ticket.ticket_id,
+                outcome.sessions_revoked,
+                outcome.state_rev.0
             );
             (
                 StatusCode::OK,
@@ -455,7 +452,8 @@ async fn credential_reset(
                     "ticket": ticket.token,
                     "expires_at": ticket.expires_at,
                     "must_change": ticket.must_change,
-                    "sessions_revoked": revoked,
+                    "sessions_revoked": outcome.sessions_revoked,
+                    "state_rev": outcome.state_rev.0,
                     "ticket_shown_once": true,
                 })),
             )
@@ -640,6 +638,32 @@ mod tests {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    struct ProtectedEnvGuard {
+        previous: Option<String>,
+    }
+
+    impl ProtectedEnvGuard {
+        fn set(value: Option<&str>) -> Self {
+            let key = tinsley_store::accounts::PROTECTED_ACCOUNT_IDS_ENV;
+            let previous = std::env::var(key).ok();
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+            Self { previous }
+        }
+    }
+
+    impl Drop for ProtectedEnvGuard {
+        fn drop(&mut self) {
+            let key = tinsley_store::accounts::PROTECTED_ACCOUNT_IDS_ENV;
+            match &self.previous {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
     fn unique_suffix() -> String {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let t = SystemTime::now()
@@ -764,6 +788,8 @@ mod tests {
             .execute(&mut lock_conn)
             .await
             .expect("acquire cross-process test lock");
+        let _protected_env =
+            ProtectedEnvGuard::set(Some("11111111-1111-4111-8111-111111111111"));
 
         let store = Store::connect(&url, StoreConfig::default().with_max_connections(4))
             .await
@@ -1024,6 +1050,87 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK, "{revoked}");
         assert_eq!(revoked["sessions_revoked"], 0);
+
+        // --- protected-account enforcement at the server API boundary ---
+        let protected_username = format!("p{suffix}");
+        let protected_resp = store
+            .register_account(&RegisterAccountRequest {
+                username: protected_username.clone(),
+                password: format!("G2Protected-{suffix}-Passphrase-2026!"),
+                display_name: None,
+                invite_code: None,
+                policy: RegistrationPolicy::OperatorOnly,
+                actor: "account_api_test".into(),
+                idempotency_key: None,
+                existing_account: false,
+            })
+            .await
+            .expect("register synthetic protected account");
+        let protected_id = protected_resp.account_id.to_string();
+        {
+            let _guard = ProtectedEnvGuard::set(Some(&protected_id));
+            let p_reset_path = format!("/account-api/v1/accounts/{protected_id}/credential-reset");
+            let (s, body) = call(
+                &app,
+                Method::POST,
+                &p_reset_path,
+                Some(json!({"expires_in_seconds": 600})),
+                Some(&full.token),
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["error"], "protected_account");
+            let p_status_path = format!("/account-api/v1/accounts/{protected_id}/status");
+            let (s, body) = call(
+                &app,
+                Method::POST,
+                &p_status_path,
+                Some(json!({"action": "suspend", "confirm": protected_id})),
+                Some(&full.token),
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["error"], "protected_account");
+            let (s, body) = call(
+                &app,
+                Method::POST,
+                "/account-api/v1/sessions/revoke",
+                Some(json!({"account_id": protected_id})),
+                Some(&full.token),
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["error"], "protected_account");
+
+            // Reads and login-backed state stay intact; status/state_rev unchanged.
+            let p_get_path = format!("/account-api/v1/accounts/{protected_id}");
+            let (s, got) = call(&app, Method::GET, &p_get_path, None, Some(&read.token), None).await;
+            assert_eq!(s, StatusCode::OK, "{got}");
+            assert_eq!(got["status"], "active");
+            assert_eq!(got["state_rev"], 0);
+
+            // Fail closed when the protected-account configuration is malformed.
+            let _bad = ProtectedEnvGuard::set(Some("not-a-uuid"));
+            let (s, body) = call(
+                &app,
+                Method::POST,
+                &status_path,
+                Some(json!({"action": "suspend", "confirm": account_id})),
+                Some(&full.token),
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert_eq!(body["error"], "protected_account_config_invalid");
+        }
+        // The ordinary account is still active and unchanged after the
+        // fail-closed request above.
+        let (s, got) = call(&app, Method::GET, &path, None, Some(&read.token), None).await;
+        assert_eq!(s, StatusCode::OK, "{got}");
+        assert_eq!(got["status"], "active");
 
         // --- registration policy mapping: operator_only and closed ---
         store

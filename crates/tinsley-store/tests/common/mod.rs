@@ -23,6 +23,45 @@ const TEST_ADVISORY_LOCK: i64 = 0x4732_5445_5354_4C4F;
 pub const TEST_PASSWORD: &str = "G2-Verified-Passphrase-2026!";
 pub const TEST_PASSWORD_2: &str = "Another-Strong-Phrase-77!";
 pub const TEST_ACTOR: &str = "operator:g2-test";
+/// Synthetic protected-account UUID configured for ordinary integration tests.
+/// Tests that exercise protection replace/clear this through an `EnvVarGuard`.
+pub const TEST_PROTECTED_ACCOUNT_ID: &str = "11111111-1111-4111-8111-111111111111";
+
+/// Restores an environment variable when dropped.
+pub struct EnvVarGuard {
+    key: &'static str,
+    previous: Option<String>,
+}
+
+impl EnvVarGuard {
+    /// Set (or remove, when `value` is `None`) an environment variable and
+    /// restore the previous value on drop.
+    pub fn set(key: &'static str, value: Option<&str>) -> Self {
+        let previous = std::env::var(key).ok();
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+        Self { key, previous }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+/// Set `TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS` for the duration of a test.
+pub fn set_protected_account_ids(raw: Option<&str>) -> EnvVarGuard {
+    EnvVarGuard::set(
+        tinsley_store::accounts::PROTECTED_ACCOUNT_IDS_ENV,
+        raw,
+    )
+}
 
 pub struct TestEnv {
     pub migrator_url: String,
@@ -69,6 +108,7 @@ where
         .execute(&mut lock_conn)
         .await
         .expect("acquire cross-process test lock");
+    let _protected_env = set_protected_account_ids(Some(TEST_PROTECTED_ACCOUNT_ID));
     let report = run_migrations(&migrator_url)
         .await
         .expect("embedded migrations must apply");
