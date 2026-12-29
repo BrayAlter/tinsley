@@ -350,13 +350,24 @@ performed.
   (authoritative protected-account enforcement + atomic credential reset),
   `f6c4244` (bounded Argon2id auth), `4b969a9` (realclient directory safety +
   protected env wiring), `70715f4` (City Property unlock/20519/24421 frames and
-  persisted encounter claim safety).
-- Automated verification: Rust workspace 592 passed in debug and release
-  profiles both with and without PostgreSQL env; Blueprint DB 13; realclient
-  74; affected Python 94; migration 56; frontend tsc/build pass; prepare 32
-  PASS READY; schema 7; owner account preserved at `state_rev=2473`.
+  persisted encounter claim safety), followed by independent-review corrections
+  `27a851d`, `f888378`, `479546e`, `0196975`, `9eb6ac1`, `11344a9`, `d9f93ff`,
+  `6b90bac`, `4ad84ee`, `8ea6baf`, `c7f7cf8`, `72413d8`, `fd9bf49`.
+- Automated verification at final candidate source `fd9bf49`: Rust workspace
+  622 passed in debug and release profiles both with and without PostgreSQL env;
+  Blueprint DB 15; realclient 83; affected Python 94; migration 56; frontend
+  tsc/build pass; prepare 32 PASS READY; schema 7; owner account preserved at
+  `state_rev=2473`. Full 910 sweep remains the `70715f4` result
+  (807/45/58/0, 0 status mismatches); not rerun for later review/auth/file-mode
+  and documentation corrections.
+- Independent review outcome: Opus provider unavailable; Sol review found 2
+  High/7 Medium/2 Low; DeepSeek corrections applied; Sol re-verification found
+  3 PASS/4 GAP; all gaps corrected in `6b90bac` through `fd9bf49`, with Sol
+  confirming `6b90bac`, `8ea6baf`, `c7f7cf8`, `72413d8` login path and prior
+  review fixes. Final `fd9bf49` verification attempt on Sol failed with HTTP 404
+  unknown model on `kuroneko`; parent regression tests and source review cover it.
 - Remaining evidence-blocked/authored-data items: G4-S02-002 client popup
   queue, G4-S02-003 `100100201` reward mapping, G4-S02-004 timestamped repro,
   G4-S02-005 missing attr 36002, G4-S02-006 missing rows 1106/1101/34001,
-  broader login-day/today_first_login follow-ups. G4 remains open; no push,
-  merge, deployment, protected-pin change or G5 advancement.
+  broader login-day/today_first_login follow-ups. G4 remains open; no merge,
+  deployment, protected-pin change or G5 advancement.

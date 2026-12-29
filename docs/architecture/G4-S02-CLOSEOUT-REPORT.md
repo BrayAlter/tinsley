@@ -1,10 +1,13 @@
 # G4 Session 02 Closeout and Hardening Report
 
 Status: Session 02 recording finalized, preserved, backed up and restore-verified;
-authorized hardening fixes integrated and automatically verified. G4 manual
-acceptance remains open, and the prepared isolated Session 03 candidate waits
-for owner authorization. No merge, public deployment, push, release tag,
-protected-save migration, or G5 work was performed.
+authorized hardening and independent-review corrections integrated through
+`fd9bf49`. Automated verification is complete on the final candidate source and
+the isolated Session 03 environment is READY. G4 manual acceptance remains open
+and waits for the owner's Session 03 recording. No merge, production deployment,
+release tag, protected-save migration, or G5 work was performed; normal
+publication of the sanitized `feature/phase-iii-persistence` branch is the
+authorized next step.
 
 ## 1. Evidence and reconstruction
 
@@ -121,36 +124,56 @@ validation was introduced.
 - `f6c4244` — G4-S02 hardening: bound Argon2id authentication work and login timeouts.
 - `4b969a9` — G4-S02 hardening: realclient directory safety and protected-account env wiring.
 - `70715f4` — G4-S02 gameplay: City Property unlock frames and persisted encounter claim safety.
-- Documentation/report commit follows these commits (this file).
+- `fd2ae13` — Session 02 analysis, closeout and candidate documentation.
+- `a8d718e` — Dataset provenance audit clarifying `36001` vs `36002`.
+- Independent review corrections:
+  - `27a851d` — CLI credential reset through atomic `Store::credential_reset` with forced rollback/retry tests.
+  - `f888378` — login deadline late-lease reconciliation and conservative release.
+  - `479546e` — enrollment prevalidation and Argon2 hashing outside the transaction.
+  - `0196975` — realclient evidence/path safety and strict protected-list validation.
+  - `9eb6ac1` — Blueprint kind-aware motive/equipment resolution and exact decimal IDs.
+  - `11344a9` — file-mode recoverable encounter claim bundle and legacy City Property unlock reconciliation.
+  - `d9f93ff` — dynamic `encounter_rewards` documents through the G3 boundary and store.
+  - `6b90bac` — login deadline check reconciles when attempt and timer become ready together.
+  - `4ad84ee` — login recovery fails closed and durable bundle commits remain consistent.
+  - `8ea6baf` — Blueprint dossier `state_rev` read inside the gameplay repeatable-read snapshot.
+  - `c7f7cf8` — evidence bundle Saved-overlap refusal, explicit-null rejection, 4096-byte protected-list cap.
+  - `72413d8` — recovery happens before account binding; stale journal replay/rollback guards.
+  - `fd9bf49` — completed claim journals marked `done` before unlink, preventing ABA replay.
+- Final candidate source commit: `fd9bf49ae29d5a5b49cf216bcdbf51a3109e07e1`.
 
 ## 6. Verification provenance
 
-Executed against the committed candidate source tree (`70715f4`):
+Executed against the committed candidate source tree (`70715f4` for the
+hardening batch, then `fd9bf49` after independent-review corrections):
 
-- Rust workspace debug with PostgreSQL environment: **592 passed, 0 failed**.
-- Rust workspace debug without PostgreSQL environment: **592 passed, 0 failed**.
-- Rust workspace release with PostgreSQL environment: **592 passed, 0 failed**.
-- Rust workspace release without PostgreSQL environment: **592 passed, 0 failed**.
+- Rust workspace debug with PostgreSQL environment at `fd9bf49`: **622 passed, 0 failed**.
+- Rust workspace debug without PostgreSQL environment at `fd9bf49`: **622 passed, 0 failed**.
+- Rust workspace release with PostgreSQL environment at `fd9bf49`: **622 passed, 0 failed**.
+- Rust workspace release without PostgreSQL environment at `fd9bf49`: **622 passed, 0 failed**.
 - Blueprint database-mode integration suite against isolated PostgreSQL:
-  **13 passed, 0 failed**.
-- Schema roles/least-privilege and store suites pass (including protected
-  account 3 tests, credential reset 4 tests, password concurrency 9 tests).
-- Frontend `npx tsc --noEmit`: exit 0; `npm run build`: exit 0 (generated
-  assets `index-Br4dccuf.css`, `index-DNwm-Ity.js`).
-- Python: realclient **74 passed**; affected capture/DB/backup suites **94
-  passed**; migration **56 passed**. Backup/restore suite **24 passed** included.
+  **15 passed, 0 failed** (including concurrent transfer revision-snapshot parity).
+- Schema roles/least-privilege and store suites pass, including protected
+  account, credential reset, password concurrency, enrollment race/expiry/pool,
+  late login deadline, journal ABA/cleanup, and G3 dynamic-document tests.
+- Frontend `npx tsc --noEmit`: exit 0; `npm run build`: exit 0.
+- Python: realclient **83 passed**; affected capture/DB/backup suites **94
+  passed**; migration **56 passed**.
 - Session 03 preparation: **32 PASS, 0 FAIL, READY**, `ready_for_client_launch=true`;
   schema 7/7; probe used disposable tertiary account; owner account preserved at
-  `state_rev=2473`; stage artwork assets restored (1,052 files) because prepare
-  does not yet copy optional Blueprint assets automatically.
+  `state_rev=2473`; stage prepared with artwork assets (1,881 files / 463 paks).
+  Evidence: `$HOME/tinsley-dev/g4-evidence/realclient/readiness-session03-final.json`.
 - Backup/restore: backup verified, isolated restore drill PASS, zero diffs.
-- Full 910-task PostgreSQL quest sweep against this candidate:
+- Full 910-task PostgreSQL quest sweep executed on `70715f4`:
   **910 total, 807 passed, 45 not drivable, 58 not eligible, 0 failed**;
   task IDs/dataset digest match baseline, 0 status mismatches, 163 intentional
-  field differences unchanged. Initial shard timeouts under parallel load were
-  resolved on the retry pass; original failed shard/retry attempts remain
-  preserved in `$HOME/tinsley-dev/g4-evidence/sweep/session02-hardening-1/retries/`.
+  field differences unchanged. The sweep was not rerun after the later
+  review/auth/file-mode/documentation corrections; those changes are covered by
+  the full 622-test workspace matrix, DB-mode suites and focused regression tests.
   Evidence: `$HOME/tinsley-dev/g4-evidence/sweep/session02-hardening-1/`.
+- Publication audit on the unpublished commit range and all reachable objects:
+  3,601 reachable objects, 1,819 blobs, 279 commits; zero real secret value hits;
+  protected binaries/durable evidence intact; working tree clean.
 - Protected deployment pins and durable accepted evidence were preserved;
   `data/` files were not modified during Session 02 closeout; owner account was
   not reset/cloned/modified.
@@ -164,14 +187,19 @@ Executed against the committed candidate source tree (`70715f4`):
   stopped when the Sol route was assigned. DeepSeek handled the majority of
   implementation, tests, and documentation.
 - GPT-6.2 Sol senior specialist: Session 02 gameplay/root-cause investigation
-  and City Property/encounter findings. Sol hit its iteration cap after
-  investigation and before production implementation; findings were handed to a
-  DeepSeek implementation worker.
-- Claude Opus 5.5 principal specialist was not available through the active
-  delegation route schema in this session (only `deepseek`, `sol`, `astra`,
-  `astra-high` options were exposed; `astra`/`astra-high` were explicitly
-  disallowed). No Opus specialist was therefore run; parent agent performed
-  integration and review.
+  and City Property/encounter findings; later independent review of
+  `45da51c..70715f4` (verdict Hold with 2 High/7 Medium/2 Low), selective
+  verification of review corrections (`3 PASS / 4 GAP`), and verification of
+  `6b90bac`, `8ea6baf`, `c7f7cf8` (PASS), `4ad84ee` (login path PASS, retained
+  journal ABA GAP), and `fd9bf49` follow-up rejected at provider level with
+  HTTP 404 for `cx/gpt-6.2-sol` on `kuroneko` (no replacement Sol result).
+- Claude Opus 5.5 principal specialist was unavailable through the delegation
+  provider (`az/claude-opus-5-5` returned no output after provider recovery
+  cycles); review ownership was preserved and executed on Sol per the owner's
+  failover instruction. Astra/Astra-high were not used.
+- Parent engineering verified the final `fd9bf49` done-phase journal fix
+  directly from source and focused tests (`retained_apply_journal_never_overwrites_newer_save_bytes`,
+  corrupt journal, claim crash/rollback/retry) and completed integration.
 - Reliable token/cost usage data for individual delegated tasks was not
   available; cost measurement is unavailable.
 
@@ -182,13 +210,15 @@ Executed against the committed candidate source tree (`70715f4`):
   `1106`, `1101`, `34001`; City Property income/attribute paths lacking
   official evidence; G4-S02-002 client popup queue behavior; G4-S02-004 needs a
   timestamped reproduction; broader login-day/today_first_login follow-ups.
-- Candidate source commit `70715f4dda4b...`; release binary hashes:
-  - server `89a8e0a75590fe6634867da57dfaf9acdff51616b7da057c9b2b21f80f32dd8a`
-  - tools `7d11dfa80c25af5f1072915919f9c32ec5f680f3d202d4e21dc85906d851f135`
-  - db `beb1accb3411fde0be078de9105bbe993d3bf1a75cd402827c887f28fe00061c`
-  - blueprint `87c6ceda9b94ff464b1cddf4344d8f7ae3d1b4af1a53d8efb64b50b8a2d301de`
+- Candidate source commit `fd9bf49ae29d5a5b49cf216bcdbf51a3109e07e1`; release
+  binary hashes:
+  - server `d0192425caa3793397317e06839b24854862234ba268a738ed81796848a18e84`
+  - tools `b0cd250d6231f1bc938a7d05e2b7cdfd287a55fd9139540eecbf3ad1d772ab6a`
+  - db `9dcd55ff0d8e29e7832f91317b31865b78abc357ca1cfbf0d5d06435099e2862`
+  - blueprint `b3e9e744991de3918c1591258f0495aaa7336ed08fb57a56f642dfc5d8135ccc`
 - Isolated stage prepared and healthy (schema 7, DB-mode, protected-account env
-  configured, artwork assets present, 32/32 prepare checks).
+  configured, artwork assets present, 32/32 prepare checks; readiness JSON
+  `$HOME/tinsley-dev/g4-evidence/realclient/readiness-session03-final.json`).
 - Updated Session 03 acceptance focus:
   1. Verify City Property Old Tower unlock appears after Jon's Pizza reaches L2,
      survives relog, and shows correct notification behavior.

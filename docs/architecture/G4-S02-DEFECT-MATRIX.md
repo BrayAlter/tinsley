@@ -1,13 +1,29 @@
 # G4 Session 02 Defect Matrix
 
-Baseline: repo HEAD `45da51c`; verified candidate source commit `70715f4`
-(commits `6fb797f`, `f5db63b`, `f6c4244`, `4b969a9`, `70715f4`). Evidence
-bundle: `g4-manual-02` (session `20261229T042509Z`, run `20261229T042513Z`).
-Automated verification completed 2026-12-29: Rust workspace debug and release
-profiles 592 passed / 0 failed with and without PostgreSQL env; Blueprint DB
-13 passed; realclient 74; affected Python 94; migration 56; frontend typecheck
-and build passed; prepare 32 PASS READY; full 910 sweep 807/45/58/0 with 0
-status mismatches. Real-client confirmation remains pending for Session 03.
+Baseline: repo HEAD `45da51c`; final verified candidate source commit `fd9bf49`
+(hardening commits `6fb797f`, `f5db63b`, `f6c4244`, `4b969a9`, `70715f4`, then
+independent-review corrections `27a851d`, `f888378`, `479546e`, `0196975`,
+`9eb6ac1`, `11344a9`, `d9f93ff`, `6b90bac`, `4ad84ee`, `8ea6baf`, `c7f7cf8`,
+`72413d8`, `fd9bf49`). Evidence bundle: `g4-manual-02` (session
+`20261229T042509Z`, run `20261229T042513Z`). Automated verification completed
+2026-12-29 at `fd9bf49`: Rust workspace debug and release profiles **622 passed /
+0 failed** with and without PostgreSQL env; Blueprint DB **15 passed**;
+realclient **83 passed**; affected Python 94; migration 56; frontend typecheck
+and build passed; prepare 32 PASS READY; full 910 sweep on `70715f4`
+807/45/58/0 with 0 status mismatches (not rerun for later review/auth/file-mode
+corrections). Real-client confirmation remains pending for Session 03.
+
+Review correction highlights: atomic CLI credential reset (`27a851d`); login
+deadline reconciliation including same-poll races (`f888378`, `6b90bac`);
+enrollment prevalidation/hash outside transaction (`479546e`); realclient Saved
+overlap/null/4096-byte limits (`0196975`, `c7f7cf8`); Blueprint kind-aware
+equipment resolution and snapshot-consistent `state_rev` (`9eb6ac1`,
+`8ea6baf`); recoverable file-mode claim bundle, stale/ABA journal safety and
+fail-closed recovery before account binding (`11344a9`, `4ad84ee`, `72413d8`,
+`fd9bf49`); dynamic G3 encounter documents (`d9f93ff`). Independent review by
+Sol confirmed all earlier fixes after remediation; the final `fd9bf49` ABA fix
+could not receive a replacement Sol run because the provider returned HTTP 404
+for `cx/gpt-6.2-sol`; parent source review and focused regression tests cover it.
 
 Status values: `fixed`, `pending`, `evidence-blocked`, `unverified`.
 
