@@ -4250,7 +4250,7 @@ fn encounter_reward_operate(
     n: u64,
 ) -> Option<(u32, Vec<u8>)> {
     use crate::encounter_rewards as er;
-    let mut store = er::load_store(data_dir, account);
+    let store = er::load_store(data_dir, account);
     if !store.objects.iter().any(|o| o.uniq == uniq) {
         return None;
     }
@@ -4258,62 +4258,70 @@ fn encounter_reward_operate(
     let risk_cfg = er::IntelRiskConfig::load(data_dir);
     let wallet_before = pstate.wallet(er::MONEY_TYPE_INTEL_COIN);
     let total_before = pstate.intel.total_coin_earned;
-    let mut vitality = pstate.stamina_persisted_or_default();
-    let out = er::claim_reward_persisted(
+    let mut candidate_store = store.clone();
+    let mut candidate_state = pstate.clone();
+    let mut candidate_items = items.clone();
+    let candidate_roster = roster.clone();
+    let mut vitality = candidate_state.stamina_persisted_or_default();
+    let out = er::claim_reward(
         &table,
         &risk_cfg,
         Some(&mut vitality),
         wallet_before,
         total_before,
-        &mut store,
+        &mut candidate_store,
         uniq,
         op,
         now,
-        data_dir,
-        account,
     );
-    let out = match out {
-        Ok(out) => out,
-        Err(e) => {
-            warn!("#{n} encounter reward save failed uniq={uniq}: {e}");
-            let status = store
-                .objects
-                .iter()
-                .find(|o| o.uniq == uniq)
-                .map(|o| o.status)
-                .unwrap_or(er::STATUS_LOCK);
-            return Some((
-                proto::CMD_SC_COLLECTION_OPERATE,
-                proto::sc_collection_operate(uniq, status),
-            ));
-        }
-    };
     match out {
         er::ClaimOutcome::Applied(fx) => {
             if matches!(fx.cost, Some(c) if c.stamina_type == er::STAMINA_COMMON) {
-                pstate.stamina = Some(vitality);
+                candidate_state.stamina = Some(vitality);
             }
             for &(iid, cnt) in &fx.items {
                 if iid == er::ITEM_INTEL_COIN {
-                    pstate.add_money(er::MONEY_TYPE_INTEL_COIN, u64::from(cnt));
+                    candidate_state.add_money(er::MONEY_TYPE_INTEL_COIN, u64::from(cnt));
                 } else if let Some(mt) = crate::progression::tables()
                     .and_then(|tb| tb.money_type_for_item(iid))
                 {
-                    pstate.add_money(mt, u64::from(cnt));
-                } else if let Some(slot) = items.iter_mut().find(|(i, _)| *i == iid) {
+                    candidate_state.add_money(mt, u64::from(cnt));
+                } else if let Some(slot) = candidate_items.iter_mut().find(|(i, _)| *i == iid) {
                     slot.1 = slot.1.saturating_add(cnt);
                 } else {
-                    items.push((iid, cnt));
+                    candidate_items.push((iid, cnt));
                 }
             }
             if let Some(total) = fx.intel_coin_total {
-                pstate.intel.total_coin_earned = total;
+                candidate_state.intel.total_coin_earned = total;
             }
-            if let Err(e) = pstate.save(data_dir, account) {
-                warn!("collection reward: progression save failed: {e}");
+            // Medium 8: completion marker + Vitality/wallet/inventory/roster
+            // commit together through the recoverable bundle boundary. On any
+            // save failure nothing is applied in memory and no success frames
+            // are queued.
+            if let Err(e) = er::commit_claim_persisted(
+                data_dir,
+                account,
+                &candidate_store,
+                &candidate_state,
+                &candidate_items,
+                &candidate_roster,
+            ) {
+                warn!("#{n} encounter reward save failed uniq={uniq}: {e}");
+                let status = store
+                    .objects
+                    .iter()
+                    .find(|o| o.uniq == uniq)
+                    .map(|o| o.status)
+                    .unwrap_or(er::STATUS_LOCK);
+                return Some((
+                    proto::CMD_SC_COLLECTION_OPERATE,
+                    proto::sc_collection_operate(uniq, status),
+                ));
             }
-            let _ = crate::progression::save_bag(data_dir, account, items);
-            let _ = crate::progression::save_roster_file(data_dir, account, roster);
+            *pstate = candidate_state;
+            *items = candidate_items;
+            *roster = candidate_roster;
             // Official t=1433153 order: 23402, 10404(type 17), 10217,
             // 20802, 20103 reply, 23409. Pre-reply frames ride `extra`.
             for e in &fx.pre_reply {
@@ -7063,6 +7071,16 @@ async fn session(
                                                     // Load this account's progress; an account with no
                                                     // save file starts fresh (prologue, detective select,
                                                     // naming).
+                                                    // Resolve any interrupted claim bundle before any
+                                                    // bag/roster/state file is read for this login.
+                                                    if let Err(e) = crate::progression::recover_pending_transaction(
+                                                        &cfg.data_dir,
+                                                        &account,
+                                                    ) {
+                                                        warn!(
+                                                            "#{n} pending save transaction recovery failed for '{account}': {e}"
+                                                        );
+                                                    }
                                                     match progress::Progress::load_for(&cfg.data_dir, &account) {
                                                         Some(p) => {
                                                             role_gender = if p.gender != 0 { p.gender } else { 1 };
@@ -13155,6 +13173,158 @@ mod collection_progress_tests {
         assert_eq!(after.risk.current(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now), 5);
         assert_eq!(after.objects[0].status, 1);
         assert!(!after.objects[0].rewarded);
+    }
+
+    #[test]
+    fn encounter_reward_save_failure_emits_no_success_and_retries_once() {
+        use crate::progression::BundleFault;
+        let dir = encounter_test_dir("enc_save_fail");
+        let account = "gw_enc_fail";
+        let field = 100_100_102u64;
+        let body = official_expose_leave_fields(1, field);
+        let f = proto::parse_fields(&body);
+        let (_, ntf) = expose_encounter_spawn(&dir, account, &f, 1, 1, field, 1)
+            .expect("spawn");
+        let nf = proto::parse_fields(&ntf);
+        let item = proto::parse_fields(proto::field_bytes(&nf, 2).unwrap());
+        let uniq = proto::field_varint(&item, 1).unwrap();
+
+        let now = 1_797_931_054u64;
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut pstate = crate::progression::State::default();
+        let mut roster: Vec<u32> = Vec::new();
+        let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut post_reply: Vec<(u32, Vec<u8>)> = Vec::new();
+
+        // Fail the progression-state write inside the claim bundle: no
+        // success frames, no runtime mutation, and clean on-disk state.
+        let state_name = crate::progression::state_file(&dir, account)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap()
+            .to_string();
+        let point = format!("file:{state_name}");
+        crate::progression::set_bundle_test_hook(Some(Box::new(move |p| {
+            if p == point {
+                Some(BundleFault::Fail)
+            } else {
+                None
+            }
+        })));
+        let (cmd, rbody) = encounter_reward_operate(
+            &dir,
+            account,
+            uniq,
+            1,
+            now,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut extra,
+            &mut post_reply,
+            1,
+            2,
+        )
+        .expect("failed claim returns a non-success reply");
+        crate::progression::set_bundle_test_hook(None);
+        assert_eq!(cmd, proto::CMD_SC_COLLECTION_OPERATE);
+        let rf = proto::parse_fields(&rbody);
+        let ri = proto::parse_fields(proto::field_bytes(&rf, 2).expect("collection item"));
+        assert_eq!(proto::field_varint(&ri, 3), Some(1), "still collectable");
+        assert!(extra.is_empty(), "failed save must not queue reward frames");
+        assert!(post_reply.is_empty(), "failed save must not queue post-reply frames");
+        assert_eq!(pstate.wallet(17), 0);
+        assert_eq!(pstate.intel.total_coin_earned, 0);
+        assert!(items.is_empty());
+        assert!(
+            !crate::progression::bundle_journal_path(&dir, account).exists(),
+            "ordinary failure rolls back and removes journal"
+        );
+        let still = crate::encounter_rewards::load_store(&dir, account);
+        assert_eq!(still.objects[0].status, 1);
+        assert!(!still.objects[0].rewarded);
+        assert_eq!(
+            still.risk.current(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now),
+            300
+        );
+        assert!(
+            !crate::progression::state_file(&dir, account).exists(),
+            "rollback removed fresh progression file that did not exist before"
+        );
+
+        // Retry succeeds exactly once with full frames and persisted effects.
+        let (cmd, rbody) = encounter_reward_operate(
+            &dir,
+            account,
+            uniq,
+            1,
+            now,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut extra,
+            &mut post_reply,
+            1,
+            3,
+        )
+        .expect("retry claim applied");
+        assert_eq!(cmd, proto::CMD_SC_COLLECTION_OPERATE);
+        let rf = proto::parse_fields(&rbody);
+        let ri = proto::parse_fields(proto::field_bytes(&rf, 2).unwrap());
+        assert_eq!(proto::field_varint(&ri, 3), Some(3));
+        let cmds: Vec<u32> = extra.iter().map(|(c, _)| *c).collect();
+        assert_eq!(&cmds[..3], &[23402, 10404, 10217]);
+        assert_eq!(
+            post_reply.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+            vec![23409]
+        );
+        assert_eq!(pstate.wallet(17), 10_000);
+        assert_eq!(pstate.intel.total_coin_earned, 10_000);
+        let persisted =
+            crate::progression::State::load(&dir, account).expect("progression persisted");
+        assert_eq!(persisted.wallet(17), 10_000);
+        assert_eq!(persisted.intel.total_coin_earned, 10_000);
+        let after = crate::encounter_rewards::load_store(&dir, account);
+        assert_eq!(after.objects[0].status, 3);
+        assert!(after.objects[0].rewarded);
+        assert_eq!(
+            after.risk.current(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now),
+            290
+        );
+
+        // Duplicate 20102 after persistence: completed echo, no extra frames,
+        // no second wallet grant or risk charge.
+        extra.clear();
+        post_reply.clear();
+        let (cmd, dbody) = encounter_reward_operate(
+            &dir,
+            account,
+            uniq,
+            1,
+            now + 5,
+            &mut items,
+            &mut pstate,
+            &mut roster,
+            &mut extra,
+            &mut post_reply,
+            1,
+            4,
+        )
+        .expect("duplicate returns completed object");
+        assert_eq!(cmd, proto::CMD_SC_COLLECTION_OPERATE);
+        let df = proto::parse_fields(&dbody);
+        let di = proto::parse_fields(proto::field_bytes(&df, 2).unwrap());
+        assert_eq!(proto::field_varint(&di, 3), Some(3));
+        assert!(extra.is_empty() && post_reply.is_empty());
+        assert_eq!(pstate.wallet(17), 10_000);
+        assert_eq!(pstate.intel.total_coin_earned, 10_000);
+        assert_eq!(
+            crate::encounter_rewards::load_store(&dir, account)
+                .risk
+                .current(&crate::encounter_rewards::IntelRiskConfig::load(&dir), now),
+            290
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn ach_complete_frames(extra: &[(u32, Vec<u8>)]) -> usize {

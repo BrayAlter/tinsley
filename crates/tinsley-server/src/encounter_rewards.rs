@@ -987,6 +987,9 @@ pub fn store_path(data_dir: &Path, account: &str) -> PathBuf {
 }
 
 pub fn load_store(data_dir: &Path, account: &str) -> EncounterStore {
+    if let Err(e) = crate::progression::recover_pending_transaction(data_dir, account) {
+        tracing::warn!("encounter store recovery failed for {account}: {e}");
+    }
     let mut st = if crate::g3::db_mode_active() {
         crate::g3::get_document(&store_key(account))
             .and_then(|v| serde_json::from_value::<EncounterStore>(v).ok())
@@ -1024,8 +1027,60 @@ pub fn save_store_checked(data_dir: &Path, account: &str, st: &EncounterStore) -
         let path = store_path(data_dir, account);
         let bytes =
             serde_json::to_vec(st).map_err(|e| format!("serialize encounter store: {e}"))?;
-        std::fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
+        crate::progression::write_atomic(&path, &bytes)
+            .map_err(|e| format!("write {}: {e}", path.display()))
     }
+}
+
+/// Commit a validated claim together with its gameplay effects (Vitality /
+/// wallet / inventory / roster) through one recoverable boundary.
+///
+/// File mode writes a durable journal containing the encounter completion
+/// marker and every gameplay file, then replaces all targets via
+/// temp+fsync+rename. On an ordinary write failure everything rolls back and
+/// the caller must not emit success frames. A crash leaves the journal and the
+/// next load rolls the complete claim forward. Database mode keeps the
+/// existing staged G3 behavior: only the task-local cache is updated here and
+/// the command-boundary G3 commit is the atomic transaction.
+pub fn commit_claim_persisted(
+    data_dir: &Path,
+    account: &str,
+    store: &EncounterStore,
+    progression: &crate::progression::State,
+    items: &[(u32, u32)],
+    roster: &[u32],
+) -> Result<(), String> {
+    if crate::g3::db_mode_active() {
+        // Database mode keeps the staged G3 behavior: touch only the
+        // task-local cache; the command-boundary G3 commit is the atomic
+        // transaction. Gameplay effects are staged first and the encounter
+        // completion marker last.
+        crate::progression::save_bag(data_dir, account, items)
+            .map_err(|e| format!("bag save failed: {e}"))?;
+        crate::progression::save_roster_file(data_dir, account, roster)
+            .map_err(|e| format!("roster save failed: {e}"))?;
+        progression
+            .save(data_dir, account)
+            .map_err(|e| format!("progression save failed: {e}"))?;
+        save_store_checked(data_dir, account, store)?;
+        return Ok(());
+    }
+    let store_path = store_path(data_dir, account);
+    let store_name = store_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid encounter store path {}", store_path.display()))?
+        .to_string();
+    let store_bytes =
+        serde_json::to_vec(store).map_err(|e| format!("serialize encounter store: {e}"))?;
+    crate::progression::commit_state_bundle(
+        data_dir,
+        account,
+        progression,
+        items,
+        roster,
+        &[(store_name, store_bytes)],
+    )
 }
 
 pub fn save_store(data_dir: &Path, account: &str, st: &EncounterStore) {
@@ -1705,5 +1760,236 @@ mod tests {
         cmds.push(CMD_SC_COLLECTION_OPERATE);
         cmds.extend(fx.post_reply.iter().map(|e| encode_effect(e).0));
         assert_eq!(cmds, vec![23402, 10404, 10217, 20103, 23409]);
+    }
+
+    fn bundle_fixture(tag: &str) -> (PathBuf, String, EncounterStore, crate::progression::State, Vec<(u32, u32)>, Vec<u32>) {
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_enc_bundle_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let acct = format!("u_bundle_{tag}");
+        let mut store = fresh_store();
+        spawn_official(&mut store);
+        save_store_checked(&dir, &acct, &store).unwrap();
+        let state = crate::progression::State::default();
+        state.save(&dir, &acct).unwrap();
+        let items: Vec<(u32, u32)> = Vec::new();
+        crate::progression::save_bag(&dir, &acct, &items).unwrap();
+        let roster = vec![1001u32];
+        crate::progression::save_roster_file(&dir, &acct, &roster).unwrap();
+        (dir, acct, store, state, items, roster)
+    }
+
+    fn candidate_claim(
+        store: &EncounterStore,
+        state: &crate::progression::State,
+    ) -> (EncounterStore, crate::progression::State) {
+        let t = table();
+        let rc = risk_cfg();
+        let now = 1_797_931_054;
+        let mut candidate_store = store.clone();
+        let out = claim_reward(
+            &t,
+            &rc,
+            None,
+            0,
+            0,
+            &mut candidate_store,
+            1_000_000_005,
+            OP_COLLECT,
+            now,
+        );
+        assert!(matches!(out, ClaimOutcome::Applied(_)), "candidate claim applied");
+        let mut candidate_state = state.clone();
+        candidate_state.add_money(MONEY_TYPE_INTEL_COIN, 10_000);
+        candidate_state.intel.total_coin_earned = 10_000;
+        (candidate_store, candidate_state)
+    }
+
+    fn file_name_of(path: &Path) -> String {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .expect("file name")
+            .to_string()
+    }
+
+    #[test]
+    fn claim_bundle_write_failures_roll_back_every_target_and_allow_retry() {
+        use crate::progression::BundleFault;
+        let (dir, acct, store, state, items, roster) = bundle_fixture("write_fail");
+        let (candidate_store, candidate_state) = candidate_claim(&store, &state);
+        let state_path = crate::progression::state_file(&dir, &acct);
+        let bag_path = dir.join(crate::progress::Progress::file_for(&acct));
+        let roster_path = crate::progression::roster_file(&dir, &acct);
+        let enc_path = store_path(&dir, &acct);
+        let baseline_state = std::fs::read(&state_path).unwrap();
+        let baseline_bag = std::fs::read(&bag_path).unwrap();
+        let baseline_roster = std::fs::read(&roster_path).unwrap();
+        let baseline_enc = std::fs::read(&enc_path).unwrap();
+
+        let targets = [
+            file_name_of(&state_path),
+            file_name_of(&bag_path),
+            file_name_of(&roster_path),
+            file_name_of(&enc_path),
+        ];
+        for fail_name in targets {
+            let target = fail_name.clone();
+            crate::progression::set_bundle_test_hook(Some(Box::new(move |point| {
+                if point == format!("file:{target}") {
+                    Some(BundleFault::Fail)
+                } else {
+                    None
+                }
+            })));
+            let res = commit_claim_persisted(
+                &dir,
+                &acct,
+                &candidate_store,
+                &candidate_state,
+                &items,
+                &roster,
+            );
+            crate::progression::set_bundle_test_hook(None);
+            assert!(res.is_err(), "write failure for {fail_name} must return Err");
+            assert!(
+                !crate::progression::bundle_journal_path(&dir, &acct).exists(),
+                "ordinary failure removes journal"
+            );
+            assert_eq!(std::fs::read(&state_path).unwrap(), baseline_state, "state restored after {fail_name}");
+            assert_eq!(std::fs::read(&bag_path).unwrap(), baseline_bag, "bag restored after {fail_name}");
+            assert_eq!(std::fs::read(&roster_path).unwrap(), baseline_roster, "roster restored after {fail_name}");
+            assert_eq!(std::fs::read(&enc_path).unwrap(), baseline_enc, "encounter marker restored after {fail_name}");
+            let still = load_store(&dir, &acct);
+            assert_eq!(still.objects[0].status, STATUS_CAN_COLLECT);
+            assert!(!still.objects[0].rewarded);
+        }
+
+        // Retry after the failures succeeds atomically and applies both the
+        // completion marker and gameplay effects.
+        commit_claim_persisted(
+            &dir,
+            &acct,
+            &candidate_store,
+            &candidate_state,
+            &items,
+            &roster,
+        )
+        .expect("retry commits");
+        assert!(!crate::progression::bundle_journal_path(&dir, &acct).exists());
+        let now = 1_797_931_054;
+        let loaded = load_store(&dir, &acct);
+        assert_eq!(loaded.objects[0].status, STATUS_DESTROYED);
+        assert!(loaded.objects[0].rewarded);
+        assert_eq!(loaded.risk.current(&risk_cfg(), now), 290);
+        let loaded_state = crate::progression::State::load(&dir, &acct).expect("state loads");
+        assert_eq!(loaded_state.wallet(MONEY_TYPE_INTEL_COIN), 10_000);
+        assert_eq!(loaded_state.intel.total_coin_earned, 10_000);
+
+        // Duplicate prevention survives reload: no second completion/charge.
+        let mut again = loaded.clone();
+        let dup = claim_reward(
+            &table(),
+            &risk_cfg(),
+            None,
+            10_000,
+            10_000,
+            &mut again,
+            1_000_000_005,
+            OP_COLLECT,
+            now + 1,
+        );
+        assert!(matches!(
+            dup,
+            ClaimOutcome::Rejected(ClaimRejection::AlreadyCompleted(_))
+        ));
+        assert_eq!(again.risk.current(&risk_cfg(), now), 290);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claim_bundle_crash_recovers_on_reload_without_duplicate_pay() {
+        use crate::progression::BundleFault;
+        for (tag, point_kind) in [
+            ("crash_after_journal", "after_journal"),
+            ("crash_after_state", "after_file:state"),
+        ] {
+            let (dir, acct, store, state, items, roster) = bundle_fixture(tag);
+            let (candidate_store, candidate_state) = candidate_claim(&store, &state);
+            let state_name = file_name_of(&crate::progression::state_file(&dir, &acct));
+            let enc_path = store_path(&dir, &acct);
+            let baseline_enc = std::fs::read(&enc_path).unwrap();
+            let point = if point_kind.ends_with(":state") {
+                format!("after_file:{state_name}")
+            } else {
+                point_kind.to_string()
+            };
+            let target_point = point.clone();
+            crate::progression::set_bundle_test_hook(Some(Box::new(move |p| {
+                if p == target_point {
+                    Some(BundleFault::Crash)
+                } else {
+                    None
+                }
+            })));
+            let res = commit_claim_persisted(
+                &dir,
+                &acct,
+                &candidate_store,
+                &candidate_state,
+                &items,
+                &roster,
+            );
+            crate::progression::set_bundle_test_hook(None);
+            assert!(res.is_err(), "simulated crash returns Err for {tag}");
+            assert!(
+                crate::progression::bundle_journal_path(&dir, &acct).exists(),
+                "journal survives simulated crash for {tag}"
+            );
+            if point_kind == "after_journal" {
+                assert_eq!(std::fs::read(&enc_path).unwrap(), baseline_enc);
+            }
+
+            // Reload recovery completes the whole transaction before reading.
+            let reloaded = load_store(&dir, &acct);
+            assert!(
+                !crate::progression::bundle_journal_path(&dir, &acct).exists(),
+                "reload recovery removes journal for {tag}"
+            );
+            assert_eq!(reloaded.objects[0].status, STATUS_DESTROYED);
+            assert!(reloaded.objects[0].rewarded);
+            let now = 1_797_931_054;
+            assert_eq!(reloaded.risk.current(&risk_cfg(), now), 290);
+            let reloaded_state =
+                crate::progression::State::load(&dir, &acct).expect("state recovered");
+            assert_eq!(reloaded_state.wallet(MONEY_TYPE_INTEL_COIN), 10_000);
+            assert_eq!(reloaded_state.intel.total_coin_earned, 10_000);
+
+            // Replaying the claim after recovery is rejected (no double pay).
+            let mut again = reloaded.clone();
+            let dup = claim_reward(
+                &table(),
+                &risk_cfg(),
+                None,
+                10_000,
+                10_000,
+                &mut again,
+                1_000_000_005,
+                OP_COLLECT,
+                now + 1,
+            );
+            assert!(matches!(
+                dup,
+                ClaimOutcome::Rejected(ClaimRejection::AlreadyCompleted(_))
+            ));
+            assert_eq!(again.risk.current(&risk_cfg(), now), 290);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

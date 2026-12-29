@@ -160,6 +160,31 @@ fn house_grade_threshold(grade: u32) -> u32 {
         .unwrap_or(0)
 }
 
+fn house_has_authored_prerequisite(row: &Value) -> bool {
+    if u32v(row, "UnlockCondition") != 0 {
+        return true;
+    }
+    if row
+        .get("UnlockByRange")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if u32v(row, "UnlockTaskId") != 0 {
+        return true;
+    }
+    if let Some(req) = row.get("AttrRequired").and_then(|v| v.as_array()) {
+        if req
+            .iter()
+            .any(|v| crate::progression::json_u32(Some(v), 0) != 0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn house_ids(ctx: &Ctx) -> Vec<u32> {
     let mut out = Vec::new();
     if let Some(g) = gp::tables() {
@@ -169,6 +194,8 @@ fn house_ids(ctx: &Ctx) -> Vec<u32> {
             if default_unlock
                 || ctx.state.house.owned.contains(&id)
                 || ctx.state.house.unlocked.contains(&id)
+                || (house_has_authored_prerequisite(&r)
+                    && house_buy_valid(&r, &ctx.state, ctx.task_state).is_ok())
             {
                 out.push(id);
             }
@@ -176,6 +203,45 @@ fn house_ids(ctx: &Ctx) -> Vec<u32> {
     }
     out.sort();
     out
+}
+
+/// Reconcile properties whose authored prerequisites are already satisfied but
+/// which were never recorded in `house.unlocked` (older saves predating the
+/// persisted unlock list). Properties without authored prerequisites are left
+/// out so a fresh 20501 snapshot keeps its authored default list.
+pub(crate) fn reconcile_house_unlocks(
+    st: &mut State,
+    task_state: &Option<crate::tasks::TaskState>,
+) -> Vec<u32> {
+    let mut newly = Vec::new();
+    if let Some(g) = gp::tables() {
+        for (_k, r) in g.rows("p_housetable") {
+            let id = u32v(&r, "ID");
+            let default_unlock = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+            if default_unlock
+                || st.house.owned.contains(&id)
+                || st.house.unlocked.contains(&id)
+            {
+                continue;
+            }
+            if !house_has_authored_prerequisite(&r) {
+                continue;
+            }
+            if house_buy_valid(&r, st, task_state).is_ok() {
+                newly.push(id);
+            }
+        }
+    }
+    newly.sort();
+    newly.dedup();
+    if !newly.is_empty() {
+        for id in &newly {
+            st.house.unlocked.push(*id);
+        }
+        st.house.unlocked.sort();
+        st.house.unlocked.dedup();
+    }
+    newly
 }
 
 /// House properties whose authored purchase prerequisites became satisfied
@@ -199,6 +265,9 @@ fn house_newly_eligible(
             {
                 continue;
             }
+            if !house_has_authored_prerequisite(&r) {
+                continue;
+            }
             if house_buy_valid(&r, before, task_state).is_ok() {
                 continue;
             }
@@ -212,6 +281,19 @@ fn house_newly_eligible(
     out
 }
 
+fn house_unlock_update_frame(newly: &[u32], after: &State, now: u64) -> (u32, Vec<u8>) {
+    let mut body = Vec::new();
+    if let Some(g) = gp::tables() {
+        for id in newly {
+            if let Some(row) = g.row("p_housetable", id) {
+                put_bytes_field_always(&mut body, 1, &encode_house(row, after, now));
+            }
+        }
+    }
+    put_bytes_field_always(&mut body, 2, &encode_house_sys(after));
+    (20536, body)
+}
+
 /// Persist newly unlocked property ids and return the 20536 update frame
 /// (`SC_Update_House_Info_Ntf`: repeated HouseInfo field 1, HouseSysInfo
 /// field 2) when any transitioned.
@@ -220,7 +302,17 @@ fn house_record_unlocks(
     after: &mut State,
     task_state: &Option<crate::tasks::TaskState>,
 ) -> Option<(u32, Vec<u8>)> {
-    let newly = house_newly_eligible(before, after, task_state);
+    let mut newly = house_newly_eligible(before, after, task_state);
+    // Also record any authored prerequisite that was already satisfied before
+    // this mutation (e.g. a pre-candidate save landing on a mutation without a
+    // prior 20500 reconciliation).
+    for id in reconcile_house_unlocks(after, task_state) {
+        if !newly.contains(&id) {
+            newly.push(id);
+        }
+    }
+    newly.sort();
+    newly.dedup();
     if newly.is_empty() {
         return None;
     }
@@ -232,16 +324,7 @@ fn house_record_unlocks(
     after.house.unlocked.sort();
     after.house.unlocked.dedup();
     let now = pg::now_secs();
-    let mut body = Vec::new();
-    if let Some(g) = gp::tables() {
-        for id in &newly {
-            if let Some(row) = g.row("p_housetable", id) {
-                put_bytes_field_always(&mut body, 1, &encode_house(row, after, now));
-            }
-        }
-    }
-    put_bytes_field_always(&mut body, 2, &encode_house_sys(after));
-    Some((20536, body))
+    Some(house_unlock_update_frame(&newly, after, now))
 }
 
 /// 20519 `SC_House_Sys_Change_Ntf`: HouseSysInfo is nested in field 1.
@@ -688,6 +771,19 @@ fn encode_house(row: &Value, st: &State, now: u64) -> Vec<u8> {
 fn house_info(ctx: &mut Ctx) -> Vec<u8> {
     let Some(g) = gp::tables() else { return Vec::new() };
     let now = pg::now_secs();
+    // Reconcile pre-candidate saves that already satisfy authored property
+    // prerequisites but never recorded them in `house.unlocked`. Persist the
+    // reconciled list and push 20536 so relogin/reconnect retains the entry.
+    let newly = reconcile_house_unlocks(&mut ctx.state, ctx.task_state);
+    if !newly.is_empty() {
+        if let Err(e) = ctx.state.save(ctx.data_dir, ctx.account) {
+            tracing::warn!(
+                "house unlock reconcile save failed for {} ids={newly:?}: {e}",
+                ctx.account
+            );
+        }
+        ctx.extra.push(house_unlock_update_frame(&newly, &ctx.state, now));
+    }
     let mut out = Vec::new();
     put_varint_field(&mut out, 1, 0);
     for id in house_ids(ctx) {
@@ -5931,6 +6027,92 @@ mod tests {
         );
         assert_eq!(result_code(&resp), 0);
         assert!(reloaded.house.owned.contains(&100100216));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_pre_candidate_save_reconciles_eligibility_after_relog() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_pre_candidate_reconcile");
+        let acct = "u_house_pre_candidate";
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Pre-candidate save: house 201 already level 2, and the `unlocked`
+        // field is absent entirely (older saves deserialize it as empty).
+        let mut old = State::default();
+        old.set_wallet(6, 20_000);
+        old.house.level = 1;
+        old.house.owned = vec![100100201];
+        old.house.house_levels.insert("100100201".to_string(), 2);
+        let mut raw = serde_json::to_value(&old).unwrap();
+        raw["house"]
+            .as_object_mut()
+            .expect("house object")
+            .remove("unlocked");
+        let state_path = pg::state_file(&dir, acct);
+        std::fs::write(&state_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+        let written: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert!(written["house"].get("unlocked").is_none());
+
+        // Relog: the already-satisfied authored prerequisite for 100100216
+        // (condition 30312201 -> group 28 target 41 via house 201 L2) is
+        // reconciled and persisted instead of being lost indefinitely.
+        let mut reloaded = State::load(&dir, acct).expect("pre-candidate save reloads");
+        assert!(
+            reloaded.house.unlocked.contains(&100100216),
+            "relog reconciles already-satisfied authored unlocks: {:?}",
+            reloaded.house.unlocked
+        );
+        let persisted: State =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert!(persisted.house.unlocked.contains(&100100216));
+
+        // 20500 includes the eligible property and preserves the existing
+        // owned/level state; the default fresh list remains untouched.
+        let (cmd, info, _frames) = world_cmd_frames(
+            &dir, acct, 20500, &[], &mut reloaded, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 20501);
+        let (_, houses, _) = decode_house_list_rsp(&info);
+        assert!(
+            houses.contains(&(100100216, 1, 0)),
+            "20500 lists reconciled eligible house 216: {houses:?}"
+        );
+        assert!(houses.contains(&(100100201, 3, 2)));
+
+        // A snapshot built from an in-memory pre-candidate state (unlocked
+        // emptied after load) reconciles again, persists, and pushes 20536.
+        reloaded.house.unlocked.clear();
+        let (_, info2, frames2) = world_cmd_frames(
+            &dir, acct, 20500, &[], &mut reloaded, &mut items, &mut roster,
+        );
+        assert!(decode_house_list_rsp(&info2)
+            .1
+            .contains(&(100100216, 1, 0)));
+        let (_, unlock_ntf) = frames2
+            .iter()
+            .find(|(c, _)| *c == 20536)
+            .expect("20536 pushed when snapshot reconciliation records unlocks");
+        let uf = parse_fields(unlock_ntf);
+        assert!(uf.iter().any(|field| matches!(field, Field::Bytes(1, house)
+            if matches!(decode_house_fields(house), (100100216, 1, 0, ..)))));
+        assert_eq!(reloaded.house.unlocked, vec![100100216]);
+        let persisted_again: State =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(persisted_again.house.unlocked, vec![100100216]);
+
+        // Purchase of the reconciled property succeeds through the preserved
+        // authored prerequisite check and charges its authored price.
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100216), &mut reloaded, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert!(reloaded.house.owned.contains(&100100216));
+        assert_eq!(reloaded.wallet(6), 5_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

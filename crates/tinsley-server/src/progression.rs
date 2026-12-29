@@ -1407,6 +1407,361 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Recoverable multi-file commit bundle (claim completion + gameplay effects)
+// ---------------------------------------------------------------------------
+
+fn safe_txn_account(account: &str) -> String {
+    account
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn bundle_journal_path(data_dir: &Path, account: &str) -> PathBuf {
+    data_dir.join(format!("claim_txn_{}.json", safe_txn_account(account)))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BundleFile {
+    name: String,
+    old: Option<Vec<u8>>,
+    new: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BundleJournal {
+    version: u32,
+    account: String,
+    /// "apply" (roll forward new bytes) or "rollback" (restore old bytes).
+    #[serde(default = "bundle_apply_phase")]
+    phase: String,
+    files: Vec<BundleFile>,
+}
+
+fn bundle_apply_phase() -> String {
+    "apply".to_string()
+}
+
+fn bundle_valid_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && Path::new(name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n == name)
+            .unwrap_or(false)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BundleFault {
+    /// Simulate an ordinary write error: roll back and return Err.
+    Fail,
+    /// Simulate a process crash: leave the journal for reload recovery.
+    Crash,
+}
+
+#[cfg(test)]
+thread_local! {
+    static BUNDLE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(&str) -> Option<BundleFault>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_bundle_test_hook(
+    hook: Option<Box<dyn FnMut(&str) -> Option<BundleFault>>>,
+) {
+    BUNDLE_HOOK.with(|cell| *cell.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn bundle_test_point(point: &str) -> Option<BundleFault> {
+    BUNDLE_HOOK.with(|cell| match cell.borrow_mut().as_mut() {
+        Some(hook) => hook(point),
+        None => None,
+    })
+}
+
+#[cfg(not(test))]
+fn bundle_test_point(_point: &str) -> Option<()> {
+    None
+}
+
+fn bundle_remove_journal(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove {}: {e}", path.display())),
+    }
+}
+
+fn bundle_restore_old(data_dir: &Path, journal: &BundleJournal) -> Result<(), String> {
+    for entry in journal.files.iter().rev() {
+        if !bundle_valid_file_name(&entry.name) {
+            return Err(format!("invalid journal file name: {}", entry.name));
+        }
+        let path = data_dir.join(&entry.name);
+        match &entry.old {
+            Some(old) => write_atomic(&path, old)
+                .map_err(|e| format!("restore {}: {e}", path.display()))?,
+            None => match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("remove {}: {e}", path.display())),
+            },
+        }
+    }
+    Ok(())
+}
+
+fn bundle_apply_new(data_dir: &Path, journal: &BundleJournal) -> Result<(), String> {
+    for entry in &journal.files {
+        if !bundle_valid_file_name(&entry.name) {
+            return Err(format!("invalid journal file name: {}", entry.name));
+        }
+        let path = data_dir.join(&entry.name);
+        write_atomic(&path, &entry.new).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn bundle_abort_with_rollback(
+    data_dir: &Path,
+    journal_path: &Path,
+    journal: &mut BundleJournal,
+    cause: String,
+) -> Result<(), String> {
+    // Mark rollback durably before touching targets so a crash mid-rollback
+    // is recovered to the old bytes instead of resurrecting the failed claim.
+    journal.phase = "rollback".to_string();
+    let mark = serde_json::to_vec(journal)
+        .map_err(|e| format!("serialize rollback journal: {e}"))
+        .and_then(|bytes| {
+            write_atomic(journal_path, &bytes)
+                .map_err(|e| format!("write {}: {e}", journal_path.display()))
+        });
+    if let Err(e) = mark {
+        // Leave the apply journal in place: reload recovery will roll forward
+        // the complete transaction rather than exposing a partial state.
+        return Err(format!("{cause}; rollback journal update failed: {e}"));
+    }
+    if let Err(e) = bundle_restore_old(data_dir, journal) {
+        return Err(format!("{cause}; rollback restore failed: {e}"));
+    }
+    bundle_remove_journal(journal_path).map_err(|e| format!("{cause}; {e}"))?;
+    Err(cause)
+}
+
+/// Recover an interrupted bundle commit. A journal in the apply phase is
+/// rolled forward (all target files rewritten to their transaction bytes);
+/// a journal in the rollback phase restores each target's previous bytes.
+/// Returns Ok(true) when a journal was found and resolved.
+pub fn recover_pending_transaction(data_dir: &Path, account: &str) -> Result<bool, String> {
+    if crate::g3::db_mode_active() {
+        return Ok(false);
+    }
+    let journal_path = bundle_journal_path(data_dir, account);
+    let raw = match std::fs::read(&journal_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("read {}: {e}", journal_path.display())),
+    };
+    let journal: BundleJournal = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parse {}: {e}", journal_path.display()))?;
+    if journal.version != 1 {
+        return Err(format!(
+            "unsupported journal version {} in {}",
+            journal.version,
+            journal_path.display()
+        ));
+    }
+    for entry in &journal.files {
+        if !bundle_valid_file_name(&entry.name) {
+            return Err(format!("invalid journal file name: {}", entry.name));
+        }
+    }
+    if journal.phase == "rollback" {
+        bundle_restore_old(data_dir, &journal)?;
+    } else {
+        bundle_apply_new(data_dir, &journal)?;
+    }
+    bundle_remove_journal(&journal_path)?;
+    tracing::info!(
+        "recovered pending save transaction for {account}: phase={} files={}",
+        journal.phase,
+        journal.files.len()
+    );
+    Ok(true)
+}
+
+/// Commit progression state, bag, roster and extra account files (e.g. the
+/// encounter completion marker) as one recoverable file-write boundary.
+///
+/// The journal is durably written first; targets are then replaced with
+/// temp+fsync+rename in order. Ordinary write errors roll back all targets and
+/// remove the journal. A real crash leaves the journal, and the next
+/// `State::load` / encounter store load rolls the complete transaction
+/// forward. Database mode must call the staged G3 cache setters instead.
+#[allow(clippy::too_many_arguments)]
+pub fn commit_state_bundle(
+    data_dir: &Path,
+    account: &str,
+    state: &State,
+    items: &[(u32, u32)],
+    roster: &[u32],
+    extra_files: &[(String, Vec<u8>)],
+) -> Result<(), String> {
+    if crate::g3::db_mode_active() {
+        return Err("commit_state_bundle must not write files in database mode".to_string());
+    }
+    recover_pending_transaction(data_dir, account)?;
+
+    let state_path = state_file(data_dir, account);
+    let state_bytes =
+        serde_json::to_vec_pretty(state).map_err(|e| format!("serialize progression state: {e}"))?;
+    let bag_path = data_dir.join(crate::progress::Progress::file_for(account));
+    let mut progress = crate::progress::Progress::load_for(data_dir, account).unwrap_or_default();
+    progress.items = items.to_vec();
+    let bag_bytes = serde_json::to_vec_pretty(&progress)
+        .map_err(|e| format!("serialize progress bag: {e}"))?;
+    let roster_path = roster_file(data_dir, account);
+    let roster_bytes =
+        serde_json::to_vec(roster).map_err(|e| format!("serialize roster: {e}"))?;
+
+    let mut targets: Vec<(PathBuf, Vec<u8>)> = vec![
+        (state_path, state_bytes),
+        (bag_path, bag_bytes),
+        (roster_path, roster_bytes),
+    ];
+    for (name, bytes) in extra_files {
+        if !bundle_valid_file_name(name) {
+            return Err(format!("invalid bundle file name: {name}"));
+        }
+        targets.push((data_dir.join(name), bytes.clone()));
+    }
+
+    let mut files = Vec::with_capacity(targets.len());
+    for (path, new) in targets {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("invalid bundle target path {}", path.display()))?
+            .to_string();
+        if !bundle_valid_file_name(&name) {
+            return Err(format!("invalid bundle target name: {name}"));
+        }
+        let old = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("read {}: {e}", path.display())),
+        };
+        files.push(BundleFile { name, old, new });
+    }
+
+    let journal_path = bundle_journal_path(data_dir, account);
+    let mut journal = BundleJournal {
+        version: 1,
+        account: account.to_string(),
+        phase: "apply".to_string(),
+        files,
+    };
+    let journal_bytes = serde_json::to_vec(&journal)
+        .map_err(|e| format!("serialize bundle journal: {e}"))?;
+
+    if let Some(fault) = bundle_test_point("journal_write") {
+        return match fault {
+            #[cfg(test)]
+            BundleFault::Fail | BundleFault::Crash => Err("simulated journal write failure".to_string()),
+            #[cfg(not(test))]
+            _ => Err("simulated journal write failure".to_string()),
+        };
+    }
+    if let Err(e) = write_atomic(&journal_path, &journal_bytes) {
+        return Err(format!("write {}: {e}", journal_path.display()));
+    }
+    if let Some(fault) = bundle_test_point("after_journal") {
+        match fault {
+            #[cfg(test)]
+            BundleFault::Fail => {
+                let _ = bundle_remove_journal(&journal_path);
+                return Err("simulated failure after journal write".to_string());
+            }
+            #[cfg(test)]
+            BundleFault::Crash => {
+                return Err("simulated crash after journal write".to_string());
+            }
+            #[cfg(not(test))]
+            _ => return Err("simulated failure after journal write".to_string()),
+        }
+    }
+
+    for idx in 0..journal.files.len() {
+        let name = journal.files[idx].name.clone();
+        if let Some(fault) = bundle_test_point(&format!("file:{name}")) {
+            return match fault {
+                #[cfg(test)]
+                BundleFault::Fail => bundle_abort_with_rollback(
+                    data_dir,
+                    &journal_path,
+                    &mut journal,
+                    format!("simulated write failure for {name}"),
+                ),
+                #[cfg(test)]
+                BundleFault::Crash => Err(format!("simulated crash before writing {name}")),
+                #[cfg(not(test))]
+                _ => Err(format!("simulated write failure for {name}")),
+            };
+        }
+        let path = data_dir.join(&name);
+        if let Err(e) = write_atomic(&path, &journal.files[idx].new) {
+            return bundle_abort_with_rollback(
+                data_dir,
+                &journal_path,
+                &mut journal,
+                format!("write {}: {e}", path.display()),
+            );
+        }
+        if let Some(fault) = bundle_test_point(&format!("after_file:{name}")) {
+            return match fault {
+                #[cfg(test)]
+                BundleFault::Fail => bundle_abort_with_rollback(
+                    data_dir,
+                    &journal_path,
+                    &mut journal,
+                    format!("simulated write failure after {name}"),
+                ),
+                #[cfg(test)]
+                BundleFault::Crash => Err(format!("simulated crash after writing {name}")),
+                #[cfg(not(test))]
+                _ => Err(format!("simulated write failure after {name}")),
+            };
+        }
+    }
+
+    if let Some(fault) = bundle_test_point("journal_remove") {
+        return match fault {
+            #[cfg(test)]
+            BundleFault::Fail | BundleFault::Crash => {
+                Err("simulated journal removal failure".to_string())
+            }
+            #[cfg(not(test))]
+            _ => Err("simulated journal removal failure".to_string()),
+        };
+    }
+    bundle_remove_journal(&journal_path)?;
+    Ok(())
+}
+
 impl State {
     /// Effective minute-of-day clock. Locked freezes time; unlocked advances
     /// from the persisted anchor at the captured rate of 15 game seconds per
@@ -1593,6 +1948,9 @@ impl State {
         Some((after, fulltime))
     }
     pub fn load(data_dir: &Path, account: &str) -> Option<State> {
+        if let Err(e) = recover_pending_transaction(data_dir, account) {
+            tracing::warn!("pending save transaction recovery failed for {account}: {e}");
+        }
         let mut st: State = if crate::g3::db_mode_active() {
             let v = crate::g3::get_progression()?;
             if v.is_null() {
@@ -1622,6 +1980,18 @@ impl State {
             st.next_equip_id = equip_id_base();
         }
         st.temp_team.normalize();
+        // Older saves predating `house.unlocked` can already satisfy authored
+        // City Property unlock prerequisites (e.g. house 201 at level 2).
+        // Reconcile and persist those unlocks so the next 20500 snapshot lists
+        // the eligible property instead of losing it until another mutation.
+        let reconciled = crate::systems_world::reconcile_house_unlocks(&mut st, &None);
+        if !reconciled.is_empty() {
+            if let Err(e) = st.save(data_dir, account) {
+                tracing::warn!(
+                    "house unlock reconcile save failed for {account} ids={reconciled:?}: {e}"
+                );
+            }
+        }
         Some(st)
     }
     pub fn save(&self, data_dir: &Path, account: &str) -> std::io::Result<()> {
