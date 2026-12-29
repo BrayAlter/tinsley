@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1574,6 +1575,386 @@ class AnalyzeEnhancedTests(unittest.TestCase):
             self.assertTrue((bundle / "snapshot-diff.json").is_file())
             report = (bundle / "reconstruction-report.md").read_text(encoding="utf-8")
             self.assertIn("No capture segments were present", report)
+        finally:
+            _cleanup(root)
+
+
+class PathHardeningTests(unittest.TestCase):
+    """Symlink/junction/alias/overlap/traversal handling for workspace paths."""
+
+    def _link_dir(self, link: Path, target: Path, *, junction: bool = False) -> bool:
+        if os.name == "nt" and junction:
+            r = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True, text=True, timeout=30,
+            )
+            return r.returncode == 0
+        try:
+            os.symlink(str(target), str(link), target_is_directory=True)
+            return True
+        except (OSError, NotImplementedError):
+            return False
+
+    def test_path_syntax_rejects_relative_traversal_unc_and_nul(self):
+        root = _tmp_root()
+        try:
+            for bad in ("relative/path", ".\\relative", str(root) + "\\..\\escape",
+                        "\\\\server\\share\\g4", "//server/share/g4", "\\\\?\\C:\\g4\\x",
+                        str(root) + "\x00evil", ""):
+                issues = gc.root_path_issues(bad)
+                self.assertTrue(issues, f"expected root refusal for {bad!r}")
+                self.assertTrue(gc.saved_dir_issues(bad), f"expected saved refusal for {bad!r}")
+                self.assertTrue(gc.protected_path_issues(bad), f"expected output refusal for {bad!r}")
+            with self.assertRaises(gc.SafetyError):
+                gc.canonical_path("relative/escape")
+            with self.assertRaises(gc.SafetyError):
+                gc.validate_workspace_path(str(root) + "\\..\\escape\\x", root)
+            self.assertTrue(any("traversal" in i for i in gc.root_path_issues(str(root) + "\\..\\x")))
+            self.assertTrue(any("absolute" in i for i in gc.root_path_issues("relative/root")))
+            self.assertTrue(any("UNC" in i for i in gc.root_path_issues("\\\\server\\share\\root")))
+        finally:
+            _cleanup(root)
+
+    def test_valid_workspace_and_evidence_root_accepted(self):
+        root = _tmp_root()
+        try:
+            self.assertEqual(gc.workspace_path_issues(root / "stage" / "data" / "file.json", root), [])
+            self.assertEqual(
+                gc.workspace_path_issues(root / "snapshots" / "x.json", root, allowed_roots=[root / "evidence"]),
+                [],
+            )
+            ev = _tmp_root()
+            try:
+                self.assertEqual(gc.workspace_path_issues(ev / "sessions" / "b", root, allowed_roots=[ev]), [])
+            finally:
+                _cleanup(ev)
+            outside = root.parent / (root.name + "-outside") / "x.json"
+            self.assertTrue(gc.workspace_path_issues(outside, root))
+            with self.assertRaises(gc.SafetyError):
+                gc.validate_workspace_path(outside, root)
+        finally:
+            _cleanup(root)
+
+    def test_symlink_junction_escape_and_alias_resolution(self):
+        base = _tmp_root()
+        try:
+            root = base / "workspace"
+            target = base / "outside"
+            root.mkdir()
+            target.mkdir()
+            linked = root / "escape"
+            if not self._link_dir(linked, target, junction=False):
+                self.skipTest("cannot create directory symlink on this host")
+            # A future file under a symlink must resolve to the real target.
+            self.assertTrue(gc.same_path(gc.canonical_path(linked / "new" / "file.json"), target / "new" / "file.json"))
+            self.assertTrue(gc.workspace_path_issues(linked / "x.json", root))
+            self.assertTrue(any("outside the authorized" in i for i in gc.workspace_path_issues(linked / "x.json", root)))
+            # Forward-slash / mixed-case path alias still resolves to the same workspace.
+            alias = str(root).replace("\\", "/")
+            self.assertTrue(gc.same_path(alias, root))
+            self.assertEqual(gc.workspace_path_issues(alias + "/stage/x.json", root), [])
+            if os.name == "nt":
+                junc = root / "junc-escape"
+                if self._link_dir(junc, target, junction=True):
+                    self.assertTrue(gc.workspace_path_issues(junc / "x.json", root))
+                    self.assertTrue(gc.same_path(junc, target))
+        finally:
+            _cleanup(base)
+
+    def test_symlink_and_junction_to_repo_or_official_saved_rejected(self):
+        base = _tmp_root()
+        try:
+            official = base / "official-install" / "Saved"
+            official.mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.OFFICIAL_SAVED_ENV] = str(official)
+            with mock.patch.dict(os.environ, env, clear=True):
+                link_dir = base / "link-official"
+                if self._link_dir(link_dir, official, junction=False):
+                    self.assertTrue(any("outside the repository" in i or "official" in i
+                                        for i in gc.root_path_issues(link_dir / "child")))
+                    self.assertTrue(any("official" in i for i in gc.saved_dir_issues(link_dir / "nested")))
+                    self.assertTrue(gc.protected_path_issues(link_dir / "x.json"))
+                if os.name == "nt":
+                    junc = base / "junc-official"
+                    if self._link_dir(junc, official, junction=True):
+                        self.assertTrue(gc.root_path_issues(junc / "child"))
+                        self.assertTrue(gc.saved_dir_issues(junc / "nested"))
+                        self.assertTrue(gc.protected_path_issues(junc / "x.json"))
+            repo_link = base / "link-repo"
+            workspace = base / "work" / "g4-runtime"
+            workspace.mkdir(parents=True)
+            if self._link_dir(repo_link, gc.REPO, junction=False):
+                issues = gc.root_path_issues(repo_link / "runtime")
+                self.assertTrue(any("outside the repository" in i for i in issues), issues)
+                self.assertTrue(gc.protected_path_issues(repo_link / "x.json"))
+                self.assertTrue(gc.workspace_path_issues(repo_link / "x.json", workspace))
+        finally:
+            _cleanup(base)
+
+    def test_protected_local_config_roots_overlap(self):
+        base = _tmp_root()
+        try:
+            sensitive = base / "sensitive" / "checkpoints"
+            sensitive.mkdir(parents=True)
+            cfg = base / "local.json"
+            gc.write_json(cfg, {
+                "protected_dirs": [str(sensitive)],
+                "backups_dir": str(base / "backups"),
+                "protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID],
+            })
+            workspace = base / "work" / "g4-runtime"
+            workspace.mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(cfg)
+            env[gc.PS_SAVED_ENV] = str(SYNTH_PS_SAVED)
+            env[gc.OFFICIAL_SAVED_ENV] = str(SYNTH_OFFICIAL_SAVED)
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(gc.root_path_issues(workspace), [])
+                self.assertTrue(any("protected" in i for i in gc.root_path_issues(sensitive / "child")))
+                self.assertTrue(gc.root_path_issues(base))
+                self.assertTrue(gc.root_path_issues(base / "backups" / "child"))
+                self.assertTrue(gc.protected_path_issues(sensitive / "x.json"))
+                self.assertTrue(gc.saved_dir_issues(sensitive / "Saved"))
+                self.assertEqual(gc.workspace_path_issues(workspace / "stage" / "x.json", workspace), [])
+                self.assertTrue(gc.workspace_path_issues(sensitive / "x.json", workspace))
+                self.assertEqual(
+                    gc.protected_account_ids(required=True), [FIXTURE_OWNER_ACCOUNT_ID],
+                )
+            # Malformed protected root config fails closed.
+            bad_cfg = base / "bad-local.json"
+            gc.write_json(bad_cfg, {"protected_dirs": ["relative/escape"]})
+            bad_env = dict(env)
+            bad_env[gc.LOCAL_CONFIG_ENV] = str(bad_cfg)
+            with mock.patch.dict(os.environ, bad_env, clear=True):
+                issues = gc.root_path_issues(workspace)
+                self.assertTrue(any("absolute" in i or "protected_dirs" in i for i in issues), issues)
+        finally:
+            _cleanup(base)
+
+    def test_default_dev_sensitive_dirs_protected(self):
+        base = _tmp_root()
+        try:
+            dev = base / "dev"
+            for name in ("secrets", "backups", "checkpoints", "pgdata", "g4-evidence"):
+                (dev / name).mkdir(parents=True)
+            with mock.patch.object(gc, "DEV_DIR", dev):
+                for name in ("secrets", "backups", "checkpoints", "pgdata"):
+                    self.assertTrue(gc.root_path_issues(dev / name / "child"), name)
+                    self.assertTrue(gc.protected_path_issues(dev / name / "x.json"), name)
+                    self.assertTrue(gc.saved_dir_issues(dev / name / "Saved"), name)
+                self.assertTrue(gc.root_path_issues(dev / "g4-evidence" / "child"))
+                # A sibling workspace is valid.
+                self.assertEqual(gc.root_path_issues(dev / "g4-realclient"), [])
+                self.assertEqual(gc.protected_path_issues(dev / "g4-realclient" / "x.json"), [])
+        finally:
+            _cleanup(base)
+
+    def test_runtime_json_paths_cannot_escape_workspace(self):
+        base = _tmp_root()
+        try:
+            root = base / "runtime"
+            paths = gc.runtime_paths(root)
+            for d in (paths["stage"], paths["data"], paths["bin"], paths["logs"], paths["run"], paths["snapshots"]):
+                Path(d).mkdir(parents=True, exist_ok=True)
+            rt = {
+                "paths": paths, "ports": dict(gc.DEFAULT_PORTS), "database": gc.G4_DATABASE,
+                "protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID],
+            }
+            gc.write_json(paths["runtime_json"], rt)
+            self.assertEqual(gc.load_runtime(root)["database"], gc.G4_DATABASE)
+            # Direct path outside root rejected.
+            rt["paths"]["snapshots"] = str(gc.REPO / "evidence")
+            gc.write_json(paths["runtime_json"], rt)
+            with self.assertRaises(gc.SafetyError) as ctx:
+                gc.load_runtime(root)
+            self.assertIn("escapes", str(ctx.exception))
+            # Symlink/junction inside root pointing outside rejected.
+            outside = base / "outside"
+            outside.mkdir()
+            link = root / "linked"
+            self.assertTrue(self._link_dir(link, outside, junction=False))
+            rt["paths"]["snapshots"] = str(link)
+            gc.write_json(paths["runtime_json"], rt)
+            with self.assertRaises(gc.SafetyError):
+                gc.load_runtime(root)
+            # Relative runtime path rejected too.
+            rt["paths"]["snapshots"] = "../escape"
+            gc.write_json(paths["runtime_json"], rt)
+            with self.assertRaises(gc.SafetyError):
+                gc.load_runtime(root)
+        finally:
+            _cleanup(base)
+
+
+class ServerProtectedEnvTests(unittest.TestCase):
+    def _fixture(self, root: Path, protected=(FIXTURE_OWNER_ACCOUNT_ID,)):
+        paths = gc.runtime_paths(root)
+        for d in (paths["stage"], paths["data"], paths["bin"], paths["logs"], paths["run"],
+                  paths["secrets"], paths["snapshots"]):
+            Path(d).mkdir(parents=True, exist_ok=True)
+        (Path(paths["bin"]) / "tinsley-server.exe").write_text("placeholder", encoding="utf-8")
+        rt = {
+            "schema_version": 1, "root": paths["root"], "paths": paths,
+            "ports": dict(gc.DEFAULT_PORTS), "database": gc.G4_DATABASE,
+            "evidence_dir": str(root / "evidence"),
+        }
+        if protected is not None:
+            rt["protected_account_ids"] = list(protected)
+        gc.write_json(paths["runtime_json"], rt)
+        saved = root / "client" / "Saved"
+        (saved / "Version").mkdir(parents=True, exist_ok=True)
+        (saved / "Version" / "Version.txt").write_text("1.0", encoding="utf-8")
+        (saved / "PersistentDownloadDir" / "Paks").mkdir(parents=True, exist_ok=True)
+        return rt, saved
+
+    def _start_args(self, root, saved):
+        return mock.Mock(root=str(root), saved_dir=str(saved), second_login_policy="takeover",
+                         lease_secs=300, skip_preflight=True)
+
+    def test_start_passes_protected_ids_env_to_both_servers(self):
+        root = _tmp_root()
+        try:
+            rt, saved = self._fixture(root)
+            proc = mock.Mock(pid=1234)
+            proc.poll.return_value = None
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, {"accounts": []})), \
+                    mock.patch.object(gc, "port_in_use", return_value=False), \
+                    mock.patch.object(rc, "_wait_ports", return_value=True), \
+                    mock.patch.object(rc.subprocess, "Popen", return_value=proc) as popen, \
+                    contextlib.redirect_stdout(io.StringIO()) as buf:
+                code = rc.cmd_start(self._start_args(root, saved))
+            self.assertEqual(code, 0)
+            self.assertEqual(popen.call_count, 2)
+            for idx, call in enumerate(popen.call_args_list):
+                child_env = call.kwargs["env"]
+                self.assertEqual(
+                    child_env[gc.SERVER_PROTECTED_ACCOUNT_IDS_ENV], FIXTURE_OWNER_ACCOUNT_ID,
+                )
+                if idx == 0:
+                    self.assertEqual(child_env["TINSLEY_SAVED_DIR"], str(saved))
+            self.assertNotIn(FIXTURE_OWNER_ACCOUNT_ID, buf.getvalue())
+        finally:
+            _cleanup(root)
+
+    def test_start_fails_closed_without_or_with_invalid_protected_ids(self):
+        for protected in (None, ["not-a-uuid"]):
+            root = _tmp_root()
+            try:
+                rt, saved = self._fixture(root, protected=protected)
+                env = {k: v for k, v in os.environ.items()}
+                env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+                env.pop(gc.PROTECTED_ACCOUNT_IDS_ENV, None)
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, {"accounts": []})), \
+                        mock.patch.object(gc, "port_in_use", return_value=False), \
+                        mock.patch.object(rc.subprocess, "Popen") as popen, \
+                        contextlib.redirect_stdout(io.StringIO()) as buf:
+                    code = rc.cmd_start(self._start_args(root, saved))
+                self.assertEqual(code, 2)
+                popen.assert_not_called()
+                self.assertIn("protected_account_ids", buf.getvalue())
+            finally:
+                _cleanup(root)
+
+    def test_record_start_fails_closed_without_protected_ids(self):
+        root = _tmp_root()
+        try:
+            rt, saved = self._fixture(root, protected=None)
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+            env.pop(gc.PROTECTED_ACCOUNT_IDS_ENV, None)
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(rc, "_load_all", return_value=(rt, FAKE_SECRETS, {"accounts": []})), \
+                    mock.patch.object(rc, "build_snapshot_doc") as snap, \
+                    mock.patch.object(rc, "cmd_start") as start, \
+                    contextlib.redirect_stdout(io.StringIO()) as buf:
+                code = rc.cmd_record_start(mock.Mock(root=str(root), saved_dir=str(saved)))
+            self.assertEqual(code, 2)
+            snap.assert_not_called()
+            start.assert_not_called()
+            self.assertIn("protected_account_ids", buf.getvalue())
+        finally:
+            _cleanup(root)
+
+    def test_protected_ids_env_formatter_normalizes_and_validates(self):
+        self.assertEqual(
+            gc.protected_account_ids_env_value([FIXTURE_OWNER_ACCOUNT_ID.upper(), FIXTURE_OWNER_ACCOUNT_ID]),
+            FIXTURE_OWNER_ACCOUNT_ID,
+        )
+        with self.assertRaises(gc.SafetyError):
+            gc.protected_account_ids_env_value(["bad"])
+        self.assertEqual(gc.SERVER_PROTECTED_ACCOUNT_IDS_ENV, "TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS")
+
+
+class PrepareProbeEnvTests(unittest.TestCase):
+    def _fixture(self, root: Path, evidence: Path, protected=(FIXTURE_OWNER_ACCOUNT_ID,)):
+        args = prep.build_parser().parse_args([
+            "--prepare", "--root", str(root), "--evidence-dir", str(evidence), "--no-evidence",
+        ])
+        p = prep.Prep(args)
+        p.sec = FAKE_SECRETS
+        paths = gc.runtime_paths(root)
+        for d in (paths["stage"], paths["data"], paths["bin"], paths["logs"], paths["run"],
+                  paths["secrets"], paths["snapshots"]):
+            Path(d).mkdir(parents=True, exist_ok=True)
+        (Path(paths["bin"]) / "tinsley-server.exe").write_text("placeholder", encoding="utf-8")
+        (Path(paths["bin"]) / "tinsley-tools.exe").write_text("placeholder", encoding="utf-8")
+        creds = {"accounts": [{
+            "label": "primary", "username": FIXTURE_USERNAME,
+            "account_id": FIXTURE_ACCOUNT_ID, "role_id": 1001, "status": "active",
+            "password": ACCOUNT_PW,
+        }]}
+        gc.write_json(paths["credentials"], creds)
+        evidence.mkdir(parents=True, exist_ok=True)
+        rt = {
+            "paths": paths, "ports": dict(gc.DEFAULT_PORTS), "database": gc.G4_DATABASE,
+            "protected_account_ids": list(protected) if protected is not None else None,
+        }
+        if protected is None:
+            rt.pop("protected_account_ids")
+        return p, rt
+
+    def test_probe_passes_server_protected_ids_env(self):
+        root = _tmp_root()
+        try:
+            evidence = root / "evidence"
+            p, rt = self._fixture(root, evidence)
+            proc = mock.Mock(pid=4321)
+            proc.poll.return_value = None
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(prep.subprocess, "Popen", return_value=proc) as popen, \
+                    mock.patch.object(prep, "_wait_listen", return_value=False):
+                p._probe(rt, FAKE_SECRETS)
+            self.assertEqual(popen.call_count, 1)
+            child_env = popen.call_args.kwargs["env"]
+            self.assertEqual(
+                child_env[gc.SERVER_PROTECTED_ACCOUNT_IDS_ENV], FIXTURE_OWNER_ACCOUNT_ID,
+            )
+            self.assertTrue(evidence.is_dir())
+        finally:
+            _cleanup(root)
+
+    def test_probe_fails_closed_without_protected_ids(self):
+        root = _tmp_root()
+        try:
+            evidence = root / "evidence"
+            p, rt = self._fixture(root, evidence, protected=None)
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(_TEST_NONEXISTENT_CONFIG)
+            env.pop(gc.PROTECTED_ACCOUNT_IDS_ENV, None)
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(prep.subprocess, "Popen") as popen:
+                p._probe(rt, FAKE_SECRETS)
+            popen.assert_not_called()
+            chk = next(c for c in p.report["checks"] if c["name"] == "probe_protected_account_ids")
+            self.assertFalse(chk["ok"])
+            self.assertIn("protected_account_ids", chk["detail"])
         finally:
             _cleanup(root)
 

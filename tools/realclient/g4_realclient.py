@@ -103,23 +103,23 @@ def _load_all(root):
     return rt, sec, creds
 
 
-# ---------------------------------------------------------------------------
-# start / stop / status
-# ---------------------------------------------------------------------------
+def _evidence_roots(rt, extra=None) -> list[str]:
+    """Additional authorized output roots (evidence dirs) for workspace checks."""
+    roots = []
+    for val in ((rt or {}).get("evidence_dir"), extra, gc.DEFAULT_EVIDENCE):
+        if isinstance(val, str) and val.strip() and val not in roots:
+            roots.append(val)
+    return roots
 
-def cmd_start(args) -> int:
-    root = Path(args.root).expanduser()
-    rt, sec, creds = _load_all(root)
-    paths = rt["paths"]
-    ports = rt["ports"]
-    state = _read_state(root)
-    if state and any(isinstance(p, int) and gc.pid_alive(p) for p in (state.get("pids") or {}).values()):
-        print("already running: run `g4_realclient.py stop` first")
-        print(f"current run: {state.get('run_id')} pids={state.get('pids')}")
-        return 1
 
-    # saved dir: required, must be the patched private client, never official
-    saved_value = args.saved_dir
+def _resolve_start_saved_dir(args):
+    """Resolve + validate the patched private client Saved dir before start.
+
+    Falls back to PS_SAVED_ENV / ps_saved_dir in the trusted local config so
+    the existing untracked local workflow works without repeating CLI paths.
+    Returns ``(Path|None, issues, rc)``; rc is 0 on success.
+    """
+    saved_value = getattr(args, "saved_dir", None)
     if not saved_value:
         try:
             configured_saved = gc.ps_saved_dir()
@@ -133,7 +133,7 @@ def cmd_start(args) -> int:
             "pass the patched private client Saved dir or configure "
             f"{gc.PS_SAVED_ENV}/ps_saved_dir in {gc.local_config_path()}"
         )
-        return 2
+        return None, [], 2
     saved = Path(saved_value).expanduser()
     issues = gc.saved_dir_issues(saved)
     if not saved.is_dir():
@@ -146,7 +146,41 @@ def cmd_start(args) -> int:
         print("refusing saved dir:")
         for i in issues:
             print(" - " + i)
+        return None, issues, 2
+    return saved, [], 0
+
+
+def _start_protected_ids(rt) -> list[str] | None:
+    """Fail-closed loader for the authoritative server protected account ids."""
+    try:
+        return gc.server_protected_account_ids(rt=rt, required=True)
+    except gc.SafetyError as e:
+        print(f"refusing to start fail-closed: {e}")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# start / stop / status
+# ---------------------------------------------------------------------------
+
+def cmd_start(args) -> int:
+    root = Path(args.root).expanduser()
+    rt, sec, creds = _load_all(root)
+    protected_ids = _start_protected_ids(rt)
+    if protected_ids is None:
         return 2
+    paths = rt["paths"]
+    ports = rt["ports"]
+    state = _read_state(root)
+    if state and any(isinstance(p, int) and gc.pid_alive(p) for p in (state.get("pids") or {}).values()):
+        print("already running: run `g4_realclient.py stop` first")
+        print(f"current run: {state.get('run_id')} pids={state.get('pids')}")
+        return 1
+
+    # saved dir: required/configurable, must be the patched private client, never official
+    saved, _saved_issues, saved_rc = _resolve_start_saved_dir(args)
+    if saved_rc:
+        return saved_rc
 
     busy = {k: gc.listen_map(p) for k, p in ports.items() if gc.port_in_use(p)}
     if busy:
@@ -168,6 +202,11 @@ def cmd_start(args) -> int:
         return 2
     run_id = gc.stamp_utc()
     run_dir = Path(paths["root"]) / "logs" / f"run-{run_id}"
+    try:
+        run_dir = gc.validate_workspace_path(run_dir, root, what="run log directory")
+    except gc.SafetyError as e:
+        print(f"refusing to start: {e}")
+        return 2
     run_dir.mkdir(parents=True, exist_ok=True)
     ps_log = run_dir / "ps.log"
     rec_log = run_dir / "recorder.log"
@@ -177,6 +216,7 @@ def cmd_start(args) -> int:
         "TINSLEY_GATE_HOST": "127.0.0.1",
         "TINSLEY_PUBLIC_HOST": "127.0.0.1",
         "TINSLEY_HTTP_HOST": "127.0.0.1",
+        gc.SERVER_PROTECTED_ACCOUNT_IDS_ENV: gc.protected_account_ids_env_value(protected_ids),
         "RUST_LOG": "info",
     }
     ps_env = gc.clean_env({
@@ -231,7 +271,7 @@ def cmd_start(args) -> int:
             "second_login_policy": args.second_login_policy,
             "lease_secs": args.lease_secs,
         }
-        gc.write_json(_state_path(root), state_doc)
+        gc.write_json(_state_path(root), state_doc, root=root, what="runtime state")
 
         if not args.skip_preflight:
             cmd = [
@@ -252,7 +292,7 @@ def cmd_start(args) -> int:
                 }
                 state_doc["stopped_utc"] = gc.iso_utc()
                 state_doc["stop_results"] = stop_notes
-                gc.write_json(_state_path(root), state_doc)
+                gc.write_json(_state_path(root), state_doc, root=root, what="runtime state")
                 print(f"stop run_id={run_id}: {stop_notes}")
                 return 1
 
@@ -304,7 +344,7 @@ def cmd_stop(args) -> int:
             notes[role] = _terminate_pid(pid, server)
     state["stopped_utc"] = gc.iso_utc()
     state["stop_results"] = notes
-    gc.write_json(_state_path(root), state)
+    gc.write_json(_state_path(root), state, root=root, what="runtime state")
     print(f"stop run_id={state.get('run_id')}: {notes}")
     left = [k for k, p in (state.get("ports") or {}).items() if gc.port_in_use(p)]
     if left:
@@ -601,11 +641,13 @@ def build_snapshot_doc(rt: dict, sec: dict, creds: dict, label: str, account: st
     return doc
 
 
-def write_snapshot_doc(path, doc: dict, sec: dict, extra=()) -> int:
+def write_snapshot_doc(path, doc: dict, sec: dict, extra=(), *, root=None, allowed_roots=()) -> int:
     """Write a snapshot outside the repo, redacting every secret encoding."""
     text = json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
     text, hits = gc.redact_variants(text, sec or {}, extra)
     p = Path(path)
+    if root is not None:
+        p = gc.validate_workspace_path(p, root, allowed_roots=allowed_roots, what="snapshot output path")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8", newline="\n")
     return hits
@@ -619,6 +661,10 @@ def cmd_snapshot(args) -> int:
         gc.validate_label(args.account, "account label")
     if args.out:
         issues = gc.protected_path_issues(args.out)
+        issues += gc.workspace_path_issues(
+            args.out, root, allowed_roots=_evidence_roots(rt), what="snapshot output path",
+        )
+        issues = gc._dedupe(issues)
         if issues:
             print("refusing snapshot output path:")
             for i in issues:
@@ -632,7 +678,10 @@ def cmd_snapshot(args) -> int:
             return 1
         raise
     out = Path(args.out) if args.out else Path(rt["paths"]["snapshots"]) / f"{label}.json"
-    hits = write_snapshot_doc(out, doc, sec, _account_passwords(creds, sec))
+    hits = write_snapshot_doc(
+        out, doc, sec, _account_passwords(creds, sec),
+        root=root, allowed_roots=_evidence_roots(rt),
+    )
     print(f"snapshot {label} -> {out}" + (f"  (redactions={hits})" if hits else ""))
     for label, a in doc["accounts"].items():
         acc = a.get("account") or {}
@@ -861,6 +910,17 @@ def diff_accounts(before: dict, after: dict) -> dict:
 def cmd_diff(args) -> int:
     root = Path(args.root).expanduser()
     rt = gc.load_runtime(root)
+    if getattr(args, "json", None):
+        issues = gc.protected_path_issues(args.json)
+        issues += gc.workspace_path_issues(
+            args.json, root, allowed_roots=_evidence_roots(rt), what="diff output path",
+        )
+        issues = gc._dedupe(issues)
+        if issues:
+            print("refusing diff output path:")
+            for i in issues:
+                print(" - " + i)
+            return 2
     before = gc.validate_label(args.before, "before snapshot label")
     after = gc.validate_label(args.after, "after snapshot label")
     snapdir = Path(rt["paths"]["snapshots"])
@@ -907,7 +967,9 @@ def cmd_diff(args) -> int:
           + ("" if ba.get("admin_audit_before_available", True)
              else " [baseline snapshot has no blueprint_audit data; listed rows may predate the session]"))
     if args.json:
-        gc.write_json(Path(args.json), out)
+        gc.write_json(
+            Path(args.json), out, root=root, allowed_roots=_evidence_roots(rt), what="diff output path",
+        )
         print(f"written: {args.json}")
     return 0
 
@@ -1019,13 +1081,22 @@ def cmd_analyze(args) -> int:
             gc.validate_label(lbl, "snapshot label")
     data_dir = Path(rt["paths"]["data"])
     evidence = Path(args.evidence_dir).expanduser() if args.evidence_dir else Path(rt.get("evidence_dir") or gc.DEFAULT_EVIDENCE)
-    ev_issues = gc.protected_path_issues(evidence)
+    ev_issues = gc.evidence_dir_issues(evidence)
     if ev_issues:
         print("refusing evidence dir:")
         for i in ev_issues:
             print(" - " + i)
         return 2
     bundle = evidence / "sessions" / bundle_name
+    bundle_issues = gc.workspace_path_issues(
+        bundle, root, allowed_roots=[evidence], what="evidence bundle path",
+    )
+    if bundle_issues:
+        print("refusing evidence bundle path:")
+        for i in bundle_issues:
+            print(" - " + i)
+        return 2
+    bundle = gc.validate_workspace_path(bundle, root, allowed_roots=[evidence], what="evidence bundle path")
     if bundle.exists() and any(bundle.rglob("*")):
         if not args.force:
             print(f"bundle dir exists: {bundle} (use --force to replace)")
@@ -1121,8 +1192,8 @@ def cmd_analyze(args) -> int:
             _copy_run_log_file(p, bundle / "logs" / "blueprint" / p.name)
 
     # Safe context copies for independent reconstruction (no credentials).
-    gc.write_json(bundle / "context" / "runtime.json", rt)
-    gc.write_json(bundle / "context" / "run-state.json", state)
+    gc.write_json(bundle / "context" / "runtime.json", rt, root=root, allowed_roots=[evidence], what="bundle context")
+    gc.write_json(bundle / "context" / "run-state.json", state, root=root, allowed_roots=[evidence], what="bundle context")
     collector_doc = None
     for run in chosen_runs:
         rdir = run.get("dir")
@@ -1229,12 +1300,12 @@ def cmd_analyze(args) -> int:
                 },
                 "blueprint_audit": diff_blueprint_audit(blueprints_before, blueprints_after),
             }
-            gc.write_json(bundle / "snapshot-diff.json", snapshot_diff)
+            gc.write_json(bundle / "snapshot-diff.json", snapshot_diff, root=root, allowed_roots=[evidence], what="bundle output")
             if blueprints_before is not None:
-                gc.write_json(bundle / "blueprint-audit-before.json", blueprints_before)
+                gc.write_json(bundle / "blueprint-audit-before.json", blueprints_before, root=root, allowed_roots=[evidence], what="bundle output")
             if blueprints_after is not None:
-                gc.write_json(bundle / "blueprint-audit-after.json", blueprints_after)
-            gc.write_json(bundle / "blueprint-audit-diff.json", snapshot_diff["blueprint_audit"])
+                gc.write_json(bundle / "blueprint-audit-after.json", blueprints_after, root=root, allowed_roots=[evidence], what="bundle output")
+            gc.write_json(bundle / "blueprint-audit-diff.json", snapshot_diff["blueprint_audit"], root=root, allowed_roots=[evidence], what="bundle output")
         else:
             print(f"warning: snapshot labels not found ({args.before}/{args.after}); bundle without DB diff")
 
@@ -1265,7 +1336,7 @@ def cmd_analyze(args) -> int:
         server_logs=server_logs,
         collector=collector_doc,
     )
-    gc.write_json(bundle / "reconstruction-summary.json", summary)
+    gc.write_json(bundle / "reconstruction-summary.json", summary, root=root, allowed_roots=[evidence], what="bundle output")
     (bundle / "reconstruction-report.md").write_text(report_md, encoding="utf-8", newline="\n")
     for name in ("reconstruction-summary.json", "reconstruction-report.md"):
         redactions += gc.scrub_file(bundle / name, sec, all_pw)
@@ -1425,6 +1496,10 @@ def _spawn_collector(root, session_id: str, log_path: Path) -> int:
     else:
         kwargs["start_new_session"] = True
     log_path = Path(log_path)
+    try:
+        log_path = Path(gc.validate_workspace_path(log_path, root, what="collector log path"))
+    except gc.SafetyError:
+        raise
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logf = open(log_path, "a", encoding="utf-8", errors="replace")
     try:
@@ -1534,7 +1609,7 @@ def _collector_tick(root, session: dict, state: dict | None = None, snapshot_fn=
             else:
                 doc = build_snapshot_doc(rt, sec, creds, label)
             out = Path(rt["paths"]["snapshots"]) / f"{label}.json"
-            write_snapshot_doc(out, doc, sec, all_pw)
+            write_snapshot_doc(out, doc, sec, all_pw, root=root)
             state_revs = {}
             for lbl, acct in (doc.get("accounts") or {}).items():
                 state_revs[lbl] = ((acct or {}).get("account") or {}).get("state_rev")
@@ -1557,8 +1632,8 @@ def _collector_tick(root, session: dict, state: dict | None = None, snapshot_fn=
     state["errors"] = (state.get("errors") or [])[-20:]
     state["updated_utc"] = gc.iso_utc()
     try:
-        gc.write_json(_collector_path(root), state)
-    except OSError:
+        gc.write_json(_collector_path(root), state, root=root, what="collector state")
+    except (OSError, gc.SafetyError):
         pass
     return state, made
 
@@ -1586,8 +1661,8 @@ def cmd_record_watch(args) -> int:
             state.setdefault("errors", []).append(str(e)[:240])
             state["updated_utc"] = gc.iso_utc()
             try:
-                gc.write_json(_collector_path(root), state)
-            except OSError:
+                gc.write_json(_collector_path(root), state, root=root, what="collector state")
+            except (OSError, gc.SafetyError):
                 pass
         deadline = time.time() + poll
         stop = False
@@ -1603,8 +1678,8 @@ def cmd_record_watch(args) -> int:
     state["stopped_utc"] = gc.iso_utc()
     state["pid"] = None
     try:
-        gc.write_json(_collector_path(root), state)
-    except OSError:
+        gc.write_json(_collector_path(root), state, root=root, what="collector state")
+    except (OSError, gc.SafetyError):
         pass
     return 0
 
@@ -1612,6 +1687,9 @@ def cmd_record_watch(args) -> int:
 def cmd_record_start(args) -> int:
     root = Path(args.root).expanduser()
     rt, sec, creds = _load_all(root)
+    protected_ids = _start_protected_ids(rt)
+    if protected_ids is None:
+        return 2
     existing = _read_json_file(_session_path(root)) or {}
     if existing.get("active") and _pid_is_our_python(existing.get("collector_pid")):
         print(f"recording session already active: {existing.get('session_id')} "
@@ -1622,9 +1700,9 @@ def cmd_record_start(args) -> int:
         print("already running: run `g4_realclient.py stop` or `record stop` first")
         print(f"current run: {state.get('run_id')} pids={state.get('pids')}")
         return 1
-    if not getattr(args, "saved_dir", None):
-        print("--saved-dir is required for record start (patched private client Saved dir)")
-        return 2
+    saved, _saved_issues, saved_rc = _resolve_start_saved_dir(args)
+    if saved_rc:
+        return saved_rc
 
     session_id = gc.stamp_utc()
     before_label = getattr(args, "before", None) or f"00-before-{session_id}"
@@ -1635,11 +1713,11 @@ def cmd_record_start(args) -> int:
         print(f"baseline snapshot failed: {gc.redact(str(e)[:300], sec)}")
         return 1
     before_out = Path(rt["paths"]["snapshots"]) / f"{before_label}.json"
-    write_snapshot_doc(before_out, bdoc, sec, _account_passwords(creds, sec))
+    write_snapshot_doc(before_out, bdoc, sec, _account_passwords(creds, sec), root=root)
     print(f"baseline snapshot: {before_label} -> {before_out}")
 
     start_args = argparse.Namespace(
-        saved_dir=getattr(args, "saved_dir", None),
+        saved_dir=str(saved),
         second_login_policy=getattr(args, "second_login_policy", "takeover"),
         lease_secs=getattr(args, "lease_secs", 300),
         skip_preflight=bool(getattr(args, "skip_preflight", False)),
@@ -1656,7 +1734,10 @@ def cmd_record_start(args) -> int:
     gc.validate_label(started_label, "post-start snapshot label")
     try:
         sdoc = build_snapshot_doc(rt, sec, creds, started_label)
-        write_snapshot_doc(Path(rt["paths"]["snapshots"]) / f"{started_label}.json", sdoc, sec, _account_passwords(creds, sec))
+        write_snapshot_doc(
+            Path(rt["paths"]["snapshots"]) / f"{started_label}.json", sdoc, sec,
+            _account_passwords(creds, sec), root=root,
+        )
         print(f"post-start snapshot: {started_label}")
     except Exception as e:
         print(f"warning: post-start snapshot failed: {gc.redact(str(e)[:240], sec)}")
@@ -1665,6 +1746,11 @@ def cmd_record_start(args) -> int:
     bundle_name = getattr(args, "bundle", None) or f"g4-session-{session_id}"
     gc.validate_label(bundle_name, "bundle name")
     collector_log = (Path(run_dir) / "collector.log") if run_dir else (Path(rt["paths"]["root"]) / f"collector-{session_id}.log")
+    try:
+        collector_log = Path(gc.validate_workspace_path(collector_log, root, what="collector log path"))
+    except gc.SafetyError as e:
+        print(f"refusing collector log path: {e}")
+        return 2
     session_doc = {
         "schema_version": 1,
         "session_id": session_id,
@@ -1682,14 +1768,14 @@ def cmd_record_start(args) -> int:
         "snapshot_interval_seconds": float(getattr(args, "snapshot_interval_seconds", 60.0)),
         "heartbeat_seconds": float(getattr(args, "heartbeat_seconds", 2.0)),
     }
-    gc.write_json(_session_path(root), session_doc)
+    gc.write_json(_session_path(root), session_doc, root=root, what="recording session state")
     try:
         pid = _spawn_collector(root, session_id, collector_log)
         session_doc["collector_pid"] = pid
     except Exception as e:
         session_doc["collector_error"] = str(e)[:240]
         print(f"warning: collector failed to start: {e}")
-    gc.write_json(_session_path(root), session_doc)
+    gc.write_json(_session_path(root), session_doc, root=root, what="recording session state")
     print("")
     print(f"RECORDING STARTED  session={session_id}  run_id={run_id}  bundle={bundle_name}")
     print(f"  before snapshot: {before_label}  started snapshot: {started_label or 'n/a'}")
@@ -1719,7 +1805,7 @@ def cmd_record_stop(args) -> int:
     session["active"] = False
     session["stop_requested"] = True
     session["stop_requested_utc"] = gc.iso_utc()
-    gc.write_json(_session_path(root), session)
+    gc.write_json(_session_path(root), session, root=root, what="recording session state")
     pid = session.get("collector_pid")
     if pid and _pid_is_our_python(pid):
         deadline = time.time() + max(4.0, float(session.get("heartbeat_seconds") or 2.0) + 4.0)
@@ -1737,7 +1823,10 @@ def cmd_record_stop(args) -> int:
     gc.validate_label(after_label, "after snapshot label")
     try:
         adoc = build_snapshot_doc(rt, sec, creds, after_label)
-        write_snapshot_doc(Path(rt["paths"]["snapshots"]) / f"{after_label}.json", adoc, sec, _account_passwords(creds, sec))
+        write_snapshot_doc(
+            Path(rt["paths"]["snapshots"]) / f"{after_label}.json", adoc, sec,
+            _account_passwords(creds, sec), root=root,
+        )
         print(f"final snapshot: {after_label}")
     except Exception as e:
         print(f"warning: final snapshot failed: {gc.redact(str(e)[:240], sec)}")
@@ -1765,7 +1854,7 @@ def cmd_record_stop(args) -> int:
             "errors": collector.get("errors") or [],
         },
     })
-    gc.write_json(_session_path(root), session)
+    gc.write_json(_session_path(root), session, root=root, what="recording session state")
 
     rc = 0
     if getattr(args, "no_analyze", False):
@@ -1783,7 +1872,7 @@ def cmd_record_stop(args) -> int:
         ev_dir = Path(evidence).expanduser() if evidence else Path(rt.get("evidence_dir") or gc.DEFAULT_EVIDENCE)
         session["analyze_rc"] = rc
         session["bundle_path"] = str(ev_dir / "sessions" / bundle_name)
-        gc.write_json(_session_path(root), session)
+        gc.write_json(_session_path(root), session, root=root, what="recording session state")
         print(f"return this bundle: {session['bundle_path']}")
     print(f"recording stopped: session={session_id} before={session.get('before_label')} after={after_label} "
           f"checkpoints={len((collector.get('checkpoints') or []))} collector={session.get('collector_stop')}")
@@ -1952,7 +2041,7 @@ def cmd_blueprint(args) -> int:
         pid = state.get("pid")
         note = _terminate_pid(pid, bp_exe) if isinstance(pid, int) else "no-pid"
         state["stopped_utc"] = gc.iso_utc()
-        gc.write_json(state_path, state)
+        gc.write_json(state_path, state, root=root, what="blueprint state")
         print(f"blueprint stop: {note}")
         return 0 if note in ("stopped", "not-running", "no-pid") else 1
     # start
@@ -1978,6 +2067,11 @@ def cmd_blueprint(args) -> int:
         print("blueprint: no free loopback port in 8787..8796")
         return 1
     run_dir = Path(paths["root"]) / "logs" / "blueprint"
+    try:
+        run_dir = Path(gc.validate_workspace_path(run_dir, root, what="blueprint log directory"))
+    except gc.SafetyError as e:
+        print(f"blueprint: refusing to start: {e}")
+        return 2
     run_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / f"blueprint-{gc.stamp_utc()}.log"
     # Protected account UUIDs are part of the trusted local config (runtime.json
@@ -2029,7 +2123,7 @@ def cmd_blueprint(args) -> int:
         "service_client_id": (service_token_doc or {}).get("client_id"),
         "service_token_file": str(gc.blueprint_service_token_path(root)),
         "protected_accounts_count": len(protected_ids),
-    })
+    }, root=root, what="blueprint state")
     print(f"blueprint DB mode started: pid={proc.pid} url=http://127.0.0.1:{port}/")
     print(f"  database: {rt['database']} (role tinsley_blueprint, schema {rt.get('schema_version')})")
     print(f"  shared dir: {Path(paths['data']) / 'blueprint'}")

@@ -38,6 +38,9 @@ DEFAULT_LOCAL_CONFIG = DEV_DIR / LOCAL_CONFIG_NAME
 PS_SAVED_ENV = "TINSLEY_PS_SAVED_DIR"
 OFFICIAL_SAVED_ENV = "TINSLEY_OFFICIAL_SAVED_DIR"
 PROTECTED_ACCOUNT_IDS_ENV = "TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS"
+# Authoritative server-side protected-account gate (tinsley-store reads this
+# from the server process environment; same UUID list as Blueprint).
+SERVER_PROTECTED_ACCOUNT_IDS_ENV = "TINSLEY_SERVER_PROTECTED_ACCOUNT_IDS"
 
 # Dedicated disposable database for real-client acceptance. Never tinsley_dev
 # and never any production database.
@@ -100,8 +103,10 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def write_json(path, doc) -> None:
+def write_json(path, doc, *, root=None, allowed_roots=(), what="output path") -> None:
     p = Path(path)
+    if root is not None:
+        p = validate_workspace_path(p, root, allowed_roots=allowed_roots, what=what)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -352,11 +357,197 @@ def pid_alive(pid: int) -> bool:
     return pid_image(pid) is not None
 
 
-def same_path(a, b) -> bool:
+# ---------------------------------------------------------------------------
+# path safety (canonical paths, symlinks/junctions/aliases, protected roots)
+# ---------------------------------------------------------------------------
+
+def _path_text(path) -> str:
+    if isinstance(path, os.PathLike):
+        raw = os.fspath(path)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "surrogateescape")
+    elif isinstance(path, str):
+        raw = path
+    else:
+        raise SafetyError(f"invalid path value: {path!r}")
+    return raw
+
+
+def path_syntax_issues(path, what: str = "path") -> list[str]:
+    """Syntax refusals shared by every runtime/workspace path check.
+
+    Requires a local absolute path (no relative paths, drive-relative paths,
+    ``..`` traversal segments, UNC/network/device paths, NUL or control
+    characters). Clear errors let callers fail closed with an actionable
+    message instead of silently resolving an alias into a protected location.
+    """
+    issues: list[str] = []
     try:
-        return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
-    except OSError:
+        raw = _path_text(path)
+    except SafetyError as e:
+        return [str(e)]
+    if not raw.strip():
+        return [f"{what} is empty"]
+    if "\x00" in raw:
+        return [f"{what} contains a NUL byte"]
+    if any(ord(ch) < 32 for ch in raw):
+        issues.append(f"{what} contains control characters")
+    s = raw.strip()
+    if s.startswith("\\\\") or s.startswith("//"):
+        return issues + [f"{what} must be a local absolute path, not a UNC/network/device path: {s}"]
+    try:
+        p = Path(s).expanduser()
+    except Exception as e:
+        return issues + [f"{what} cannot be parsed: {e}"]
+    if not p.is_absolute():
+        issues.append(f"{what} must be an absolute path: {s}")
+    elif getattr(p, "drive", "") and not getattr(p, "root", ""):
+        issues.append(f"{what} must be an absolute path (drive-relative paths are refused): {s}")
+    if any(part == ".." for part in p.parts):
+        issues.append(f"{what} must not contain path traversal ('..'): {s}")
+    return issues
+
+
+def _strip_windows_device_prefix(value: str) -> str:
+    if value.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + value[8:]
+    if value.startswith("\\\\?\\"):
+        return value[4:]
+    return value
+
+
+def _windows_final_path(path: Path):
+    """Resolve Windows final path (symlinks, junctions, 8.3 aliases, subst).
+
+    ``os.path.realpath`` already resolves symlinks/junctions on modern Python;
+    ``GetFinalPathNameByHandleW`` additionally canonicalizes 8.3 short names,
+    subst drives and volume aliases. Returns None when unavailable.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        create_file.restype = wintypes.HANDLE
+        get_final = kernel32.GetFinalPathNameByHandleW
+        get_final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        get_final.restype = wintypes.DWORD
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+
+        share_all = 0x1 | 0x2 | 0x4
+        open_existing = 3
+        file_flag_backup_semantics = 0x02000000
+        handle = create_file(
+            str(path), 0, share_all, None, open_existing, file_flag_backup_semantics, None,
+        )
+        invalid = ctypes.c_void_p(-1).value
+        if not handle or handle == invalid:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            n = get_final(handle, buf, len(buf), 0)
+            if not n or n >= len(buf):
+                return None
+            value = _strip_windows_device_prefix(buf.value)
+            return Path(value) if value else None
+        finally:
+            close_handle(handle)
+    except Exception:
+        return None
+
+
+def _canonical_resolve(path: Path) -> Path:
+    """realpath + Windows final path for the existing prefix, preserving tail."""
+    resolved = Path(os.path.realpath(str(path)))
+    if os.name != "nt":
+        return resolved
+    cur = resolved
+    tail: list[str] = []
+    while not cur.exists():
+        parent = cur.parent
+        if parent == cur:
+            break
+        tail.append(cur.name)
+        cur = parent
+    final = _windows_final_path(cur) if cur.exists() else None
+    base = final if final is not None else cur
+    if tail:
+        return base.joinpath(*reversed(tail))
+    return base
+
+
+def canonical_path(path) -> Path:
+    """Canonical absolute path, refusing syntax aliases/traversal/UNC.
+
+    Existing symlinks, junctions and Windows path aliases are resolved to their
+    final target; non-existing tails are resolved against the canonical
+    nearest existing ancestor so a future file under a symlinked/junction root
+    is still checked against the real protected/authorized directories.
+    """
+    issues = path_syntax_issues(path)
+    if issues:
+        raise SafetyError("; ".join(issues))
+    p = Path(str(path).strip()).expanduser()
+    try:
+        return _canonical_resolve(p)
+    except OSError as e:
+        raise SafetyError(f"cannot resolve path {path!s}: {e}")
+
+
+def _canonical_or_raw(path):
+    try:
+        return canonical_path(path)
+    except SafetyError:
+        try:
+            return _canonical_resolve(Path(str(path).strip()).expanduser())
+        except Exception:
+            return None
+
+
+def _path_key(path: Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _key_inside(child_key: str, parent_key: str) -> bool:
+    if child_key == parent_key:
+        return True
+    sep = "\\" if os.name == "nt" else "/"
+    prefix = parent_key if parent_key.endswith(sep) else parent_key + sep
+    return child_key.startswith(prefix)
+
+
+def _paths_overlap(a, b) -> bool:
+    pa = _canonical_or_raw(a)
+    pb = _canonical_or_raw(b)
+    if pa is None or pb is None:
         return False
+    ka, kb = _path_key(pa), _path_key(pb)
+    return _key_inside(ka, kb) or _key_inside(kb, ka)
+
+
+def _dedupe(items):
+    out = []
+    for item in items:
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+def same_path(a, b) -> bool:
+    pa = _canonical_or_raw(a)
+    pb = _canonical_or_raw(b)
+    if pa is None or pb is None:
+        return False
+    return _path_key(pa) == _path_key(pb)
 
 
 # ---------------------------------------------------------------------------
@@ -364,12 +555,233 @@ def same_path(a, b) -> bool:
 # ---------------------------------------------------------------------------
 
 def _inside(child: Path, parent: Path) -> bool:
-    try:
-        c = Path(child).resolve()
-        p = Path(parent).resolve()
-    except OSError:
+    pc = _canonical_or_raw(child)
+    pp = _canonical_or_raw(parent)
+    if pc is None or pp is None:
         return False
-    return c == p or p in c.parents
+    return _key_inside(_path_key(pc), _path_key(pp))
+
+
+# Local dev directories that must never overlap the runtime workspace or an
+# arbitrary output path. These are defaults only; no operator-specific paths
+# are hardcoded (everything derives from TINSLEY_DEV_DIR / Path.home()).
+SENSITIVE_DEV_NAMES = ("secrets", "backups", "checkpoints", "pgdata")
+PROTECTED_CONFIG_LIST_KEYS = ("protected_dirs", "protected_roots", "sensitive_dirs", "sensitive_roots")
+PROTECTED_CONFIG_SCALAR_KEYS = ("secrets_dir", "backups_dir", "checkpoints_dir", "pgdata_dir")
+
+
+def _configured_protected_entries() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Sensitive roots declared by the trusted untracked local config."""
+    entries: list[tuple[str, Path]] = []
+    issues: list[str] = []
+    cfg_path = local_config_path()
+    try:
+        cfg = load_local_config()
+    except SafetyError as e:
+        return entries, [str(e)]
+    if not isinstance(cfg, dict):
+        return entries, []
+    for key in PROTECTED_CONFIG_SCALAR_KEYS:
+        val = cfg.get(key)
+        if val is None:
+            continue
+        if not isinstance(val, str) or not val.strip():
+            issues.append(f"{key} in {cfg_path} must be a non-empty path string")
+            continue
+        syn = path_syntax_issues(val.strip(), f"{key} in {cfg_path}")
+        if syn:
+            issues.extend(syn)
+            continue
+        try:
+            entries.append((f"{key} in {cfg_path}", canonical_path(val.strip())))
+        except SafetyError as e:
+            issues.append(str(e))
+    for key in PROTECTED_CONFIG_LIST_KEYS:
+        val = cfg.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str):
+            items = [part.strip() for part in val.split(",") if part.strip()]
+        elif isinstance(val, list):
+            items = val
+        else:
+            issues.append(f"{key} in {cfg_path} must be a list of paths or comma-separated string")
+            continue
+        if not items:
+            issues.append(f"{key} in {cfg_path} must not be empty")
+            continue
+        for idx, item in enumerate(items):
+            if not isinstance(item, str) or not item.strip():
+                issues.append(f"{key}[{idx}] in {cfg_path} must be a path string")
+                continue
+            syn = path_syntax_issues(item.strip(), f"{key}[{idx}] in {cfg_path}")
+            if syn:
+                issues.extend(syn)
+                continue
+            try:
+                entries.append((f"{key} in {cfg_path}", canonical_path(item.strip())))
+            except SafetyError as e:
+                issues.append(str(e))
+    return entries, issues
+
+
+def _allowed_evidence_roots() -> list[Path]:
+    """Authorized evidence output roots (configured / default outside repo)."""
+    roots: list[Path] = []
+    for cand in (DEFAULT_EVIDENCE,):
+        try:
+            roots.append(canonical_path(cand))
+        except SafetyError:
+            pass
+    try:
+        cfg = load_local_config()
+    except SafetyError:
+        cfg = {}
+    val = cfg.get("evidence_dir") if isinstance(cfg, dict) else None
+    if isinstance(val, str) and val.strip() and not path_syntax_issues(val, "evidence_dir in local config"):
+        try:
+            roots.append(canonical_path(val.strip()))
+        except SafetyError:
+            pass
+    return roots
+
+
+def _protected_roots_and_issues(include_evidence: bool = True) -> tuple[list[tuple[str, Path]], list[str]]:
+    entries: list[tuple[str, Path]] = []
+    issues: list[str] = []
+    repo = _canonical_or_raw(REPO)
+    if repo is not None:
+        entries.append(("repository", repo))
+    for name in SENSITIVE_DEV_NAMES:
+        cand = _canonical_or_raw(DEV_DIR / name)
+        if cand is not None:
+            entries.append((f"local {name} directory", cand))
+    if include_evidence:
+        cand = _canonical_or_raw(DEV_DIR / "g4-evidence")
+        if cand is not None:
+            entries.append(("local evidence directory", cand))
+        for ev in _allowed_evidence_roots():
+            entries.append(("local evidence directory", ev))
+    cfg_entries, cfg_issues = _configured_protected_entries()
+    entries.extend(cfg_entries)
+    issues.extend(cfg_issues)
+    # De-duplicate by canonical key while keeping the first label.
+    seen = set()
+    unique = []
+    for label, path in entries:
+        key = _path_key(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append((label, path))
+    return unique, issues
+
+
+def protected_roots(include_evidence: bool = True) -> list[tuple[str, Path]]:
+    """Canonical protected/sensitive roots that workspaces must never overlap."""
+    roots, _issues = _protected_roots_and_issues(include_evidence=include_evidence)
+    return roots
+
+
+def _protected_overlap_issues(
+    resolved: Path,
+    *,
+    what: str,
+    include_evidence: bool = True,
+    allow_evidence: bool = False,
+) -> list[str]:
+    issues: list[str] = []
+    roots, cfg_issues = _protected_roots_and_issues(include_evidence=include_evidence)
+    issues.extend(cfg_issues)
+    key = _path_key(resolved)
+    allowed_evidence = _allowed_evidence_roots() if allow_evidence else []
+    for label, root in roots:
+        rkey = _path_key(root)
+        if label == "local evidence directory" and allowed_evidence:
+            if any(_key_inside(key, _path_key(ev)) for ev in allowed_evidence):
+                continue
+        if not (_key_inside(key, rkey) or _key_inside(rkey, key)):
+            continue
+        if label == "repository":
+            issues.append(f"{what} must be outside the repository: {resolved}")
+        elif label == "local evidence directory":
+            issues.append(f"{what} must not overlap the local evidence directory: {resolved}")
+        else:
+            issues.append(f"{what} must not overlap protected {label}: {resolved}")
+    return _dedupe(issues)
+
+
+def workspace_path_issues(path, root, allowed_roots=(), what: str = "path") -> list[str]:
+    """Refusals for a path that must stay inside an authorized workspace.
+
+    ``root`` is the isolated runtime root; ``allowed_roots`` are additional
+    explicitly authorized roots (for example the configured evidence output
+    directory). Canonicalization resolves symlinks/junctions/aliases before
+    containment is checked, so a link inside the workspace cannot escape it.
+    """
+    issues: list[str] = []
+    issues.extend(path_syntax_issues(path, what))
+    if issues:
+        return _dedupe(issues)
+    root_syn = path_syntax_issues(root, "runtime root")
+    if root_syn:
+        return _dedupe(root_syn)
+    try:
+        resolved = canonical_path(path)
+        croot = canonical_path(root)
+    except SafetyError as e:
+        return [str(e)]
+    issues.extend(root_path_issues(root))
+    allowed = [croot]
+    for extra in allowed_roots or ():
+        if extra is None:
+            continue
+        syn = path_syntax_issues(extra, "allowed workspace")
+        if syn:
+            issues.extend(syn)
+            continue
+        try:
+            allowed.append(canonical_path(extra))
+        except SafetyError as e:
+            issues.append(str(e))
+    if issues:
+        return _dedupe(issues)
+    key = _path_key(resolved)
+    if not any(_key_inside(key, _path_key(a)) for a in allowed):
+        issues.append(
+            f"{what} is outside the authorized runtime/evidence workspace: {resolved} "
+            f"(authorized roots: {', '.join(str(a) for a in allowed)})"
+        )
+    issues.extend(_protected_overlap_issues(resolved, what=what, include_evidence=True, allow_evidence=True))
+    return _dedupe(issues)
+
+
+def validate_workspace_path(path, root, allowed_roots=(), what: str = "path") -> Path:
+    """Return the canonical path or raise SafetyError when outside workspace."""
+    issues = workspace_path_issues(path, root, allowed_roots=allowed_roots, what=what)
+    if issues:
+        raise SafetyError("unsafe workspace path: " + "; ".join(issues))
+    return canonical_path(path)
+
+
+def ensure_within_workspace(path, root, allowed_roots=(), what: str = "path") -> Path:
+    return validate_workspace_path(path, root, allowed_roots=allowed_roots, what=what)
+
+
+def evidence_dir_issues(evidence_dir) -> list[str]:
+    """Refusals for the evidence output directory (authorized, outside guards)."""
+    if not evidence_dir:
+        return ["evidence dir not provided"]
+    syn = path_syntax_issues(evidence_dir, "evidence dir")
+    if syn:
+        return syn
+    try:
+        resolved = canonical_path(evidence_dir)
+    except SafetyError as e:
+        return [str(e)]
+    return _dedupe(_protected_overlap_issues(
+        resolved, what="evidence dir", include_evidence=True, allow_evidence=True,
+    ))
 
 
 # ---------------------------------------------------------------------------
@@ -387,10 +799,13 @@ def local_config_path() -> Path:
 def load_local_config(path=None, required: bool = False) -> dict:
     """Load the trusted local config outside the repository.
 
-    Missing config is returned as ``{}`` unless ``required``; malformed or
-    in-repo config always raises SafetyError (fail closed).
+    Missing config is returned as ``{}`` unless ``required``; malformed,
+    relative/UNC or in-repo config always raises SafetyError (fail closed).
     """
     p = Path(path).expanduser() if path else local_config_path()
+    issues = path_syntax_issues(p, "trusted local config path")
+    if issues:
+        raise SafetyError("; ".join(issues))
     if _inside(p, REPO):
         raise SafetyError(f"trusted local config must live outside the repository: {p}")
     if not p.is_file():
@@ -430,7 +845,13 @@ def _configured_path(config_key: str, env_var: str, what: str, required: bool = 
                 f"{what} is not configured: set {env_var} or {config_key} in {local_config_path()}"
             )
         return None
-    return Path(raw).expanduser()
+    issues = path_syntax_issues(raw, what)
+    if issues:
+        raise SafetyError("; ".join(issues))
+    try:
+        return canonical_path(raw)
+    except SafetyError as e:
+        raise SafetyError(f"invalid {what}: {e}")
 
 
 def ps_saved_dir(required: bool = False) -> Path | None:
@@ -514,49 +935,89 @@ def protected_account_ids(
     return found
 
 
-def root_path_issues(root) -> list:
+def protected_account_ids_env_value(ids, source: str = "protected_account_ids") -> str:
+    """Format a validated protected-account UUID list for a child env var.
+
+    Produces the canonical comma-separated lowercase form accepted by both
+    Blueprint and the authoritative server-side protected-account gate
+    (no duplicates, no whitespace, no empty entries).
+    """
+    normalized = parse_protected_account_ids(list(ids) if isinstance(ids, (list, tuple)) else ids, source)
+    return ",".join(normalized)
+
+
+def server_protected_account_ids(rt: dict | None = None, *, required: bool = True, config_path=None) -> list[str]:
+    """Protected account UUIDs for the server process (same source as Blueprint)."""
+    return protected_account_ids(rt=rt, required=required, config_path=config_path)
+
+
+def root_path_issues(root) -> list[str]:
     """Refusals for an isolated G4 real-client runtime root."""
-    issues = []
-    rp = Path(root).expanduser()
+    syn = path_syntax_issues(root, "runtime root")
+    if syn:
+        return syn
+    rp = Path(str(root).strip()).expanduser()
     try:
-        resolved = rp.resolve()
-    except OSError as e:
-        return [f"cannot resolve root: {e}"]
-    if _inside(resolved, REPO):
-        issues.append(f"runtime root must be outside the repository: {resolved}")
+        resolved = canonical_path(rp)
+    except SafetyError as e:
+        return [str(e)]
+    issues = _protected_overlap_issues(
+        resolved, what="runtime root", include_evidence=True, allow_evidence=False,
+    )
     ps_saved, official_saved, cfg_issue = _client_saved_dirs()
     if cfg_issue:
         issues.append(cfg_issue)
-    if official_saved and _inside(resolved, official_saved):
-        issues.append(f"runtime root must not live inside the official client Saved directory: {resolved}")
-    if ps_saved and _inside(resolved, ps_saved.parent):
-        issues.append(f"runtime root must not live inside a client install: {resolved}")
+    if official_saved:
+        try:
+            off_resolved = canonical_path(official_saved)
+            if _paths_overlap(resolved, off_resolved):
+                issues.append(
+                    f"runtime root must not overlap the official client Saved directory: {resolved}"
+                )
+        except SafetyError as e:
+            issues.append(f"official client Saved directory invalid: {e}")
+    if ps_saved:
+        try:
+            ps_resolved = canonical_path(ps_saved)
+            if _paths_overlap(resolved, ps_resolved) or _paths_overlap(resolved, ps_resolved.parent):
+                issues.append(f"runtime root must not live inside a client install: {resolved}")
+        except SafetyError as e:
+            issues.append(f"private client Saved directory invalid: {e}")
     parts = [p.lower() for p in Path(resolved).parts]
     if any(p in {"saved", "persistentdownloaddir"} for p in parts):
         issues.append(f"runtime root looks like a client Saved directory: {resolved}")
     if resolved.parent == Path(resolved.anchor) or len(parts) < 3:
         issues.append(f"runtime root is too shallow to be an isolated workspace: {resolved}")
-    return issues
+    return _dedupe(issues)
 
 
-def saved_dir_issues(saved_dir) -> list:
+def saved_dir_issues(saved_dir) -> list[str]:
     """Refusals for a --saved-dir value (must be the patched private client)."""
     issues = []
     if not saved_dir:
         return ["saved dir not provided"]
-    sd = Path(saved_dir).expanduser()
+    syn = path_syntax_issues(saved_dir, "saved dir")
+    if syn:
+        return syn
+    sd = Path(str(saved_dir).strip()).expanduser()
     try:
-        resolved = sd.resolve()
-    except OSError as e:
+        resolved = canonical_path(sd)
+    except SafetyError as e:
         return [f"cannot resolve saved dir: {e}"]
     _ps_saved, official_saved, cfg_issue = _client_saved_dirs()
     if cfg_issue:
         issues.append(cfg_issue)
-    if official_saved and (
-        _inside(resolved, official_saved) or _inside(official_saved, resolved)
-    ):
-        issues.append(f"official client Saved directory is protected and refused: {resolved}")
-    return issues
+    if official_saved:
+        try:
+            off_resolved = canonical_path(official_saved)
+            if _paths_overlap(resolved, off_resolved):
+                issues.append(f"official client Saved directory is protected and refused: {resolved}")
+        except SafetyError as e:
+            issues.append(f"official client Saved directory invalid: {e}")
+    issues.extend(_protected_overlap_issues(
+        resolved, what="saved dir", include_evidence=False, allow_evidence=False,
+    ))
+    return _dedupe(issues)
 
 
 def db_name_issues(secrets: dict, database: str) -> list:
@@ -613,21 +1074,34 @@ def validate_uuid(value, what: str = "id") -> str:
 
 def protected_path_issues(path) -> list[str]:
     """Refusals for output paths inside the repository or a client install."""
-    issues = []
+    syn = path_syntax_issues(path, "path")
+    if syn:
+        return syn
     try:
-        resolved = Path(path).expanduser().resolve()
-    except OSError as e:
+        resolved = canonical_path(path)
+    except SafetyError as e:
         return [f"cannot resolve path: {e}"]
-    if _inside(resolved, REPO):
-        issues.append(f"path must be outside the repository: {resolved}")
+    issues = _protected_overlap_issues(
+        resolved, what="path", include_evidence=True, allow_evidence=True,
+    )
     ps_saved, official_saved, cfg_issue = _client_saved_dirs()
     if cfg_issue:
         issues.append(cfg_issue)
-    if official_saved and _inside(resolved, official_saved):
-        issues.append(f"path must not be inside the official client Saved directory: {resolved}")
-    if ps_saved and _inside(resolved, ps_saved):
-        issues.append(f"path must not be inside a client Saved directory: {resolved}")
-    return issues
+    if official_saved:
+        try:
+            off_resolved = canonical_path(official_saved)
+            if _paths_overlap(resolved, off_resolved):
+                issues.append(f"path must not be inside the official client Saved directory: {resolved}")
+        except SafetyError as e:
+            issues.append(f"official client Saved directory invalid: {e}")
+    if ps_saved:
+        try:
+            ps_resolved = canonical_path(ps_saved)
+            if _key_inside(_path_key(resolved), _path_key(ps_resolved)):
+                issues.append(f"path must not be inside a client Saved directory: {resolved}")
+        except SafetyError as e:
+            issues.append(f"private client Saved directory invalid: {e}")
+    return _dedupe(issues)
 
 
 REQUIRED_PORTS = ("ps_http", "recorder", "ps_gate", "recorder_http", "account_api")
@@ -836,6 +1310,61 @@ def runtime_paths(root) -> dict:
     }
 
 
+RUNTIME_REQUIRED_PATH_KEYS = (
+    "root", "stage", "data", "bin", "logs", "run", "secrets",
+    "credentials", "blueprint_service_token", "snapshots", "archive", "runtime_json",
+)
+
+
+def runtime_path_issues(root, rt: dict) -> list[str]:
+    """Refusals when runtime.json paths escape the authorized runtime root."""
+    issues: list[str] = []
+    root_syn = path_syntax_issues(root, "runtime root")
+    if root_syn:
+        return root_syn
+    try:
+        croot = canonical_path(root)
+    except SafetyError as e:
+        return [str(e)]
+    paths = rt.get("paths") if isinstance(rt, dict) else None
+    if not isinstance(paths, dict):
+        return ["runtime.json paths must be a mapping"]
+    for key in RUNTIME_REQUIRED_PATH_KEYS:
+        if not isinstance(paths.get(key), str) or not paths[key].strip():
+            issues.append(f"runtime.json paths.{key} is missing or invalid")
+    root_key = _path_key(croot)
+    for key, val in paths.items():
+        if val is None:
+            continue
+        if not isinstance(val, str) or not val.strip():
+            issues.append(f"runtime.json paths.{key} must be a path string")
+            continue
+        syn = path_syntax_issues(val, f"runtime.json paths.{key}")
+        if syn:
+            issues.extend(syn)
+            continue
+        try:
+            cval = canonical_path(val)
+        except SafetyError as e:
+            issues.append(str(e))
+            continue
+        if key == "root":
+            if not same_path(cval, croot):
+                issues.append(
+                    f"runtime.json paths.root mismatch: {val!r} (expected {str(croot)!r})"
+                )
+            continue
+        if not _key_inside(_path_key(cval), root_key):
+            issues.append(
+                f"runtime.json paths.{key} escapes the authorized runtime workspace: {val}"
+            )
+            continue
+        issues.extend(_protected_overlap_issues(
+            cval, what=f"runtime.json paths.{key}", include_evidence=True, allow_evidence=False,
+        ))
+    return _dedupe(issues)
+
+
 def load_runtime(root=DEFAULT_ROOT) -> dict:
     root_path = Path(root).expanduser()
     p = root_path / "runtime.json"
@@ -846,9 +1375,12 @@ def load_runtime(root=DEFAULT_ROOT) -> dict:
     rt_root = paths.get("root")
     if not rt_root or not same_path(rt_root, root_path):
         raise SafetyError(f"runtime.json belongs to a different root: {rt_root!r} (expected {str(root_path.resolve())!r})")
-    issues = root_path_issues(rt_root)
+    issues = root_path_issues(root_path)
     if issues:
         raise SafetyError("unsafe runtime root: " + "; ".join(issues))
+    path_issues = runtime_path_issues(root_path, rt)
+    if path_issues:
+        raise SafetyError("unsafe runtime workspace paths: " + "; ".join(path_issues))
     validate_database_name(rt.get("database"))
     port_issues = ports_issues(rt.get("ports") or {})
     if port_issues:

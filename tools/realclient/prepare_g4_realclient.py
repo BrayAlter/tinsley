@@ -179,7 +179,8 @@ class Prep:
             "protected_account_ids",
             True,
             f"{len(ids)} protected account id(s) configured (values not shown; "
-            f"passed to Blueprint through {gc.PROTECTED_ACCOUNT_IDS_ENV})",
+            f"passed to Blueprint through {gc.PROTECTED_ACCOUNT_IDS_ENV} and the server through "
+            f"{gc.SERVER_PROTECTED_ACCOUNT_IDS_ENV})",
         )
 
     def warn(self, msg: str) -> None:
@@ -216,7 +217,9 @@ class Prep:
             # Fail closed before any stage/database/account mutation.
             self._finish({}, {"chosen": None, "probes": []}, {})
             return 1
-        self._check_paths()
+        if not self._check_paths():
+            self._finish({}, {"chosen": None, "probes": []}, {})
+            return 1
         if sec is not None:
             self._check_secrets(sec)
             self._check_postgres(sec)
@@ -265,15 +268,24 @@ class Prep:
             f"branch={info['branch']} head={info['head'][:12] or 'unknown'}",
         )
 
-    def _check_paths(self) -> None:
+    def _check_paths(self) -> bool:
         root = self.root
         issues = gc.root_path_issues(root)
         sec_path = Path(self.args.secrets_file).expanduser()
+        issues += gc.path_syntax_issues(sec_path, "secrets file path")
         if gc._inside(sec_path, gc.REPO):
             issues.append(f"secrets file must be outside the repository: {sec_path}")
         ev = self.evidence
+        issues += gc.evidence_dir_issues(ev)
         if gc._inside(ev, gc.REPO):
             issues.append(f"evidence dir must be outside the repository: {ev}")
+        json_out = getattr(self.args, "json_out", None)
+        if json_out:
+            issues += gc.protected_path_issues(json_out)
+            issues += gc.workspace_path_issues(
+                json_out, root, allowed_roots=[ev], what="JSON report output path",
+            )
+        issues = gc._dedupe(issues)
         self.check("paths_isolated", not issues, "; ".join(issues) or f"root={root}")
         stage = root / "stage"
         if stage.exists() and any(stage.iterdir()):
@@ -288,6 +300,7 @@ class Prep:
                 self.warn(f"existing stage {stage} would be archived and recreated fresh on --prepare")
             else:
                 self.warn(f"existing stage {stage} will be archived before the fresh copy")
+        return not issues
 
     def _check_secrets(self, sec) -> None:
         issues = gc.db_host_issues(sec)
@@ -411,6 +424,11 @@ class Prep:
         if chosen is None:
             self.check("stage_prepared", False, "no capable binaries to stage")
             return False, None
+        try:
+            root_stage = gc.validate_workspace_path(root_stage, self.root, what="stage directory")
+        except gc.SafetyError as e:
+            self.check("stage_prepared", False, str(e))
+            return False, None
         if self.mode == "dry-run":
             if root_stage.exists() and any(root_stage.iterdir()):
                 detail = f"existing stage {root_stage}; --prepare would archive it and create a fresh copy"
@@ -425,9 +443,10 @@ class Prep:
         if stage.exists() and any(stage.iterdir()):
             archive = self.root / "archive" / f"stage-{gc.stamp_utc()}"
             try:
+                archive = gc.validate_workspace_path(archive, self.root, what="stage archive directory")
                 archive.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(stage), str(archive))
-            except OSError as e:
+            except (OSError, gc.SafetyError) as e:
                 self.check("stage_prepared", False, f"cannot archive existing stage: {e}")
                 return False, None
 
@@ -877,6 +896,8 @@ class Prep:
         if creds_by_label or valid:
             cred_path = self.root / "secrets" / "g4-accounts.json"
             issues = gc.protected_path_issues(cred_path)
+            issues += gc.workspace_path_issues(cred_path, self.root, what="credentials file path")
+            issues = gc._dedupe(issues)
             if issues:
                 self.check("credentials_file_location", False, "; ".join(issues))
             else:
@@ -930,6 +951,8 @@ class Prep:
         required = set(gc.BLUEPRINT_SERVICE_SCOPES)
         tok_path = gc.blueprint_service_token_path(self.root)
         issues = gc.protected_path_issues(tok_path)
+        issues += gc.workspace_path_issues(tok_path, self.root, what="Blueprint service token path")
+        issues = gc._dedupe(issues)
         if issues:
             self.check("blueprint_account_api_token", False, "; ".join(issues))
             return
@@ -1075,6 +1098,11 @@ class Prep:
     # -- runtime / probe ---------------------------------------------------
     def _read_or_expected_runtime(self, bins, ports):
         rt_path = self.root / "runtime.json"
+        try:
+            rt_path = gc.validate_workspace_path(rt_path, self.root, what="runtime.json path")
+        except gc.SafetyError as e:
+            self.check("runtime_json_location", False, str(e))
+            return {}
         rt = None
         if rt_path.is_file():
             try:
@@ -1132,7 +1160,7 @@ class Prep:
                     "url_template": "http://127.0.0.1:{account_api}",
                     "note": "Blueprint starts with TINSLEY_SERVER_ACCOUNT_API_URL and TINSLEY_SERVER_SERVICE_TOKEN loaded from the restricted token_file; the token value is never printed.",
                 }
-            gc.write_json(rt_path, rt)
+            gc.write_json(rt_path, rt, root=self.root, what="runtime.json path")
             self.report["artifacts"]["runtime_json"] = str(rt_path)
             self.report["artifacts"]["stage"] = str(self.root / "stage")
             self.report["artifacts"]["credentials_file"] = str(self.root / "secrets" / "g4-accounts.json")
@@ -1165,9 +1193,21 @@ class Prep:
             self.check("probe_accounts", False, f"no {probe_label} account registered")
             return
 
-        self.evidence.mkdir(parents=True, exist_ok=True)
         stamp = gc.stamp_utc()
         log_path = self.evidence / f"probe-server-{stamp}.log"
+        try:
+            log_path = gc.validate_workspace_path(
+                log_path, self.root, allowed_roots=[self.evidence], what="probe log path",
+            )
+        except gc.SafetyError as e:
+            self.check("probe_log_path", False, str(e))
+            return
+        try:
+            protected_ids = gc.server_protected_account_ids(rt=rt, required=True)
+        except gc.SafetyError as e:
+            self.check("probe_protected_account_ids", False, str(e))
+            return
+        self.evidence.mkdir(parents=True, exist_ok=True)
         env = gc.clean_env({
             "TINSLEY_STORAGE_MODE": "postgres",
             "TINSLEY_ENABLE_G2_ACCOUNT_DB": "1",
@@ -1183,6 +1223,7 @@ class Prep:
             "TINSLEY_ACCOUNT_API_HOST": "127.0.0.1",
             "TINSLEY_SECOND_LOGIN_POLICY": "takeover",
             "TINSLEY_LEASE_SECS": "120",
+            gc.SERVER_PROTECTED_ACCOUNT_IDS_ENV: gc.protected_account_ids_env_value(protected_ids),
             "RUST_LOG": "info",
         })
         probe = {"log": str(log_path), "ok": False, "steps": {}}
@@ -1359,7 +1400,13 @@ class Prep:
     def _write_evidence(self) -> None:
         rep = self.report
         if self.args.json_out:
-            gc.write_json(Path(self.args.json_out), rep)
+            try:
+                gc.write_json(
+                    Path(self.args.json_out), rep, root=self.root,
+                    allowed_roots=[self.evidence], what="JSON report output path",
+                )
+            except (OSError, gc.SafetyError) as e:
+                self.warn(f"could not write JSON report output: {e}")
         if self.args.no_evidence:
             return
         try:
@@ -1368,9 +1415,15 @@ class Prep:
             hist = self.evidence / "history"
             hist.mkdir(parents=True, exist_ok=True)
             rep["artifacts"]["evidence_report"] = str(self.evidence / "readiness-latest.json")
-            gc.write_json(hist / f"{self.mode}-{stamp}.json", rep)
-            gc.write_json(self.evidence / "readiness-latest.json", rep)
-        except OSError as e:
+            gc.write_json(
+                hist / f"{self.mode}-{stamp}.json", rep, root=self.root,
+                allowed_roots=[self.evidence], what="evidence report path",
+            )
+            gc.write_json(
+                self.evidence / "readiness-latest.json", rep, root=self.root,
+                allowed_roots=[self.evidence], what="evidence report path",
+            )
+        except (OSError, gc.SafetyError) as e:
             self.warn(f"could not write evidence report: {e}")
 
     def _print(self) -> None:
