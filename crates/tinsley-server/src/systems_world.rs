@@ -23,7 +23,7 @@ pub fn handle(cmd: u32, body: &[u8], ctx: &mut Ctx) -> Option<(u32, Vec<u8>)> {
         20523 => Some((20524, house_upgrade_sys(ctx))),
         20532 => Some((20533, house_batch_dispatch(body, ctx))),
         20534 => Some((20535, house_batch_claim(ctx))),
-        24420 => Some((24421, house_butler_info(ctx))),
+        24420 => Some((24421, house_butler_info(body, ctx))),
         22300 => Some((22301, affinity_info(ctx))),
         22304 => Some((22305, affinity_assistant(body, ctx))),
         22306 => Some((22307, affinity_gift(body, ctx))),
@@ -166,12 +166,88 @@ fn house_ids(ctx: &Ctx) -> Vec<u32> {
         for (_k, r) in g.rows("p_housetable") {
             let id = u32v(&r, "ID");
             let default_unlock = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
-            if default_unlock || ctx.state.house.owned.contains(&id) {
+            if default_unlock
+                || ctx.state.house.owned.contains(&id)
+                || ctx.state.house.unlocked.contains(&id)
+            {
                 out.push(id);
             }
         }
     }
     out.sort();
+    out
+}
+
+/// House properties whose authored purchase prerequisites became satisfied
+/// after a state mutation (upgrade/purchase), excluding default-unlocked and
+/// already-owned properties. Properties without authored prerequisites are
+/// already eligible before and after, so they are not reported as newly
+/// unlocked; the fresh 20501 snapshot keeps its authored default list.
+fn house_newly_eligible(
+    before: &State,
+    after: &State,
+    task_state: &Option<crate::tasks::TaskState>,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    if let Some(g) = gp::tables() {
+        for (_k, r) in g.rows("p_housetable") {
+            let id = u32v(&r, "ID");
+            let default_unlock = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+            if default_unlock
+                || before.house.owned.contains(&id)
+                || before.house.unlocked.contains(&id)
+            {
+                continue;
+            }
+            if house_buy_valid(&r, before, task_state).is_ok() {
+                continue;
+            }
+            if house_buy_valid(&r, after, task_state).is_ok() {
+                out.push(id);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Persist newly unlocked property ids and return the 20536 update frame
+/// (`SC_Update_House_Info_Ntf`: repeated HouseInfo field 1, HouseSysInfo
+/// field 2) when any transitioned.
+fn house_record_unlocks(
+    before: &State,
+    after: &mut State,
+    task_state: &Option<crate::tasks::TaskState>,
+) -> Option<(u32, Vec<u8>)> {
+    let newly = house_newly_eligible(before, after, task_state);
+    if newly.is_empty() {
+        return None;
+    }
+    for id in &newly {
+        if !after.house.unlocked.contains(id) {
+            after.house.unlocked.push(*id);
+        }
+    }
+    after.house.unlocked.sort();
+    after.house.unlocked.dedup();
+    let now = pg::now_secs();
+    let mut body = Vec::new();
+    if let Some(g) = gp::tables() {
+        for id in &newly {
+            if let Some(row) = g.row("p_housetable", id) {
+                put_bytes_field_always(&mut body, 1, &encode_house(row, after, now));
+            }
+        }
+    }
+    put_bytes_field_always(&mut body, 2, &encode_house_sys(after));
+    Some((20536, body))
+}
+
+/// 20519 `SC_House_Sys_Change_Ntf`: HouseSysInfo is nested in field 1.
+fn encode_house_sys_ntf(st: &State) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_bytes_field_always(&mut out, 1, &encode_house_sys(st));
     out
 }
 
@@ -667,7 +743,12 @@ fn house_buy(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     // events (p_globaleventfinish 401/408, daily 408001, newbie 103).
     event_add(&mut st, 9, 1);
     event_add(&mut st, 29, 1);
-    frames.push((20519, encode_house_sys(&st)));
+    frames.push((20519, encode_house_sys_ntf(&st)));
+    // Persist any properties whose authored unlock prerequisites are now met
+    // (e.g. owning 100100221 unlocks 100100311 via condition 501601).
+    if let Some(frame) = house_record_unlocks(&ctx.state, &mut st, ctx.task_state) {
+        frames.push(frame);
+    }
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
     let sys = encode_house_sys(&st);
@@ -725,7 +806,14 @@ fn house_upgrade(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
     // Live 20506 capture kept house_exp unchanged (100 -> 100); only buys and
     // target-group claims grant the +100 system exp in this remediation.
     st.house.target_group = house_target_group(&st);
-    frames.push((20519, encode_house_sys(&st)));
+    frames.push((20519, encode_house_sys_ntf(&st)));
+    // House 201 reaching level 2 completes target group 28 target 41, which
+    // satisfies authored UnlockCondition 30312201 on Intel house 100100216.
+    // Persist the newly eligible property list and push 20536 so relogin
+    // 20500/20501 includes it.
+    if let Some(frame) = house_record_unlocks(&ctx.state, &mut st, ctx.task_state) {
+        frames.push(frame);
+    }
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
     let sys = encode_house_sys(&st);
@@ -1005,7 +1093,7 @@ fn house_claim_target(ctx: &mut Ctx) -> Vec<u8> {
     if !rewards.is_empty() {
         pg::grant_items(pt, &mut st, &mut items, &mut roster, &rewards, 1, 1, &mut frames);
     }
-    frames.push((20519, encode_house_sys(&st)));
+    frames.push((20519, encode_house_sys_ntf(&st)));
     if !pn::commit(ctx, st, items, roster, frames, true) {
         return Vec::new();
     }
@@ -1047,7 +1135,8 @@ fn house_upgrade_sys(ctx: &mut Ctx) -> Vec<u8> {
     let sys = encode_house_sys(&st);
     let items = ctx.items.clone();
     let roster = ctx.roster.clone();
-    if !pn::commit(ctx, st, items, roster, vec![(20519, sys.clone())], false) {
+    let ntf = encode_house_sys_ntf(&st);
+    if !pn::commit(ctx, st, items, roster, vec![(20519, ntf)], false) {
         return Vec::new();
     }
     let mut b = Vec::new();
@@ -1056,23 +1145,43 @@ fn house_upgrade_sys(ctx: &mut Ctx) -> Vec<u8> {
     b
 }
 
-fn house_butler_info(ctx: &mut Ctx) -> Vec<u8> {
+fn house_butler_info(body: &[u8], ctx: &mut Ctx) -> Vec<u8> {
+    let f = parse_fields(body);
+    let house_id = field_varint(&f, 1).unwrap_or(0) as u32;
     let mut out = Vec::new();
+    // SC_House_Butler_Info_Rsp: result=1, house_id=2, skill_list=3,
+    // pending_list=4.
     put_varint_field(&mut out, 1, 0);
+    if house_id != 0 {
+        put_varint_field(&mut out, 2, house_id as u64);
+    }
     if let Some(g) = gp::tables() {
+        // ButlerSkillData: skill_group=1, level=2, level_cap=3,
+        // condition_progress=4. Emit one global entry per authored skill group.
+        let mut groups: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for (_k, r) in g.rows("p_houseinteriorbutlerskilltable") {
             let group = u32v(&r, "SkillGroup");
             let lv = u32v(&r, "SkillLevel");
-            let mut e = Vec::new();
-            put_varint_field(&mut e, 1, u32v(&r, "ID") as u64);
-            put_varint_field(&mut e, 2, group as u64);
-            put_varint_field(&mut e, 3, lv as u64);
-            let unlocked = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false)
-                || ctx.state.house.butler_skills.contains(&(group, lv));
-            if unlocked {
-                put_varint_field(&mut e, 4, 1);
+            if group == 0 || lv == 0 {
+                continue;
             }
-            put_bytes_field_always(&mut out, 2, &e);
+            let default_unlock = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+            let entry = groups.entry(group).or_insert((0, 0));
+            entry.1 = entry.1.max(lv);
+            if default_unlock || ctx.state.house.butler_skills.contains(&(group, lv)) {
+                entry.0 = entry.0.max(lv);
+            }
+        }
+        for (group, (level, cap)) in groups {
+            let mut e = Vec::new();
+            put_varint_field(&mut e, 1, group as u64);
+            if level != 0 {
+                put_varint_field(&mut e, 2, level as u64);
+            }
+            if cap != 0 {
+                put_varint_field(&mut e, 3, cap as u64);
+            }
+            put_bytes_field_always(&mut out, 3, &e);
         }
     }
     out
@@ -5141,7 +5250,7 @@ mod tests {
 
         // 20506 house 201 L1->2 costs 5000 type6 and does not change manor exp.
         let wallet_before = state.wallet(6);
-        let (cmd, resp) = world_cmd(
+        let (cmd, resp, frames) = world_cmd_frames(
             &dir, acct, 20506, &field_u32(100100201), &mut state, &mut items, &mut roster,
         );
         assert_eq!(cmd, 20507);
@@ -5150,6 +5259,16 @@ mod tests {
         assert_eq!(state.house.house_levels.get("100100201"), Some(&2));
         assert_eq!(state.house.house_exp, 0);
         assert_eq!(house_completed_targets(&state, 3), vec![3, 4]);
+        let (_, sys_ntf) = frames.iter().find(|(cmd, _)| *cmd == 20519).unwrap();
+        let sys_fields = parse_fields(sys_ntf);
+        let sys = proto::field_bytes(&sys_fields, 1).expect("20519 house_sys_info");
+        assert_eq!(decode_house_sys(sys).3, vec![3, 4]);
+        let (_, house_ntf) = frames.iter().find(|(cmd, _)| *cmd == 20536).expect("newly unlocked properties");
+        assert!(parse_fields(house_ntf).iter().any(|field| matches!(field, Field::Bytes(1, house)
+            if matches!(decode_house_fields(house), (100100216, 1, 0, ..)))));
+        let mut reloaded = State::load(&dir, acct).expect("persisted house upgrade");
+        let (_, info) = world_cmd(&dir, acct, 20500, &[], &mut reloaded, &mut items, &mut roster);
+        assert!(decode_house_list_rsp(&info).1.contains(&(100100216, 1, 0)));
 
         // Claim group 3 at grade 2 -> +100 (50 * grade).
         let (_, resp) = world_cmd(&dir, acct, 20521, &[], &mut state, &mut items, &mut roster);
@@ -5729,6 +5848,151 @@ mod tests {
         let empty = State::default();
         assert!(!house_unlock_condition_met(&empty, 501601));
         assert!(!house_unlock_condition_met(&empty, 30312201));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_new_unlock_push_persists_and_reloads_in_20500() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_new_unlock_push");
+        let acct = "u_house_new_unlock_push";
+        let mut state = State::default();
+        state.set_wallet(6, 100_000);
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        // Fresh list is exactly the authored DefaultUnlock set; 216 is absent.
+        let (_, fresh) = world_cmd(&dir, acct, 20500, &[], &mut state, &mut items, &mut roster);
+        let (_, fresh_houses, _) = decode_house_list_rsp(&fresh);
+        assert!(!fresh_houses.iter().any(|h| h.0 == 100100216));
+        assert!(!state.house.unlocked.contains(&100100216));
+
+        // Buy default house 201, then upgrade it L1->L2 (20506 costs 5000 type6).
+        let (_, resp, buy_frames) = world_cmd_frames(
+            &dir, acct, 20502, &field_u32(100100201), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        let (_, buy_ntf) = buy_frames
+            .iter()
+            .find(|(c, _)| *c == 20519)
+            .expect("20519 on purchase");
+        let bf = parse_fields(buy_ntf);
+        assert!(matches!(bf.first(), Some(Field::Bytes(1, _))), "20519 field 1 is nested HouseSysInfo");
+        let buy_sys = decode_house_sys(proto::field_bytes(&bf, 1).expect("nested buy sys"));
+        assert_eq!((buy_sys.0, buy_sys.2), (1, 1));
+
+        let (cmd, resp, frames) = world_cmd_frames(
+            &dir, acct, 20506, &field_u32(100100201), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 20507);
+        assert_eq!(result_code(&resp), 0);
+        // 20519 carries nested HouseSysInfo (field 1), not a flat message.
+        let (_, sys_ntf) = frames.iter().find(|(c, _)| *c == 20519).expect("20519 upgrade");
+        let sf = parse_fields(sys_ntf);
+        let sys = decode_house_sys(proto::field_bytes(&sf, 1).expect("20519 nested sys"));
+        assert_eq!((sys.0, sys.2), (1, 1), "current group 1 and level 1");
+        assert_eq!(sys.3, vec![1]);
+        assert!(
+            house_completed_targets(&state, 3).contains(&3),
+            "house 201 level 2 target completed"
+        );
+        // 20536 field 1 has the newly eligible HouseInfo row for 100100216
+        // (state 1 unowned/eligible, level omitted) and field 2 has sys info.
+        let (_, unlock_ntf) = frames.iter().find(|(c, _)| *c == 20536).expect("20536 push");
+        let uf = parse_fields(unlock_ntf);
+        let houses: Vec<(u32, u32, u32)> = uf
+            .iter()
+            .filter_map(|fl| match fl {
+                Field::Bytes(1, b) => {
+                    let h = decode_house_fields(b);
+                    Some((h.0, h.1, h.2))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(houses, vec![(100100216, 1, 0)]);
+        assert!(proto::field_bytes(&uf, 2).is_some(), "20536 field 2 house_sys_info");
+        assert_eq!(state.house.unlocked, vec![100100216]);
+        assert!(!state.house.owned.contains(&100100216));
+
+        // Reload from disk: 20500 still includes 100100216 and purchase succeeds
+        // through the preserved authored prerequisite check (condition 30312201).
+        let mut reloaded = State::load(&dir, acct).expect("reload persisted state");
+        assert_eq!(reloaded.house.unlocked, vec![100100216]);
+        let (_, info) = world_cmd(&dir, acct, 20500, &[], &mut reloaded, &mut items, &mut roster);
+        let (_, houses_after, _) = decode_house_list_rsp(&info);
+        assert!(houses_after.contains(&(100100216, 1, 0)));
+        assert!(houses_after.contains(&(100100201, 3, 2)));
+        let (_, resp) = world_cmd(
+            &dir, acct, 20502, &field_u32(100100216), &mut reloaded, &mut items, &mut roster,
+        );
+        assert_eq!(result_code(&resp), 0);
+        assert!(reloaded.house.owned.contains(&100100216));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn house_butler_24421_encodes_proto_layout_and_unlocks() {
+        if !init_tables() {
+            eprintln!("skip: no gameplay/progression data");
+            return;
+        }
+        let dir = temp_dir("house_butler_24421");
+        let acct = "u_house_butler_24421";
+        let mut state = State::default();
+        state.house.butler_skills.push((2, 3));
+        let mut items: Vec<(u32, u32)> = Vec::new();
+        let mut roster = vec![1001u32];
+
+        let (cmd, resp) = world_cmd(
+            &dir, acct, 24420, &field_u32(100100221), &mut state, &mut items, &mut roster,
+        );
+        assert_eq!(cmd, 24421);
+        let f = parse_fields(&resp);
+        assert_eq!(field_varint(&f, 1).unwrap_or(0), 0, "result 0");
+        assert_eq!(field_varint(&f, 2), Some(100100221), "house_id echo field 2");
+        // No skill entries may be encoded in field 2 (old malformed layout).
+        assert!(!f.iter().any(|fl| matches!(fl, Field::Bytes(2, _))));
+        let mut skills: Vec<(u32, u32, u32)> = Vec::new();
+        for fl in &f {
+            if let Field::Bytes(3, b) = fl {
+                let e = parse_fields(b);
+                skills.push((
+                    field_varint(&e, 1).unwrap_or(0) as u32,
+                    field_varint(&e, 2).unwrap_or(0) as u32,
+                    field_varint(&e, 3).unwrap_or(0) as u32,
+                ));
+            }
+        }
+        // Expected groups/caps derived from the authored skill table.
+        let g = gp::tables().expect("gameplay tables");
+        let mut expected: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+        for (_k, r) in g.rows("p_houseinteriorbutlerskilltable") {
+            let group = u32v(&r, "SkillGroup");
+            let lv = u32v(&r, "SkillLevel");
+            let default = r.get("DefaultUnlock").and_then(|v| v.as_bool()).unwrap_or(false);
+            let entry = expected.entry(group).or_insert((0, 0));
+            entry.1 = entry.1.max(lv);
+            if default || (group == 2 && lv == 3) {
+                entry.0 = entry.0.max(lv);
+            }
+        }
+        let expected: Vec<(u32, u32, u32)> = expected
+            .into_iter()
+            .map(|(g, (lv, cap))| (g, lv, cap))
+            .collect();
+        assert_eq!(skills, expected);
+        assert!(skills.iter().any(|&(g, lv, cap)| g == 2 && lv == 3 && cap >= 5));
+        assert!(skills.iter().any(|&(g, lv, _)| g == 1 && lv == 1));
+        // Empty request still returns a well-formed response with no house_id.
+        let (_, resp) = run_world(&dir, acct, 24420, &[], &mut state);
+        let f = parse_fields(&resp);
+        assert_eq!(field_varint(&f, 1).unwrap_or(0), 0);
+        assert_eq!(field_varint(&f, 2), None);
+        assert!(f.iter().any(|fl| matches!(fl, Field::Bytes(3, _))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

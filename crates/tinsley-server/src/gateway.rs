@@ -4216,7 +4216,10 @@ fn expose_encounter_spawn(
         loc,
         now,
     )?;
-    er::save_store(data_dir, account, &store);
+    if let Err(e) = er::save_store_checked(data_dir, account, &store) {
+        warn!("#{n} expose reward spawn save failed for field={battle_field_id}: {e}");
+        return None;
+    }
     info!(
         "#{n} expose reward spawned uniq={} cfg={er_cfg} field={battle_field_id} block={block_id}",
         obj.uniq
@@ -4256,7 +4259,7 @@ fn encounter_reward_operate(
     let wallet_before = pstate.wallet(er::MONEY_TYPE_INTEL_COIN);
     let total_before = pstate.intel.total_coin_earned;
     let mut vitality = pstate.stamina_persisted_or_default();
-    let out = er::claim_reward(
+    let out = er::claim_reward_persisted(
         &table,
         &risk_cfg,
         Some(&mut vitality),
@@ -4266,7 +4269,25 @@ fn encounter_reward_operate(
         uniq,
         op,
         now,
+        data_dir,
+        account,
     );
+    let out = match out {
+        Ok(out) => out,
+        Err(e) => {
+            warn!("#{n} encounter reward save failed uniq={uniq}: {e}");
+            let status = store
+                .objects
+                .iter()
+                .find(|o| o.uniq == uniq)
+                .map(|o| o.status)
+                .unwrap_or(er::STATUS_LOCK);
+            return Some((
+                proto::CMD_SC_COLLECTION_OPERATE,
+                proto::sc_collection_operate(uniq, status),
+            ));
+        }
+    };
     match out {
         er::ClaimOutcome::Applied(fx) => {
             if matches!(fx.cost, Some(c) if c.stamina_type == er::STAMINA_COMMON) {
@@ -4293,7 +4314,6 @@ fn encounter_reward_operate(
             }
             let _ = crate::progression::save_bag(data_dir, account, items);
             let _ = crate::progression::save_roster_file(data_dir, account, roster);
-            er::save_store(data_dir, account, &store);
             // Official t=1433153 order: 23402, 10404(type 17), 10217,
             // 20802, 20103 reply, 23409. Pre-reply frames ride `extra`.
             for e in &fx.pre_reply {

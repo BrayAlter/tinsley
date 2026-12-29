@@ -906,6 +906,12 @@ pub struct HouseState {
     pub owned: Vec<u32>,
     #[serde(default)]
     pub house_levels: BTreeMap<String, u32>,
+    /// Properties that became newly eligible through authored unlock
+    /// conditions (e.g. house 100100216 after house 201 reaches level 2).
+    /// Persisted so a later 20500 reload still lists them; the authored
+    /// prerequisite check in house_buy_valid remains authoritative.
+    #[serde(default)]
+    pub unlocked: Vec<u32>,
     #[serde(default)]
     pub dispatched: Vec<(u32, u64)>,
     #[serde(default)]

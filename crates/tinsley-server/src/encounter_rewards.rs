@@ -1012,14 +1012,79 @@ pub fn load_store(data_dir: &Path, account: &str) -> EncounterStore {
     st
 }
 
-pub fn save_store(data_dir: &Path, account: &str, st: &EncounterStore) {
+pub fn save_store_checked(data_dir: &Path, account: &str, st: &EncounterStore) -> Result<(), String> {
     if crate::g3::db_mode_active() {
-        if let Ok(v) = serde_json::to_value(st) {
-            let _ = crate::g3::set_document(&store_key(account), v);
+        let v = serde_json::to_value(st).map_err(|e| format!("serialize encounter store: {e}"))?;
+        if crate::g3::set_document(&store_key(account), v) {
+            Ok(())
+        } else {
+            Err("encounter store document update failed".to_string())
         }
-        return;
+    } else {
+        let path = store_path(data_dir, account);
+        let bytes =
+            serde_json::to_vec(st).map_err(|e| format!("serialize encounter store: {e}"))?;
+        std::fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
     }
-    let _ = std::fs::write(store_path(data_dir, account), serde_json::to_vec(st).unwrap_or_default());
+}
+
+pub fn save_store(data_dir: &Path, account: &str, st: &EncounterStore) {
+    if let Err(e) = save_store_checked(data_dir, account, st) {
+        tracing::warn!("encounter store save failed for {account}: {e}");
+    }
+}
+
+/// Atomic claim + persist: validate/apply the claim on a clone of the store,
+/// persist it, and only then swap it into `store` (restoring Vitality on save
+/// failure). Callers that must not grant rewards unless state persisted should
+/// use this instead of `claim_reward` + `save_store` and abort reply/grants on
+/// `Err`.
+#[allow(clippy::too_many_arguments)]
+pub fn claim_reward_persisted(
+    table: &RewardTable,
+    risk_cfg: &IntelRiskConfig,
+    vitality: Option<&mut u32>,
+    intel_balance_before: u64,
+    intel_total_before: u64,
+    store: &mut EncounterStore,
+    uniq: u64,
+    op: u32,
+    now: u64,
+    data_dir: &Path,
+    account: &str,
+) -> Result<ClaimOutcome, String> {
+    let vitality_before = vitality.as_deref().copied();
+    let mut candidate = store.clone();
+    let mut v_tmp = vitality_before;
+    let out = claim_reward(
+        table,
+        risk_cfg,
+        v_tmp.as_mut(),
+        intel_balance_before,
+        intel_total_before,
+        &mut candidate,
+        uniq,
+        op,
+        now,
+    );
+    match &out {
+        ClaimOutcome::Applied(_) => {
+            if let Err(e) = save_store_checked(data_dir, account, &candidate) {
+                // Roll back the in-memory resource spend; `store` was never
+                // mutated because the claim ran on a clone.
+                if let (Some(v), Some(before)) = (vitality, vitality_before) {
+                    *v = before;
+                }
+                return Err(e);
+            }
+            *store = candidate;
+            if let (Some(v), Some(after)) = (vitality, v_tmp) {
+                *v = after;
+            }
+            Ok(out)
+        }
+        ClaimOutcome::Rejected(_) => Ok(out),
+    }
 }
 
 // ---------------------------------------------------------------------------
