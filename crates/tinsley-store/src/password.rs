@@ -49,6 +49,8 @@ pub(crate) struct PasswordGate {
     limit: usize,
     in_flight: Arc<AtomicUsize>,
     max_in_flight: Arc<AtomicUsize>,
+    /// Number of callers currently waiting for a permit (observability/tests).
+    waiters: Arc<AtomicUsize>,
 }
 
 struct InFlightGuard {
@@ -56,6 +58,23 @@ struct InFlightGuard {
 }
 
 impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct WaiterGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl WaiterGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self { counter }
+    }
+}
+
+impl Drop for WaiterGuard {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::SeqCst);
     }
@@ -70,6 +89,7 @@ impl PasswordGate {
             limit,
             in_flight: Arc::new(AtomicUsize::new(0)),
             max_in_flight: Arc::new(AtomicUsize::new(0)),
+            waiters: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -87,11 +107,17 @@ impl PasswordGate {
         self.max_in_flight.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
+    pub(crate) fn waiters(&self) -> usize {
+        self.waiters.load(Ordering::SeqCst)
+    }
+
     pub(crate) async fn run<T, F>(&self, op: F) -> Result<T, PasswordOpError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
+        let waiter = WaiterGuard::new(Arc::clone(&self.waiters));
         let permit = match tokio::time::timeout(
             self.acquire_timeout,
             Arc::clone(&self.semaphore).acquire_owned(),
@@ -102,6 +128,7 @@ impl PasswordGate {
             Ok(Err(_)) => return Err(PasswordOpError::WorkerFailed),
             Err(_) => return Err(PasswordOpError::CapacityTimeout),
         };
+        drop(waiter);
         let in_flight = Arc::clone(&self.in_flight);
         let max_in_flight = Arc::clone(&self.max_in_flight);
         tokio::task::spawn_blocking(move || {
@@ -118,7 +145,7 @@ impl PasswordGate {
     }
 }
 
-fn password_gate() -> &'static PasswordGate {
+pub(crate) fn password_gate() -> &'static PasswordGate {
     static GATE: OnceLock<PasswordGate> = OnceLock::new();
     GATE.get_or_init(|| PasswordGate::new(PASSWORD_MAX_CONCURRENT_OPS, PASSWORD_OP_ACQUIRE_TIMEOUT))
 }
@@ -189,7 +216,7 @@ pub async fn hash_password(password: &str) -> Result<String, StoreError> {
     hash_password_with_gate(password_gate(), password).await
 }
 
-async fn hash_password_with_gate(
+pub(crate) async fn hash_password_with_gate(
     gate: &PasswordGate,
     password: &str,
 ) -> Result<String, StoreError> {

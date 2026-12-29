@@ -15,7 +15,9 @@ use uuid::Uuid;
 use crate::audit::audit_append;
 use crate::error::StoreError;
 use crate::id::{AccountId, Revision};
-use crate::password::{hash_password, validate_password};
+use crate::password::{
+    hash_password, hash_password_with_gate, password_gate, validate_password, PasswordGate,
+};
 use crate::store::Store;
 use crate::tokens::{
     hash_token, random_token, sha256_hex, ENROLLMENT_TOKEN_PREFIX, INVITE_TOKEN_PREFIX,
@@ -1380,16 +1382,74 @@ impl Store {
     /// with the caller-chosen password, marks the ticket used, activates an
     /// `invited` account, revokes active sessions and bumps `state_rev` — all in
     /// one transaction. Expired/used/unknown tickets are rejected.
+    ///
+    /// Ticket eligibility is prevalidated and the password is hashed *before*
+    /// the write transaction begins, so a slow/queued Argon2 operation never
+    /// holds a pool connection or row locks. The locked write phase revalidates
+    /// ticket existence, protection, used/expiry/status and the password policy
+    /// against the freshly locked rows before applying any mutation, so expiry
+    /// or a competing redemption during the hash wait is rejected atomically.
     pub async fn redeem_enrollment_ticket(
         &self,
         raw_token: &str,
         password: &str,
+    ) -> Result<RedeemEnrollmentResponse, StoreError> {
+        self.redeem_enrollment_ticket_with_gate(raw_token, password, password_gate())
+            .await
+    }
+
+    pub(crate) async fn redeem_enrollment_ticket_with_gate(
+        &self,
+        raw_token: &str,
+        password: &str,
+        gate: &PasswordGate,
     ) -> Result<RedeemEnrollmentResponse, StoreError> {
         let token = raw_token.trim();
         if token.is_empty() || token.len() > 512 {
             return Err(StoreError::EnrollmentInvalid);
         }
         let ticket_hash = hash_token(token);
+
+        // --- prevalidation outside any transaction: no pool connection or row
+        // locks are held while waiting for password capacity ---
+        let row: Option<(
+            Uuid,
+            AccountId,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            bool,
+            String,
+            String,
+        )> = sqlx::query_as(
+            "SELECT t.ticket_id, t.account_id, t.expires_at, t.used_at, t.must_change, \
+                        a.status, a.username_norm \
+                 FROM access.enrollment_tickets t \
+                 JOIN game.accounts a ON a.account_id = t.account_id \
+                 WHERE t.ticket_hash = $1",
+        )
+        .bind(&ticket_hash)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        let (_, account_id, expires_at, used_at, _, status_s, username_norm) =
+            row.ok_or(StoreError::EnrollmentInvalid)?;
+        protect_account_mutation(account_id)?;
+        if used_at.is_some() {
+            return Err(StoreError::EnrollmentUsed);
+        }
+        if expires_at <= Utc::now() {
+            return Err(StoreError::EnrollmentExpired);
+        }
+        if matches!(status_s.as_str(), "disabled" | "deleted") {
+            return Err(StoreError::AccountInactive);
+        }
+        validate_password(password, &username_norm)?;
+
+        // Hash off the async runtime while no transaction/locks are held.
+        let phc = hash_password_with_gate(gate, password).await?;
+
+        // --- locked write phase: re-lock and revalidate eligibility, expiry and
+        // the same-ticket race before applying changes atomically ---
         let mut tx = self.begin().await?;
         let row: Option<(
             Uuid,
@@ -1423,7 +1483,6 @@ impl Store {
             return Err(StoreError::AccountInactive);
         }
         validate_password(password, &username_norm)?;
-        let phc = hash_password(password).await?;
 
         let used = sqlx::query(
             "UPDATE access.enrollment_tickets SET used_at = now() \
@@ -1595,6 +1654,11 @@ fn validate_client_id(client_id: &str) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::password::verify_password_blocking;
+    use crate::store::{run_migrations, StoreConfig};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use sqlx::Connection as _;
 
     #[test]
     fn role_id_is_protocol_compatible_fnv1a() {
@@ -1609,5 +1673,558 @@ mod tests {
             assert_eq!(id.to_string().len(), 10);
         }
         assert_ne!(role_id_for("alice"), role_id_for("ALICE"));
+    }
+
+    // ---------------------------------------------------------------------
+    // Deterministic enrollment / password-capacity tests against PostgreSQL.
+    //
+    // These tests use an explicit PasswordGate so permit saturation and
+    // blocking closures are fully controlled; the write-path logic under test
+    // is the same `redeem_enrollment_ticket_with_gate` used by the public API.
+    // They SKIP unless TINSLEY_TEST_MIGRATOR_URL and TINSLEY_TEST_SERVER_URL
+    // point at a disposable migrated PostgreSQL database.
+    // ---------------------------------------------------------------------
+
+    const TEST_ACTOR: &str = "operator:g5-enroll-test";
+    const TEST_PASSWORD: &str = "G2-Verified-Passphrase-2026!";
+    const TEST_PASSWORD_2: &str = "Another-Strong-Phrase-77!";
+    const TEST_PROTECTED_ACCOUNT_ID: &str = "11111111-1111-4111-8111-111111111111";
+    const TEST_ADVISORY_LOCK: i64 = 0x4732_5445_5354_4C4F;
+
+    static DB_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static NAME_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn unique_name(prefix: &str) -> String {
+        let n = NAME_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        format!(
+            "{prefix}{:05x}{:04x}{:03x}",
+            t & 0xfffff,
+            (t >> 20) & 0xffff,
+            n & 0xfff
+        )
+    }
+
+    struct ProtectedEnvGuard {
+        previous: Option<String>,
+    }
+
+    impl ProtectedEnvGuard {
+        fn set(value: &str) -> Self {
+            let previous = std::env::var(PROTECTED_ACCOUNT_IDS_ENV).ok();
+            std::env::set_var(PROTECTED_ACCOUNT_IDS_ENV, value);
+            Self { previous }
+        }
+    }
+
+    impl Drop for ProtectedEnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(PROTECTED_ACCOUNT_IDS_ENV, v),
+                None => std::env::remove_var(PROTECTED_ACCOUNT_IDS_ENV),
+            }
+        }
+    }
+
+    struct TestDb {
+        migrator: Store,
+        server: Store,
+        _lock_conn: sqlx::PgConnection,
+        _env: ProtectedEnvGuard,
+    }
+
+    async fn setup_db(server_max_connections: u32, acquire_timeout: Duration) -> Option<TestDb> {
+        let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let (Some(migrator_url), Some(server_url)) = (
+            get("TINSLEY_TEST_MIGRATOR_URL"),
+            get("TINSLEY_TEST_SERVER_URL"),
+        ) else {
+            eprintln!(
+                "SKIP: set TINSLEY_TEST_MIGRATOR_URL and TINSLEY_TEST_SERVER_URL \
+                 to run enrollment password-gate PostgreSQL tests"
+            );
+            return None;
+        };
+        let mut lock_conn = sqlx::PgConnection::connect(&migrator_url)
+            .await
+            .expect("connect advisory-lock connection");
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(TEST_ADVISORY_LOCK)
+            .execute(&mut lock_conn)
+            .await
+            .expect("acquire cross-process test lock");
+        run_migrations(&migrator_url)
+            .await
+            .expect("embedded migrations must apply");
+        let migrator = Store::connect(
+            &migrator_url,
+            StoreConfig::default().with_max_connections(4),
+        )
+        .await
+        .expect("connect migrator store");
+        let mut cfg = StoreConfig::default().with_max_connections(server_max_connections);
+        cfg.acquire_timeout = acquire_timeout;
+        let server = Store::connect(&server_url, cfg)
+            .await
+            .expect("connect server store");
+        let env = ProtectedEnvGuard::set(TEST_PROTECTED_ACCOUNT_ID);
+        Some(TestDb {
+            migrator,
+            server,
+            _lock_conn: lock_conn,
+            _env: env,
+        })
+    }
+
+    async fn new_invited(db: &TestDb, prefix: &str) -> (String, AccountId) {
+        let username = unique_name(prefix);
+        let acct = db
+            .server
+            .create_invited_account(&username, None, true, TEST_ACTOR)
+            .await
+            .expect("create invited account");
+        (username, acct.account_id)
+    }
+
+    async fn issue_ticket(db: &TestDb, account_id: AccountId) -> IssuedEnrollmentTicket {
+        db.server
+            .issue_enrollment_ticket(
+                TEST_ACTOR,
+                account_id,
+                Duration::from_secs(600),
+                true,
+            )
+            .await
+            .expect("issue enrollment ticket")
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct EnrollmentState {
+        status: String,
+        state_rev: i64,
+        credential_count: i64,
+        phc: Option<String>,
+        must_change: Option<bool>,
+        sessions_active: i64,
+        ticket_used: Option<DateTime<Utc>>,
+        ticket_count: i64,
+        enroll_audits: i64,
+    }
+
+    async fn enrollment_state(
+        db: &TestDb,
+        account_id: AccountId,
+        ticket_id: Uuid,
+    ) -> EnrollmentState {
+        let pool = db.migrator.pool();
+        let acc = sqlx::query("SELECT status, state_rev FROM game.accounts WHERE account_id = $1")
+            .bind(account_id)
+            .fetch_one(pool)
+            .await
+            .expect("account row");
+        let cred = sqlx::query(
+            "SELECT phc, must_change FROM game.account_credentials WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
+        .expect("credential row");
+        let sessions_active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.account_sessions WHERE account_id = $1 AND state = 'active'",
+        )
+        .bind(account_id)
+        .fetch_one(pool)
+        .await
+        .expect("session count");
+        let ticket_used: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT used_at FROM access.enrollment_tickets WHERE ticket_id = $1")
+                .bind(ticket_id)
+                .fetch_one(pool)
+                .await
+                .expect("ticket row");
+        let ticket_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM access.enrollment_tickets WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .fetch_one(pool)
+        .await
+        .expect("ticket count");
+        let enroll_audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM admin.audit_log \
+             WHERE action = 'account.enroll' AND target = $1",
+        )
+        .bind(account_id.to_string())
+        .fetch_one(pool)
+        .await
+        .expect("enroll audit count");
+        EnrollmentState {
+            status: acc.get("status"),
+            state_rev: acc.get("state_rev"),
+            credential_count: cred.as_ref().map(|_| 1).unwrap_or(0),
+            phc: cred.as_ref().map(|r| r.get::<String, _>("phc")),
+            must_change: cred.as_ref().map(|r| r.get::<bool, _>("must_change")),
+            sessions_active,
+            ticket_used,
+            ticket_count,
+            enroll_audits,
+        }
+    }
+
+    type BlockerHandle = tokio::task::JoinHandle<Result<String, crate::password::PasswordOpError>>;
+
+    /// Occupy one password permit until the returned sender fires.
+    async fn occupy_gate(gate: &Arc<PasswordGate>) -> (tokio::sync::oneshot::Sender<()>, BlockerHandle) {
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let gate = Arc::clone(gate);
+        let handle = tokio::spawn(async move {
+            gate.run(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.blocking_recv();
+                "occupied".to_string()
+            })
+            .await
+        });
+        started_rx.await.expect("blocker started");
+        (release_tx, handle)
+    }
+
+    async fn wait_for_waiters(gate: &PasswordGate, expected: usize, label: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if gate.waiters() >= expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{label}: gate waiters never reached {expected} (now {})",
+                gate.waiters()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn enrollment_wait_does_not_hold_pool_connection_or_row_locks() {
+        let _serial = DB_TEST_LOCK.lock().await;
+        let Some(db) = setup_db(1, Duration::from_millis(300)).await else {
+            return;
+        };
+        let (_, account_id) = new_invited(&db, "pg").await;
+        let ticket = issue_ticket(&db, account_id).await;
+        let (_, unrelated_id) = new_invited(&db, "un").await;
+
+        let gate = Arc::new(PasswordGate::new(1, Duration::from_secs(10)));
+        let (release_tx, blocker) = occupy_gate(&gate).await;
+
+        let redeem_server = db.server.clone();
+        let redeem_gate = Arc::clone(&gate);
+        let token = ticket.token.clone();
+        let redeem = tokio::spawn(async move {
+            redeem_server
+                .redeem_enrollment_ticket_with_gate(&token, TEST_PASSWORD, &redeem_gate)
+                .await
+        });
+
+        // Prevalidation succeeded and the redemption is now queued on the
+        // saturated password gate (no transaction started yet).
+        wait_for_waiters(&gate, 1, "pool progress").await;
+        assert!(!redeem.is_finished(), "redemption must still be waiting");
+
+        // The single-connection pool is free: an unrelated account operation
+        // must complete while the expensive password wait is pending.
+        let unrelated = tokio::time::timeout(
+            Duration::from_secs(1),
+            db.server.issue_enrollment_ticket(
+                TEST_ACTOR,
+                unrelated_id,
+                Duration::from_secs(60),
+                true,
+            ),
+        )
+        .await
+        .expect("unrelated operation stalled while enrollment waited on password capacity")
+        .expect("unrelated operation failed: pool connection likely held during password wait");
+
+        // The ticket/account rows are not locked either: a concurrent writer
+        // can lock them immediately with NOWAIT.
+        let mut lock_tx = db.migrator.begin().await.expect("begin lock probe");
+        sqlx::query(
+            "SELECT ticket_id FROM access.enrollment_tickets WHERE ticket_id = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(ticket.ticket_id)
+        .fetch_one(&mut *lock_tx)
+        .await
+        .expect("ticket row must not be locked while waiting for password capacity");
+        sqlx::query("SELECT account_id FROM game.accounts WHERE account_id = $1 FOR UPDATE NOWAIT")
+            .bind(account_id)
+            .fetch_one(&mut *lock_tx)
+            .await
+            .expect("account row must not be locked while waiting for password capacity");
+        lock_tx.rollback().await.expect("rollback lock probe");
+
+        release_tx.send(()).expect("release blocker");
+        blocker.await.expect("blocker task").expect("blocker result");
+
+        let redeemed = tokio::time::timeout(Duration::from_secs(10), redeem)
+            .await
+            .expect("redemption timed out after permit release")
+            .expect("redeem task panicked")
+            .expect("redemption must succeed");
+        assert_eq!(redeemed.account_id, account_id);
+        assert_eq!(redeemed.status, AccountStatus::Active);
+        assert_eq!(redeemed.state_rev, Revision(1));
+        let after = enrollment_state(&db, account_id, ticket.ticket_id).await;
+        assert_eq!(after.status, "active");
+        assert_eq!(after.state_rev, 1);
+        assert_eq!(after.credential_count, 1);
+        assert!(after.ticket_used.is_some());
+        assert_eq!(after.enroll_audits, 1);
+        let phc = after.phc.expect("credential stored");
+        assert!(verify_password_blocking(TEST_PASSWORD, &phc));
+        let _ = unrelated;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ticket_expiring_during_password_wait_is_rejected_without_mutation() {
+        let _serial = DB_TEST_LOCK.lock().await;
+        let Some(db) = setup_db(2, Duration::from_secs(2)).await else {
+            return;
+        };
+        let (_, account_id) = new_invited(&db, "ex").await;
+        let ticket = issue_ticket(&db, account_id).await;
+        let before = enrollment_state(&db, account_id, ticket.ticket_id).await;
+        assert_eq!(before.status, "invited");
+        assert_eq!(before.credential_count, 0);
+        assert_eq!(before.ticket_used, None);
+
+        let gate = Arc::new(PasswordGate::new(1, Duration::from_secs(10)));
+        let (release_tx, blocker) = occupy_gate(&gate).await;
+
+        let redeem_server = db.server.clone();
+        let redeem_gate = Arc::clone(&gate);
+        let token = ticket.token.clone();
+        let redeem = tokio::spawn(async move {
+            redeem_server
+                .redeem_enrollment_ticket_with_gate(&token, TEST_PASSWORD, &redeem_gate)
+                .await
+        });
+        wait_for_waiters(&gate, 1, "expiry during wait").await;
+
+        // Expire the ticket while the password hash is still queued.
+        sqlx::query(
+            "UPDATE access.enrollment_tickets \
+             SET expires_at = now() - interval '1 minute' WHERE ticket_id = $1",
+        )
+        .bind(ticket.ticket_id)
+        .execute(db.migrator.pool())
+        .await
+        .expect("expire ticket during wait");
+
+        release_tx.send(()).expect("release blocker");
+        blocker.await.expect("blocker task").expect("blocker result");
+
+        let result = tokio::time::timeout(Duration::from_secs(10), redeem)
+            .await
+            .expect("redemption timed out")
+            .expect("redeem task panicked");
+        assert!(
+            matches!(result, Err(StoreError::EnrollmentExpired)),
+            "expired-during-wait redemption must fail closed, got {result:?}"
+        );
+        let after = enrollment_state(&db, account_id, ticket.ticket_id).await;
+        assert_eq!(
+            before, after,
+            "expired redemption must not mutate ticket, account, credential or audit"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_same_ticket_redemptions_have_one_winner() {
+        let _serial = DB_TEST_LOCK.lock().await;
+        let Some(db) = setup_db(2, Duration::from_secs(2)).await else {
+            return;
+        };
+        let (_, account_id) = new_invited(&db, "rc").await;
+        let ticket = issue_ticket(&db, account_id).await;
+
+        let gate = Arc::new(PasswordGate::new(2, Duration::from_secs(10)));
+        let (release_a, blocker_a) = occupy_gate(&gate).await;
+        let (release_b, blocker_b) = occupy_gate(&gate).await;
+
+        let spawn_redeem = |password: &'static str| {
+            let server = db.server.clone();
+            let gate = Arc::clone(&gate);
+            let token = ticket.token.clone();
+            tokio::spawn(async move {
+                server
+                    .redeem_enrollment_ticket_with_gate(&token, password, &gate)
+                    .await
+            })
+        };
+        let redeem_a = spawn_redeem(TEST_PASSWORD);
+        let redeem_b = spawn_redeem(TEST_PASSWORD_2);
+
+        // Both callers passed prevalidation while the ticket was unused and are
+        // now queued for a password permit. Release both together: the locked
+        // revalidation must allow exactly one commit and reject the other.
+        wait_for_waiters(&gate, 2, "same-ticket race").await;
+        release_a.send(()).expect("release blocker a");
+        release_b.send(()).expect("release blocker b");
+        blocker_a.await.expect("blocker a task").expect("blocker a result");
+        blocker_b.await.expect("blocker b task").expect("blocker b result");
+
+        let result_a = tokio::time::timeout(Duration::from_secs(10), redeem_a)
+            .await
+            .expect("redeem a timed out")
+            .expect("redeem a task panicked");
+        let result_b = tokio::time::timeout(Duration::from_secs(10), redeem_b)
+            .await
+            .expect("redeem b timed out")
+            .expect("redeem b task panicked");
+
+        let (winner_password, winner_result) = match (&result_a, &result_b) {
+            (Ok(_), Err(StoreError::EnrollmentUsed)) => (TEST_PASSWORD, &result_a),
+            (Err(StoreError::EnrollmentUsed), Ok(_)) => (TEST_PASSWORD_2, &result_b),
+            other => panic!("expected exactly one winner and one EnrollmentUsed, got {other:?}"),
+        };
+        let winner = winner_result.as_ref().expect("winner result");
+        assert_eq!(winner.account_id, account_id);
+        assert_eq!(winner.status, AccountStatus::Active);
+        assert_eq!(winner.state_rev, Revision(1));
+
+        let after = enrollment_state(&db, account_id, ticket.ticket_id).await;
+        assert_eq!(after.status, "active");
+        assert_eq!(after.state_rev, 1, "state_rev bumped exactly once");
+        assert_eq!(after.credential_count, 1);
+        assert_eq!(after.must_change, Some(true));
+        assert_eq!(after.ticket_count, 1);
+        assert!(after.ticket_used.is_some(), "ticket marked used once");
+        assert_eq!(after.enroll_audits, 1, "exactly one enrollment audit row");
+        let phc = after.phc.expect("credential stored");
+        assert!(verify_password_blocking(winner_password, &phc));
+        let loser_password = if winner_password == TEST_PASSWORD {
+            TEST_PASSWORD_2
+        } else {
+            TEST_PASSWORD
+        };
+        assert!(!verify_password_blocking(loser_password, &phc));
+    }
+
+    async fn install_enroll_audit_failure_trigger(
+        db: &TestDb,
+        account_id: AccountId,
+    ) -> (String, String) {
+        let suffix = unique_name("f");
+        let function = format!("admin.trg_fail_{suffix}");
+        let trigger = format!("trg_fail_{suffix}");
+        let create_fn = format!(
+            "CREATE OR REPLACE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN IF NEW.action = 'account.enroll' AND NEW.target = '{account_id}' THEN \
+             RAISE EXCEPTION 'forced enroll audit failure'; END IF; RETURN NEW; END $$"
+        );
+        sqlx::query(&create_fn)
+            .execute(db.migrator.pool())
+            .await
+            .expect("create forced-failure trigger function");
+        let create_trg = format!(
+            "CREATE TRIGGER {trigger} BEFORE INSERT ON admin.audit_log \
+             FOR EACH ROW EXECUTE FUNCTION {function}()"
+        );
+        sqlx::query(&create_trg)
+            .execute(db.migrator.pool())
+            .await
+            .expect("create forced-failure trigger");
+        (trigger, function)
+    }
+
+    async fn remove_trigger(db: &TestDb, trigger: &str, function: &str) {
+        let drop_trigger = format!("DROP TRIGGER IF EXISTS {trigger} ON admin.audit_log");
+        let _ = sqlx::query(&drop_trigger)
+            .execute(db.migrator.pool())
+            .await;
+        let drop_fn = format!("DROP FUNCTION IF EXISTS {function}()");
+        let _ = sqlx::query(&drop_fn).execute(db.migrator.pool()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn failed_redemption_capacity_or_audit_leaves_no_partial_mutation() {
+        let _serial = DB_TEST_LOCK.lock().await;
+        let Some(db) = setup_db(2, Duration::from_secs(2)).await else {
+            return;
+        };
+        let (_, account_id) = new_invited(&db, "fl").await;
+        let ticket = issue_ticket(&db, account_id).await;
+        let before = enrollment_state(&db, account_id, ticket.ticket_id).await;
+        assert_eq!(before.status, "invited");
+        assert_eq!(before.state_rev, 0);
+        assert_eq!(before.credential_count, 0);
+        assert_eq!(before.ticket_used, None);
+        assert_eq!(before.enroll_audits, 0);
+
+        // 1) Password capacity timeout: fail closed with a retryable conflict
+        // and zero state changes.
+        let saturated = Arc::new(PasswordGate::new(1, Duration::from_millis(50)));
+        let (release_tx, blocker) = occupy_gate(&saturated).await;
+        let err = db
+            .server
+            .redeem_enrollment_ticket_with_gate(&ticket.token, TEST_PASSWORD, &saturated)
+            .await
+            .expect_err("saturated gate must reject redemption");
+        assert!(
+            matches!(&err, StoreError::Conflict(msg) if msg.contains("retry")),
+            "expected retryable capacity conflict, got {err:?}"
+        );
+        assert!(!err.to_string().contains(TEST_PASSWORD));
+        assert!(!format!("{err:?}").contains(TEST_PASSWORD));
+        release_tx.send(()).expect("release capacity blocker");
+        blocker.await.expect("blocker task").expect("blocker result");
+        assert_eq!(
+            before,
+            enrollment_state(&db, account_id, ticket.ticket_id).await,
+            "capacity timeout must not mutate ticket, account, credential or audit"
+        );
+
+        // 2) Forced audit failure after all row writes: the transaction must
+        // roll back ticket use, credential insert, status/state_rev and audit.
+        let (trigger, function) = install_enroll_audit_failure_trigger(&db, account_id).await;
+        let gate = PasswordGate::new(4, Duration::from_secs(5));
+        let failed = db
+            .server
+            .redeem_enrollment_ticket_with_gate(&ticket.token, TEST_PASSWORD, &gate)
+            .await;
+        remove_trigger(&db, &trigger, &function).await;
+        assert!(
+            matches!(failed, Err(StoreError::Database(_))),
+            "expected forced database failure, got {failed:?}"
+        );
+        assert_eq!(
+            before,
+            enrollment_state(&db, account_id, ticket.ticket_id).await,
+            "failed redemption must leave no partial ticket/account/credential/audit mutation"
+        );
+
+        // Clean retry commits everything atomically.
+        let redeemed = db
+            .server
+            .redeem_enrollment_ticket_with_gate(&ticket.token, TEST_PASSWORD, &gate)
+            .await
+            .expect("retry after forced failure must succeed");
+        assert_eq!(redeemed.account_id, account_id);
+        assert_eq!(redeemed.status, AccountStatus::Active);
+        assert_eq!(redeemed.state_rev, Revision(1));
+        let after = enrollment_state(&db, account_id, ticket.ticket_id).await;
+        assert_eq!(after.status, "active");
+        assert_eq!(after.state_rev, 1);
+        assert_eq!(after.credential_count, 1);
+        assert_eq!(after.must_change, Some(true));
+        assert!(after.ticket_used.is_some());
+        assert_eq!(after.ticket_count, 1);
+        assert_eq!(after.enroll_audits, 1);
+        let phc = after.phc.expect("credential stored");
+        assert!(verify_password_blocking(TEST_PASSWORD, &phc));
     }
 }
