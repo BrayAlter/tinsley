@@ -375,6 +375,25 @@ class LocalConfigTests(unittest.TestCase):
                 rt={"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID]},
                 local_config={"protected_account_ids": f"{extra},"}, required=True,
             )
+        # Explicit null is a malformed source, not an absent source.
+        with self.assertRaises(gc.SafetyError):
+            gc.protected_account_ids(
+                rt={"protected_account_ids": None},
+                local_config={"protected_account_ids": [extra]}, required=True,
+            )
+        with self.assertRaises(gc.SafetyError):
+            gc.protected_account_ids(
+                rt={"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID]},
+                local_config={"protected_account_ids": None}, required=True,
+            )
+        # Merged canonical list must respect the store's 4096-byte limit.
+        many_a = [f"00000000-0000-4000-8000-{i:012d}" for i in range(60)]
+        many_b = [f"00000000-0000-4000-9000-{i:012d}" for i in range(60)]
+        with self.assertRaises(gc.SafetyError):
+            gc.protected_account_ids(
+                rt={"protected_account_ids": many_a},
+                local_config={"protected_account_ids": many_b}, required=True,
+            )
 
     def test_local_config_inside_repo_is_rejected(self):
         with self.assertRaises(gc.SafetyError):
@@ -2239,6 +2258,31 @@ class PrepareProbeEnvTests(unittest.TestCase):
             self.assertIn("protected_account_ids", chk["detail"])
         finally:
             _cleanup(root)
+
+
+class EvidenceBundleOverlapTests(unittest.TestCase):
+    def test_bundle_containing_private_saved_is_refused(self):
+        base = _tmp_root()
+        try:
+            evidence = base / "evidence"
+            bundle = evidence / "sessions" / "would-delete"
+            private_saved = bundle / "Saved"
+            private_saved.mkdir(parents=True)
+            (private_saved / "marker.txt").write_text("keep\n", encoding="utf-8")
+            official_saved = base / "official" / "Saved"
+            official_saved.mkdir(parents=True)
+            cfg = base / "local.json"
+            gc.write_json(cfg, {"protected_account_ids": [FIXTURE_OWNER_ACCOUNT_ID]})
+            env = {k: v for k, v in os.environ.items()}
+            env[gc.LOCAL_CONFIG_ENV] = str(cfg)
+            env[gc.PS_SAVED_ENV] = str(private_saved)
+            env[gc.OFFICIAL_SAVED_ENV] = str(official_saved)
+            with mock.patch.dict(os.environ, env, clear=True):
+                issues = gc.evidence_bundle_path_issues(evidence, "would-delete")
+            self.assertTrue(any("Saved" in i for i in issues), issues)
+            self.assertTrue((private_saved / "marker.txt").is_file())
+        finally:
+            _cleanup(base)
 
 
 if __name__ == "__main__":

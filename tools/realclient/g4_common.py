@@ -970,8 +970,8 @@ def _client_saved_overlap_issues(resolved: Path, what: str) -> list[str]:
     if ps_saved:
         try:
             ps_resolved = canonical_path(ps_saved)
-            if _key_inside(_path_key(resolved), _path_key(ps_resolved)):
-                issues.append(f"{what} must not be inside a client Saved directory: {resolved}")
+            if _paths_overlap(resolved, ps_resolved):
+                issues.append(f"{what} must not be inside or contain a client Saved directory: {resolved}")
         except SafetyError as e:
             issues.append(f"private client Saved directory invalid: {e}")
     return issues
@@ -1033,13 +1033,19 @@ def protected_account_ids(
     """
     found: list[str] = []
     rt_ids: list[str] = []
-    if isinstance(rt, dict) and rt.get("protected_account_ids") is not None:
+    if isinstance(rt, dict) and "protected_account_ids" in rt:
+        if rt.get("protected_account_ids") is None:
+            raise SafetyError("runtime.json protected_account_ids must not be null")
         rt_ids = parse_protected_account_ids(
             rt.get("protected_account_ids"), "runtime.json protected_account_ids"
         )
     cfg = local_config if local_config is not None else load_local_config(config_path)
     cfg_ids: list[str] = []
-    if isinstance(cfg, dict) and cfg.get("protected_account_ids") is not None:
+    if isinstance(cfg, dict) and "protected_account_ids" in cfg:
+        if cfg.get("protected_account_ids") is None:
+            raise SafetyError(
+                f"local config {config_path or local_config_path()} protected_account_ids must not be null"
+            )
         cfg_ids = parse_protected_account_ids(
             cfg.get("protected_account_ids"),
             f"local config {config_path or local_config_path()} protected_account_ids",
@@ -1049,6 +1055,10 @@ def protected_account_ids(
     for val in (*rt_ids, *cfg_ids):
         if val not in found:
             found.append(val)
+    if found and len(",".join(found)) > 4096:
+        raise SafetyError(
+            "protected_account_ids merged list exceeds the authoritative 4096-byte limit"
+        )
     if required and not found:
         raise SafetyError(
             "protected_account_ids is not configured: set protected_account_ids in runtime.json "
@@ -1065,7 +1075,10 @@ def protected_account_ids_env_value(ids, source: str = "protected_account_ids") 
     (no duplicates, no whitespace, no empty entries).
     """
     normalized = parse_protected_account_ids(list(ids) if isinstance(ids, (list, tuple)) else ids, source)
-    return ",".join(normalized)
+    value = ",".join(normalized)
+    if len(value) > 4096:
+        raise SafetyError(f"{source}: protected_account_ids merged list exceeds 4096 bytes")
+    return value
 
 
 def server_protected_account_ids(rt: dict | None = None, *, required: bool = True, config_path=None) -> list[str]:
