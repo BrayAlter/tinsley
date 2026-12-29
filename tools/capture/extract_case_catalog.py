@@ -315,19 +315,17 @@ def candidate_paks(explicit):
     out = []
     roots = [
         os.environ.get("SP_GAME_DIR", ""),
-        os.environ.get("SILVER_PALACE_DIR", ""),
+        os.environ.get("TINSLEY_GAME_DIR", ""),
     ]
     patterns = [
-        "*/SilverPalace/Saved/PersistentDownloadDir/Paks/BaseSpecial-*/pakchunk1-BaseTable-WindowsClient_*_P.pak",
-        "Silver Palace/SilverPalace/Saved/PersistentDownloadDir/Paks/BaseSpecial-*/pakchunk1-BaseTable-WindowsClient_*_P.pak",
-        "Silver Palace PS/SilverPalace/Saved/PersistentDownloadDir/Paks/BaseSpecial-*/pakchunk1-BaseTable-WindowsClient_*_P.pak",
-        "*/SilverPalace/Saved/_tinsley_backup/PersistentDownloadDir/Paks/BaseSpecial-*/pakchunk1-BaseTable-WindowsClient_*_P.pak",
+        "**/PersistentDownloadDir/Paks/BaseSpecial-*/pakchunk1-BaseTable-WindowsClient_*_P.pak",
+        "**/_tinsley_backup/PersistentDownloadDir/Paks/BaseSpecial-*/pakchunk1-BaseTable-WindowsClient_*_P.pak",
     ]
     for root in roots:
         if not root or not os.path.isdir(root):
             continue
         for pat in patterns:
-            for p in sorted(glob.glob(os.path.join(root, pat))):
+            for p in sorted(glob.glob(os.path.join(root, pat), recursive=True)):
                 p = p.replace("\\", "/")
                 if p not in out:
                     out.append(p)

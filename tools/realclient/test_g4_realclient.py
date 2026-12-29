@@ -52,9 +52,9 @@ SYNTH_PS_SAVED = SYNTH_CLIENT_ROOT / "private" / "SilverPalace" / "Saved"
 SYNTH_OFFICIAL_SAVED = SYNTH_CLIENT_ROOT / "official" / "SilverPalace" / "Saved"
 
 # Consistent synthetic account fixture identities.
-FIXTURE_USERNAME = "<FIXTURE_ACCOUNT_1>"
-FIXTURE_SECONDARY_USERNAME = "<FIXTURE_ACCOUNT_2>"
-FIXTURE_PROBE_USERNAME = "<FIXTURE_ACCOUNT_PROBE>"
+FIXTURE_USERNAME = "fixture-account-1"
+FIXTURE_SECONDARY_USERNAME = "fixture-account-2"
+FIXTURE_PROBE_USERNAME = "fixture-probe"
 FIXTURE_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001"
 FIXTURE_SECONDARY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000002"
 FIXTURE_OWNER_ACCOUNT_ID = "00000000-0000-4000-8000-0000000000ff"
@@ -142,7 +142,7 @@ class RedactionTests(unittest.TestCase):
             _cleanup(root)
 
     def test_generated_password_policy(self):
-        username = "<FIXTURE_ACCOUNT_3>"
+        username = "fixture-account-3"
         for _ in range(20):
             pw = prep._gen_password(username)
             self.assertGreaterEqual(len(pw), 12)
@@ -150,7 +150,7 @@ class RedactionTests(unittest.TestCase):
 
     def test_cluster_key_is_deterministic(self):
         self.assertEqual(prep.cluster_key(FIXTURE_USERNAME), prep.cluster_key(FIXTURE_USERNAME))
-        self.assertNotEqual(prep.cluster_key(FIXTURE_USERNAME), prep.cluster_key("<FIXTURE_ACCOUNT_B>"))
+        self.assertNotEqual(prep.cluster_key(FIXTURE_USERNAME), prep.cluster_key("fixture-account-b"))
 
 
 class DatabaseNameTests(unittest.TestCase):
