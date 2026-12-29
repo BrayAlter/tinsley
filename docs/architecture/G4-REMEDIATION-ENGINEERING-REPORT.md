@@ -1,17 +1,19 @@
 # G4 Manual Acceptance Session 01: Remediation and Verification Report
 
-Status: remediation complete and automated regression verified; candidate is
-ready for the owner's next natural gameplay session from the preserved
-Constabulary account. G4 manual acceptance remains open; no G5 work, push,
-merge, deployment, protected-save migration or production cutover performed.
-All work used DeepSeek Official V4.1 Flash via the primary agent and parallel
-subagents.
+Status: remediation and publication sanitization complete, with refreshed
+automated verification against the sanitized candidate passing. The candidate
+is ready for the owner's next natural gameplay session from the preserved
+Constabulary account and ready for publication. G4 manual acceptance remains
+open; no G5 work, push, merge, deployment, protected-save migration or
+production cutover has been performed. All work used DeepSeek Official V4.1
+Flash via the primary agent and parallel subagents.
 
 Sanitization note: private account identifiers are shown as angle-bracket
-placeholders (`<session01-account>`, `<session01-account-uuid>`). The
-verification results below are historical results from the recorded
-session-01 data; they are not a verification performed against a sanitized
-environment.
+placeholders (`<session01-account>`, `<session01-account-uuid>`). Sections A-F
+and the first part of G describe historical results from the recorded
+session-01 verification; Section H records the newly executed verification
+performed after publication sanitization. Do not conflate the historical
+candidate hashes in G with the sanitized candidate hashes in H.
 
 ## A. Session 01 reconstruction and preservation
 
@@ -100,7 +102,12 @@ gameplay captures remain server-owned; DB dossier reports stamina null /
 world_level 0 honestly; no local Blueprint audit file is required because DB
 admin audit is captured.
 
-## F. Regression results
+## F. Historical regression results (pre-sanitization candidate)
+
+The results in this section are preserved historical results for the original
+session-01 remediation candidate, before publication sanitization. They are
+not the current sanitized candidate verification; current results are in
+Section H.
 
 - Rust workspace with DB env and without DB env: **566 passed, 0 failed**
   each (Blueprint 116, policy 12, server 386, store 49, tools 3); Blueprint
@@ -126,7 +133,11 @@ admin audit is captured.
   `state_rev=1195`, status active, all owned tables/revisions unchanged;
   no Tinsley processes left running; secret scans clean.
 
-## G. Candidate and readiness
+## G. Historical candidate and readiness (pre-sanitization)
+
+The commits and binary hashes in this section are historical provenance for
+the pre-sanitization candidate; superseded by the sanitized candidate in
+Section H.
 
 - Branch `feature/phase-iii-persistence`; candidate source commit
   `cd4d66f75c61ec7880bd5e51def32ca2a0e0309a` (report commit follows).
@@ -146,3 +157,112 @@ admin audit is captured.
   account `<session01-account>`. No owner recording session was launched. Manual
   client acceptance of GAME-001/002/003/004/005/006 and Blueprint visuals
   remains required before G4 acceptance; do not advance to G5.
+
+## H. Publication sanitization and refreshed sanitized verification
+
+This section records work performed after the owner's publication-sanitization
+directive and supersedes Section G for current candidate provenance.
+
+### Sanitization summary
+
+- Original unpublished history was preserved locally in a verified Git bundle
+  outside the repository (full recovery of 15 original unpublished commits
+  checked). The existing remote baseline `d90046037dcef90b8165e6eac7cbecb1a2a528c0`
+  was preserved exactly and is an ancestor of the rewritten branch.
+- All unpublished commits after the baseline were rewritten so sensitive
+  content is removed from every reachable blob in the publication range,
+  including superseded blobs; final sanitized tree matches the pre-rewrite
+  sanitized working tree exactly. Commit boundaries and messages were
+  preserved; local original-to-sanitized mapping is kept outside the public
+  repository.
+- Sanitized content removed: operator home paths and profile names, private
+  game install paths, real owner/disposable account usernames/UUIDs, recorded
+  account role IDs, protected legacy account hash prefixes, and real account
+  identifiers in fixtures. Replacements use environment variables,
+  `Path.home()`, untracked trusted local configuration, consistent synthetic
+  test IDs, and descriptive placeholders.
+- Client Saved directory and install locations are configurable through
+  `TINSLEY_PS_SAVED_DIR` / `TINSLEY_OFFICIAL_SAVED_DIR` and the untracked
+  trusted `realclient-local.json` outside the repository; missing or malformed
+  configuration fails closed with a clear error. The local workflow continues
+  through that untracked config without source edits.
+- Blueprint protected-account identity is installation-specific through the
+  strict `TINSLEY_BLUEPRINT_PROTECTED_ACCOUNT_IDS` env var supplied from trusted
+  runtime configuration. No real owner UUID is hardcoded in source, tests, or
+  docs. Missing/empty/malformed/duplicate values fail closed: account mutations
+  return `503 PROTECTED_ACCOUNT_CONFIG_INVALID`, capabilities report the
+  protection unavailable, and database health reports a failing
+  `protected_account_config` check. Configured protected UUIDs return
+  `409 PROTECTED_ACCOUNT` before server API calls, audit writes, or state
+  changes; ordinary accounts remain administrable; server-owned authorization
+  and no-game-write privileges are unchanged. Tests use synthetic UUIDs only.
+
+### Refreshed candidate verification (executed after sanitization)
+
+- Sanitized candidate source commit (built release binaries and prepared stage):
+  `faa5341400079e640bea26ede30e2107aa604427`. This report commit immediately
+  follows it.
+- Release binaries: server
+  `86db7aeaee9084781cd3d320ac7664126ab4123e34e445a568101f11a392ca41`, tools
+  `10811d27b549fb47f38dbe29347605198d3ecdf37a8d24e1bca709cc71bcb7e3`, db
+  `e4c83d628e83d3bbf03a8d6eec8b79256acd916aed6542d8d8b7653abafa8c72`,
+  blueprint
+  `d99477884f195950f92d84c5dfd1b71f4e0e5df851580c70e708cd9798e670f0`.
+  Staged server, tools, and Blueprint hashes match release; `tinsley-db.exe` is
+  invoked from release for migrations.
+- Rust workspace with DB env and without DB env: **571 passed, 0 failed** each
+  (Blueprint 121, policy 12, server 386, store 49, tools 3). Blueprint
+  database-mode suite: **13 passed** against disposable schema-7 DB; schema
+  role/least-privilege suite: **6 passed**; protected-account tests cover
+  missing/empty/malformed/multiple synthetic UUIDs, 409 refusal without API or
+  audit side effects, and normal disposable administration.
+- Frontend: `tsc --noEmit` exit 0; `npm run build` exit 0 (dist unchanged:
+  `index-DJCkJGgD.css`, `index-NzVymSbI.js`).
+- Python: realclient 61 passed; capture affected suites 70 passed; migration 56
+  passed; backup/restore 24 passed; snapshots 50 passed. Local prepare dry-run
+  and actual prepare both succeeded with the untracked local config.
+- Environment preparation: `prepare_g4_realclient.py --prepare` with probe
+  `tertiary` / refusal `secondary`: **32 PASS, 0 FAIL, READY**,
+  `ready_for_client_launch=true`; schema 7/7; protected account IDs check PASS;
+  owner account was not used for probe login and stayed active at
+  `state_rev=1195`. Local Blueprint owner protection was additionally exercised
+  live: owner mutation returned `409 PROTECTED_ACCOUNT`, protected config valid
+  (count 1), no success audit entry, and owner state remained `state_rev=1195`.
+- Full 910-task PostgreSQL sweep against sanitized release binaries: **910
+  total, 807 passed, 45 not_drivable, 58 not_eligible, 0 failed**; task IDs and
+  dataset digest match baseline; status mismatches 0; intentional field
+  differences remain 163 (161 live progression updates, 2 tutorial-pull reward
+  frames) with no classification or fixture manipulation. Evidence:
+  `$HOME/tinsley-dev/g4-evidence/sweep/sanitized-full-1`.
+- Gameplay-domain parity: **13/13 PASS** against sanitized release binaries.
+- Mail/policy live harness: **8/8 tests, 98/98 checks, overall_pass true**,
+  412 evidence files independently secret-scanned with 0 occurrences.
+- Live concurrency/session fencing: **9/9 tests, overall_pass true** with no
+  failed checks.
+- Migration rehearsal: **7/7 accounts reconciled, idempotency 7/7, injected
+  rollback 0 partial changes, enrollment/restart checks PASS, overflow
+  preserved, restore drill PASS**.
+- Integrity: durable accepted evidence **1,734 entries, 0 bad**; protected
+  deployment pins intact (`tinsley-server-7779935.exe` and
+  `tinsley-tools-7779935.exe` hashes verified); `git fsck` exit 0; no Tinsley
+  processes left running; owner account still active with `state_rev=1195`.
+  Protected-save baseline integrity was recorded clean (2,135 entries, 0
+  missing, 0 changed) before sanitization and no file under `data/` was modified
+  during sanitization (newest data file is earlier G4 gameplay config at
+  02:54, before sanitization started at 10:40). Original official/private
+  recordings and the session-01 immutable evidence/backup remain local-only.
+- Publication audit: sanitized unpublished range scanned for live secrets,
+  tokens, password hashes, private keys, database URL passwords, personal and
+  game install paths, account identifiers, role IDs, protected hash prefixes,
+  captures, dumps, saves, and restricted binaries/assets; independent
+  subagent audit reviewed sanitization completeness and branch ancestry.
+  Original unsanitized commits remain only in local backup refs/bundle outside
+  the published branch and are not reachable from the remote branch.
+
+### Publication state
+
+- G4 manual acceptance remains open. No owner gameplay session was started
+  during sanitization. No tag, release, deployment, production cutover, merge
+  into main, or G5 work was performed. Publication is limited to a normal
+  fast-forward push of `feature/phase-iii-persistence` after the final report
+  commit.

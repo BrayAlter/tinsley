@@ -2,7 +2,7 @@
 
 Status: G1 implementation complete and verified locally; awaiting owner G1 acceptance.
 Baseline: branch `feature/phase-iii-persistence`, parent commit
-`c9e55d5a001a65ec8c5a6f2b5ed7f37326fa8e31` (sanitized Phase III-A planning commit).
+`199cd4fe1d7ae6e03de960b558ffe5b72e6b8a64` (sanitized Phase III-A planning commit).
 Scope: authorized immediate P0/G1 safety fixes only. No PostgreSQL install, schema,
 save migration, deployment, service start/restart, push or merge was performed.
 
