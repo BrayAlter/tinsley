@@ -1511,6 +1511,27 @@ fn bundle_restore_old(data_dir: &Path, journal: &BundleJournal) -> Result<(), St
             return Err(format!("invalid journal file name: {}", entry.name));
         }
         let path = data_dir.join(&entry.name);
+        let current = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("read {}: {e}", path.display())),
+        };
+        let already_old = match (&current, &entry.old) {
+            (None, None) => true,
+            (Some(cur), Some(old)) => cur == old,
+            _ => false,
+        };
+        if already_old {
+            continue;
+        }
+        let is_transaction_bytes = current.as_deref() == Some(entry.new.as_slice());
+        if !is_transaction_bytes {
+            tracing::warn!(
+                "skipping stale bundle rollback for newer target {}",
+                path.display()
+            );
+            continue;
+        }
         match &entry.old {
             Some(old) => write_atomic(&path, old)
                 .map_err(|e| format!("restore {}: {e}", path.display()))?,
@@ -1530,6 +1551,31 @@ fn bundle_apply_new(data_dir: &Path, journal: &BundleJournal) -> Result<(), Stri
             return Err(format!("invalid journal file name: {}", entry.name));
         }
         let path = data_dir.join(&entry.name);
+        let current = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("read {}: {e}", path.display())),
+        };
+        if current.as_deref() == Some(entry.new.as_slice()) {
+            // Already applied; replay is idempotent.
+            continue;
+        }
+        let still_old = match (&current, &entry.old) {
+            (None, None) => true,
+            (Some(cur), Some(old)) => cur == old,
+            (Some(_), None) => false,
+            (None, Some(_)) => false,
+        };
+        if !still_old {
+            // A newer save has replaced this target after the durable commit
+            // whose journal cleanup was deferred. Never clobber it with the
+            // stale journal's bytes; just let recovery finish cleanup.
+            tracing::warn!(
+                "skipping stale bundle journal replay for newer target {}",
+                path.display()
+            );
+            continue;
+        }
         write_atomic(&path, &entry.new).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     Ok(())
@@ -4580,6 +4626,55 @@ mod tests {
         assert!(err.contains("parse"), "{err}");
         assert_eq!(std::fs::read(&state_path).unwrap(), baseline);
         assert!(bundle_journal_path(&dir, account).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retained_apply_journal_never_overwrites_newer_save_bytes() {
+        use crate::progression::BundleFault;
+        let dir = std::env::temp_dir().join(format!(
+            "tinsley_prog_stalejournal_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = "stale_journal";
+        let state = State::default();
+        set_bundle_test_hook(Some(Box::new(|point| {
+            if point == "journal_remove" {
+                Some(BundleFault::Fail)
+            } else {
+                None
+            }
+        })));
+        let committed = commit_state_bundle(
+            &dir,
+            account,
+            &state,
+            &[],
+            &[1001],
+            &[("encounter_x.json".to_string(), b"{\"old\":true}".to_vec())],
+        );
+        set_bundle_test_hook(None);
+        assert!(committed.is_ok(), "{committed:?}");
+        let journal = bundle_journal_path(&dir, account);
+        assert!(journal.exists(), "journal removal fault left journal behind");
+
+        // A newer save (e.g. another claim/state update) lands after the
+        // durable commit; the retained apply journal must not clobber it.
+        let state_path = state_file(&dir, account);
+        let newer_state = b"{\"newer\":true}";
+        std::fs::write(&state_path, newer_state).unwrap();
+        let extra_path = dir.join("encounter_x.json");
+        let newer_extra = b"{\"newer_extra\":true}";
+        std::fs::write(&extra_path, newer_extra).unwrap();
+        assert!(recover_pending_transaction(&dir, account).unwrap());
+        assert_eq!(std::fs::read(&state_path).unwrap(), newer_state.to_vec());
+        assert_eq!(std::fs::read(&extra_path).unwrap(), newer_extra.to_vec());
+        assert!(!journal.exists(), "recovery finishes journal cleanup");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

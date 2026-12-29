@@ -7049,10 +7049,35 @@ async fn session(
                                                     // normalized username; use it for account identity,
                                                     // file paths and the login reply. The raw field-1
                                                     // spelling is never used as a storage key.
-                                                    account = match pending_db_lease.as_ref() {
+                                                    // Resolve any interrupted claim bundle before binding
+                                                    // connection/account state or reading bag/roster/state.
+                                                    // Recovery failure fails login closed without binding:
+                                                    // continuing would mix pre- and post-journal state and
+                                                    // let later commands see stale account state.
+                                                    let login_account = match pending_db_lease.as_ref() {
                                                         Some(lease) => lease.username_norm.clone(),
                                                         None => userid.clone(),
                                                     };
+                                                    if let Err(e) = crate::progression::recover_pending_transaction(
+                                                        &cfg.data_dir,
+                                                        &login_account,
+                                                    ) {
+                                                        warn!(
+                                                            "#{n} pending save transaction recovery failed for '{}': {e}",
+                                                            login_account
+                                                        );
+                                                        if let (Some(db), Some(lease)) = (
+                                                            db.as_ref(),
+                                                            pending_db_lease.take(),
+                                                        ) {
+                                                            let _ = db.release(&lease).await;
+                                                        }
+                                                        break 'login Some((
+                                                            proto::CMD_SC_ACCOUNT_LOGIN,
+                                                            proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
+                                                        ));
+                                                    }
+                                                    account = login_account;
                                                     // Register this live session for internal mail notify pushes.
                                                     if mail_push_account.as_deref() != Some(account.as_str()) {
                                                         if let Some(old) = mail_push_account.take() {
@@ -7071,29 +7096,6 @@ async fn session(
                                                     // Load this account's progress; an account with no
                                                     // save file starts fresh (prologue, detective select,
                                                     // naming).
-                                                    // Resolve any interrupted claim bundle before any
-                                                    // bag/roster/state file is read for this login.
-                                                    // Recovery failure fails the login closed: continuing
-                                                    // would mix pre- and post-journal state and could let a
-                                                    // later replay mutate disk behind stale in-memory state.
-                                                    if let Err(e) = crate::progression::recover_pending_transaction(
-                                                        &cfg.data_dir,
-                                                        &account,
-                                                    ) {
-                                                        warn!(
-                                                            "#{n} pending save transaction recovery failed for '{account}': {e}"
-                                                        );
-                                                        if let (Some(db), Some(lease)) = (
-                                                            db.as_ref(),
-                                                            pending_db_lease.take(),
-                                                        ) {
-                                                            let _ = db.release(&lease).await;
-                                                        }
-                                                        break 'login Some((
-                                                            proto::CMD_SC_ACCOUNT_LOGIN,
-                                                            proto::sc_account_login_refusal(proto::LOGIN_RESULT_REFUSED),
-                                                        ));
-                                                    }
                                                     match progress::Progress::load_for(&cfg.data_dir, &account) {
                                                         Some(p) => {
                                                             role_gender = if p.gender != 0 { p.gender } else { 1 };
